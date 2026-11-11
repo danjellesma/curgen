@@ -1,0 +1,626 @@
+# Comprehensive Production-Realistic Scenario
+# Exercises all implemented AWS services with diverse, realistic workload patterns
+# Duration: 7 days (168 hours)
+# Purpose: Generate robust test bundle with full service coverage
+# Services: EC2, EBS, ELB, Lambda, DynamoDB, EKS, ECS, ElastiCache, OpenSearch
+
+scenario_name: "Production Realistic Full Service Bundle"
+version: "2.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 168  # 7 days
+  accounts:
+    - id: "111222333444"
+      name: "Production"
+      regions:
+        - "us-east-1"
+        - "us-west-2"
+    - id: "555666777888"
+      name: "Development"
+      regions:
+        - "us-east-1"
+
+output:
+  cur:
+    compression: zstd
+    aggregation_enabled: false   # Keep full hourly detail for 7 days
+    hourly_window_days: 7
+
+tagging_policy:
+  required_tags:
+    - Environment
+    - CostCenter
+    - Owner
+    - Application
+  default_tags:
+    ManagedBy: "CURGen"
+    GeneratedAt: "2024-01-01"
+
+scripted_events:
+  # === HOUR 0: Initial Infrastructure Baseline ===
+
+  # EC2 - Web Tier (Auto Scaling Group simulation)
+  - hour: 0
+    action: launch_instances
+    count: 50
+    instance_type: t3.medium
+    tags:
+      Environment: production
+      CostCenter: infrastructure
+      Owner: platform-team
+      Application: web-tier
+      Tier: frontend
+
+  # EC2 - API Tier
+  - hour: 0
+    action: launch_instances
+    count: 30
+    instance_type: c5.xlarge
+    tags:
+      Environment: production
+      CostCenter: infrastructure
+      Owner: backend-team
+      Application: api-gateway
+      Tier: api
+
+  # EC2 - Compute Tier
+  - hour: 0
+    action: launch_instances
+    count: 20
+    instance_type: m5.2xlarge
+    tags:
+      Environment: production
+      CostCenter: data-platform
+      Owner: data-team
+      Application: data-processing
+      Tier: compute
+
+  # EC2 - Memory-Optimized for Caching
+  - hour: 0
+    action: launch_instances
+    count: 10
+    instance_type: r5.xlarge
+    tags:
+      Environment: production
+      CostCenter: infrastructure
+      Owner: platform-team
+      Application: cache-layer
+      Tier: cache
+
+  # EBS - GP3 volumes for general workloads
+  - hour: 0
+    action: create_volumes
+    count: 100
+    volume_type: gp3
+    size_gb: 500
+    iops: 3000
+    throughput: 125
+    tags:
+      Environment: production
+      CostCenter: infrastructure
+      VolumeType: general-purpose
+
+  # EBS - IO2 for high-performance databases
+  - hour: 0
+    action: create_volumes
+    count: 20
+    volume_type: io2
+    size_gb: 1000
+    iops: 10000
+    tags:
+      Environment: production
+      CostCenter: database
+      VolumeType: high-iops
+      Application: database-tier
+
+  # ELB - Application Load Balancers
+  - hour: 0
+    action: create_load_balancers
+    count: 15
+    lb_type: application
+    tags:
+      Environment: production
+      CostCenter: infrastructure
+      Owner: platform-team
+      LBType: application
+
+  # ELB - Network Load Balancers
+  - hour: 0
+    action: create_load_balancers
+    count: 8
+    lb_type: network
+    tags:
+      Environment: production
+      CostCenter: infrastructure
+      Owner: platform-team
+      LBType: network
+
+  # Lambda - Event Processors
+  - hour: 0
+    action: create_functions
+    count: 80
+    runtime: python3.12
+    memory_mb: 512
+    timeout_seconds: 60
+    handler: index.handler
+    tags:
+      Environment: production
+      CostCenter: serverless
+      Owner: backend-team
+      FunctionType: event-processor
+
+  # Lambda - API Handlers
+  - hour: 0
+    action: create_functions
+    count: 50
+    runtime: nodejs20.x
+    memory_mb: 1024
+    timeout_seconds: 30
+    handler: index.handler
+    tags:
+      Environment: production
+      CostCenter: serverless
+      Owner: backend-team
+      FunctionType: api-handler
+
+  # Lambda - Data Pipeline
+  - hour: 0
+    action: create_functions
+    count: 40
+    runtime: python3.12
+    memory_mb: 3008
+    timeout_seconds: 300
+    handler: handler.main
+    tags:
+      Environment: production
+      CostCenter: data-platform
+      Owner: data-team
+      FunctionType: data-pipeline
+
+  # DynamoDB - Provisioned throughput tables
+  - hour: 0
+    action: create_tables
+    count: 30
+    billing_mode: PROVISIONED
+    rcu: 500
+    wcu: 250
+    storage_gb: 100.0
+    tags:
+      Environment: production
+      CostCenter: database
+      Owner: backend-team
+      TableType: core-data
+
+  # DynamoDB - On-demand tables
+  - hour: 0
+    action: create_tables
+    count: 20
+    billing_mode: PAY_PER_REQUEST
+    storage_gb: 50.0
+    tags:
+      Environment: production
+      CostCenter: database
+      Owner: backend-team
+      TableType: session-data
+
+  # Additional DynamoDB tables for database workloads
+  # (RDS not yet implemented as scripted action)
+  - hour: 0
+    action: create_tables
+    count: 25
+    billing_mode: PROVISIONED
+    rcu: 1000
+    wcu: 500
+    storage_gb: 200.0
+    tags:
+      Environment: production
+      CostCenter: database
+      Owner: database-team
+      Purpose: transactional-workload
+
+  # EKS - Production cluster
+  - hour: 0
+    action: create_eks_clusters
+    count: 2
+    kubernetes_version: "1.29"
+    tags:
+      Environment: production
+      CostCenter: containers
+      Owner: platform-team
+      ClusterType: production
+
+  # EKS - Node groups for production cluster
+  - hour: 0
+    action: create_eks_nodegroups
+    count: 4
+    cluster_name: "eks-cluster-1"
+    instance_types:
+      - m5.2xlarge
+    desired_size: 15
+    min_size: 10
+    max_size: 25
+    ami_type: AL2_x86_64
+    disk_size: 100
+    tags:
+      Environment: production
+      CostCenter: containers
+      NodeGroupType: general-purpose
+
+  # ECS - Application clusters
+  - hour: 0
+    action: create_ecs_clusters
+    count: 3
+    tags:
+      Environment: production
+      CostCenter: containers
+      Owner: backend-team
+      ClusterType: fargate
+
+  # ECS - Fargate services
+  - hour: 0
+    action: create_ecs_services
+    count: 25
+    cluster_name: "ecs-cluster-1"
+    service_name: "api-service"
+    task_definition: "api-task:1"
+    launch_type: FARGATE
+    desired_size: 10
+    cpu: "1024"
+    memory: "2048"
+    tags:
+      Environment: production
+      CostCenter: containers
+      ServiceType: api
+
+  # OpenSearch - Production domains
+  - hour: 0
+    action: create_opensearch_domains
+    count: 5
+    engine_version: "OpenSearch_2.11"
+    instance_type: m5.xlarge.search
+    instance_count: 3
+    ebs_volume_size: 500
+    ebs_volume_type: gp3
+    dedicated_master_enabled: true
+    dedicated_master_type: c5.large.search
+    dedicated_master_count: 3
+    tags:
+      Environment: production
+      CostCenter: search
+      Owner: data-team
+      Purpose: log-analytics
+
+  # ElastiCache - Redis clusters
+  - hour: 0
+    action: create_elasticache_clusters
+    count: 12
+    engine: redis
+    node_type: cache.r5.large
+    num_cache_nodes: 3
+    tags:
+      Environment: production
+      CostCenter: caching
+      Owner: platform-team
+      Engine: redis
+      Purpose: session-cache
+
+  # ElastiCache - Memcached clusters
+  - hour: 0
+    action: create_elasticache_clusters
+    count: 8
+    engine: memcached
+    node_type: cache.m5.large
+    num_cache_nodes: 2
+    tags:
+      Environment: production
+      CostCenter: caching
+      Owner: backend-team
+      Engine: memcached
+      Purpose: query-cache
+
+  # Additional EC2 capacity for data processing
+  # (Redshift, S3, SQS, SNS, CloudWatch, KMS, Secrets Manager, API Gateway, CloudFront, NAT Gateway not yet implemented as scripted actions)
+  - hour: 0
+    action: launch_instances
+    count: 40
+    instance_type: r5.4xlarge
+    tags:
+      Environment: production
+      CostCenter: data-platform
+      Owner: analytics-team
+      Application: data-warehouse-simulation
+      Tier: analytics
+
+  # Additional EBS volumes for data storage
+  - hour: 0
+    action: create_volumes
+    count: 80
+    volume_type: st1
+    size_gb: 2000
+    tags:
+      Environment: production
+      CostCenter: storage
+      VolumeType: throughput-optimized
+      Purpose: data-lake
+
+  # Additional Lambda functions for event processing
+  - hour: 0
+    action: create_functions
+    count: 100
+    runtime: python3.12
+    memory_mb: 256
+    timeout_seconds: 30
+    handler: handler.process
+    tags:
+      Environment: production
+      CostCenter: serverless
+      Owner: platform-team
+      FunctionType: event-bridge
+
+  # === HOUR 12: Morning Traffic Spike ===
+
+  # Scale up web tier for daytime traffic
+  - hour: 12
+    action: launch_instances
+    count: 30
+    instance_type: t3.medium
+    tags:
+      Environment: production
+      CostCenter: infrastructure
+      Application: web-tier
+      ScaleReason: morning-traffic
+
+  # Increase Lambda invocations
+  - hour: 12
+    action: invoke_functions
+    selector: "tag:FunctionType=event-processor"
+    invocation_count: 50000
+
+  - hour: 12
+    action: invoke_functions
+    selector: "tag:FunctionType=api-handler"
+    invocation_count: 100000
+
+  # === HOUR 24: Day 2 - Add Development Environment ===
+
+  # Dev EC2 instances
+  - hour: 24
+    action: launch_instances
+    count: 20
+    instance_type: t3.small
+    tags:
+      Environment: development
+      CostCenter: engineering
+      Owner: dev-team
+      Application: dev-environment
+
+  # Dev DynamoDB tables
+  - hour: 24
+    action: create_tables
+    count: 10
+    billing_mode: PAY_PER_REQUEST
+    storage_gb: 10.0
+    tags:
+      Environment: development
+      CostCenter: engineering
+      Owner: dev-team
+      TableType: testing
+
+  # Dev Lambda functions
+  - hour: 24
+    action: create_functions
+    count: 30
+    runtime: python3.12
+    memory_mb: 256
+    timeout_seconds: 30
+    handler: index.handler
+    tags:
+      Environment: development
+      CostCenter: engineering
+      Owner: dev-team
+      FunctionType: testing
+
+  # === HOUR 36: Batch Processing Window ===
+
+  # Run ECS batch tasks
+  - hour: 36
+    action: run_ecs_tasks
+    count: 100
+    cluster_name: "ecs-cluster-2"
+    task_definition: "batch-task:1"
+    launch_type: FARGATE
+    cpu: "4096"
+    memory: "8192"
+    tags:
+      Environment: production
+      CostCenter: data-platform
+      TaskType: batch-processing
+
+  # Heavy Lambda data processing
+  - hour: 36
+    action: invoke_functions
+    selector: "tag:FunctionType=data-pipeline"
+    invocation_count: 200000
+
+  # === HOUR 48: Day 3 - Optimize DynamoDB ===
+
+  # Scale down over-provisioned tables
+  - hour: 48
+    action: update_table_capacity
+    selector: "billing_mode=PROVISIONED"
+    rcu: 300
+    wcu: 150
+    tags:
+      OptimizationReason: cost-reduction
+
+  # === HOUR 60: Weekend Scale-Down ===
+
+  # Stop non-critical web instances
+  - hour: 60
+    action: stop_instances
+    selector: "tag:Application=web-tier"
+    count: 20
+
+  # Scale down EKS node groups
+  - hour: 60
+    action: scale_eks_nodegroups
+    selector: "tag:NodeGroupType=general-purpose"
+    desired_size: 8
+    min_size: 5
+    max_size: 15
+
+  # === HOUR 72: Mid-week - Add Capacity ===
+
+  # Add more API capacity
+  - hour: 72
+    action: launch_instances
+    count: 15
+    instance_type: c5.xlarge
+    tags:
+      Environment: production
+      CostCenter: infrastructure
+      Application: api-gateway
+      ScaleReason: capacity-expansion
+
+  # Increase ECS service tasks
+  - hour: 72
+    action: update_ecs_services
+    selector: "tag:ServiceType=api"
+    desired_size: 20
+
+  # === HOUR 84: Day 4 - Storage Growth ===
+
+  # Add more EBS volumes for storage growth
+  - hour: 84
+    action: create_volumes
+    count: 50
+    volume_type: gp3
+    size_gb: 1000
+    iops: 5000
+    throughput: 250
+    tags:
+      Environment: production
+      CostCenter: storage
+      Purpose: analytics-staging
+
+  # Expand OpenSearch storage
+  - hour: 84
+    action: update_opensearch_domains
+    selector: "tag:Purpose=log-analytics"
+    ebs_volume_size: 750
+
+  # === HOUR 96: Tag Compliance Update ===
+
+  # Update tags for cost allocation
+  - hour: 96
+    action: modify_tags
+    selector: "tag:Environment=production"
+    tags:
+      CostCenter: infrastructure-prod
+      BillingProject: core-platform
+      Compliance: soc2
+
+  # === HOUR 108: Day 5 - High Traffic Event ===
+
+  # Scale up for event
+  - hour: 108
+    action: launch_instances
+    count: 50
+    instance_type: c5.2xlarge
+    tags:
+      Environment: production
+      CostCenter: infrastructure
+      Application: event-handling
+      ScaleReason: planned-event
+
+  # Increase ElastiCache capacity
+  - hour: 108
+    action: create_elasticache_clusters
+    count: 5
+    engine: redis
+    node_type: cache.r5.xlarge
+    num_cache_nodes: 3
+    tags:
+      Environment: production
+      CostCenter: caching
+      Purpose: event-cache
+
+  # Heavy Lambda traffic
+  - hour: 108
+    action: invoke_functions
+    selector: "tag:Environment=production"
+    invocation_count: 500000
+
+  # === HOUR 120: Day 6 - Post-Event Scale-Down ===
+
+  # Terminate event instances
+  - hour: 120
+    action: terminate_instances
+    selector: "tag:Application=event-handling"
+    count: 50
+
+  # Stop temporary cache clusters
+  - hour: 120
+    action: delete_elasticache_clusters
+    selector: "tag:Purpose=event-cache"
+    count: 5
+
+  # === HOUR 132: Optimization Pass ===
+
+  # Restart stopped instances with smaller types
+  - hour: 132
+    action: start_instances
+    selector: "tag:Application=web-tier"
+    count: 10
+
+  # Clean up unused dev resources
+  - hour: 132
+    action: terminate_instances
+    selector: "tag:Environment=development"
+    count: 5
+
+  # === HOUR 144: Day 7 - Final Day Operations ===
+
+  # Normal batch processing
+  - hour: 144
+    action: run_ecs_tasks
+    count: 50
+    cluster_name: "ecs-cluster-2"
+    task_definition: "batch-task:1"
+    launch_type: FARGATE
+    cpu: "2048"
+    memory: "4096"
+    tags:
+      Environment: production
+      TaskType: daily-batch
+
+  # API traffic
+  - hour: 144
+    action: invoke_functions
+    selector: "tag:FunctionType=api-handler"
+    invocation_count: 75000
+
+  # === HOUR 156: Pre-Weekend Prep ===
+
+  # Scale down ahead of weekend
+  - hour: 156
+    action: stop_instances
+    selector: "tag:Application=web-tier,state=running"
+    count: 15
+
+  # Reduce ECS service tasks
+  - hour: 156
+    action: update_ecs_services
+    selector: "tag:ServiceType=api"
+    desired_size: 12
+
+  # === HOUR 168: End of Week - Final Operations ===
+
+  # Final batch jobs
+  - hour: 167
+    action: invoke_functions
+    selector: "tag:FunctionType=data-pipeline"
+    invocation_count: 100000

@@ -1,0 +1,226 @@
+# Baseline Example Scenario
+# Demonstrates pre-existing resources with waste patterns and scripted anomalies.
+# Used to test that the agent crew can detect cost changes against a realistic baseline.
+#
+# This scenario introduces the "baseline" section, which declares resources that
+# exist BEFORE the simulation starts. Unlike scripted_events (which create resources
+# during the simulation), baseline resources appear in the initial world state at
+# hour 0 with synthetic creation dates in the past (controlled by age_days).
+#
+# The waste section declares resources that represent common cloud waste patterns
+# (stopped instances, unattached volumes, unused load balancers) that a cost
+# optimization agent should detect and recommend for cleanup.
+#
+# NOTE: baseline support is not yet implemented in the director. This file defines
+# the target schema for the feature. Scripted events below are valid against the
+# current ScriptedEvent validator.
+
+scenario_name: "Baseline Detection Example"
+version: "1.0"
+company: "Acme SaaS Inc"
+seed: 42
+
+simulation:
+  start_date: "2024-03-01T00:00:00"
+  duration_hours: 168  # 7 days
+  accounts:
+    - id: "111122223333"
+      name: "Production"
+      regions:
+        - "us-east-1"
+
+# ---------------------------------------------------------------------------
+# Pre-existing resources (exist before simulation starts)
+# ---------------------------------------------------------------------------
+# This section will be parsed by a new BaselineConfig model (not yet implemented).
+# The schema accepts a list of typed resource declarations and waste patterns.
+baseline:
+  resources:
+    # -----------------------------------------------------------------------
+    # Platform team - steady state compute
+    # -----------------------------------------------------------------------
+    - service: ec2
+      count: 15
+      instance_type: t3.large
+      state: running
+      age_days: 180
+      tags:
+        team: platform
+        env: prod
+        Name: web-server
+
+    - service: ec2
+      count: 5
+      instance_type: c5.xlarge
+      state: running
+      age_days: 120
+      tags:
+        team: platform
+        env: prod
+        Name: api-server
+
+    # -----------------------------------------------------------------------
+    # EBS volumes attached to instances
+    # -----------------------------------------------------------------------
+    - service: ebs
+      count: 20
+      volume_type: gp3
+      size_gb: 100
+      state: in-use
+      age_days: 180
+      tags:
+        team: platform
+
+    # -----------------------------------------------------------------------
+    # Database tier
+    # -----------------------------------------------------------------------
+    - service: rds
+      count: 2
+      db_instance_class: db.r5.xlarge
+      engine: postgres
+      multi_az: true
+      state: available
+      age_days: 365
+      tags:
+        team: platform
+        env: prod
+
+    # -----------------------------------------------------------------------
+    # Load balancers
+    # -----------------------------------------------------------------------
+    - service: elb
+      count: 3
+      lb_type: application
+      state: active
+      age_days: 200
+      tags:
+        team: platform
+        env: prod
+
+    # -----------------------------------------------------------------------
+    # Lambda functions - data team
+    # -----------------------------------------------------------------------
+    - service: lambda
+      count: 30
+      runtime: python3.12
+      memory_mb: 256
+      state: active
+      age_days: 90
+      tags:
+        team: data
+        env: prod
+
+    # -----------------------------------------------------------------------
+    # DynamoDB tables
+    # -----------------------------------------------------------------------
+    - service: dynamodb
+      count: 5
+      billing_mode: PROVISIONED
+      read_capacity_units: 50
+      write_capacity_units: 25
+      state: active
+      age_days: 150
+      tags:
+        team: platform
+        env: prod
+
+    # -----------------------------------------------------------------------
+    # ElastiCache
+    # -----------------------------------------------------------------------
+    - service: elasticache
+      count: 2
+      engine: redis
+      node_type: cache.r5.large
+      num_cache_nodes: 3
+      state: available
+      age_days: 200
+      tags:
+        team: platform
+
+  # -------------------------------------------------------------------------
+  # Waste patterns (resources the agent should flag)
+  # -------------------------------------------------------------------------
+  waste:
+    - type: stopped_instances
+      count: 5
+      instance_type: m5.large
+      age_days: 60
+      tags:
+        env: dev
+        creator: test-automation
+
+    - type: unattached_ebs
+      count: 8
+      volume_type: gp3
+      size_gb: 500
+      age_days: 45
+
+    - type: unused_alb
+      count: 2
+      age_days: 30
+      tags: {}
+
+# ---------------------------------------------------------------------------
+# Scripted events (anomalies and normal operations during the 7-day window)
+# ---------------------------------------------------------------------------
+scripted_events:
+  # Day 1: Normal operations (no anomalies)
+
+  # Day 3 (hour 72): Anomaly - wrong instance type launched
+  # Someone deployed batch processors using r5.4xlarge ($1.008/hr each)
+  # instead of the standard t3.large ($0.0832/hr). 4x instances = +$4.032/hr.
+  - hour: 72
+    action: launch_instances
+    count: 4
+    instance_type: r5.4xlarge
+    tags:
+      team: platform
+      env: prod
+      Name: batch-processor
+      launched_by: deploy-bot
+
+  # Day 4 (hour 96): Normal - scale up Lambda for ETL pipeline
+  - hour: 96
+    action: create_functions
+    count: 10
+    runtime: python3.12
+    memory_mb: 512
+    tags:
+      team: data
+      env: prod
+      Name: etl-processor
+
+  # Day 5 (hour 120): Anomaly - someone creates expensive OpenSearch domain
+  # 5 data nodes is significant new spend that wasn't planned.
+  - hour: 120
+    action: create_opensearch_domains
+    count: 1
+    domain_name: analytics-cluster
+    instance_count: 5
+    ebs_volume_size: 500
+    tags:
+      team: analytics
+      env: prod
+
+  # Day 6 (hour 144): Clean up - terminate 2 of the expensive r5.4xlarge instances
+  # Expected: -$2.016/hr (2 * $1.008)
+  - hour: 144
+    action: terminate_instances
+    count: 2
+    selector: "instance_type=r5.4xlarge"
+
+  # Day 7 (hour 160): Tag change - re-attribute resources to new team name
+  # Expected: $0 cost change (tags don't affect cost)
+  - hour: 160
+    action: modify_tags
+    count: 5
+    selector: "tag:team=platform,instance_type=t3.large"
+    tags:
+      team: platform-v2
+      cost_center: CC-4521
+
+output:
+  cur:
+    # Hourly throughout: anomalies are detected hour by hour. Setting this to
+    # `true` would roll most days up into daily rows.
+    aggregation_enabled: false

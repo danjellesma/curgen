@@ -1,0 +1,61 @@
+<!-- GENERATED FILE -- do not edit. Run `uv run python scripts/gen_docs.py`. -->
+
+# CLI Reference
+
+```
+curgen presets [--json]                      # list the bundled presets
+curgen run    --preset <name> [options]      # simulate a bundled preset
+curgen run    --scenario <file> [options]    # simulate your own scenario
+curgen query  <run_dir> "<sql>"              # query a finished run with DuckDB
+```
+
+Generated from the argparse parsers in `src/curgen/cli.py`, so this table cannot disagree with `curgen run --help` — which remains authoritative if the two ever appear to conflict.
+
+## `curgen run`
+
+| Flag | Default | Description |
+|---|---|---|
+| `-h`, `--help` | — | show this help message and exit |
+| `--scenario` | unset | Path to scenario YAML file (give this or --preset) |
+| `--preset` | unset | Run a bundled preset by name (see 'curgen presets'); give this or --scenario |
+| `--days` | unset | Override the simulated duration, in days (1-365) |
+| `--start` | unset | Override the simulation start date |
+| `--output` | `./output` | Output directory (default: ./output) |
+| `--fidelity` | unset, one of `full`, `aggregated` | CUR granularity: 'full' is hourly throughout; 'aggregated' rolls usage before the last output.cur.hourly_window_days days up to daily rows. Default: the scenario's output.cur.aggregation_enabled, which is off unless set |
+| `--dry-run` | off | Show configuration without running simulation |
+| `--seed` | unset | Override the random seed from the scenario file |
+| `--progress`, `--no-progress` | unset | Progress display. Default: a live in-place bar when stdout is a terminal, a few plain milestone lines otherwise. --progress forces plain lines even when piped; --no-progress turns progress off |
+| `--strict` | off | Exit 3 if the run silently degraded: a scripted event matched no resources, an action refused a resource it selected, or a price fell back to a default |
+| `--no-ground-truth` | unset | Skip ground-truth JSONL generation and emit CUR only. Saves the per-hour full re-pricing of every resource (~27% of runtime) |
+| `--ground-truth` | off | Force ground-truth output on, overriding output.ground_truth_enabled: false |
+| `--focus`, `--no-focus` | unset | Also emit FOCUS v1.4 Parquet under focus/ (--no-focus to force it off). Default: the scenario's output.focus_enabled, which is off unless set |
+| `-v`, `--verbose` | `0` | More log output on stderr (-v info, -vv debug) |
+| `-q`, `--quiet` | off | Only log errors on stderr |
+
+## `curgen presets`
+
+Lists the bundled presets (size presets first) with the team each looks like, approximate monthly spend and resource count. Run one with `curgen run --preset NAME`.
+
+| Flag | Default | Description |
+|---|---|---|
+| `-h`, `--help` | — | show this help message and exit |
+| `--json` | off | Machine-readable output |
+
+## `curgen query`
+
+Runs SQL over a finished run's output via DuckDB. The argument is a **run directory** — the one containing `cur2/` — not the `--output` parent, because `curgen run` creates a timestamped subdirectory per run.
+
+| Argument | Default | Description |
+|---|---|---|
+| `-h`, `--help` | — | show this help message and exit |
+| `--file` | unset | Path to a file containing the SQL query, as an alternative to passing SQL inline |
+
+Every CUR 2.0 Parquet file under `cur2/` is registered as one view named `cur2`. A `focus` view is also registered when the run wrote FOCUS output (`curgen run --focus`, or `output.focus_enabled: true`).
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Bad scenario, unreadable pricing data, failed simulation, or failed query |
+| 3 | `--strict` only: the run completed but a diagnostic fired (a scripted event matched nothing, or a price fell back to a default). Output is still written |

@@ -1,0 +1,266 @@
+"""Tests for CUR 2.0 usage-type region prefixes."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from curgen.pricing import PricingLoader
+from curgen.usage_types import REGION_PREFIX, always_short, region_name, regional
+
+PROJECT_ROOT = Path(__file__).parent.parent
+PRICING_PATH = PROJECT_ROOT / "pricing" / "aws_pricing.json"
+
+
+def test_region_prefix_covers_every_priced_region() -> None:
+    """Every region in the bundled pricing artifact has a prefix entry."""
+    pricing = json.loads(PRICING_PATH.read_text(encoding="utf-8"))
+    priced_regions = set(pricing["services"]["ec2"])
+    assert priced_regions == set(REGION_PREFIX)
+    assert len(REGION_PREFIX) == 36
+
+
+def test_us_east_1_is_unprefixed() -> None:
+    assert regional("BoxUsage:m5.large", "us-east-1") == "BoxUsage:m5.large"
+
+
+@pytest.mark.parametrize(
+    ("region", "expected"),
+    [
+        ("us-west-2", "USW2-BoxUsage:m5.large"),
+        ("eu-west-1", "EU-BoxUsage:m5.large"),
+        ("eu-central-1", "EUC1-BoxUsage:m5.large"),
+        ("ap-south-1", "APS3-BoxUsage:m5.large"),
+        ("ap-southeast-1", "APS1-BoxUsage:m5.large"),
+        ("af-south-1", "AFS1-BoxUsage:m5.large"),
+        ("sa-east-1", "SAE1-BoxUsage:m5.large"),
+        ("us-gov-west-1", "UGW1-BoxUsage:m5.large"),
+    ],
+)
+def test_regional_prefixes_known_regions(region: str, expected: str) -> None:
+    assert regional("BoxUsage:m5.large", region) == expected
+
+
+def test_api_gateway_and_secrets_prefix_us_east_1() -> None:
+    assert always_short("ApiGatewayRequest", "us-east-1") == "USE1-ApiGatewayRequest"
+    assert always_short("AWSSecretsManager-Secrets", "eu-west-1") == "EU-AWSSecretsManager-Secrets"
+
+
+def test_kms_uses_the_full_region_name() -> None:
+    assert region_name("KMS-Keys", "us-east-1") == "us-east-1-KMS-Keys"
+    assert region_name("KMS-Keys", "eu-west-1") == "eu-west-1-KMS-Keys"
+
+
+def test_pricing_uses_the_region_prefix() -> None:
+    """Representative services use the regional, short and full-name styles."""
+    loader = PricingLoader()
+
+    dynamodb = loader.price_dynamodb(
+        billing_mode="PAY_PER_REQUEST", storage_gb=10.0, region="eu-west-1"
+    )
+    assert dynamodb[0].usage_type == "EU-ReadRequestUnits"
+
+    kms = loader.price_kms(key_spec="SYMMETRIC_DEFAULT", monthly_requests=1000, region="eu-west-1")
+    assert kms[0].usage_type == "eu-west-1-KMS-Keys"
+    assert kms[1].usage_type == "eu-west-1-KMS-Requests"
+
+    apigateway = loader.price_apigateway(api_type="REST", monthly_requests=1000, region="us-east-1")
+    assert apigateway[0].usage_type == "USE1-ApiGatewayRequest"
+
+    sqs = loader.price_sqs(fifo_queue=False, monthly_requests=1000, region="us-west-2")
+    assert sqs[0].usage_type == "USW2-Requests-Tier1"
+
+    sns = loader.price_sns(monthly_notifications=1000, region="eu-west-1")
+    assert sns[0].usage_type == "EU-Requests-Tier1"
+
+    elb = loader.price_elb(lb_type="application", region="us-west-2", lcu_hours=1.0)
+    assert elb[0].usage_type == "USW2-LoadBalancerUsage"
+
+
+def test_cloudfront_stays_unprefixed_until_the_geography_mapping() -> None:
+    """CloudFront is priced by edge geography, not region code (phase 3)."""
+    loader = PricingLoader()
+    items = loader.price_cloudfront(
+        monthly_requests=1_000_000, data_transfer_gb=100.0, region="eu-west-1"
+    )
+    assert items[0].usage_type == "Requests-Tier2-HTTPS"
+    assert items[1].usage_type == "DataTransfer-Out-Bytes"
+
+
+# --- Phase 3: modeling exceptions -------------------------------------------------
+
+
+def test_eks_nodegroup_bills_as_ec2_box_usage() -> None:
+    """Node-group instances are EC2 BoxUsage, not an EKS-specific usage type."""
+    loader = PricingLoader()
+    items = loader.price_eks_nodegroup(
+        instance_types=["m5.large"], desired_size=2, region="us-west-2"
+    )
+    assert [item.usage_type for item in items] == ["USW2-BoxUsage:m5.large"]
+    assert items[0].operation == "RunInstances"
+
+
+def test_eks_nodegroup_interval_metadata_is_an_ec2_product() -> None:
+    """The interval's product code follows the usage type: AmazonEC2, not AmazonEKS."""
+    from datetime import UTC, datetime
+
+    from curgen.billing_interval import BillingInterval
+    from curgen.expansion import get_interval_cur_metadata
+
+    interval = BillingInterval(
+        resource_id="eks-ng-1",
+        resource_type="eks_nodegroup",
+        account_id="123456789012",
+        region="us-east-1",
+        start_time=datetime(2026, 1, 1, tzinfo=UTC),
+        end_time=datetime(2026, 1, 2, tzinfo=UTC),
+        key=("ACTIVE", "123456789012", "us-east-1", "eks_nodegroup", ("m5.large",), 2),
+        is_billable=True,
+    )
+    meta = get_interval_cur_metadata(interval, PricingLoader())
+    assert meta.product_code == "AmazonEC2"
+    assert meta.usage_type == "BoxUsage:m5.large"
+
+
+def test_ecs_ec2_launch_type_emits_no_ecs_line() -> None:
+    """EC2-backed ECS services have no ECS charge and no service-level usage type."""
+    loader = PricingLoader()
+    for launch_type in ("EC2", "EXTERNAL"):
+        assert (
+            loader.price_ecs_service(
+                cpu="256", memory="512", desired_count=2, launch_type=launch_type
+            )
+            == []
+        )
+
+
+@pytest.mark.parametrize(
+    ("storage_class", "usage_type", "attribute"),
+    [
+        ("STANDARD", "TimedStorage-ByteHrs", "General Purpose"),
+        ("STANDARD_IA", "TimedStorage-SIA-ByteHrs", "Infrequent Access"),
+        ("ONEZONE_IA", "TimedStorage-ZIA-ByteHrs", "Infrequent Access"),
+        ("GLACIER", "TimedStorage-GlacierByteHrs", "Archive"),
+        ("GLACIER_IR", "TimedStorage-GIR-ByteHrs", "Archive Instant Retrieval"),
+        ("INTELLIGENT_TIERING", "TimedStorage-INT-FA-ByteHrs", "Intelligent-Tiering"),
+    ],
+)
+def test_s3_storage_class_names_the_usage_type_and_the_attribute(
+    storage_class: str, usage_type: str, attribute: str
+) -> None:
+    """The class selects the AWS base name; no ``:CLASS`` suffix remains."""
+    loader = PricingLoader()
+    items = loader.price_s3(storage_class=storage_class, storage_gb=10.0, region="us-east-1")
+    assert items[0].usage_type == usage_type
+    assert items[0].product_attributes["storageClass"] == attribute
+
+    eu = loader.price_s3(storage_class=storage_class, storage_gb=10.0, region="eu-west-1")
+    assert eu[0].usage_type == f"EU-{usage_type}"
+
+
+def test_s3_covers_every_modeled_storage_class() -> None:
+    """Every S3 storage class CURGen models has a usage-type mapping."""
+    from curgen.models import S3StorageClass
+    from curgen.usage_types import S3_STORAGE_USAGE
+
+    assert {member.value for member in S3StorageClass} <= set(S3_STORAGE_USAGE)
+
+
+def test_opensearch_uses_instance_and_gp_storage_usage_types() -> None:
+    loader = PricingLoader()
+    items = loader.price_opensearch(
+        instance_type="m5.large.search",
+        instance_count=2,
+        ebs_volume_size=100,
+        region="eu-west-1",
+        ebs_volume_type="gp2",
+        dedicated_master_enabled=True,
+        dedicated_master_type="r5.large.search",
+        dedicated_master_count=3,
+    )
+    assert [item.usage_type for item in items] == [
+        "EU-ESInstance:m5.large.search",
+        "EU-ES:GP2-Storage",
+        "EU-ESInstance:r5.large.search",
+    ]
+
+
+def test_opensearch_masters_of_the_data_node_type_fold_into_one_line() -> None:
+    """AWS reports one ESInstance line per node type, so equal types merge."""
+    loader = PricingLoader()
+    items = loader.price_opensearch(
+        instance_type="m5.large.search",
+        instance_count=2,
+        ebs_volume_size=100,
+        dedicated_master_enabled=True,
+        dedicated_master_type="m5.large.search",
+        dedicated_master_count=3,
+    )
+    assert [item.usage_type for item in items] == ["ESInstance:m5.large.search", "ES:GP3-Storage"]
+    assert items[0].quantity == 5
+
+
+@pytest.mark.parametrize(
+    ("volume_type", "storage", "iops", "throughput"),
+    [
+        ("gp3", "EBS:VolumeUsage.gp3", "EBS:VolumeP-IOPS.gp3", "EBS:VolumeP-Throughput.gp3"),
+        ("io1", "EBS:VolumeUsage.piops", "EBS:VolumeP-IOPS.piops", None),
+        ("io2", "EBS:VolumeUsage.io2", "EBS:VolumeP-IOPS.io2", None),
+        ("gp2", "EBS:VolumeUsage.gp2", None, None),
+        ("st1", "EBS:VolumeUsage.st1", None, None),
+        ("sc1", "EBS:VolumeUsage.sc1", None, None),
+    ],
+)
+def test_ebs_emits_only_the_components_the_volume_type_bills(
+    volume_type: str, storage: str, iops: str | None, throughput: str | None
+) -> None:
+    items = PricingLoader().price_ebs(
+        volume_type=volume_type, size_gb=100, iops=5000, throughput=200
+    )
+    assert [item.usage_type for item in items] == [
+        usage for usage in (storage, iops, throughput) if usage is not None
+    ]
+
+
+@pytest.mark.parametrize(
+    ("storage_type", "storage", "iops"),
+    [
+        ("gp2", "RDS:GP2-Storage", None),
+        ("gp3", "RDS:GP3-Storage", "RDS:GP3-PIOPS"),
+        ("io1", "RDS:PIOPS-Storage", "RDS:PIOPS"),
+        ("io2", "RDS:PIOPS-Storage-IO2", "RDS:IO2-PIOPS"),
+    ],
+)
+def test_rds_storage_and_iops_use_the_offer_spelling(
+    storage_type: str, storage: str, iops: str | None
+) -> None:
+    items = PricingLoader().price_rds(
+        engine="mysql",
+        db_instance_class="db.m5.large",
+        allocated_storage=100,
+        storage_type=storage_type,
+        iops=4000,
+    )
+    expected = [
+        "InstanceUsage:db.m5.large",
+        storage,
+        *([iops] if iops else []),
+        "RDS:ChargedBackupUsage",
+    ]
+    assert [item.usage_type for item in items] == expected
+
+
+def test_sqs_us_east_1_uses_rbp_and_other_regions_tier1() -> None:
+    """The offer prices us-east-1 requests as ``-RBP`` and other regions as ``-Tier1``."""
+    loader = PricingLoader()
+    assert loader.price_sqs(fifo_queue=False, monthly_requests=1000)[0].usage_type == "Requests-RBP"
+    assert (
+        loader.price_sqs(fifo_queue=True, monthly_requests=1000)[0].usage_type
+        == "Requests-FIFO-RBP"
+    )
+    assert (
+        loader.price_sqs(fifo_queue=True, monthly_requests=1000, region="eu-west-1")[0].usage_type
+        == "EU-Requests-FIFO-Tier1"
+    )

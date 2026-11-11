@@ -1,0 +1,96 @@
+# Preset catalog: the list behind `curgen presets` and `curgen run --preset <name>`.
+# monthly_spend_usd is measured from a real run (SUM(line_item_unblended_cost) over the
+# 30-day window), rounded to 2 significant figures. resources is total_resources_created
+# from manifest.json, which counts short-lived scaled resources as well as the baseline.
+# tests/test_preset_catalog.py re-measures these, so update them if a preset changes.
+
+presets:
+  - name: solo
+    file: solo.yaml
+    category: size
+    team: "1-2 people"
+    summary: "A tiny paid web app run by its founders: a few small servers, one database, a little waste."
+    duration_days: 30
+    monthly_spend_usd: 460
+    resources: 99
+  - name: startup
+    file: startup.yaml
+    category: size
+    team: "~10 people"
+    summary: "One product with prod and staging accounts, a real database tier, a CDN and a weekly rhythm."
+    duration_days: 30
+    monthly_spend_usd: 14000
+    resources: 239
+  - name: small
+    file: small.yaml
+    category: size
+    team: "~50 people"
+    summary: "Three product teams in dev and prod accounts, with nightly batch and a database migration."
+    duration_days: 30
+    monthly_spend_usd: 38000
+    resources: 672
+  - name: medium
+    file: medium.yaml
+    category: size
+    team: "~250 people"
+    summary: "Six teams across six accounts and three regions, with a warehouse, log search and an EU expansion."
+    duration_days: 30
+    monthly_spend_usd: 200000
+    resources: 2048
+  - name: large
+    file: large.yaml
+    category: size
+    team: "~1,500 people"
+    summary: "Four business groups across 14 accounts and four regions, with a petabyte-scale lake."
+    duration_days: 30
+    monthly_spend_usd: 1100000
+    resources: 4243
+  - name: enterprise
+    file: enterprise.yaml
+    category: size
+    team: "~10,000 people"
+    summary: "A global group across 29 accounts and five regions, with GPU fleets and large warehouses."
+    duration_days: 30
+    monthly_spend_usd: 7100000
+    resources: 15832
+  - name: serverless
+    file: serverless.yaml
+    category: workload
+    team: "~15 people"
+    summary: "No servers: API Gateway, DynamoDB, CloudFront, SQS, SNS, Lambda and S3 carry the bill."
+    duration_days: 30
+    monthly_spend_usd: 15000
+    resources: 432
+  - name: kubernetes
+    file: kubernetes.yaml
+    category: workload
+    team: "~25 people"
+    summary: "Everything on EKS: managed and self-managed nodes, persistent volumes, load balancers and NAT."
+    duration_days: 30
+    monthly_spend_usd: 36000
+    resources: 265
+  - name: data-platform
+    file: data-platform.yaml
+    category: workload
+    team: "~40 people"
+    summary: "An analytics business where Redshift, the S3 lake and OpenSearch dominate the bill."
+    duration_days: 30
+    monthly_spend_usd: 41000
+    resources: 366
+  - name: cost-spike
+    file: cost-spike.yaml
+    category: workload
+    team: "~50 people"
+    summary: "A normal small company plus four labelled anomalies, so a detector has an answer key."
+    duration_days: 30
+    monthly_spend_usd: 36000
+    resources: 474
+  - name: ai-app
+    file: ai-app.yaml
+    category: workload
+    team: "~20 people"
+    summary: "An AI-first product using Amazon Bedrock for foundation model inference, with daily rhythms and a model swap."
+    duration_days: 30
+    monthly_spend_usd: 14000
+    resources: 45
+

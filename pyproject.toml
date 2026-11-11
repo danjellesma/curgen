@@ -1,0 +1,124 @@
+[project]
+name = "curgen"
+version = "0.4.0rc1"
+description = "Synthetic AWS Cost and Usage Report generator for FinOps/cost-tooling development and testing"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.14"
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Financial and Insurance Industry",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Testing",
+    "Topic :: System :: Distributed Computing",
+    "Typing :: Typed",
+]
+dependencies = [
+    "simpy>=4.1.1",
+    "pydantic>=2.10.0",
+    "pyyaml>=6.0.2",
+    "pyarrow>=15.0.0",
+    "polars>=1.0.0",
+    "duckdb>=1.0.0",
+]
+
+[project.scripts]
+curgen = "curgen.cli:main"
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/curgen"]
+
+# The pricing snapshot, the pinned schemas and the example scenarios are data, not
+# code, so they live at the repository root where the README, scripts and tests expect
+# them. An installed wheel has no repository root, so ship them a second time under
+# curgen/_data/. `curgen.data.data_root()` prefers the packaged copy and falls back to
+# the checkout. Without this, `pip install curgen` raised FileNotFoundError from
+# deep inside the loader on the first run.
+[tool.hatch.build.targets.wheel.force-include]
+"pricing/aws_pricing.json" = "curgen/_data/pricing/aws_pricing.json"
+"schemas/cur2_columns.json" = "curgen/_data/schemas/cur2_columns.json"
+"schemas/focus_v1_4_columns.json" = "curgen/_data/schemas/focus_v1_4_columns.json"
+"scenarios" = "curgen/_data/scenarios"
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/tests",
+    "/scripts",
+    "/scenarios",
+    "/schemas",
+    "/pricing",
+    "/README.md",
+    "/CONTRIBUTING.md",
+    "/LICENSE",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "mypy>=1.13.0",
+    "ruff>=0.8.0",
+    "types-PyYAML>=6.0.12",
+    "boto3>=1.34.0",
+    "boto3-stubs>=1.34.0",
+    "hypothesis>=6.168.0",
+    "pytest-xdist>=3.8.0",
+    "pyarrow-stubs>=20.0.0.20260819",
+    "jsonschema>=4.23",
+    "types-jsonschema>=4.26.0.20261006",
+]
+docs = [
+    "zensical>=0.0.74",
+]
+
+[tool.mypy]
+python_version = "3.14"
+strict = true
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+mypy_path = "src"
+packages = ["curgen"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",      # pycodestyle errors
+    "W",      # pycodestyle warnings
+    "F",      # Pyflakes
+    "I",      # isort
+    "B",      # flake8-bugbear
+    "C4",     # flake8-comprehensions
+    "UP",     # pyupgrade
+    "ARG",    # flake8-unused-arguments
+    "SIM",    # flake8-simplify
+]
+ignore = ["E501"]  # Line too long - handled by formatter
+
+[tool.ruff.lint.isort]
+known-first-party = ["curgen"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_functions = ["test_*"]
+addopts = "-v --tb=short"
+markers = [
+    "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+]

@@ -1,0 +1,53 @@
+# scenarios/teaching/stochastic_ec2.yaml
+# 3-day scenario with initial scripted instances + stochastic events
+# Purpose: Test realistic EC2 instance churn with mixed scripted and stochastic activity
+# Teaches: Detecting cost changes amid organic instance lifecycle activity
+
+scenario_name: "Stochastic EC2 Lifecycle"
+version: "1.0"
+
+company: "Stochastic Test Corp"
+
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 72  # 3 days
+  accounts:
+    - id: "123456789012"
+      name: "Production"
+      regions:
+        - us-east-1
+
+# Scripted baseline: launch 10 instances at start
+scripted_events:
+  - hour: 0
+    action: launch_instances
+    count: 10
+    instance_type: t3.micro
+
+stochastic_events:
+  ec2:
+    launch:
+      rate_per_day: [2, 5]
+      instance_types:
+        - type: t3.micro
+          weight: 0.5
+        - type: t3.small
+          weight: 0.3
+        - type: m5.large
+          weight: 0.2
+      tags:
+        Environment: stochastic
+        Source: organic
+    terminate:
+      rate_per_day: [1, 3]
+      selector: "state=running"
+      min_lifetime_hours: 4
+    stop:
+      rate_per_day: [0, 2]
+      selector: "state=running"
+      min_lifetime_hours: 2
+    start:
+      rate_per_day: [0, 2]
+      selector: "state=stopped"
+
+seed: 42

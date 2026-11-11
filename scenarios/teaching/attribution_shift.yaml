@@ -1,0 +1,97 @@
+# Attribution Shift Scenario (US-019)
+#
+# Purpose: Test the cost-detection tool's ability to distinguish between:
+#   - Cost changes (total spend changes)
+#   - Attribution changes (same spend, different allocation)
+#
+# Teaches: Tag changes that shift cost attribution without changing total cost
+#
+# This scenario keeps total cost constant but moves resources between cost centers.
+# the cost-detection tool should detect:
+#   - NO cost change alerts (total spend is flat)
+#   - Attribution shift events (cost moved between buckets)
+#
+# This is critical for accurate reporting - a CostCenter tag change
+# shouldn't trigger a "cost spike" alert.
+
+scenario_name: "Attribution Shift (No Cost Change)"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 96  # 4 days
+  accounts:
+    - id: "123456789012"
+      name: "Production"
+      regions:
+        - "us-east-1"
+
+scripted_events:
+  # === INITIAL SETUP (Hour 0) ===
+  # Launch instances split across two cost centers
+  # Engineering: 10 x t3.large = $0.832/hr
+  - hour: 0
+    action: launch_instances
+    count: 10
+    instance_type: t3.large
+    tags:
+      CostCenter: "Engineering"
+      Environment: "Production"
+      Team: "Platform"
+
+  # Operations: 10 x t3.large = $0.832/hr
+  - hour: 1
+    action: launch_instances
+    count: 10
+    instance_type: t3.large
+    tags:
+      CostCenter: "Operations"
+      Environment: "Production"
+      Team: "SRE"
+
+  # Total baseline: $1.664/hr split 50/50
+
+  # === ATTRIBUTION SHIFT #1 (Hour 24) ===
+  # Move 5 Engineering instances to Operations
+  # Before: Engineering $0.832, Operations $0.832
+  # After:  Engineering $0.416, Operations $1.248
+  # Total cost: UNCHANGED at $1.664/hr
+  - hour: 24
+    action: modify_tags
+    count: 5
+    selector: "tag:CostCenter=Engineering"
+    tags:
+      CostCenter: "Operations"
+      TransferReason: "Team Reorg Q1"
+
+  # === ATTRIBUTION SHIFT #2 (Hour 48) ===
+  # Create a new cost center and move instances there
+  # Move 3 Operations instances to "Security" (new team)
+  - hour: 48
+    action: modify_tags
+    count: 3
+    selector: "tag:CostCenter=Operations"
+    tags:
+      CostCenter: "Security"
+      Team: "SecOps"
+
+  # === ATTRIBUTION SHIFT #3 (Hour 72) ===
+  # Consolidate back - move Security instances to Engineering
+  # This tests detecting multiple shifts in sequence
+  - hour: 72
+    action: modify_tags
+    selector: "tag:CostCenter=Security"
+    tags:
+      CostCenter: "Engineering"
+      TransferReason: "Security embedded in Platform"
+
+# Expected behavior:
+#   - Total hourly cost stays at $1.664/hr throughout
+#   - Ground truth should show:
+#     - Hour 24: Attribution shift of $0.416/hr from Engineering to Operations
+#     - Hour 48: Attribution shift of $0.2496/hr from Operations to Security
+#     - Hour 72: Attribution shift of $0.2496/hr from Security to Engineering
+#   - the cost-detection tool should NOT trigger cost spike alerts
+#   - the cost-detection tool SHOULD track attribution changes for reporting

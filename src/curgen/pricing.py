@@ -1,0 +1,4200 @@
+"""Pricing data loader for CURGen.
+
+This module provides the PricingLoader class for loading and querying
+AWS pricing data from local JSON files. Supports offline operation
+as required by the CURGen architecture.
+"""
+
+from __future__ import annotations
+
+import functools
+import json
+import logging
+import threading
+from dataclasses import dataclass, field, replace
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from curgen.data import PRICING_JSON
+from curgen.usage_types import (
+    always_short,
+    ebs_iops,
+    ebs_throughput,
+    ebs_volume,
+    opensearch_instance,
+    opensearch_storage,
+    rds_iops,
+    rds_storage,
+    region_name,
+    regional,
+    s3_storage,
+    s3_storage_class_attribute,
+    sqs_requests,
+)
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_HOURLY_PRICE = 0.10
+DEFAULT_BEDROCK_INPUT_PRICE = 1.0  # USD per million tokens
+DEFAULT_BEDROCK_OUTPUT_PRICE = 3.0  # USD per million tokens
+
+
+@dataclass(frozen=True)
+class LineItem:
+    """One line item representing a priced usage component for a resource over an interval.
+
+    usage_type and operation are AWS vocabulary required for CUR/CUR 2.0 rendering.
+    The FOCUS renderer derives from unit, quantity, rate, and product_attributes (D0).
+    """
+
+    usage_type: str
+    operation: str
+    unit: str
+    quantity: Decimal
+    rate: Decimal
+    product_attributes: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def cost(self) -> Decimal:
+        """The total cost for this line item (quantity * rate)."""
+        return self.quantity * self.rate
+
+
+def _sum_line_items(items: list[LineItem]) -> float:
+    """Sum the costs of a list of line items into a float.
+
+    Explicit rounding boundary: Decimal cost values are summed in Decimal
+    arithmetic, then converted to float. For single-item passthroughs with
+    exact Decimal(str(price)), this roundtrips to the exact float bit-for-bit.
+    """
+    total = sum((item.cost for item in items), Decimal("0"))
+    return float(total)
+
+
+sum_line_items = _sum_line_items
+
+
+#: EBS volume types that bill provisioned IOPS / throughput above the included baseline.
+_EBS_IOPS_BILLED = frozenset({"gp3", "io1", "io2"})
+_EBS_THROUGHPUT_BILLED = frozenset({"gp3"})
+
+
+def _billed_ebs_items(items: list[LineItem], volume_type: str) -> list[LineItem]:
+    """Keep the storage item plus the IOPS/throughput items the volume type bills.
+
+    ``items`` is ``[storage, iops, throughput]``. gp2, st1 and sc1 have no IOPS
+    or throughput usage type in AWS, so emitting zero-quantity rows for them
+    would invent usage types.
+    """
+    kept = [items[0]]
+    if volume_type in _EBS_IOPS_BILLED:
+        kept.append(items[1])
+    if volume_type in _EBS_THROUGHPUT_BILLED:
+        kept.append(items[2])
+    return kept
+
+
+def _single_line_item(
+    usage_type: str,
+    operation: str,
+    price: float,
+    unit: str = "Hrs",
+    product_attributes: dict[str, str] | None = None,
+) -> list[LineItem]:
+    """Helper to wrap a computed float price into a single LineItem for passthrough."""
+    rate = Decimal(str(price))
+    return [
+        LineItem(
+            usage_type=usage_type,
+            operation=operation,
+            unit=unit,
+            quantity=Decimal("1"),
+            rate=rate,
+            product_attributes=product_attributes or {},
+        )
+    ]
+
+
+def _ecs_fargate_line_items(
+    vcpu: float,
+    cpu_rate: float,
+    memory_gb: float,
+    memory_rate: float,
+    cpu: str,
+    memory: str,
+    region: str,
+    spot: bool,
+) -> list[LineItem]:
+    """Build the 2-component (vCPU, memory) LineItem list for an ECS Fargate task."""
+    product_attributes = {"cpu": cpu, "memory": memory, "region": region, "spot": str(spot)}
+    return [
+        LineItem(
+            usage_type=regional("Fargate-vCPU-Hours:perCPU", region),
+            operation="RunTask",
+            unit="vCPU-Hours",
+            quantity=Decimal(str(vcpu)),
+            rate=Decimal(str(cpu_rate)),
+            product_attributes=product_attributes,
+        ),
+        LineItem(
+            usage_type=regional("Fargate-GB-Hours", region),
+            operation="RunTask",
+            unit="GB-Hours",
+            quantity=Decimal(str(memory_gb)),
+            rate=Decimal(str(memory_rate)),
+            product_attributes=product_attributes,
+        ),
+    ]
+
+
+class PricingLoader:
+    """Loads and queries AWS pricing data from local JSON files.
+
+    The pricing data is loaded once during initialization and cached
+    in memory for fast lookups during simulation.
+
+    Attributes:
+        pricing_data: The raw pricing data loaded from JSON.
+    """
+
+    def __init__(self, pricing_file: Path | None = None) -> None:
+        """Initialize the PricingLoader with pricing data.
+
+        Args:
+            pricing_file: Path to the pricing JSON file. If None, uses
+                the default pricing file in the pricing/ directory.
+        """
+        if pricing_file is None:
+            # Bundled price snapshot; see curgen.data for checkout-vs-wheel resolution.
+            pricing_file = PRICING_JSON
+
+        self.pricing_data: dict[str, Any] = self._load_pricing_data(pricing_file)
+
+        # Per-instance memoization of pricing lookups. price_*() methods
+        # re-derive from self.pricing_data on every call, but the
+        # price-determining input space (region + instance type / sizing
+        # attributes) repeats heavily across resources and, after the interval
+        # ledger, across intervals. Each lookup is therefore memoized:
+        #   - functools.lru_cache for the 21 services whose cache-key
+        #     arguments are all hashable;
+        #   - an explicit dict memo for price_eks_nodegroup(), whose
+        #     instance_types list argument is unhashable.
+        # The lru_cache wrappers bind this instance's methods and live on the
+        # instance, so loaders built from different pricing files never share
+        # entries. price_*() returns a defensive copy of the cached list;
+        # get_*_hourly_price() sums that copy, so wrapper floats are
+        # bit-identical to the uncached computation.
+        self._price_ec2_cache = functools.lru_cache(maxsize=None)(self._price_ec2_uncached)
+        self._price_lambda_cache = functools.lru_cache(maxsize=None)(self._price_lambda_uncached)
+        self._price_dynamodb_cache = functools.lru_cache(maxsize=None)(
+            self._price_dynamodb_uncached
+        )
+        self._price_ebs_cache = functools.lru_cache(maxsize=None)(self._price_ebs_uncached)
+        self._price_elb_cache = functools.lru_cache(maxsize=None)(self._price_elb_uncached)
+        self._price_eks_cluster_cache = functools.lru_cache(maxsize=None)(
+            self._price_eks_cluster_uncached
+        )
+        self._price_ecs_fargate_cache = functools.lru_cache(maxsize=None)(
+            self._price_ecs_fargate_uncached
+        )
+        self._price_ecs_service_cache = functools.lru_cache(maxsize=None)(
+            self._price_ecs_service_uncached
+        )
+        self._price_opensearch_cache = functools.lru_cache(maxsize=None)(
+            self._price_opensearch_uncached
+        )
+        self._price_elasticache_cache = functools.lru_cache(maxsize=None)(
+            self._price_elasticache_uncached
+        )
+        self._price_redshift_cache = functools.lru_cache(maxsize=None)(
+            self._price_redshift_uncached
+        )
+        self._price_rds_cache = functools.lru_cache(maxsize=None)(self._price_rds_uncached)
+        self._price_sqs_cache = functools.lru_cache(maxsize=None)(self._price_sqs_uncached)
+        self._price_s3_cache = functools.lru_cache(maxsize=None)(self._price_s3_uncached)
+        self._price_sns_cache = functools.lru_cache(maxsize=None)(self._price_sns_uncached)
+        self._price_natgateway_cache = functools.lru_cache(maxsize=None)(
+            self._price_natgateway_uncached
+        )
+        self._price_cloudwatchlogs_cache = functools.lru_cache(maxsize=None)(
+            self._price_cloudwatchlogs_uncached
+        )
+        self._price_cloudfront_cache = functools.lru_cache(maxsize=None)(
+            self._price_cloudfront_uncached
+        )
+        self._price_kms_cache = functools.lru_cache(maxsize=None)(self._price_kms_uncached)
+        self._price_apigateway_cache = functools.lru_cache(maxsize=None)(
+            self._price_apigateway_uncached
+        )
+        self._price_secretsmanager_cache = functools.lru_cache(maxsize=None)(
+            self._price_secretsmanager_uncached
+        )
+        self._price_bedrock_cache = functools.lru_cache(maxsize=None)(self._price_bedrock_uncached)
+        self._eks_nodegroup_memo: dict[tuple[tuple[str, ...], int, str], list[LineItem]] = {}
+
+        # Fallback detection. Every pricing lookup that would otherwise
+        # silently substitute a default when a region or key is missing from
+        # pricing_data routes through _lookup(), which records the event here
+        # (once per distinct (service, region, key_path), per instance) and
+        # emits exactly one "Pricing fallback:" warning for it. This state is
+        # per-instance (not a class or module-level cache), so two
+        # PricingLoader instances in the same process never share it, and a
+        # lock keeps it consistent if a loader is shared across threads.
+        self._fallback_lock = threading.Lock()
+        self._fallback_seen: set[tuple[str, str, str]] = set()
+        self._fallback_log: list[tuple[str, str, str]] = []
+
+    def _record_fallback(
+        self, service: str, region: str, key_path: str, default: Any, *, reason: str | None = None
+    ) -> None:
+        """Record one pricing fallback event, warning only the first time.
+
+        Args:
+            service: The AWS service name (e.g., "ebs").
+            region: The AWS region that was looked up.
+            key_path: Dotted path of the missing key(s) within the region's
+                pricing data (e.g., "gp3.gb_month_price").
+            default: The default value that was substituted.
+            reason: Human-readable reason for the miss (e.g. "region absent",
+                "key absent: gb_month_price", "invalid value: ..."). Included
+                in the warning only -- the recorded/returned (service, region,
+                key_path) tuple is unaffected, since that's a public contract
+                consumed by manifest/CLI code.
+        """
+        key = (service, region, key_path)
+        with self._fallback_lock:
+            if key in self._fallback_seen:
+                return
+            self._fallback_seen.add(key)
+            self._fallback_log.append(key)
+        logger.warning(
+            "Pricing fallback: %s/%s/%s (%s), using default %r",
+            service,
+            region,
+            key_path,
+            reason or "not found",
+            default,
+        )
+
+    def _traverse(self, service: str, region: str, *path: str) -> tuple[bool, str | None, Any]:
+        """Follow services[service][region][*path] in pricing_data without recording.
+
+        Returns:
+            (True, None, value) if the region and every key in `path` were
+            present. Otherwise (False, reason, None), where `reason` is
+            "region absent" or "key absent: <first missing segment>".
+        """
+        services = self.pricing_data.get("services", {})
+        service_data = services.get(service, {})
+        if not (isinstance(service_data, dict) and region in service_data):
+            return False, "region absent", None
+        node: Any = service_data[region]
+        for key in path:
+            if isinstance(node, dict) and key in node:
+                node = node[key]
+            else:
+                return False, f"key absent: {key}", None
+        return True, None, node
+
+    def _lookup(self, service: str, region: str, *path: str, default: Any) -> Any:
+        """Look up services[service][region][*path] in pricing_data.
+
+        Returns the raw leaf value unchanged (never coerced to float, so
+        callers that need Decimal(str(x)) get the same bit pattern as before
+        this helper existed). If the region is absent, or any key along
+        `path` is absent, records one fallback event (deduplicated on
+        (service, region, dotted-path)) and returns `default` instead.
+
+        Args:
+            service: The AWS service name (e.g., "ebs").
+            region: The AWS region (e.g., "us-east-1").
+            *path: One or more nested dict keys to follow under the region's
+                pricing data.
+            default: The value to return, and to record/warn about, on a miss.
+
+        Returns:
+            The found value, or `default` if not found.
+        """
+        found, reason, node = self._traverse(service, region, *path)
+        if not found:
+            self._record_fallback(service, region, ".".join(path), default, reason=reason)
+            return default
+        return node
+
+    @property
+    def fallbacks(self) -> list[tuple[str, str, str]]:
+        """Distinct (service, region, key_path) fallbacks seen so far, in first-seen order."""
+        with self._fallback_lock:
+            return list(self._fallback_log)
+
+    @property
+    def fallback_count(self) -> int:
+        """Number of distinct pricing fallbacks recorded so far."""
+        return len(self.fallbacks)
+
+    def _load_pricing_data(self, pricing_file: Path) -> dict[str, Any]:
+        """Load pricing data from a JSON file.
+
+        Args:
+            pricing_file: Path to the pricing JSON file.
+
+        Returns:
+            The parsed pricing data dictionary.
+
+        Raises:
+            FileNotFoundError: If the pricing file does not exist.
+            json.JSONDecodeError: If the file contains invalid JSON.
+        """
+        logger.debug("Loading pricing data from %s", pricing_file)
+
+        with pricing_file.open("r", encoding="utf-8") as f:
+            data: dict[str, Any] = json.load(f)
+
+        logger.info(
+            "Loaded pricing data version %s (last updated: %s)",
+            data.get("version", "unknown"),
+            data.get("last_updated", "unknown"),
+        )
+
+        return data
+
+    def price_ec2(
+        self,
+        service: str = "ec2",
+        region: str = "us-east-1",
+        instance_type: str = "m5.large",
+    ) -> list[LineItem]:
+        """Get structured line items for an EC2 instance.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+        """
+        return list(self._price_ec2_cache(service, region, instance_type))
+
+    def _price_ec2_uncached(
+        self,
+        service: str = "ec2",
+        region: str = "us-east-1",
+        instance_type: str = "m5.large",
+    ) -> list[LineItem]:
+        """Get structured line items for an EC2 instance.
+
+        Args:
+            service: The AWS service name (e.g., "ec2").
+            region: The AWS region (e.g., "us-east-1").
+            instance_type: The instance type (e.g., "m5.large").
+
+        Returns:
+            List of LineItem objects for this instance.
+        """
+        price = DEFAULT_HOURLY_PRICE
+        try:
+            found, reason, p = self._traverse(service, region, instance_type, "hourly_price")
+            if found and p is not None:
+                price = float(p)
+            else:
+                self._record_fallback(
+                    service,
+                    region,
+                    f"{instance_type}.hourly_price",
+                    DEFAULT_HOURLY_PRICE,
+                    reason=reason,
+                )
+
+        except (KeyError, TypeError, ValueError) as e:
+            logger.warning(
+                "Error looking up price for %s/%s/%s: %s",
+                service,
+                region,
+                instance_type,
+                e,
+            )
+            self._record_fallback(
+                service,
+                region,
+                f"{instance_type}.hourly_price",
+                DEFAULT_HOURLY_PRICE,
+                reason=f"invalid value: {e}",
+            )
+
+        return [
+            LineItem(
+                usage_type=regional(f"BoxUsage:{instance_type}", region),
+                operation="RunInstances",
+                unit="Hrs",
+                quantity=Decimal("1"),
+                rate=Decimal(str(price)),
+                product_attributes={
+                    "instanceType": instance_type,
+                    "region": region,
+                    "service": service,
+                },
+            )
+        ]
+
+    def price_hourly(
+        self,
+        service: str = "ec2",
+        region: str = "us-east-1",
+        instance_type: str = "m5.large",
+    ) -> list[LineItem]:
+        """Alias for price_ec2."""
+        return self.price_ec2(service=service, region=region, instance_type=instance_type)
+
+    def get_hourly_price(self, service: str, region: str, instance_type: str) -> float:
+        """Get the hourly on-demand price for an instance type.
+
+        Args:
+            service: The AWS service name (e.g., "ec2").
+            region: The AWS region (e.g., "us-east-1").
+            instance_type: The instance type (e.g., "m5.large").
+
+        Returns:
+            The hourly price in USD. Returns DEFAULT_HOURLY_PRICE (0.10)
+            if the instance type is not found in the pricing data.
+        """
+        return _sum_line_items(
+            self.price_ec2(service=service, region=region, instance_type=instance_type)
+        )
+
+    def has_region(self, region: str) -> bool:
+        """Check whether any service has pricing data for a region.
+
+        Args:
+            region: The AWS region to check (e.g., "us-west-2").
+
+        Returns:
+            True if at least one service carries pricing for the region.
+            Callers use this to detect regions that would otherwise fall back
+            to DEFAULT_HOURLY_PRICE without any cost being obviously wrong.
+        """
+        services = self.pricing_data.get("services", {})
+        return any(region in service_data for service_data in services.values())
+
+    def get_instance_types(self, service: str, region: str) -> list[str]:
+        """Get a list of available instance types for a service and region.
+
+        Args:
+            service: The AWS service name (e.g., "ec2").
+            region: The AWS region (e.g., "us-east-1").
+
+        Returns:
+            A list of instance type names available in the pricing data.
+        """
+        try:
+            services = self.pricing_data.get("services", {})
+            service_data = services.get(service, {})
+            region_data = service_data.get(region, {})
+            return list(region_data.keys())
+        except (KeyError, TypeError, AttributeError):
+            return []
+
+    def price_lambda(
+        self,
+        memory_mb: int,
+        region: str = "us-east-1",
+        estimated_invocations_per_hour: int = 1000,
+        avg_duration_ms: int = 100,
+    ) -> list[LineItem]:
+        """Get structured line items for a Lambda function.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+        """
+        return list(
+            self._price_lambda_cache(
+                memory_mb,
+                region,
+                estimated_invocations_per_hour,
+                avg_duration_ms,
+            )
+        )
+
+    def _price_lambda_uncached(
+        self,
+        memory_mb: int,
+        region: str = "us-east-1",
+        estimated_invocations_per_hour: int = 1000,
+        avg_duration_ms: int = 100,
+    ) -> list[LineItem]:
+        """Get structured line items for a Lambda function.
+
+        Calculates Lambda cost decomposed into 2 components:
+        - Requests: per-request rate, quantity = invocations per hour
+        - Duration: per-GB-second rate, quantity = GB-seconds per hour
+
+        Args:
+            memory_mb: Memory allocated to the function in MB (128-10240).
+            region: AWS region (defaults to "us-east-1").
+            estimated_invocations_per_hour: Estimated number of invocations per hour.
+            avg_duration_ms: Average duration per invocation in milliseconds.
+
+        Returns:
+            List of LineItem objects for this Lambda function (2 line items).
+        """
+        product_attributes = {
+            "region": region,
+            "memory_mb": str(memory_mb),
+            "service": "lambda",
+        }
+
+        try:
+            request_price = float(
+                self._lookup(
+                    "lambda", region, "pricing", "request_price_per_request", default=0.0000002
+                )
+            )
+            duration_price = float(
+                self._lookup(
+                    "lambda",
+                    region,
+                    "pricing",
+                    "duration_price_per_gb_second",
+                    default=0.0000166667,
+                )
+            )
+
+            # Convert memory to GB and duration to seconds
+            memory_gb = memory_mb / 1024.0
+            duration_seconds = avg_duration_ms / 1000.0
+            gb_seconds_per_hour = memory_gb * duration_seconds * estimated_invocations_per_hour
+
+            logger.debug(
+                "Lambda hourly cost for %dMB: requests=%d @ $%.10f, duration=%.6f GB-s @ $%.10f",
+                memory_mb,
+                estimated_invocations_per_hour,
+                request_price,
+                gb_seconds_per_hour,
+                duration_price,
+            )
+
+            return [
+                LineItem(
+                    usage_type=regional("Request", region),
+                    operation="Invoke",
+                    unit="Requests",
+                    quantity=Decimal(str(estimated_invocations_per_hour)),
+                    rate=Decimal(str(request_price)),
+                    product_attributes=product_attributes,
+                ),
+                LineItem(
+                    usage_type=regional("Lambda-GB-Second", region),
+                    operation="Invoke",
+                    unit="GB-Second",
+                    quantity=Decimal(str(gb_seconds_per_hour)),
+                    rate=Decimal(str(duration_price)),
+                    product_attributes=product_attributes,
+                ),
+            ]
+
+        except (KeyError, TypeError, ValueError) as e:
+            logger.warning(
+                "Error calculating Lambda price for %dMB in %s: %s. Using base rate.",
+                memory_mb,
+                region,
+                e,
+            )
+            base_rate = self._get_lambda_base_hourly_rate(memory_mb, region)
+            self._record_fallback(
+                "lambda",
+                region,
+                "pricing.request_price_per_request",
+                base_rate,
+                reason=f"invalid value: {e}",
+            )
+
+        return [
+            LineItem(
+                usage_type=regional("Request", region),
+                operation="Invoke",
+                unit="Requests",
+                quantity=Decimal("0"),
+                rate=Decimal("0"),
+                product_attributes=product_attributes,
+            ),
+            LineItem(
+                usage_type=regional("Lambda-GB-Second", region),
+                operation="Invoke",
+                unit="Hrs",
+                quantity=Decimal("1"),
+                rate=Decimal(str(base_rate)),
+                product_attributes=product_attributes,
+            ),
+        ]
+
+    def get_lambda_hourly_price(
+        self,
+        memory_mb: int,
+        region: str = "us-east-1",
+        estimated_invocations_per_hour: int = 1000,
+        avg_duration_ms: int = 100,
+    ) -> float:
+        """Get the estimated hourly price for a Lambda function."""
+        return _sum_line_items(
+            self.price_lambda(
+                memory_mb=memory_mb,
+                region=region,
+                estimated_invocations_per_hour=estimated_invocations_per_hour,
+                avg_duration_ms=avg_duration_ms,
+            )
+        )
+
+    def _get_lambda_base_hourly_rate(self, memory_mb: int, region: str) -> float:
+        """Get the base hourly rate for a Lambda function by memory size.
+
+        Uses predefined base rates for common memory configurations.
+        Interpolates for non-standard sizes.
+
+        Args:
+            memory_mb: Memory allocated to the function in MB.
+            region: AWS region.
+
+        Returns:
+            Base hourly rate in USD.
+        """
+        try:
+            found, _reason, base_rates = self._traverse("lambda", region, "base_hourly_rates")
+            base_rates = base_rates if found and isinstance(base_rates, dict) else {}
+
+            # Try exact match first
+            memory_str = str(memory_mb)
+            if memory_str in base_rates:
+                return float(
+                    self._lookup(
+                        "lambda",
+                        region,
+                        "base_hourly_rates",
+                        memory_str,
+                        "hourly_price",
+                        default=0.0075,
+                    )
+                )
+
+            # Interpolate based on memory size
+            # Base rate scales linearly with memory: $0.0075/hr per 128MB
+            return (memory_mb / 128.0) * 0.0075
+
+        except (KeyError, TypeError, ValueError) as e:
+            # Default fallback: $0.0075/hr per 128MB
+            fallback_price = (memory_mb / 128.0) * 0.0075
+            self._record_fallback(
+                "lambda",
+                region,
+                f"base_hourly_rates.{memory_mb}.hourly_price",
+                fallback_price,
+                reason=f"invalid value: {e}",
+            )
+            return fallback_price
+
+    def price_dynamodb(
+        self,
+        billing_mode: str,
+        read_capacity_units: int | None = None,
+        write_capacity_units: int | None = None,
+        storage_gb: float = 1.0,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for a DynamoDB table.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+        """
+        return list(
+            self._price_dynamodb_cache(
+                billing_mode,
+                read_capacity_units,
+                write_capacity_units,
+                storage_gb,
+                region,
+            )
+        )
+
+    def _price_dynamodb_uncached(
+        self,
+        billing_mode: str,
+        read_capacity_units: int | None = None,
+        write_capacity_units: int | None = None,
+        storage_gb: float = 1.0,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for a DynamoDB table.
+
+        Calculates DynamoDB cost decomposed into:
+        - PROVISIONED: read-capacity, write-capacity, and storage line items.
+        - PAY_PER_REQUEST: on-demand read-request, write-request, and storage
+          line items. CURGen tracks no separate request volume, so the
+          resource's ``read_capacity_units`` / ``write_capacity_units`` inputs
+          are interpreted as request units per hour in on-demand mode.
+        """
+        # Default on-demand request rates (us-east-1, per million request units).
+        DEFAULT_READ_REQUEST_PER_MILLION = 0.125
+        DEFAULT_WRITE_REQUEST_PER_MILLION = 0.625
+
+        product_attributes = {
+            "region": region,
+            "billing_mode": billing_mode,
+            "service": "dynamodb",
+        }
+
+        try:
+            storage_hourly_rate = float(
+                self._lookup("dynamodb", region, "storage", "gb_per_hour", default=0.000342)
+            )
+
+            storage_item = LineItem(
+                usage_type=regional("TimedStorage-ByteHrs", region),
+                operation="CreateTable",
+                unit="GB-Hrs",
+                quantity=Decimal(str(storage_gb)),
+                rate=Decimal(str(storage_hourly_rate)),
+                product_attributes=product_attributes,
+            )
+
+            if billing_mode == "PROVISIONED":
+                wcu_rate = float(
+                    self._lookup(
+                        "dynamodb",
+                        region,
+                        "provisioned",
+                        "write_capacity_unit_per_hour",
+                        default=0.00065,
+                    )
+                )
+                rcu_rate = float(
+                    self._lookup(
+                        "dynamodb",
+                        region,
+                        "provisioned",
+                        "read_capacity_unit_per_hour",
+                        default=0.00013,
+                    )
+                )
+
+                rcu = read_capacity_units or 5
+                wcu = write_capacity_units or 5
+
+                logger.debug(
+                    "DynamoDB hourly cost (PROVISIONED): WCU=%d @ $%.6f, "
+                    "RCU=%d @ $%.6f, storage=%.2fGB @ $%.6f",
+                    wcu,
+                    wcu_rate,
+                    rcu,
+                    rcu_rate,
+                    storage_gb,
+                    storage_hourly_rate,
+                )
+
+                return [
+                    LineItem(
+                        usage_type=regional("ReadCapacityUnit-Hrs", region),
+                        operation="CreateTable",
+                        unit="ReadCapacityUnit-Hrs",
+                        quantity=Decimal(str(rcu)),
+                        rate=Decimal(str(rcu_rate)),
+                        product_attributes=product_attributes,
+                    ),
+                    LineItem(
+                        usage_type=regional("WriteCapacityUnit-Hrs", region),
+                        operation="CreateTable",
+                        unit="WriteCapacityUnit-Hrs",
+                        quantity=Decimal(str(wcu)),
+                        rate=Decimal(str(wcu_rate)),
+                        product_attributes=product_attributes,
+                    ),
+                    storage_item,
+                ]
+
+            read_request_rate = float(
+                self._lookup(
+                    "dynamodb",
+                    region,
+                    "on_demand",
+                    "read_request_per_million",
+                    default=DEFAULT_READ_REQUEST_PER_MILLION,
+                )
+            )
+            write_request_rate = float(
+                self._lookup(
+                    "dynamodb",
+                    region,
+                    "on_demand",
+                    "write_request_per_million",
+                    default=DEFAULT_WRITE_REQUEST_PER_MILLION,
+                )
+            )
+            read_requests = read_capacity_units or 5
+            write_requests = write_capacity_units or 5
+
+            logger.debug(
+                "DynamoDB hourly cost (PAY_PER_REQUEST): RRU=%d @ $%.6f/M, "
+                "WRU=%d @ $%.6f/M, storage=%.2fGB @ $%.6f",
+                read_requests,
+                read_request_rate,
+                write_requests,
+                write_request_rate,
+                storage_gb,
+                storage_hourly_rate,
+            )
+            return [
+                LineItem(
+                    usage_type=regional("ReadRequestUnits", region),
+                    operation="CreateTable",
+                    unit="ReadRequestUnits",
+                    quantity=Decimal(str(read_requests)),
+                    rate=Decimal(str(read_request_rate)) / Decimal("1000000"),
+                    product_attributes=product_attributes,
+                ),
+                LineItem(
+                    usage_type=regional("WriteRequestUnits", region),
+                    operation="CreateTable",
+                    unit="WriteRequestUnits",
+                    quantity=Decimal(str(write_requests)),
+                    rate=Decimal(str(write_request_rate)) / Decimal("1000000"),
+                    product_attributes=product_attributes,
+                ),
+                storage_item,
+            ]
+
+        except (KeyError, TypeError, ValueError) as e:
+            logger.warning(
+                "Error calculating DynamoDB price for %s mode in %s: %s. Using default.",
+                billing_mode,
+                region,
+                e,
+            )
+            self._record_fallback(
+                "dynamodb",
+                region,
+                "storage.gb_per_hour",
+                0.000342,
+                reason=f"invalid value: {e}",
+            )
+            return [
+                LineItem(
+                    usage_type=regional("ReadCapacityUnit-Hrs", region),
+                    operation="CreateTable",
+                    unit="ReadCapacityUnit-Hrs",
+                    quantity=Decimal(str(read_capacity_units or 5)),
+                    rate=Decimal("0.00013"),
+                    product_attributes=product_attributes,
+                ),
+                LineItem(
+                    usage_type=regional("WriteCapacityUnit-Hrs", region),
+                    operation="CreateTable",
+                    unit="WriteCapacityUnit-Hrs",
+                    quantity=Decimal(str(write_capacity_units or 5)),
+                    rate=Decimal("0.00065"),
+                    product_attributes=product_attributes,
+                ),
+                LineItem(
+                    usage_type=regional("TimedStorage-ByteHrs", region),
+                    operation="CreateTable",
+                    unit="GB-Hrs",
+                    quantity=Decimal(str(storage_gb)),
+                    rate=Decimal("0.000342"),
+                    product_attributes=product_attributes,
+                ),
+            ]
+
+    def get_dynamodb_hourly_price(
+        self,
+        billing_mode: str,
+        read_capacity_units: int | None = None,
+        write_capacity_units: int | None = None,
+        storage_gb: float = 1.0,
+        region: str = "us-east-1",
+    ) -> float:
+        """Get the hourly price for a DynamoDB table."""
+        return _sum_line_items(
+            self.price_dynamodb(
+                billing_mode=billing_mode,
+                read_capacity_units=read_capacity_units,
+                write_capacity_units=write_capacity_units,
+                storage_gb=storage_gb,
+                region=region,
+            )
+        )
+
+    def price_ebs(
+        self,
+        volume_type: str,
+        size_gb: int,
+        iops: int | None = None,
+        throughput: int | None = None,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for an EBS volume.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+        """
+        return list(self._price_ebs_cache(volume_type, size_gb, iops, throughput, region))
+
+    def _price_ebs_uncached(
+        self,
+        volume_type: str,
+        size_gb: int,
+        iops: int | None = None,
+        throughput: int | None = None,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for an EBS volume.
+
+        Calculates EBS cost decomposed into 3 components (always emitted,
+        with zero quantity/rate where not applicable to the volume type):
+        - Storage: monthly GB rate converted to hourly
+        - Provisioned IOPS above baseline (gp3) or total provisioned IOPS (io1/io2)
+        - Provisioned throughput above baseline (gp3 only)
+        """
+        HOURS_PER_MONTH = Decimal("730")
+        product_attributes = {
+            "volumeType": volume_type,
+            "region": region,
+            "service": "ebs",
+        }
+        # us-east-1 first-tier GB-month rates, used only when the region/key is absent.
+        DEFAULT_GB_MONTH_PRICES: dict[str, float] = {
+            "gp2": 0.10,
+            "gp3": 0.08,
+            "io1": 0.125,
+            "io2": 0.125,
+            "st1": 0.045,
+            "sc1": 0.015,
+        }
+        default_gb_month_price = DEFAULT_GB_MONTH_PRICES.get(volume_type, 0.10)
+
+        try:
+            gb_month_price = float(
+                self._lookup(
+                    "ebs",
+                    region,
+                    volume_type,
+                    "gb_month_price",
+                    default=default_gb_month_price,
+                )
+            )
+
+            effective_iops = 0
+            iops_monthly_rate = 0.0
+            if volume_type == "gp3" and iops is not None:
+                baseline_iops = self._lookup(
+                    "ebs", region, volume_type, "baseline_iops", default=3000
+                )
+                iops_monthly_rate = float(
+                    self._lookup("ebs", region, volume_type, "iops_price_per_month", default=0.005)
+                )
+                effective_iops = max(0, iops - baseline_iops)
+            elif volume_type in ("io1", "io2") and iops is not None:
+                iops_monthly_rate = float(
+                    self._lookup("ebs", region, volume_type, "iops_price_per_month", default=0.065)
+                )
+                effective_iops = iops
+
+            effective_throughput = 0
+            throughput_monthly_rate = 0.0
+            if volume_type == "gp3" and throughput is not None:
+                baseline_throughput = self._lookup(
+                    "ebs", region, volume_type, "baseline_throughput_mbps", default=125
+                )
+                throughput_monthly_rate = float(
+                    self._lookup(
+                        "ebs",
+                        region,
+                        volume_type,
+                        "throughput_price_per_mbps_month",
+                        default=0.04,
+                    )
+                )
+                effective_throughput = max(0, throughput - baseline_throughput)
+
+            logger.debug(
+                "EBS hourly cost for %s (%dGB): storage_rate=$%.6f/GB-mo, "
+                "iops=%d @ $%.6f/mo, throughput=%d @ $%.6f/mo",
+                volume_type,
+                size_gb,
+                gb_month_price,
+                effective_iops,
+                iops_monthly_rate,
+                effective_throughput,
+                throughput_monthly_rate,
+            )
+
+            return _billed_ebs_items(
+                [
+                    LineItem(
+                        usage_type=ebs_volume(volume_type, region),
+                        operation="CreateVolume",
+                        unit="GB-Mo",
+                        quantity=Decimal(str(size_gb)) / HOURS_PER_MONTH,
+                        rate=Decimal(str(gb_month_price)),
+                        product_attributes=product_attributes,
+                    ),
+                    LineItem(
+                        usage_type=ebs_iops(volume_type, region),
+                        operation="CreateVolume",
+                        unit="IOPS-Mo",
+                        quantity=Decimal(str(effective_iops)) / HOURS_PER_MONTH,
+                        rate=Decimal(str(iops_monthly_rate)),
+                        product_attributes=product_attributes,
+                    ),
+                    LineItem(
+                        usage_type=ebs_throughput(volume_type, region),
+                        operation="CreateVolume",
+                        unit="MBps-Mo",
+                        quantity=Decimal(str(effective_throughput)) / HOURS_PER_MONTH,
+                        rate=Decimal(str(throughput_monthly_rate)),
+                        product_attributes=product_attributes,
+                    ),
+                ],
+                volume_type,
+            )
+
+        except (KeyError, TypeError, ValueError) as e:
+            logger.warning(
+                "Error calculating EBS price for %s (%dGB) in %s: %s. Using default.",
+                volume_type,
+                size_gb,
+                region,
+                e,
+            )
+            self._record_fallback(
+                "ebs",
+                region,
+                f"{volume_type}.gb_month_price",
+                default_gb_month_price,
+                reason=f"invalid value: {e}",
+            )
+            return _billed_ebs_items(
+                [
+                    LineItem(
+                        usage_type=ebs_volume(volume_type, region),
+                        operation="CreateVolume",
+                        unit="GB-Mo",
+                        quantity=Decimal(str(size_gb)) / HOURS_PER_MONTH,
+                        rate=Decimal(str(default_gb_month_price)),
+                        product_attributes=product_attributes,
+                    ),
+                    LineItem(
+                        usage_type=ebs_iops(volume_type, region),
+                        operation="CreateVolume",
+                        unit="IOPS-Mo",
+                        quantity=Decimal("0"),
+                        rate=Decimal("0"),
+                        product_attributes=product_attributes,
+                    ),
+                    LineItem(
+                        usage_type=ebs_throughput(volume_type, region),
+                        operation="CreateVolume",
+                        unit="MBps-Mo",
+                        quantity=Decimal("0"),
+                        rate=Decimal("0"),
+                        product_attributes=product_attributes,
+                    ),
+                ],
+                volume_type,
+            )
+
+    def get_ebs_hourly_price(
+        self,
+        volume_type: str,
+        size_gb: int,
+        iops: int | None = None,
+        throughput: int | None = None,
+        region: str = "us-east-1",
+    ) -> float:
+        """Get the hourly price for an EBS volume."""
+        return _sum_line_items(
+            self.price_ebs(
+                volume_type=volume_type,
+                size_gb=size_gb,
+                iops=iops,
+                throughput=throughput,
+                region=region,
+            )
+        )
+
+    def price_elb(
+        self,
+        lb_type: str,
+        region: str = "us-east-1",
+        lcu_hours: float = 0.0,
+    ) -> list[LineItem]:
+        """Get structured line items for an Elastic Load Balancer.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+        """
+        return list(self._price_elb_cache(lb_type, region, lcu_hours))
+
+    # Per-lb_type name for the LCU rate field in aws_pricing.json: ALB bills
+    # LCU-hours, NLB bills NLCU-hours, GLB bills GLCU-hours.
+    _LCU_PRICE_KEYS: dict[str, str] = {
+        "application": "lcu_hour_price",
+        "network": "nlcu_hour_price",
+        "gateway": "glcu_hour_price",
+    }
+    _LCU_USAGE_TYPES: dict[str, str] = {
+        "application": "LCUUsage",
+        "network": "NLCUUsage",
+        "gateway": "GLCUUsage",
+    }
+
+    def _price_elb_uncached(
+        self,
+        lb_type: str,
+        region: str = "us-east-1",
+        lcu_hours: float = 0.0,
+    ) -> list[LineItem]:
+        """Get structured line items for an Elastic Load Balancer.
+
+        Calculates ELB cost based on:
+        - Fixed hourly charge, by load balancer type.
+        - Usage charge: per LCU-hour consumed (ALB/NLB/GLB each bill a
+          differently-named capacity unit, but the pricing shape is the same).
+        """
+        DEFAULT_PRICES: dict[str, float] = {
+            "application": 0.0225,
+            "network": 0.0225,
+            "gateway": 0.0125,
+        }
+        DEFAULT_LCU_PRICES: dict[str, float] = {
+            "application": 0.008,
+            "network": 0.006,
+            "gateway": 0.004,
+        }
+
+        try:
+            default_price = DEFAULT_PRICES.get(lb_type, 0.0225)
+            price = float(
+                self._lookup("elb", region, lb_type, "hourly_price", default=default_price)
+            )
+
+            lcu_price_key = self._LCU_PRICE_KEYS.get(lb_type, "lcu_hour_price")
+            default_lcu_price = DEFAULT_LCU_PRICES.get(lb_type, 0.008)
+            lcu_price = float(
+                self._lookup("elb", region, lb_type, lcu_price_key, default=default_lcu_price)
+            )
+
+        except (KeyError, TypeError, ValueError) as e:
+            logger.warning(
+                "Error looking up ELB price for %s in %s: %s. Using default.",
+                lb_type,
+                region,
+                e,
+            )
+            price = DEFAULT_PRICES.get(lb_type, 0.0225)
+            lcu_price = DEFAULT_LCU_PRICES.get(lb_type, 0.008)
+            self._record_fallback("elb", region, f"{lb_type}.hourly_price", price)
+
+        lcu_usage_type = self._LCU_USAGE_TYPES.get(lb_type, "LCUUsage")
+
+        return [
+            LineItem(
+                usage_type=regional("LoadBalancerUsage", region),
+                operation="CreateLoadBalancer",
+                unit="Hrs",
+                quantity=Decimal("1"),
+                rate=Decimal(str(price)),
+                product_attributes={"loadBalancerType": lb_type, "region": region},
+            ),
+            LineItem(
+                usage_type=regional(lcu_usage_type, region),
+                operation="CreateLoadBalancer",
+                unit="LCU-Hrs",
+                quantity=Decimal(str(lcu_hours)),
+                rate=Decimal(str(lcu_price)),
+                product_attributes={"loadBalancerType": lb_type, "region": region},
+            ),
+        ]
+
+    def get_elb_hourly_price(
+        self,
+        lb_type: str,
+        region: str = "us-east-1",
+        lcu_hours: float = 0.0,
+    ) -> float:
+        """Get the hourly price for an Elastic Load Balancer."""
+        return _sum_line_items(self.price_elb(lb_type=lb_type, region=region, lcu_hours=lcu_hours))
+
+    def price_eks_cluster(
+        self,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for an EKS cluster control plane.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+        """
+        return list(self._price_eks_cluster_cache(region))
+
+    def _price_eks_cluster_uncached(
+        self,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for an EKS cluster control plane."""
+        DEFAULT_CLUSTER_PRICE = 0.10
+
+        try:
+            price = float(
+                self._lookup(
+                    "eks", region, "cluster", "hourly_price", default=DEFAULT_CLUSTER_PRICE
+                )
+            )
+
+        except (KeyError, TypeError, ValueError) as e:
+            logger.warning(
+                "Error looking up EKS cluster price in %s: %s. Using default.",
+                region,
+                e,
+            )
+            self._record_fallback("eks", region, "cluster.hourly_price", DEFAULT_CLUSTER_PRICE)
+            price = DEFAULT_CLUSTER_PRICE
+
+        return _single_line_item(
+            usage_type=regional("AmazonEKS-Hours:perCluster", region),
+            operation="CreateCluster",
+            price=price,
+            product_attributes={"region": region},
+        )
+
+    def get_eks_cluster_hourly_price(
+        self,
+        region: str = "us-east-1",
+    ) -> float:
+        """Get the hourly price for an EKS cluster control plane."""
+        return _sum_line_items(self.price_eks_cluster(region=region))
+
+    def price_eks_nodegroup(
+        self,
+        instance_types: list[str],
+        desired_size: int,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for an EKS node group.
+
+        instance_types is unhashable, so this lookup uses an explicit dict
+        memo keyed on the order-preserving tuple form of the list (node
+        order matters: the first type prices the remainder nodes). Every
+        call returns a defensive copy of the cached list.
+        """
+        key = (tuple(instance_types), desired_size, region)
+        cached = self._eks_nodegroup_memo.get(key)
+        if cached is None:
+            cached = self._price_eks_nodegroup_uncached(list(instance_types), desired_size, region)
+            self._eks_nodegroup_memo[key] = cached
+        return list(cached)
+
+    def _price_eks_nodegroup_uncached(
+        self,
+        instance_types: list[str],
+        desired_size: int,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for an EKS node group.
+
+        Node groups are EC2 instances managed by EKS, so they price from the
+        ``ec2`` offer. The artifact deliberately carries no ``eks.nodegroup``
+        data; reading it would create a second, drift-prone copy of EC2 rates.
+        """
+        try:
+            nodes_per_type = max(1, desired_size // len(instance_types)) if instance_types else 0
+            remainder = desired_size % len(instance_types) if instance_types else 0
+
+            items: list[LineItem] = []
+            total_cost = 0.0
+            for idx, instance_type in enumerate(instance_types):
+                rate = self.get_hourly_price("ec2", region, instance_type)
+                node_count = nodes_per_type + (remainder if idx == 0 else 0)
+                total_cost += rate * node_count
+                items.append(
+                    LineItem(
+                        usage_type=regional(f"BoxUsage:{instance_type}", region),
+                        operation="RunInstances",
+                        unit="Hrs",
+                        quantity=Decimal(node_count),
+                        rate=Decimal(str(rate)),
+                        product_attributes={"region": region, "instance_type": instance_type},
+                    )
+                )
+
+            logger.debug(
+                "EKS node group hourly cost for %d nodes with types %s: $%.4f",
+                desired_size,
+                instance_types,
+                total_cost,
+            )
+            return items
+
+        except (KeyError, TypeError, ValueError) as e:
+            logger.warning(
+                "Error calculating EKS node group price in %s: %s. Using default.",
+                region,
+                e,
+            )
+            default_price = 0.0416 * desired_size
+            self._record_fallback(
+                "eks",
+                region,
+                f"nodegroup.instance_types.{','.join(instance_types)}",
+                default_price,
+                reason=f"invalid value: {e}",
+            )
+            return _single_line_item(
+                usage_type=regional("BoxUsage", region),
+                operation="RunInstances",
+                price=default_price,
+                product_attributes={"region": region, "desired_size": str(desired_size)},
+            )
+
+    def get_eks_nodegroup_hourly_price(
+        self,
+        instance_types: list[str],
+        desired_size: int,
+        region: str = "us-east-1",
+    ) -> float:
+        """Get the hourly price for an EKS node group."""
+        return _sum_line_items(
+            self.price_eks_nodegroup(
+                instance_types=instance_types,
+                desired_size=desired_size,
+                region=region,
+            )
+        )
+
+    def price_ecs_fargate(
+        self,
+        cpu: str,
+        memory: str,
+        region: str = "us-east-1",
+        spot: bool = False,
+    ) -> list[LineItem]:
+        """Get structured line items for an ECS Fargate task.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+        """
+        return list(self._price_ecs_fargate_cache(cpu, memory, region, spot))
+
+    def _price_ecs_fargate_uncached(
+        self,
+        cpu: str,
+        memory: str,
+        region: str = "us-east-1",
+        spot: bool = False,
+    ) -> list[LineItem]:
+        """Get structured line items for an ECS Fargate task."""
+        DEFAULT_CPU_RATE = 0.04048
+        DEFAULT_MEMORY_RATE = 0.004445
+        DEFAULT_SPOT_CPU_RATE = 0.012144
+        DEFAULT_SPOT_MEMORY_RATE = 0.0013335
+
+        try:
+            pricing_key = "fargate_spot" if spot else "fargate"
+
+            cpu_rate = self._lookup(
+                "ecs",
+                region,
+                pricing_key,
+                "cpu_per_vcpu_hour",
+                default=DEFAULT_SPOT_CPU_RATE if spot else DEFAULT_CPU_RATE,
+            )
+            memory_rate = self._lookup(
+                "ecs",
+                region,
+                pricing_key,
+                "memory_per_gb_hour",
+                default=DEFAULT_SPOT_MEMORY_RATE if spot else DEFAULT_MEMORY_RATE,
+            )
+
+            vcpu = int(cpu) / 1024.0
+            memory_gb = int(memory) / 1024.0
+
+            cpu_cost = vcpu * float(cpu_rate)
+            memory_cost = memory_gb * float(memory_rate)
+            total_cost = cpu_cost + memory_cost
+
+            logger.debug(
+                "ECS Fargate%s hourly cost for %s CPU, %s MB memory: "
+                "cpu=$%.6f, memory=$%.6f, total=$%.6f",
+                " Spot" if spot else "",
+                cpu,
+                memory,
+                cpu_cost,
+                memory_cost,
+                total_cost,
+            )
+            return _ecs_fargate_line_items(
+                vcpu=vcpu,
+                cpu_rate=float(cpu_rate),
+                memory_gb=memory_gb,
+                memory_rate=float(memory_rate),
+                cpu=cpu,
+                memory=memory,
+                region=region,
+                spot=spot,
+            )
+
+        except (KeyError, TypeError, ValueError) as e:
+            logger.warning(
+                "Error calculating ECS Fargate price in %s: %s. Using default.",
+                region,
+                e,
+            )
+            vcpu = int(cpu) / 1024.0 if cpu.isdigit() else 0.25
+            memory_gb = int(memory) / 1024.0 if memory.isdigit() else 0.5
+
+            fallback_cpu_rate = DEFAULT_SPOT_CPU_RATE if spot else DEFAULT_CPU_RATE
+            fallback_memory_rate = DEFAULT_SPOT_MEMORY_RATE if spot else DEFAULT_MEMORY_RATE
+            pricing_key = "fargate_spot" if spot else "fargate"
+            self._record_fallback(
+                "ecs",
+                region,
+                f"{pricing_key}.cpu_per_vcpu_hour",
+                fallback_cpu_rate,
+                reason=f"invalid value: {e}",
+            )
+            return _ecs_fargate_line_items(
+                vcpu=vcpu,
+                cpu_rate=fallback_cpu_rate,
+                memory_gb=memory_gb,
+                memory_rate=fallback_memory_rate,
+                cpu=cpu,
+                memory=memory,
+                region=region,
+                spot=spot,
+            )
+
+    def get_ecs_fargate_hourly_price(
+        self,
+        cpu: str,
+        memory: str,
+        region: str = "us-east-1",
+        spot: bool = False,
+    ) -> float:
+        """Get the hourly price for an ECS Fargate task."""
+        return _sum_line_items(
+            self.price_ecs_fargate(cpu=cpu, memory=memory, region=region, spot=spot)
+        )
+
+    def price_ecs_service(
+        self,
+        cpu: str,
+        memory: str,
+        desired_count: int,
+        launch_type: str = "FARGATE",
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for an ECS service.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+        """
+        return list(self._price_ecs_service_cache(cpu, memory, desired_count, launch_type, region))
+
+    def _price_ecs_service_uncached(
+        self,
+        cpu: str,
+        memory: str,
+        desired_count: int,
+        launch_type: str = "FARGATE",
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for an ECS service."""
+        if launch_type == "FARGATE":
+            task_items = self.price_ecs_fargate(cpu, memory, region, spot=False)
+        elif launch_type == "FARGATE_SPOT":
+            task_items = self.price_ecs_fargate(cpu, memory, region, spot=True)
+        else:
+            # EC2 launch type has no ECS charge: AWS bills the container
+            # instances as EC2 and emits no ECS line. AWS has no service-level
+            # ECS usage type either, so there is nothing to emit here.
+            return []
+
+        return [
+            LineItem(
+                usage_type=item.usage_type,
+                operation=item.operation,
+                unit=item.unit,
+                quantity=item.quantity * desired_count,
+                rate=item.rate,
+                product_attributes=item.product_attributes,
+            )
+            for item in task_items
+        ]
+
+    def get_ecs_service_hourly_price(
+        self,
+        cpu: str,
+        memory: str,
+        desired_count: int,
+        launch_type: str = "FARGATE",
+        region: str = "us-east-1",
+    ) -> float:
+        """Get the hourly price for an ECS service."""
+        return _sum_line_items(
+            self.price_ecs_service(
+                cpu=cpu,
+                memory=memory,
+                desired_count=desired_count,
+                launch_type=launch_type,
+                region=region,
+            )
+        )
+
+    def price_opensearch(
+        self,
+        instance_type: str,
+        instance_count: int,
+        ebs_volume_size: int,
+        region: str = "us-east-1",
+        ebs_volume_type: str = "gp3",
+        dedicated_master_enabled: bool = False,
+        dedicated_master_type: str | None = None,
+        dedicated_master_count: int = 0,
+    ) -> list[LineItem]:
+        """Get structured line items for an OpenSearch domain.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+        """
+        return list(
+            self._price_opensearch_cache(
+                instance_type,
+                instance_count,
+                ebs_volume_size,
+                region,
+                ebs_volume_type,
+                dedicated_master_enabled,
+                dedicated_master_type,
+                dedicated_master_count,
+            )
+        )
+
+    def _price_opensearch_uncached(
+        self,
+        instance_type: str,
+        instance_count: int,
+        ebs_volume_size: int,
+        region: str = "us-east-1",
+        ebs_volume_type: str = "gp3",
+        dedicated_master_enabled: bool = False,
+        dedicated_master_type: str | None = None,
+        dedicated_master_count: int = 0,
+    ) -> list[LineItem]:
+        """Get structured line items for an OpenSearch domain."""
+        HOURS_PER_MONTH = Decimal("730")
+        DEFAULT_INSTANCE_PRICE = 0.142
+
+        try:
+            instance_price = float(
+                self._lookup(
+                    "opensearch",
+                    region,
+                    "instance",
+                    instance_type,
+                    "hourly_price",
+                    default=DEFAULT_INSTANCE_PRICE,
+                )
+            )
+
+            storage_key = f"{ebs_volume_type}_gb_month"
+            default_storage_rate = {"gp3_gb_month": 0.122, "gp2_gb_month": 0.135}.get(
+                storage_key, 0.122
+            )
+            storage_monthly_rate = float(
+                self._lookup(
+                    "opensearch", region, "storage", storage_key, default=default_storage_rate
+                )
+            )
+            total_storage_gb = ebs_volume_size * instance_count
+
+            master_price = 0.0
+            effective_master_count = 0
+            if dedicated_master_enabled and dedicated_master_type and dedicated_master_count > 0:
+                master_price = float(
+                    self._lookup(
+                        "opensearch",
+                        region,
+                        "instance",
+                        dedicated_master_type,
+                        "hourly_price",
+                        default=DEFAULT_INSTANCE_PRICE,
+                    )
+                )
+                effective_master_count = dedicated_master_count
+
+            logger.debug(
+                "OpenSearch hourly cost for %s x%d with %dGB storage: "
+                "instance_price=$%.4f, storage_rate=$%.6f, master_price=$%.4f",
+                instance_type,
+                instance_count,
+                ebs_volume_size,
+                instance_price,
+                storage_monthly_rate,
+                master_price,
+            )
+
+            items = [
+                LineItem(
+                    usage_type=opensearch_instance(instance_type, region),
+                    operation="CreateDomain",
+                    unit="Hrs",
+                    quantity=Decimal(instance_count),
+                    rate=Decimal(str(instance_price)),
+                    product_attributes={"instanceType": instance_type, "region": region},
+                ),
+                LineItem(
+                    usage_type=opensearch_storage(ebs_volume_type, region),
+                    operation="CreateDomain",
+                    unit="GB-Mo",
+                    quantity=Decimal(total_storage_gb) / HOURS_PER_MONTH,
+                    rate=Decimal(str(storage_monthly_rate)),
+                    product_attributes={"volumeType": ebs_volume_type, "region": region},
+                ),
+            ]
+            masters = self._opensearch_master_items(
+                dedicated_master_type, effective_master_count, master_price, region
+            )
+            if masters and masters[0].usage_type == items[0].usage_type:
+                # Same node type as the data nodes: AWS reports one line, so
+                # fold the masters into the data-node quantity.
+                items[0] = replace(items[0], quantity=items[0].quantity + masters[0].quantity)
+            else:
+                items.extend(masters)
+            return items
+
+        except (KeyError, TypeError, ValueError) as e:
+            logger.warning(
+                "Error calculating OpenSearch price for %s x%d in %s: %s. Using default.",
+                instance_type,
+                instance_count,
+                region,
+                e,
+            )
+            total_storage_gb = ebs_volume_size * instance_count
+            self._record_fallback(
+                "opensearch",
+                region,
+                f"instance.{instance_type}.hourly_price",
+                DEFAULT_INSTANCE_PRICE,
+                reason=f"invalid value: {e}",
+            )
+            return [
+                LineItem(
+                    usage_type=opensearch_instance(instance_type, region),
+                    operation="CreateDomain",
+                    unit="Hrs",
+                    quantity=Decimal(instance_count),
+                    rate=Decimal(str(DEFAULT_INSTANCE_PRICE)),
+                    product_attributes={"instanceType": instance_type, "region": region},
+                ),
+                LineItem(
+                    usage_type=opensearch_storage(ebs_volume_type, region),
+                    operation="CreateDomain",
+                    unit="GB-Mo",
+                    quantity=Decimal(total_storage_gb) / HOURS_PER_MONTH,
+                    rate=Decimal("0.122"),
+                    product_attributes={"volumeType": ebs_volume_type, "region": region},
+                ),
+            ]
+
+    @staticmethod
+    def _opensearch_master_items(
+        master_type: str | None, count: int, rate: float, region: str
+    ) -> list[LineItem]:
+        """Line items for dedicated master nodes, or none when the domain has no masters.
+
+        AWS bills master nodes under the same ``ESInstance:<type>`` usage type as
+        data nodes of that type, so there is no separate master usage type.
+        """
+        if not master_type or count <= 0:
+            return []
+        return [
+            LineItem(
+                usage_type=opensearch_instance(master_type, region),
+                operation="CreateDomain",
+                unit="Hrs",
+                quantity=Decimal(count),
+                rate=Decimal(str(rate)),
+                product_attributes={"instanceType": master_type, "region": region},
+            )
+        ]
+
+    def get_opensearch_hourly_price(
+        self,
+        instance_type: str,
+        instance_count: int,
+        ebs_volume_size: int,
+        region: str = "us-east-1",
+        ebs_volume_type: str = "gp3",
+        dedicated_master_enabled: bool = False,
+        dedicated_master_type: str | None = None,
+        dedicated_master_count: int = 0,
+    ) -> float:
+        """Get the hourly price for an OpenSearch domain."""
+        return _sum_line_items(
+            self.price_opensearch(
+                instance_type=instance_type,
+                instance_count=instance_count,
+                ebs_volume_size=ebs_volume_size,
+                region=region,
+                ebs_volume_type=ebs_volume_type,
+                dedicated_master_enabled=dedicated_master_enabled,
+                dedicated_master_type=dedicated_master_type,
+                dedicated_master_count=dedicated_master_count,
+            )
+        )
+
+    def price_elasticache(
+        self,
+        node_type: str,
+        engine: str,
+        num_nodes: int = 1,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for an ElastiCache cluster.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+        """
+        return list(self._price_elasticache_cache(node_type, engine, num_nodes, region))
+
+    def _price_elasticache_uncached(
+        self,
+        node_type: str,
+        engine: str,
+        num_nodes: int = 1,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for an ElastiCache cluster.
+
+        Calculates ElastiCache cost based on:
+        - Node type pricing: hourly rate per node * number of nodes
+        - Engine type: Redis and Memcached have different pricing
+
+        Pricing (us-east-1):
+        - Redis cache.t3.micro: $0.017/hour
+        - Redis cache.t3.small: $0.034/hour
+        - Redis cache.t3.medium: $0.068/hour
+        - Redis cache.m5.large: $0.156/hour
+        - Redis cache.r5.large: $0.216/hour
+        - Memcached cache.t3.micro: $0.017/hour
+        - Memcached cache.t3.small: $0.034/hour
+        - Memcached cache.m5.large: $0.156/hour
+
+        Args:
+            node_type: Instance type for cache nodes (e.g., 'cache.t3.micro').
+            engine: Cache engine type ('redis' or 'memcached').
+            num_nodes: Number of cache nodes in the cluster.
+            region: AWS region (default "us-east-1").
+
+        Returns:
+            List of LineItem objects for this ElastiCache cluster.
+        """
+        # Default node prices
+        DEFAULT_PRICES: dict[str, dict[str, float]] = {
+            "redis": {
+                "cache.t3.micro": 0.017,
+                "cache.t3.small": 0.034,
+                "cache.t3.medium": 0.068,
+                "cache.m5.large": 0.156,
+                "cache.r5.large": 0.216,
+            },
+            "memcached": {
+                "cache.t3.micro": 0.017,
+                "cache.t3.small": 0.034,
+                "cache.m5.large": 0.156,
+            },
+        }
+
+        engine_defaults = DEFAULT_PRICES.get(engine, DEFAULT_PRICES["redis"])
+        default_price = engine_defaults.get(node_type, 0.017)  # Default to t3.micro
+
+        try:
+            per_node_price = float(
+                self._lookup(
+                    "elasticache", region, engine, node_type, "hourly_price", default=default_price
+                )
+            )
+
+        except (KeyError, TypeError, ValueError) as e:
+            logger.warning(
+                "Error looking up ElastiCache price for %s %s in %s: %s. Using default.",
+                engine,
+                node_type,
+                region,
+                e,
+            )
+            self._record_fallback(
+                "elasticache", region, f"{engine}.{node_type}.hourly_price", default_price
+            )
+            per_node_price = default_price
+
+        logger.debug(
+            "ElastiCache hourly cost for %s %s x%d: $%.4f",
+            engine,
+            node_type,
+            num_nodes,
+            per_node_price * num_nodes,
+        )
+        return [
+            LineItem(
+                usage_type=regional(f"NodeUsage:{node_type}", region),
+                operation="CreateCacheCluster",
+                unit="Hrs",
+                quantity=Decimal(num_nodes),
+                rate=Decimal(str(per_node_price)),
+                product_attributes={
+                    "region": region,
+                    "engine": engine,
+                    "node_type": node_type,
+                },
+            )
+        ]
+
+    def get_elasticache_hourly_price(
+        self,
+        node_type: str,
+        engine: str,
+        num_nodes: int = 1,
+        region: str = "us-east-1",
+    ) -> float:
+        """Get the hourly price for an ElastiCache cluster."""
+        return _sum_line_items(
+            self.price_elasticache(
+                node_type=node_type,
+                engine=engine,
+                num_nodes=num_nodes,
+                region=region,
+            )
+        )
+
+    def price_redshift(
+        self,
+        node_type: str,
+        number_of_nodes: int,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for a Redshift cluster.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+        """
+        return list(self._price_redshift_cache(node_type, number_of_nodes, region))
+
+    def _price_redshift_uncached(
+        self,
+        node_type: str,
+        number_of_nodes: int,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for a Redshift cluster.
+
+        Calculates Redshift cost based on node type and number of nodes.
+        Pricing is per-node per-hour.
+
+        Pricing (us-east-1 on-demand):
+        - dc2.large: $0.25/hour per node
+        - dc2.8xlarge: $4.80/hour per node
+        - ra3.large: $0.543/hour per node
+        - ra3.xlplus: $1.086/hour per node
+        - ra3.4xlarge: $3.26/hour per node
+        - ra3.16xlarge: $13.04/hour per node
+        - rg.large: $0.3801/hour per node
+        - rg.xlarge: $0.7602/hour per node
+        - rg.4xlarge: $3.04267/hour per node
+        - rg.12xlarge: $9.128/hour per node
+
+        Args:
+            node_type: Redshift node type (e.g., 'dc2.large', 'ra3.xlplus').
+            number_of_nodes: Number of nodes in the cluster.
+            region: AWS region (default "us-east-1").
+
+        Returns:
+            List of LineItem objects for this Redshift cluster.
+        """
+        # Default hourly prices by node type
+        DEFAULT_PRICES: dict[str, float] = {
+            "dc2.large": 0.25,
+            "dc2.8xlarge": 4.80,
+            "ra3.large": 0.543,
+            "ra3.xlplus": 1.086,
+            "ra3.4xlarge": 3.26,
+            "ra3.16xlarge": 13.04,
+            "rg.large": 0.3801,
+            "rg.xlarge": 0.7602,
+            "rg.4xlarge": 3.04267,
+            "rg.12xlarge": 9.128,
+        }
+
+        default_price = DEFAULT_PRICES.get(node_type, 0.25)  # Default to dc2.large
+
+        try:
+            per_node_price = float(
+                self._lookup(
+                    "redshift",
+                    region,
+                    "on_demand",
+                    node_type,
+                    "hourly_price",
+                    default=default_price,
+                )
+            )
+
+        except (KeyError, TypeError, ValueError) as e:
+            logger.warning(
+                "Error looking up Redshift price for %s in %s: %s. Using default.",
+                node_type,
+                region,
+                e,
+            )
+            self._record_fallback(
+                "redshift", region, f"on_demand.{node_type}.hourly_price", default_price
+            )
+            per_node_price = default_price
+
+        logger.debug(
+            "Redshift hourly cost for %s x%d: $%.4f",
+            node_type,
+            number_of_nodes,
+            per_node_price * number_of_nodes,
+        )
+        return [
+            LineItem(
+                usage_type=regional(f"Node:{node_type}", region),
+                operation="CreateCluster",
+                unit="Hrs",
+                quantity=Decimal(number_of_nodes),
+                rate=Decimal(str(per_node_price)),
+                product_attributes={
+                    "region": region,
+                    "node_type": node_type,
+                    "number_of_nodes": str(number_of_nodes),
+                },
+            )
+        ]
+
+    def get_redshift_hourly_price(
+        self,
+        node_type: str,
+        number_of_nodes: int,
+        region: str = "us-east-1",
+    ) -> float:
+        """Get the hourly price for a Redshift cluster."""
+        return _sum_line_items(
+            self.price_redshift(
+                node_type=node_type,
+                number_of_nodes=number_of_nodes,
+                region=region,
+            )
+        )
+
+    #: SQL Server EE classes whose licence-excluded price is omitted from the
+    #: artifact (C5). A fallback reuses the licence-included price of the same
+    #: size in an equivalent family where one exists, then floors at EC2 (below).
+    _SQLSERVER_EE_EQUIVALENT_FAMILY: dict[str, str] = {
+        "m7i": "m6i",
+        "m8a": "m6i",
+        "m8i": "m6i",
+        "r7i": "r6i",
+        "r8a": "r6i",
+        "r8i": "r6i",
+        "x2m": "x2iedn",
+    }
+
+    def _sqlserver_ee_fallback(self, db_instance_class: str, region: str, default: float) -> float:
+        """Fallback for a SQL Server EE class with no licence-included row.
+
+        The artifact deliberately omits the 55 licence-excluded classes, so a
+        lookup for one falls back here. That fallback must never bill below the
+        underlying EC2 infrastructure cost (contract C5): use a same-size
+        licence-included sibling family where the offer has one, then floor at
+        the EC2 on-demand rate for the instance type. Unknown classes with no
+        EC2 row keep the engine default.
+        """
+        price = float(default)
+        parts = db_instance_class.split(".")
+        if len(parts) != 3 or parts[0] != "db":
+            return price
+
+        _, family, size = parts
+        sibling_family = self._SQLSERVER_EE_EQUIVALENT_FAMILY.get(family, family)
+        found, _reason, sibling = self._traverse(
+            "rds", region, "sqlserver-ee", f"db.{sibling_family}.{size}", "hourly_price"
+        )
+        if found and sibling is not None:
+            price = max(price, float(sibling))
+
+        found, _reason, ec2_price = self._traverse(
+            "ec2", region, f"{family}.{size}", "hourly_price"
+        )
+        if found and ec2_price is not None:
+            price = max(price, float(ec2_price))
+        return price
+
+    def price_rds(
+        self,
+        engine: str,
+        db_instance_class: str,
+        allocated_storage: int,
+        storage_type: str,
+        iops: int | None = None,
+        multi_az: bool = False,
+        region: str = "us-east-1",
+        backup_storage_gb: float = 0.0,
+    ) -> list[LineItem]:
+        """Get structured line items for an RDS instance.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+        """
+        return list(
+            self._price_rds_cache(
+                engine,
+                db_instance_class,
+                allocated_storage,
+                storage_type,
+                iops,
+                multi_az,
+                region,
+                backup_storage_gb,
+            )
+        )
+
+    def _price_rds_uncached(
+        self,
+        engine: str,
+        db_instance_class: str,
+        allocated_storage: int,
+        storage_type: str,
+        iops: int | None = None,
+        multi_az: bool = False,
+        region: str = "us-east-1",
+        backup_storage_gb: float = 0.0,
+    ) -> list[LineItem]:
+        """Get structured line items for an RDS instance.
+
+        Calculates RDS cost decomposed into 4 components:
+        - Compute instance: hourly on-demand rate (doubled for Multi-AZ)
+        - Storage: monthly GB rate converted to hourly
+        - Provisioned IOPS: for io1/io2 or gp3 custom IOPS above 3000 baseline
+        - Backup storage: monthly GB rate converted to hourly
+
+        Pricing (us-east-1):
+        - MySQL db.t3.micro: $0.017/hour
+        - MySQL db.m5.large: $0.171/hour
+        - PostgreSQL db.t3.micro: $0.018/hour
+        - PostgreSQL db.m5.large: $0.178/hour
+        - Storage gp2: $0.115/GB-month
+        - Storage gp3: $0.115/GB-month
+        - Storage io1/io2: $0.125/GB-month + $0.10/IOPS-month
+        - gp3 IOPS above the 3000 baseline: $0.02/IOPS-month
+        - Backup: $0.095/GB-month
+
+        Args:
+            engine: Database engine type (mysql, postgres, mariadb, oracle-ee, sqlserver-ee).
+            db_instance_class: Instance class (e.g., 'db.m5.large').
+            allocated_storage: Storage size in GB.
+            storage_type: Storage type (gp2, gp3, io1, io2).
+            iops: Provisioned IOPS (required for io1/io2, optional for gp3).
+            multi_az: Whether Multi-AZ deployment is enabled.
+            region: AWS region (default "us-east-1").
+            backup_storage_gb: Backup storage size in GB (default 0.0).
+
+        Returns:
+            List of LineItem objects for this RDS instance (>=4 line items).
+        """
+        # Hours per month for converting monthly to hourly
+        HOURS_PER_MONTH = Decimal("730")
+
+        # Default instance prices by engine
+        DEFAULT_PRICES: dict[str, dict[str, float]] = {
+            "mysql": {
+                "db.t3.micro": 0.017,
+                "db.t3.small": 0.034,
+                "db.t3.medium": 0.068,
+                "db.m5.large": 0.171,
+                "db.m5.xlarge": 0.342,
+                "db.m5.2xlarge": 0.684,
+                "db.r5.large": 0.24,
+                "db.r5.xlarge": 0.48,
+            },
+            "postgres": {
+                "db.t3.micro": 0.018,
+                "db.t3.small": 0.036,
+                "db.t3.medium": 0.072,
+                "db.m5.large": 0.178,
+                "db.m5.xlarge": 0.356,
+                "db.r5.large": 0.25,
+            },
+            "mariadb": {
+                "db.t3.micro": 0.017,
+                "db.t3.small": 0.034,
+                "db.t3.medium": 0.068,
+                "db.m5.large": 0.171,
+                "db.m5.xlarge": 0.342,
+            },
+            "oracle-ee": {
+                "db.m5.large": 0.171,
+                "db.m5.xlarge": 0.342,
+                "db.r5.large": 0.233,
+            },
+            "sqlserver-ee": {
+                # Licence-included classes from the 2026-11 offers. The 55
+                # licence-excluded classes are omitted from the artifact and
+                # floored at their EC2 infrastructure cost below (C5).
+                "db.m5.large": 1.168,
+                "db.m5.xlarge": 2.336,
+                "db.m5.2xlarge": 4.672,
+                "db.m5.4xlarge": 9.345,
+                "db.r5.xlarge": 2.501,
+                "db.r5.2xlarge": 5.002,
+                "db.r5.4xlarge": 10.004,
+            },
+        }
+
+        # Default storage prices (monthly)
+        DEFAULT_STORAGE_PRICES: dict[str, float] = {
+            "gp2_per_gb_month": 0.115,
+            "gp3_per_gb_month": 0.115,
+            "gp3_per_iops_month": 0.02,
+            "io1_per_gb_month": 0.125,
+            "io1_per_iops_month": 0.10,
+            "io2_per_gb_month": 0.125,
+            "io2_per_iops_month": 0.10,
+            "backup_per_gb_month": 0.095,
+        }
+
+        try:
+            # Get instance price
+            engine_defaults = DEFAULT_PRICES.get(engine, DEFAULT_PRICES["mysql"])
+            default_instance_price = engine_defaults.get(db_instance_class, 0.171)
+            if engine == "sqlserver-ee":
+                default_instance_price = self._sqlserver_ee_fallback(
+                    db_instance_class, region, default_instance_price
+                )
+            instance_price = float(
+                self._lookup(
+                    "rds",
+                    region,
+                    engine,
+                    db_instance_class,
+                    "hourly_price",
+                    default=default_instance_price,
+                )
+            )
+
+            # Apply Multi-AZ multiplier (doubles the instance cost)
+            if multi_az:
+                instance_price *= 2.0
+
+            # Calculate storage cost
+            storage_key = f"{storage_type}_per_gb_month"
+            storage_monthly_rate = self._lookup(
+                "rds",
+                region,
+                "storage",
+                storage_key,
+                default=DEFAULT_STORAGE_PRICES.get(storage_key, 0.115),
+            )
+
+            # Calculate IOPS
+            effective_iops = 0
+            iops_monthly_rate = 0.0
+            if storage_type in ("io1", "io2"):
+                iops_key = f"{storage_type}_per_iops_month"
+                iops_monthly_rate = float(
+                    self._lookup(
+                        "rds",
+                        region,
+                        "storage",
+                        iops_key,
+                        default=DEFAULT_STORAGE_PRICES.get(iops_key, 0.10),
+                    )
+                )
+                if iops is not None:
+                    effective_iops = iops
+            elif storage_type == "gp3":
+                iops_monthly_rate = float(
+                    self._lookup(
+                        "rds",
+                        region,
+                        "storage",
+                        "gp3_per_iops_month",
+                        default=DEFAULT_STORAGE_PRICES.get("gp3_per_iops_month", 0.005),
+                    )
+                )
+                if iops is not None and iops > 3000:
+                    effective_iops = iops - 3000
+
+            # Backup storage rate
+            backup_monthly_rate = float(
+                self._lookup(
+                    "rds",
+                    region,
+                    "storage",
+                    "backup_per_gb_month",
+                    default=DEFAULT_STORAGE_PRICES.get("backup_per_gb_month", 0.095),
+                )
+            )
+
+            items: list[LineItem] = [
+                LineItem(
+                    usage_type=regional(f"InstanceUsage:{db_instance_class}", region),
+                    operation="CreateDBInstance",
+                    unit="Hrs",
+                    quantity=Decimal("1"),
+                    rate=Decimal(str(instance_price)),
+                    product_attributes={
+                        "region": region,
+                        "engine": engine,
+                        "instanceType": db_instance_class,
+                        "multi_az": str(multi_az),
+                        "service": "rds",
+                    },
+                ),
+                LineItem(
+                    usage_type=rds_storage(storage_type, region),
+                    operation="CreateDBInstance",
+                    unit="GB-Mo",
+                    quantity=Decimal(str(allocated_storage)) / HOURS_PER_MONTH,
+                    rate=Decimal(str(storage_monthly_rate)),
+                    product_attributes={
+                        "region": region,
+                        "engine": engine,
+                        "volumeType": storage_type,
+                        "service": "rds",
+                    },
+                ),
+                LineItem(
+                    usage_type=regional("RDS:ChargedBackupUsage", region),
+                    operation="CreateDBInstance",
+                    unit="GB-Mo",
+                    quantity=Decimal(str(backup_storage_gb)) / HOURS_PER_MONTH,
+                    rate=Decimal(str(backup_monthly_rate)),
+                    product_attributes={
+                        "region": region,
+                        "engine": engine,
+                        "service": "rds",
+                    },
+                ),
+            ]
+            iops_usage_type = rds_iops(storage_type, region)
+            if iops_usage_type is not None:
+                items.insert(
+                    2,
+                    LineItem(
+                        usage_type=iops_usage_type,
+                        operation="CreateDBInstance",
+                        unit="IOPS-Mo",
+                        quantity=Decimal(str(effective_iops)) / HOURS_PER_MONTH,
+                        rate=Decimal(str(iops_monthly_rate)),
+                        product_attributes={
+                            "region": region,
+                            "engine": engine,
+                            "volumeType": storage_type,
+                            "service": "rds",
+                        },
+                    ),
+                )
+            return items
+
+        except (KeyError, TypeError, ValueError) as e:
+            logger.warning(
+                "Error calculating RDS price for %s %s in %s: %s. Using default.",
+                engine,
+                db_instance_class,
+                region,
+                e,
+            )
+            engine_defaults = DEFAULT_PRICES.get(engine, DEFAULT_PRICES["mysql"])
+            default_instance_price = engine_defaults.get(db_instance_class, 0.171)
+            if engine == "sqlserver-ee":
+                default_instance_price = self._sqlserver_ee_fallback(
+                    db_instance_class, region, default_instance_price
+                )
+            if multi_az:
+                default_instance_price *= 2.0
+            self._record_fallback(
+                "rds",
+                region,
+                f"{engine}.{db_instance_class}.hourly_price",
+                default_instance_price,
+                reason=f"invalid value: {e}",
+            )
+
+        # Default fallback calculation
+        engine_defaults = DEFAULT_PRICES.get(engine, DEFAULT_PRICES["mysql"])
+        default_instance_price = engine_defaults.get(db_instance_class, 0.171)
+        if engine == "sqlserver-ee":
+            default_instance_price = self._sqlserver_ee_fallback(
+                db_instance_class, region, default_instance_price
+            )
+        if multi_az:
+            default_instance_price *= 2.0
+
+        fallback_items = [
+            LineItem(
+                usage_type=regional(f"InstanceUsage:{db_instance_class}", region),
+                operation="CreateDBInstance",
+                unit="Hrs",
+                quantity=Decimal("1"),
+                rate=Decimal(str(default_instance_price)),
+                product_attributes={
+                    "region": region,
+                    "engine": engine,
+                    "instanceType": db_instance_class,
+                    "multi_az": str(multi_az),
+                    "service": "rds",
+                },
+            ),
+            LineItem(
+                usage_type=rds_storage(storage_type, region),
+                operation="CreateDBInstance",
+                unit="GB-Mo",
+                quantity=Decimal(str(allocated_storage)) / HOURS_PER_MONTH,
+                rate=Decimal("0.115"),
+                product_attributes={
+                    "region": region,
+                    "engine": engine,
+                    "volumeType": storage_type,
+                    "service": "rds",
+                },
+            ),
+            LineItem(
+                usage_type=regional("RDS:ChargedBackupUsage", region),
+                operation="CreateDBInstance",
+                unit="GB-Mo",
+                quantity=Decimal("0"),
+                rate=Decimal("0.095"),
+                product_attributes={
+                    "region": region,
+                    "engine": engine,
+                    "service": "rds",
+                },
+            ),
+        ]
+        fallback_iops_usage_type = rds_iops(storage_type, region)
+        if fallback_iops_usage_type is not None:
+            fallback_items.insert(
+                2,
+                LineItem(
+                    usage_type=fallback_iops_usage_type,
+                    operation="CreateDBInstance",
+                    unit="IOPS-Mo",
+                    quantity=Decimal("0"),
+                    rate=Decimal("0.10"),
+                    product_attributes={
+                        "region": region,
+                        "engine": engine,
+                        "volumeType": storage_type,
+                        "service": "rds",
+                    },
+                ),
+            )
+        return fallback_items
+
+    def get_rds_hourly_price(
+        self,
+        engine: str,
+        db_instance_class: str,
+        allocated_storage: int,
+        storage_type: str,
+        iops: int | None = None,
+        multi_az: bool = False,
+        region: str = "us-east-1",
+        backup_storage_gb: float = 0.0,
+    ) -> float:
+        """Get the hourly price for an RDS instance."""
+        return _sum_line_items(
+            self.price_rds(
+                engine=engine,
+                db_instance_class=db_instance_class,
+                allocated_storage=allocated_storage,
+                storage_type=storage_type,
+                iops=iops,
+                multi_az=multi_az,
+                region=region,
+                backup_storage_gb=backup_storage_gb,
+            )
+        )
+
+    def price_sqs(
+        self,
+        fifo_queue: bool,
+        monthly_requests: int,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for an SQS queue.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+        """
+        return list(self._price_sqs_cache(fifo_queue, monthly_requests, region))
+
+    def _price_sqs_uncached(
+        self,
+        fifo_queue: bool,
+        monthly_requests: int,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for an SQS queue.
+
+        Calculates SQS cost based on:
+        - Queue type: Standard ($0.40/million) or FIFO ($0.50/million)
+        - Monthly requests (first million free per account)
+
+        Pricing (us-east-1):
+        - Standard queue: $0.40 per million requests after first million free
+        - FIFO queue: $0.50 per million requests after first million free
+
+        Note: For simulation purposes, we assume the free tier is not applicable
+        to get consistent cost attribution per queue.
+
+        Args:
+            fifo_queue: Whether this is a FIFO queue.
+            monthly_requests: Estimated monthly API requests.
+            region: AWS region (default "us-east-1").
+
+        Returns:
+            List of LineItem objects for this SQS queue.
+        """
+        # Default pricing per million requests
+        DEFAULT_STANDARD_PRICE = 0.40
+        DEFAULT_FIFO_PRICE = 0.50
+
+        # Hours per month for converting monthly to hourly
+        HOURS_PER_MONTH = 730.0
+
+        try:
+            queue_type = "fifo" if fifo_queue else "standard"
+
+            price_per_million = self._lookup(
+                "sqs",
+                region,
+                queue_type,
+                "requests_per_million",
+                default=DEFAULT_FIFO_PRICE if fifo_queue else DEFAULT_STANDARD_PRICE,
+            )
+
+            # Calculate monthly cost based on requests
+            # For simulation, we don't apply free tier to get per-queue costs
+            millions_of_requests = monthly_requests / 1_000_000.0
+            monthly_cost = millions_of_requests * float(price_per_million)
+
+            # Convert to hourly
+            hourly_cost = monthly_cost / HOURS_PER_MONTH
+
+            logger.debug(
+                "SQS hourly cost for %s queue with %d monthly requests: $%.6f",
+                queue_type,
+                monthly_requests,
+                hourly_cost,
+            )
+
+            return [
+                LineItem(
+                    usage_type=sqs_requests(fifo_queue, region),
+                    operation="SendMessage",
+                    unit="Requests",
+                    quantity=Decimal(monthly_requests) / Decimal("730"),
+                    rate=Decimal(str(price_per_million)) / Decimal("1000000"),
+                    product_attributes={
+                        "region": region,
+                        "fifo_queue": str(fifo_queue),
+                    },
+                )
+            ]
+
+        except (KeyError, TypeError, ValueError) as e:
+            logger.warning(
+                "Error calculating SQS price for %s queue in %s: %s. Using default.",
+                "FIFO" if fifo_queue else "Standard",
+                region,
+                e,
+            )
+            queue_type = "fifo" if fifo_queue else "standard"
+            self._record_fallback(
+                "sqs",
+                region,
+                f"{queue_type}.requests_per_million",
+                DEFAULT_FIFO_PRICE if fifo_queue else DEFAULT_STANDARD_PRICE,
+                reason=f"invalid value: {e}",
+            )
+
+        # Default fallback calculation
+        price_per_million = DEFAULT_FIFO_PRICE if fifo_queue else DEFAULT_STANDARD_PRICE
+        return [
+            LineItem(
+                usage_type=sqs_requests(fifo_queue, region),
+                operation="SendMessage",
+                unit="Requests",
+                quantity=Decimal(monthly_requests) / Decimal("730"),
+                rate=Decimal(str(price_per_million)) / Decimal("1000000"),
+                product_attributes={
+                    "region": region,
+                    "fifo_queue": str(fifo_queue),
+                },
+            )
+        ]
+
+    def get_sqs_hourly_price(
+        self,
+        fifo_queue: bool,
+        monthly_requests: int,
+        region: str = "us-east-1",
+    ) -> float:
+        """Get the hourly price for an SQS queue."""
+        return _sum_line_items(
+            self.price_sqs(
+                fifo_queue=fifo_queue,
+                monthly_requests=monthly_requests,
+                region=region,
+            )
+        )
+
+    def price_s3(
+        self,
+        storage_class: str,
+        storage_gb: float,
+        region: str = "us-east-1",
+        put_requests: int = 0,
+        get_requests: int = 0,
+        data_transfer_gb: float = 0.0,
+    ) -> list[LineItem]:
+        """Get structured line items for S3 storage and operations.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+        """
+        return list(
+            self._price_s3_cache(
+                storage_class,
+                storage_gb,
+                region,
+                put_requests,
+                get_requests,
+                data_transfer_gb,
+            )
+        )
+
+    def _price_s3_uncached(
+        self,
+        storage_class: str,
+        storage_gb: float,
+        region: str = "us-east-1",
+        put_requests: int = 0,
+        get_requests: int = 0,
+        data_transfer_gb: float = 0.0,
+    ) -> list[LineItem]:
+        """Get structured line items for S3 storage and operations.
+
+        Calculates S3 cost based on:
+        - Storage: GB-Mo rate, quantity = storage_gb / 730
+        - PUT requests: per-1,000 rate (Tier 1 requests)
+        - GET requests: per-1,000 rate (Tier 2 requests)
+        - Data transfer: per-GB rate
+
+        Pricing (us-east-1):
+        - STANDARD: $0.023/GB-month
+        - STANDARD_IA: $0.0125/GB-month
+        - ONEZONE_IA: $0.01/GB-month
+        - GLACIER: $0.0036/GB-month
+        - GLACIER_IR: $0.004/GB-month
+        - DEEP_ARCHIVE: no published storage row in the offer; a fallback is used
+        - INTELLIGENT_TIERING: $0.023/GB-month
+        - PUT requests: $0.005 per 1,000
+        - GET requests: $0.0004 per 1,000
+        - Data transfer out: $0.09 per GB
+
+        Args:
+            storage_class: S3 storage class (STANDARD, STANDARD_IA, etc.).
+            storage_gb: Amount of storage in GB.
+            region: AWS region (default "us-east-1").
+            put_requests: Estimated PUT/POST/LIST requests (Tier 1) for the period.
+            get_requests: Estimated GET/SELECT requests (Tier 2) for the period.
+            data_transfer_gb: Estimated data transfer out in GB.
+
+        Returns:
+            List of LineItem objects for this S3 resource with non-unit quantities.
+        """
+        # Default prices per GB per month
+        DEFAULT_PRICES: dict[str, float] = {
+            "STANDARD": 0.023,
+            "STANDARD_IA": 0.0125,
+            "ONEZONE_IA": 0.01,
+            "GLACIER": 0.0036,
+            "GLACIER_IR": 0.004,
+            "DEEP_ARCHIVE": 0.00099,
+            "INTELLIGENT_TIERING": 0.023,
+        }
+
+        DEFAULT_REQUEST_PRICES: dict[str, float] = {
+            "put_per_1000": 0.005,
+            "get_per_1000": 0.0004,
+        }
+        DEFAULT_DATA_TRANSFER_OUT_PER_GB = 0.09
+        HOURS_PER_MONTH = Decimal("730")
+
+        try:
+            price_per_gb_month = self._lookup(
+                "s3",
+                region,
+                "storage",
+                storage_class,
+                "per_gb_month",
+                default=DEFAULT_PRICES.get(storage_class, 0.023),
+            )
+
+            items: list[LineItem] = []
+
+            # 1. Storage line item
+            storage_qty = (
+                Decimal(str(storage_gb)) / HOURS_PER_MONTH if storage_gb > 0 else Decimal("0")
+            )
+            storage_rate = Decimal(str(price_per_gb_month))
+            items.append(
+                LineItem(
+                    usage_type=s3_storage(storage_class, region),
+                    operation="StandardStorage",
+                    unit="GB-Mo",
+                    quantity=storage_qty,
+                    rate=storage_rate,
+                    product_attributes={
+                        "region": region,
+                        "storage_class": storage_class,
+                        "storageClass": s3_storage_class_attribute(storage_class),
+                        "service": "s3",
+                    },
+                )
+            )
+
+            # 2. PUT requests line item (if non-zero)
+            if put_requests > 0:
+                put_price = self._lookup(
+                    "s3",
+                    region,
+                    "requests",
+                    "put_per_1000",
+                    default=DEFAULT_REQUEST_PRICES["put_per_1000"],
+                )
+                put_rate = Decimal(str(put_price)) / Decimal("1000")
+                items.append(
+                    LineItem(
+                        usage_type=regional("Requests-Tier1", region),
+                        operation="PutObject",
+                        unit="Requests",
+                        quantity=Decimal(str(put_requests)),
+                        rate=put_rate,
+                        product_attributes={
+                            "region": region,
+                            "service": "s3",
+                        },
+                    )
+                )
+
+            # 3. GET requests line item (if non-zero)
+            if get_requests > 0:
+                get_price = self._lookup(
+                    "s3",
+                    region,
+                    "requests",
+                    "get_per_1000",
+                    default=DEFAULT_REQUEST_PRICES["get_per_1000"],
+                )
+                get_rate = Decimal(str(get_price)) / Decimal("1000")
+                items.append(
+                    LineItem(
+                        usage_type=regional("Requests-Tier2", region),
+                        operation="GetObject",
+                        unit="Requests",
+                        quantity=Decimal(str(get_requests)),
+                        rate=get_rate,
+                        product_attributes={
+                            "region": region,
+                            "service": "s3",
+                        },
+                    )
+                )
+
+            # 4. Data transfer line item (if non-zero)
+            if data_transfer_gb > 0:
+                dt_price = self._lookup(
+                    "s3",
+                    region,
+                    "data_transfer",
+                    "out_per_gb",
+                    default=DEFAULT_DATA_TRANSFER_OUT_PER_GB,
+                )
+                dt_rate = Decimal(str(dt_price))
+                items.append(
+                    LineItem(
+                        usage_type=regional("DataTransfer-Out-Bytes", region),
+                        operation="GetObject",
+                        unit="GB",
+                        quantity=Decimal(str(data_transfer_gb)),
+                        rate=dt_rate,
+                        product_attributes={
+                            "region": region,
+                            "service": "s3",
+                        },
+                    )
+                )
+
+            return items
+
+        except (KeyError, TypeError, ValueError) as e:
+            logger.warning(
+                "Error calculating S3 price for %s in %s: %s. Using default.",
+                storage_class,
+                region,
+                e,
+            )
+            self._record_fallback(
+                "s3",
+                region,
+                f"storage.{storage_class}.per_gb_month",
+                DEFAULT_PRICES.get(storage_class, 0.023),
+                reason=f"invalid value: {e}",
+            )
+
+        # Default fallback calculation
+        price_per_gb_month = DEFAULT_PRICES.get(storage_class, 0.023)
+        storage_rate = Decimal(str(price_per_gb_month))
+        storage_qty = Decimal(str(storage_gb)) / HOURS_PER_MONTH if storage_gb > 0 else Decimal("0")
+        items = [
+            LineItem(
+                usage_type=s3_storage(storage_class, region),
+                operation="StandardStorage",
+                unit="GB-Mo",
+                quantity=storage_qty,
+                rate=storage_rate,
+                product_attributes={
+                    "region": region,
+                    "storage_class": storage_class,
+                    "storageClass": s3_storage_class_attribute(storage_class),
+                    "service": "s3",
+                },
+            )
+        ]
+        if put_requests > 0:
+            items.append(
+                LineItem(
+                    usage_type=regional("Requests-Tier1", region),
+                    operation="PutObject",
+                    unit="Requests",
+                    quantity=Decimal(str(put_requests)),
+                    rate=Decimal("0.005") / Decimal("1000"),
+                    product_attributes={
+                        "region": region,
+                        "service": "s3",
+                    },
+                )
+            )
+        if get_requests > 0:
+            items.append(
+                LineItem(
+                    usage_type=regional("Requests-Tier2", region),
+                    operation="GetObject",
+                    unit="Requests",
+                    quantity=Decimal(str(get_requests)),
+                    rate=Decimal("0.0004") / Decimal("1000"),
+                    product_attributes={
+                        "region": region,
+                        "service": "s3",
+                    },
+                )
+            )
+        if data_transfer_gb > 0:
+            items.append(
+                LineItem(
+                    usage_type=regional("DataTransfer-Out-Bytes", region),
+                    operation="GetObject",
+                    unit="GB",
+                    quantity=Decimal(str(data_transfer_gb)),
+                    rate=Decimal(str(DEFAULT_DATA_TRANSFER_OUT_PER_GB)),
+                    product_attributes={
+                        "region": region,
+                        "service": "s3",
+                    },
+                )
+            )
+        return items
+
+    def get_s3_hourly_price(
+        self,
+        storage_class: str,
+        storage_gb: float,
+        region: str = "us-east-1",
+        put_requests: int = 0,
+        get_requests: int = 0,
+        data_transfer_gb: float = 0.0,
+    ) -> float:
+        """Get the hourly price for S3 storage."""
+        return _sum_line_items(
+            self.price_s3(
+                storage_class=storage_class,
+                storage_gb=storage_gb,
+                region=region,
+                put_requests=put_requests,
+                get_requests=get_requests,
+                data_transfer_gb=data_transfer_gb,
+            )
+        )
+
+    def price_sns(
+        self,
+        monthly_notifications: int,
+        region: str = "us-east-1",
+        fifo_topic: bool = False,
+    ) -> list[LineItem]:
+        """Get structured line items for an SNS topic.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+        """
+        return list(self._price_sns_cache(monthly_notifications, region, fifo_topic))
+
+    def _price_sns_uncached(
+        self,
+        monthly_notifications: int,
+        region: str = "us-east-1",
+        fifo_topic: bool = False,
+    ) -> list[LineItem]:
+        """Get structured line items for an SNS topic.
+
+        Calculates SNS cost based on:
+        - Topic type: Standard ($0.50/million) or FIFO ($0.30/million)
+        - Monthly notifications (publish requests)
+
+        Pricing (us-east-1):
+        - Standard topic: $0.50 per million publishes
+        - FIFO topic: $0.30 per million publishes
+        - Delivery costs vary by protocol (HTTP, SQS, Lambda, etc.)
+
+        Note: For simulation purposes, we only calculate publish costs.
+        Delivery costs depend on subscriber protocols and are not included.
+
+        Args:
+            monthly_notifications: Estimated monthly publish requests.
+            region: AWS region (default "us-east-1").
+            fifo_topic: Whether this is a FIFO topic.
+
+        Returns:
+            List of LineItem objects for this SNS topic.
+        """
+        # Default pricing per million publishes, by topic type.
+        DEFAULT_PUBLISH_PRICES: dict[str, float] = {
+            "standard_per_million": 0.50,
+            "fifo_per_million": 0.30,
+        }
+
+        # Hours per month for converting monthly to hourly
+        HOURS_PER_MONTH = 730.0
+
+        try:
+            price_key = "fifo_per_million" if fifo_topic else "standard_per_million"
+            price_per_million = self._lookup(
+                "sns", region, "publish", price_key, default=DEFAULT_PUBLISH_PRICES[price_key]
+            )
+
+            # Calculate monthly cost based on notifications
+            millions_of_notifications = monthly_notifications / 1_000_000.0
+            monthly_cost = millions_of_notifications * float(price_per_million)
+
+            # Convert to hourly
+            hourly_cost = monthly_cost / HOURS_PER_MONTH
+
+            logger.debug(
+                "SNS hourly cost for %s topic with %d monthly notifications: $%.6f",
+                "FIFO" if fifo_topic else "Standard",
+                monthly_notifications,
+                hourly_cost,
+            )
+
+            return [
+                LineItem(
+                    usage_type=regional(
+                        "F-Request-Tier1" if fifo_topic else "Requests-Tier1", region
+                    ),
+                    operation="Publish",
+                    unit="Requests",
+                    quantity=Decimal(monthly_notifications) / Decimal("730"),
+                    rate=Decimal(str(price_per_million)) / Decimal("1000000"),
+                    product_attributes={
+                        "region": region,
+                        "fifo_topic": str(fifo_topic),
+                    },
+                )
+            ]
+
+        except (KeyError, TypeError, ValueError) as e:
+            logger.warning(
+                "Error calculating SNS price for %s topic in %s: %s. Using default.",
+                "FIFO" if fifo_topic else "Standard",
+                region,
+                e,
+            )
+            price_key = "fifo_per_million" if fifo_topic else "standard_per_million"
+            self._record_fallback(
+                "sns",
+                region,
+                f"publish.{price_key}",
+                DEFAULT_PUBLISH_PRICES[price_key],
+                reason=f"invalid value: {e}",
+            )
+
+        # Default fallback calculation
+        return [
+            LineItem(
+                usage_type=regional("F-Request-Tier1" if fifo_topic else "Requests-Tier1", region),
+                operation="Publish",
+                unit="Requests",
+                quantity=Decimal(monthly_notifications) / Decimal("730"),
+                rate=Decimal(str(DEFAULT_PUBLISH_PRICES[price_key])) / Decimal("1000000"),
+                product_attributes={
+                    "region": region,
+                    "fifo_topic": str(fifo_topic),
+                },
+            )
+        ]
+
+    def get_sns_hourly_price(
+        self,
+        monthly_notifications: int,
+        region: str = "us-east-1",
+        fifo_topic: bool = False,
+    ) -> float:
+        """Get the hourly price for an SNS topic."""
+        return _sum_line_items(
+            self.price_sns(
+                monthly_notifications=monthly_notifications,
+                region=region,
+                fifo_topic=fifo_topic,
+            )
+        )
+
+    def price_natgateway(
+        self,
+        data_processed_gb: float = 0.0,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for a NAT Gateway.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+        """
+        return list(self._price_natgateway_cache(data_processed_gb, region))
+
+    def _price_natgateway_uncached(
+        self,
+        data_processed_gb: float = 0.0,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for a NAT Gateway.
+
+        Calculates NAT Gateway cost based on:
+        - Hourly charge: Fixed per-hour rate ($0.045/hour in us-east-1)
+        - Data processing charge: Per GB processed ($0.045/GB in us-east-1)
+
+        Pricing (us-east-1):
+        - Hourly: $0.045/hour
+        - Data processing: $0.045/GB
+
+        Args:
+            data_processed_gb: Amount of data processed in GB during this hour.
+            region: AWS region (default "us-east-1").
+
+        Returns:
+            List of LineItem objects for this NAT Gateway.
+        """
+        # Default pricing
+        DEFAULT_HOURLY_PRICE = 0.045
+        DEFAULT_DATA_PROCESSING_PRICE = 0.045
+
+        try:
+            hourly_price = float(
+                self._lookup("natgateway", region, "hourly_price", default=DEFAULT_HOURLY_PRICE)
+            )
+            data_processing_price = float(
+                self._lookup(
+                    "natgateway",
+                    region,
+                    "data_processing_per_gb",
+                    default=DEFAULT_DATA_PROCESSING_PRICE,
+                )
+            )
+
+            logger.debug(
+                "NAT Gateway hourly cost in %s: base=$%.4f, data=%.2fGB (rate=$%.4f/GB)",
+                region,
+                hourly_price,
+                data_processed_gb,
+                data_processing_price,
+            )
+
+            return [
+                LineItem(
+                    usage_type=regional("NatGateway-Hours", region),
+                    operation="NatGateway",
+                    unit="Hrs",
+                    quantity=Decimal("1"),
+                    rate=Decimal(str(hourly_price)),
+                    product_attributes={"region": region, "service": "natgateway"},
+                ),
+                LineItem(
+                    usage_type=regional("NatGateway-Bytes", region),
+                    operation="NatGateway",
+                    unit="GB",
+                    quantity=Decimal(str(data_processed_gb)),
+                    rate=Decimal(str(data_processing_price)),
+                    product_attributes={"region": region, "service": "natgateway"},
+                ),
+            ]
+
+        except (KeyError, TypeError, ValueError) as e:
+            logger.warning(
+                "Error calculating NAT Gateway price in %s: %s. Using default.",
+                region,
+                e,
+            )
+            self._record_fallback(
+                "natgateway",
+                region,
+                "hourly_price",
+                DEFAULT_HOURLY_PRICE,
+                reason=f"invalid value: {e}",
+            )
+        return [
+            LineItem(
+                usage_type=regional("NatGateway-Hours", region),
+                operation="NatGateway",
+                unit="Hrs",
+                quantity=Decimal("1"),
+                rate=Decimal(str(DEFAULT_HOURLY_PRICE)),
+                product_attributes={"region": region, "service": "natgateway"},
+            ),
+            LineItem(
+                usage_type=regional("NatGateway-Bytes", region),
+                operation="NatGateway",
+                unit="GB",
+                quantity=Decimal(str(data_processed_gb)),
+                rate=Decimal(str(DEFAULT_DATA_PROCESSING_PRICE)),
+                product_attributes={"region": region, "service": "natgateway"},
+            ),
+        ]
+
+    def get_natgateway_hourly_price(
+        self,
+        data_processed_gb: float = 0.0,
+        region: str = "us-east-1",
+    ) -> float:
+        """Get the hourly price for a NAT Gateway."""
+        return _sum_line_items(
+            self.price_natgateway(
+                data_processed_gb=data_processed_gb,
+                region=region,
+            )
+        )
+
+    def price_cloudwatchlogs(
+        self,
+        stored_gb: float,
+        ingested_gb_per_month: float,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for CloudWatch Logs.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+        """
+        return list(self._price_cloudwatchlogs_cache(stored_gb, ingested_gb_per_month, region))
+
+    def _price_cloudwatchlogs_uncached(
+        self,
+        stored_gb: float,
+        ingested_gb_per_month: float,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for CloudWatch Logs.
+
+        Calculates CloudWatch Logs cost based on:
+        - Ingestion: Per GB of log data ingested
+        - Storage: Per GB-month of log data stored
+
+        Pricing (us-east-1):
+        - Ingestion: $0.50/GB
+        - Storage: $0.03/GB-month
+
+        Note: Analysis/query costs (Logs Insights) are not included as they
+        depend on actual query usage.
+
+        Args:
+            stored_gb: Amount of log data stored in GB.
+            ingested_gb_per_month: Estimated monthly log ingestion in GB.
+            region: AWS region (default "us-east-1").
+
+        Returns:
+            List of LineItem objects for CloudWatch Logs.
+        """
+        # Default pricing
+        DEFAULT_INGESTION_PER_GB = 0.50
+        DEFAULT_STORAGE_PER_GB_MONTH = 0.03
+
+        # Hours per month for converting monthly to hourly
+        HOURS_PER_MONTH = 730.0
+
+        try:
+            ingestion_per_gb = self._lookup(
+                "cloudwatchlogs", region, "ingestion_per_gb", default=DEFAULT_INGESTION_PER_GB
+            )
+            storage_per_gb_month = self._lookup(
+                "cloudwatchlogs",
+                region,
+                "storage_per_gb_month",
+                default=DEFAULT_STORAGE_PER_GB_MONTH,
+            )
+
+            # Calculate storage cost (hourly from monthly)
+            storage_cost = (float(storage_per_gb_month) * stored_gb) / HOURS_PER_MONTH
+
+            # Calculate ingestion cost (hourly from monthly estimate)
+            ingestion_cost = (float(ingestion_per_gb) * ingested_gb_per_month) / HOURS_PER_MONTH
+
+            total_cost = storage_cost + ingestion_cost
+
+            logger.debug(
+                "CloudWatch Logs hourly cost in %s: stored=%.2fGB ($%.6f), "
+                "ingested=%.2fGB/month ($%.6f), total=$%.6f",
+                region,
+                stored_gb,
+                storage_cost,
+                ingested_gb_per_month,
+                ingestion_cost,
+                total_cost,
+            )
+
+            return [
+                LineItem(
+                    usage_type=regional("TimedStorage-ByteHrs", region),
+                    operation="PutLogEvents",
+                    unit="GB-Mo",
+                    quantity=Decimal(str(stored_gb)) / Decimal("730"),
+                    rate=Decimal(str(storage_per_gb_month)),
+                    product_attributes={"region": region},
+                ),
+                LineItem(
+                    usage_type=regional("DataProcessing-Bytes", region),
+                    operation="PutLogEvents",
+                    unit="GB",
+                    quantity=Decimal(str(ingested_gb_per_month)) / Decimal("730"),
+                    rate=Decimal(str(ingestion_per_gb)),
+                    product_attributes={"region": region},
+                ),
+            ]
+
+        except (KeyError, TypeError, ValueError) as e:
+            logger.warning(
+                "Error calculating CloudWatch Logs price in %s: %s. Using default.",
+                region,
+                e,
+            )
+            self._record_fallback(
+                "cloudwatchlogs",
+                region,
+                "ingestion_per_gb",
+                DEFAULT_INGESTION_PER_GB,
+                reason=f"invalid value: {e}",
+            )
+
+        # Default fallback calculation
+        storage_cost = (DEFAULT_STORAGE_PER_GB_MONTH * stored_gb) / HOURS_PER_MONTH
+        ingestion_cost = (DEFAULT_INGESTION_PER_GB * ingested_gb_per_month) / HOURS_PER_MONTH
+        return [
+            LineItem(
+                usage_type=regional("TimedStorage-ByteHrs", region),
+                operation="PutLogEvents",
+                unit="GB-Mo",
+                quantity=Decimal(str(stored_gb)) / Decimal("730"),
+                rate=Decimal(str(DEFAULT_STORAGE_PER_GB_MONTH)),
+                product_attributes={"region": region},
+            ),
+            LineItem(
+                usage_type=regional("DataProcessing-Bytes", region),
+                operation="PutLogEvents",
+                unit="GB",
+                quantity=Decimal(str(ingested_gb_per_month)) / Decimal("730"),
+                rate=Decimal(str(DEFAULT_INGESTION_PER_GB)),
+                product_attributes={"region": region},
+            ),
+        ]
+
+    def get_cloudwatchlogs_hourly_price(
+        self,
+        stored_gb: float,
+        ingested_gb_per_month: float,
+        region: str = "us-east-1",
+    ) -> float:
+        """Get the hourly price for CloudWatch Logs."""
+        return _sum_line_items(
+            self.price_cloudwatchlogs(
+                stored_gb=stored_gb,
+                ingested_gb_per_month=ingested_gb_per_month,
+                region=region,
+            )
+        )
+
+    def price_cloudfront(
+        self,
+        monthly_requests: int,
+        data_transfer_gb: float,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for a CloudFront distribution.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+        """
+        return list(self._price_cloudfront_cache(monthly_requests, data_transfer_gb, region))
+
+    def _price_cloudfront_uncached(
+        self,
+        monthly_requests: int,
+        data_transfer_gb: float,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for a CloudFront distribution.
+
+        Calculates CloudFront cost based on:
+        - Requests: Per 10,000 HTTP/HTTPS requests
+        - Data transfer: Per GB transferred out (tiered pricing)
+
+        Pricing (us-east-1):
+        - Requests: $0.01 per 10,000 HTTPS requests
+        - Data transfer first 10TB: $0.085/GB
+        - Data transfer next 40TB: $0.080/GB
+        - Data transfer next 100TB: $0.060/GB
+        - Data transfer next 350TB: $0.040/GB
+        - Data transfer next 524TB: $0.030/GB
+        - Data transfer over 1024TB: $0.025/GB
+
+        Args:
+            monthly_requests: Estimated monthly HTTP/HTTPS requests.
+            data_transfer_gb: Estimated monthly data transfer in GB.
+            region: AWS region (default "us-east-1").
+
+        Returns:
+            List of LineItem objects for this CloudFront distribution.
+        """
+        # Default pricing
+        DEFAULT_REQUESTS_PER_10000 = 0.01
+        DEFAULT_DATA_TRANSFER_PER_GB = 0.085
+
+        try:
+            # Get request pricing
+            requests_per_10000 = float(
+                self._lookup(
+                    "cloudfront", region, "requests_per_10000", default=DEFAULT_REQUESTS_PER_10000
+                )
+            )
+
+            # Calculate data transfer cost with tiered pricing (monthly total)
+            data_transfer_cost = self._calculate_cloudfront_data_transfer_cost(
+                data_transfer_gb, region
+            )
+
+            requests_item = self._cloudfront_requests_line_item(
+                monthly_requests, requests_per_10000, region
+            )
+            data_transfer_item = self._cloudfront_data_transfer_line_item(
+                data_transfer_gb, data_transfer_cost, region
+            )
+
+            logger.debug(
+                "CloudFront hourly cost in %s: requests=%d ($%.6f), "
+                "data_transfer=%.2fGB ($%.6f), total=$%.6f",
+                region,
+                monthly_requests,
+                float(requests_item.cost),
+                data_transfer_gb,
+                float(data_transfer_item.cost),
+                float(requests_item.cost + data_transfer_item.cost),
+            )
+
+            return [requests_item, data_transfer_item]
+
+        except (KeyError, TypeError, ValueError) as e:
+            logger.warning(
+                "Error calculating CloudFront price in %s: %s. Using default.",
+                region,
+                e,
+            )
+            self._record_fallback(
+                "cloudfront",
+                region,
+                "requests_per_10000",
+                DEFAULT_REQUESTS_PER_10000,
+                reason=f"invalid value: {e}",
+            )
+
+        # Default fallback calculation (flat, non-tiered pricing)
+        monthly_data_transfer_cost = data_transfer_gb * DEFAULT_DATA_TRANSFER_PER_GB
+        return [
+            self._cloudfront_requests_line_item(
+                monthly_requests, DEFAULT_REQUESTS_PER_10000, region
+            ),
+            self._cloudfront_data_transfer_line_item(
+                data_transfer_gb, monthly_data_transfer_cost, region
+            ),
+        ]
+
+    def _cloudfront_requests_line_item(
+        self,
+        monthly_requests: int,
+        requests_per_10000: float,
+        region: str,
+    ) -> LineItem:
+        """Build the CloudFront requests LineItem as an hourly-equivalent quantity."""
+        HOURS_PER_MONTH = Decimal("730")
+        hourly_requests = Decimal(str(monthly_requests)) / HOURS_PER_MONTH
+        per_request_rate = Decimal(str(requests_per_10000)) / Decimal("10000")
+        return LineItem(
+            usage_type="Requests-Tier2-HTTPS",
+            operation="GetDistribution",
+            unit="Requests",
+            quantity=hourly_requests,
+            rate=per_request_rate,
+            product_attributes={"region": region, "service": "cloudfront"},
+        )
+
+    def _cloudfront_data_transfer_line_item(
+        self,
+        data_transfer_gb: float,
+        monthly_data_transfer_cost: float,
+        region: str,
+    ) -> LineItem:
+        """Build the CloudFront data transfer LineItem as an hourly-equivalent row.
+
+        Quantity is the hourly-equivalent GB (monthly GB / 730) and rate is the
+        effective per-GB rate (tiered monthly cost / monthly GB), so
+        ``quantity * rate`` is the same hourly cost the tiered helper produces
+        while ``line_item_usage_amount`` stays in the row's real unit.
+        """
+        HOURS_PER_MONTH = Decimal("730")
+        if data_transfer_gb > 0:
+            # The quantity is the hourly-equivalent GB, and the rate is the
+            # effective per-GB rate, so quantity * rate is the monthly tiered
+            # cost / 730. Keeping the monthly figure in the quantity made
+            # ``line_item_usage_amount`` 730x too high on every hourly row.
+            hourly_gb = Decimal(str(data_transfer_gb)) / HOURS_PER_MONTH
+            rate = Decimal(str(monthly_data_transfer_cost)) / Decimal(str(data_transfer_gb))
+        else:
+            hourly_gb = Decimal("0")
+            rate = Decimal("0")
+        return LineItem(
+            usage_type="DataTransfer-Out-Bytes",
+            operation="GetDistribution",
+            unit="GB",
+            quantity=hourly_gb,
+            rate=rate,
+            product_attributes={"region": region, "service": "cloudfront"},
+        )
+
+    def get_cloudfront_hourly_price(
+        self,
+        monthly_requests: int,
+        data_transfer_gb: float,
+        region: str = "us-east-1",
+    ) -> float:
+        """Get the hourly price for a CloudFront distribution."""
+        return _sum_line_items(
+            self.price_cloudfront(
+                monthly_requests=monthly_requests,
+                data_transfer_gb=data_transfer_gb,
+                region=region,
+            )
+        )
+
+    def _calculate_cloudfront_data_transfer_cost(
+        self,
+        data_transfer_gb: float,
+        region: str,
+    ) -> float:
+        """Calculate CloudFront data transfer cost with tiered pricing.
+
+        CloudFront uses tiered pricing where the per-GB rate decreases
+        as data transfer volume increases.
+
+        Args:
+            data_transfer_gb: Amount of data transfer in GB.
+            region: AWS region.
+
+        Returns:
+            The monthly data transfer cost in USD.
+        """
+        # Tier boundaries in GB
+        TIER_10TB = 10 * 1024  # 10 TB in GB
+        TIER_50TB = 50 * 1024  # 50 TB in GB
+        TIER_150TB = 150 * 1024  # 150 TB in GB
+        TIER_500TB = 500 * 1024  # 500 TB in GB
+        TIER_1024TB = 1024 * 1024  # 1024 TB in GB
+
+        # Default prices per GB for each tier
+        DEFAULT_FIRST_10TB = 0.085
+        DEFAULT_NEXT_40TB = 0.080
+        DEFAULT_NEXT_100TB = 0.060
+        DEFAULT_NEXT_350TB = 0.040
+        DEFAULT_NEXT_524TB = 0.030
+        DEFAULT_OVER_1024TB = 0.025
+
+        total_cost = 0.0
+        remaining_gb = data_transfer_gb
+
+        # First 10 TB
+        if remaining_gb > 0:
+            first_10tb_rate = self._lookup(
+                "cloudfront",
+                region,
+                "data_transfer_first_10tb_per_gb",
+                default=DEFAULT_FIRST_10TB,
+            )
+            tier_gb = min(remaining_gb, TIER_10TB)
+            total_cost += tier_gb * float(first_10tb_rate)
+            remaining_gb -= tier_gb
+
+        # Next 40 TB (10-50 TB range)
+        if remaining_gb > 0:
+            next_40tb_rate = self._lookup(
+                "cloudfront", region, "data_transfer_next_40tb_per_gb", default=DEFAULT_NEXT_40TB
+            )
+            tier_gb = min(remaining_gb, TIER_50TB - TIER_10TB)
+            total_cost += tier_gb * float(next_40tb_rate)
+            remaining_gb -= tier_gb
+
+        # Next 100 TB (50-150 TB range)
+        if remaining_gb > 0:
+            next_100tb_rate = self._lookup(
+                "cloudfront",
+                region,
+                "data_transfer_next_100tb_per_gb",
+                default=DEFAULT_NEXT_100TB,
+            )
+            tier_gb = min(remaining_gb, TIER_150TB - TIER_50TB)
+            total_cost += tier_gb * float(next_100tb_rate)
+            remaining_gb -= tier_gb
+
+        # Next 350 TB (150-500 TB range)
+        if remaining_gb > 0:
+            next_350tb_rate = self._lookup(
+                "cloudfront",
+                region,
+                "data_transfer_next_350tb_per_gb",
+                default=DEFAULT_NEXT_350TB,
+            )
+            tier_gb = min(remaining_gb, TIER_500TB - TIER_150TB)
+            total_cost += tier_gb * float(next_350tb_rate)
+            remaining_gb -= tier_gb
+
+        # Next 524 TB (500-1024 TB range)
+        if remaining_gb > 0:
+            next_524tb_rate = self._lookup(
+                "cloudfront",
+                region,
+                "data_transfer_next_524tb_per_gb",
+                default=DEFAULT_NEXT_524TB,
+            )
+            tier_gb = min(remaining_gb, TIER_1024TB - TIER_500TB)
+            total_cost += tier_gb * float(next_524tb_rate)
+            remaining_gb -= tier_gb
+
+        # Over 1024 TB
+        if remaining_gb > 0:
+            over_1024tb_rate = self._lookup(
+                "cloudfront",
+                region,
+                "data_transfer_over_1024tb_per_gb",
+                default=DEFAULT_OVER_1024TB,
+            )
+            total_cost += remaining_gb * float(over_1024tb_rate)
+
+        return total_cost
+
+    def price_kms(
+        self,
+        key_spec: str,
+        monthly_requests: int,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for a KMS key.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+        """
+        return list(self._price_kms_cache(key_spec, monthly_requests, region))
+
+    def _price_kms_uncached(
+        self,
+        key_spec: str,
+        monthly_requests: int,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for a KMS key.
+
+        Calculates KMS cost based on:
+        - Key charge: $1.00 per month per key (converted to hourly)
+        - Request charge: $0.03 per 10,000 symmetric requests or
+          $0.15 per 10,000 asymmetric requests
+
+        Note: AWS managed keys have no key charge (only request charges).
+        Customer managed keys are billed at $1.00/month.
+
+        Args:
+            key_spec: Key specification (SYMMETRIC_DEFAULT, RSA_2048, RSA_4096, ECC_NIST_P256).
+            monthly_requests: Estimated monthly API requests for cost calculation.
+            region: AWS region (default "us-east-1").
+
+        Returns:
+            List of LineItem objects for this KMS key.
+        """
+        # Default pricing
+        DEFAULT_KEY_PER_MONTH = 1.00
+        DEFAULT_SYMMETRIC_REQUESTS_PER_10000 = 0.03
+        DEFAULT_ASYMMETRIC_REQUESTS_PER_10000 = 0.15
+
+        # Hours per month for converting monthly to hourly
+        HOURS_PER_MONTH = 730.0
+
+        # Determine if key uses asymmetric pricing
+        is_asymmetric = key_spec in ("RSA_2048", "RSA_4096", "ECC_NIST_P256")
+
+        try:
+            key_per_month = self._lookup(
+                "kms", region, "key_per_month", default=DEFAULT_KEY_PER_MONTH
+            )
+
+            if is_asymmetric:
+                requests_per_10000 = self._lookup(
+                    "kms",
+                    region,
+                    "asymmetric_requests_per_10000",
+                    default=DEFAULT_ASYMMETRIC_REQUESTS_PER_10000,
+                )
+            else:
+                requests_per_10000 = self._lookup(
+                    "kms",
+                    region,
+                    "requests_per_10000",
+                    default=DEFAULT_SYMMETRIC_REQUESTS_PER_10000,
+                )
+
+            # Calculate key hourly cost (monthly charge / hours per month)
+            key_hourly_cost = float(key_per_month) / HOURS_PER_MONTH
+
+            # Calculate request cost (monthly requests / 10000 * price per 10000 / hours per month)
+            request_monthly_cost = (monthly_requests / 10000.0) * float(requests_per_10000)
+            request_hourly_cost = request_monthly_cost / HOURS_PER_MONTH
+
+            total_cost = key_hourly_cost + request_hourly_cost
+
+            logger.debug(
+                "KMS hourly cost for %s key with %d monthly requests: "
+                "key=$%.6f, requests=$%.6f, total=$%.6f",
+                key_spec,
+                monthly_requests,
+                key_hourly_cost,
+                request_hourly_cost,
+                total_cost,
+            )
+
+            return [
+                LineItem(
+                    usage_type=region_name("KMS-Keys", region),
+                    operation="GenerateDataKey",
+                    unit="Hrs",
+                    quantity=Decimal(1),
+                    rate=Decimal(str(key_hourly_cost)),
+                    product_attributes={"region": region, "key_spec": key_spec},
+                ),
+                LineItem(
+                    usage_type=region_name(
+                        "KMS-Requests-Asymmetric" if is_asymmetric else "KMS-Requests", region
+                    ),
+                    operation="GenerateDataKey",
+                    unit="Requests",
+                    quantity=Decimal(monthly_requests) / Decimal("730"),
+                    rate=Decimal(str(requests_per_10000)) / Decimal("10000"),
+                    product_attributes={"region": region, "key_spec": key_spec},
+                ),
+            ]
+
+        except (KeyError, TypeError, ValueError) as e:
+            logger.warning(
+                "Error calculating KMS price for %s in %s: %s. Using default.",
+                key_spec,
+                region,
+                e,
+            )
+            self._record_fallback(
+                "kms", region, "key_per_month", DEFAULT_KEY_PER_MONTH, reason=f"invalid value: {e}"
+            )
+
+        # Default fallback calculation
+        key_hourly_cost = DEFAULT_KEY_PER_MONTH / HOURS_PER_MONTH
+
+        if is_asymmetric:
+            requests_per_10000 = DEFAULT_ASYMMETRIC_REQUESTS_PER_10000
+        else:
+            requests_per_10000 = DEFAULT_SYMMETRIC_REQUESTS_PER_10000
+
+        request_monthly_cost = (monthly_requests / 10000.0) * requests_per_10000
+        request_hourly_cost = request_monthly_cost / HOURS_PER_MONTH
+
+        return [
+            LineItem(
+                usage_type=region_name("KMS-Keys", region),
+                operation="GenerateDataKey",
+                unit="Hrs",
+                quantity=Decimal(1),
+                rate=Decimal(str(key_hourly_cost)),
+                product_attributes={"region": region, "key_spec": key_spec},
+            ),
+            LineItem(
+                usage_type=region_name(
+                    "KMS-Requests-Asymmetric" if is_asymmetric else "KMS-Requests", region
+                ),
+                operation="GenerateDataKey",
+                unit="Requests",
+                quantity=Decimal(monthly_requests) / Decimal("730"),
+                rate=Decimal(str(requests_per_10000)) / Decimal("10000"),
+                product_attributes={"region": region, "key_spec": key_spec},
+            ),
+        ]
+
+    def get_kms_hourly_price(
+        self,
+        key_spec: str,
+        monthly_requests: int,
+        region: str = "us-east-1",
+    ) -> float:
+        """Get the hourly price for a KMS key."""
+        return _sum_line_items(
+            self.price_kms(
+                key_spec=key_spec,
+                monthly_requests=monthly_requests,
+                region=region,
+            )
+        )
+
+    def price_apigateway(
+        self,
+        api_type: str,
+        monthly_requests: int,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for an API Gateway API.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+        """
+        return list(self._price_apigateway_cache(api_type, monthly_requests, region))
+
+    def _price_apigateway_uncached(
+        self,
+        api_type: str,
+        monthly_requests: int,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for an API Gateway API.
+
+        Calculates API Gateway cost based on:
+        - API type: REST, HTTP, or WEBSOCKET
+        - Monthly requests (first million free for HTTP APIs)
+
+        Pricing (us-east-1):
+        - REST API: $3.50 per million requests
+        - HTTP API: $1.00 per million requests (first million free)
+        - WebSocket API: $1.00 per million messages + $0.25 per million connection minutes
+
+        Note: For simulation purposes, we don't apply free tier for HTTP APIs
+        to get consistent cost attribution per API.
+
+        Args:
+            api_type: Type of API (REST, HTTP, WEBSOCKET).
+            monthly_requests: Estimated monthly API requests.
+            region: AWS region (default "us-east-1").
+
+        Returns:
+            List of LineItem objects for this API Gateway API.
+        """
+        # Default pricing per million requests
+        DEFAULT_REST_PRICE = 3.50
+        DEFAULT_HTTP_PRICE = 1.00
+        DEFAULT_WEBSOCKET_MESSAGE_PRICE = 1.00
+        DEFAULT_WEBSOCKET_CONNECTION_PRICE = 0.25
+
+        try:
+            # Calculate based on API type
+            if api_type == "WEBSOCKET":
+                # For WebSocket, we charge for messages and connection minutes
+                # Simplified: assume monthly_requests = messages
+                # Connection minutes estimated as 10% of messages (connections held for ~1min avg)
+                messages_per_million = self._lookup(
+                    "apigateway",
+                    region,
+                    api_type,
+                    "messages_per_million",
+                    default=DEFAULT_WEBSOCKET_MESSAGE_PRICE,
+                )
+                connection_minutes_per_million = self._lookup(
+                    "apigateway",
+                    region,
+                    api_type,
+                    "connection_minutes_per_million",
+                    default=DEFAULT_WEBSOCKET_CONNECTION_PRICE,
+                )
+
+                logger.debug(
+                    "API Gateway WEBSOCKET line items for %d monthly messages",
+                    monthly_requests,
+                )
+
+                return [
+                    LineItem(
+                        usage_type=always_short("ApiGatewayMessage", region),
+                        operation="ApiGatewayRequest",
+                        unit="Requests",
+                        quantity=Decimal(monthly_requests) / Decimal("730"),
+                        rate=Decimal(str(messages_per_million)) / Decimal("1000000"),
+                        product_attributes={"region": region, "api_type": api_type},
+                    ),
+                    LineItem(
+                        usage_type=always_short("ApiGatewayMinute", region),
+                        operation="ApiGatewayRequest",
+                        unit="Minutes",
+                        quantity=(Decimal(monthly_requests) * Decimal("0.1")) / Decimal("730"),
+                        rate=Decimal(str(connection_minutes_per_million)) / Decimal("1000000"),
+                        product_attributes={"region": region, "api_type": api_type},
+                    ),
+                ]
+
+            # REST, HTTP, and any unknown api_type default to REST-shaped pricing.
+            default_price_per_million = (
+                DEFAULT_HTTP_PRICE if api_type == "HTTP" else DEFAULT_REST_PRICE
+            )
+            price_per_million = self._lookup(
+                "apigateway",
+                region,
+                api_type,
+                "requests_per_million",
+                default=default_price_per_million,
+            )
+
+            logger.debug(
+                "API Gateway %s line item for %d monthly requests",
+                api_type,
+                monthly_requests,
+            )
+
+            return [
+                LineItem(
+                    usage_type=always_short(
+                        "ApiGatewayHttpRequest" if api_type == "HTTP" else "ApiGatewayRequest",
+                        region,
+                    ),
+                    operation="ApiGatewayRequest",
+                    unit="Requests",
+                    quantity=Decimal(monthly_requests) / Decimal("730"),
+                    rate=Decimal(str(price_per_million)) / Decimal("1000000"),
+                    product_attributes={"region": region, "api_type": api_type},
+                )
+            ]
+
+        except (KeyError, TypeError, ValueError) as e:
+            logger.warning(
+                "Error calculating API Gateway price for %s API in %s: %s. Using default.",
+                api_type,
+                region,
+                e,
+            )
+            fallback_default = (
+                DEFAULT_WEBSOCKET_MESSAGE_PRICE if api_type == "WEBSOCKET" else DEFAULT_REST_PRICE
+            )
+            self._record_fallback(
+                "apigateway",
+                region,
+                f"{api_type}.requests_per_million",
+                fallback_default,
+                reason=f"invalid value: {e}",
+            )
+
+        # Default fallback calculation
+        if api_type == "REST":
+            price_per_million = DEFAULT_REST_PRICE
+        elif api_type == "HTTP":
+            price_per_million = DEFAULT_HTTP_PRICE
+        elif api_type == "WEBSOCKET":
+            # Simplified: use message price only (no connection-minutes fallback)
+            price_per_million = DEFAULT_WEBSOCKET_MESSAGE_PRICE
+        else:
+            price_per_million = DEFAULT_REST_PRICE
+
+        usage_type = always_short(
+            "ApiGatewayMessage"
+            if api_type == "WEBSOCKET"
+            else ("ApiGatewayHttpRequest" if api_type == "HTTP" else "ApiGatewayRequest"),
+            region,
+        )
+        return [
+            LineItem(
+                usage_type=usage_type,
+                operation="ApiGatewayRequest",
+                unit="Requests",
+                quantity=Decimal(monthly_requests) / Decimal("730"),
+                rate=Decimal(str(price_per_million)) / Decimal("1000000"),
+                product_attributes={"region": region, "api_type": api_type},
+            )
+        ]
+
+    def get_apigateway_hourly_price(
+        self,
+        api_type: str,
+        monthly_requests: int,
+        region: str = "us-east-1",
+    ) -> float:
+        """Get the hourly price for an API Gateway API."""
+        return _sum_line_items(
+            self.price_apigateway(
+                api_type=api_type,
+                monthly_requests=monthly_requests,
+                region=region,
+            )
+        )
+
+    def price_secretsmanager(
+        self,
+        monthly_api_calls: int,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for a Secrets Manager secret.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+        """
+        return list(self._price_secretsmanager_cache(monthly_api_calls, region))
+
+    def _price_secretsmanager_uncached(
+        self,
+        monthly_api_calls: int,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for a Secrets Manager secret.
+
+        Calculates Secrets Manager cost based on:
+        - Secret storage: $0.40/secret-month
+        - API calls: $0.05/10,000 API calls
+
+        Pricing (us-east-1):
+        - Secret: $0.40 per secret per month
+        - API calls: $0.05 per 10,000 API calls
+
+        Args:
+            monthly_api_calls: Estimated monthly API calls.
+            region: AWS region (default "us-east-1").
+
+        Returns:
+            List of LineItem objects for this Secrets Manager secret.
+        """
+        # Default pricing
+        DEFAULT_SECRET_PER_MONTH = 0.40
+        DEFAULT_API_CALLS_PER_10000 = 0.05
+
+        # Hours per month for converting monthly to hourly
+        HOURS_PER_MONTH = 730.0
+
+        try:
+            secret_per_month = self._lookup(
+                "secretsmanager", region, "secret_per_month", default=DEFAULT_SECRET_PER_MONTH
+            )
+            api_calls_per_10000 = self._lookup(
+                "secretsmanager",
+                region,
+                "api_calls_per_10000",
+                default=DEFAULT_API_CALLS_PER_10000,
+            )
+
+            # Calculate secret storage cost (hourly from monthly)
+            secret_cost = float(secret_per_month) / HOURS_PER_MONTH
+
+            # Calculate API call cost (hourly from monthly estimate)
+            api_call_units = monthly_api_calls / 10000.0
+            monthly_api_cost = api_call_units * float(api_calls_per_10000)
+            api_cost = monthly_api_cost / HOURS_PER_MONTH
+
+            total_cost = secret_cost + api_cost
+
+            logger.debug(
+                "Secrets Manager hourly cost with %d monthly API calls: "
+                "secret=$%.6f, api=$%.6f, total=$%.6f",
+                monthly_api_calls,
+                secret_cost,
+                api_cost,
+                total_cost,
+            )
+
+            return [
+                LineItem(
+                    usage_type=always_short("AWSSecretsManager-Secrets", region),
+                    operation="GetSecretValue",
+                    unit="Hrs",
+                    quantity=Decimal(1),
+                    rate=Decimal(str(secret_cost)),
+                    product_attributes={"region": region},
+                ),
+                LineItem(
+                    usage_type=always_short("AWSSecretsManagerAPIRequest", region),
+                    operation="GetSecretValue",
+                    unit="Requests",
+                    quantity=Decimal(monthly_api_calls) / Decimal("730"),
+                    rate=Decimal(str(api_calls_per_10000)) / Decimal("10000"),
+                    product_attributes={"region": region},
+                ),
+            ]
+
+        except (KeyError, TypeError, ValueError) as e:
+            logger.warning(
+                "Error calculating Secrets Manager price in %s: %s. Using default.",
+                region,
+                e,
+            )
+            self._record_fallback(
+                "secretsmanager",
+                region,
+                "secret_per_month",
+                DEFAULT_SECRET_PER_MONTH,
+                reason=f"invalid value: {e}",
+            )
+
+        # Default fallback calculation
+        secret_cost = DEFAULT_SECRET_PER_MONTH / HOURS_PER_MONTH
+        api_cost = (monthly_api_calls / 10000.0 * DEFAULT_API_CALLS_PER_10000) / HOURS_PER_MONTH
+        return [
+            LineItem(
+                usage_type=always_short("AWSSecretsManager-Secrets", region),
+                operation="GetSecretValue",
+                unit="Hrs",
+                quantity=Decimal(1),
+                rate=Decimal(str(secret_cost)),
+                product_attributes={"region": region},
+            ),
+            LineItem(
+                usage_type=always_short("AWSSecretsManagerAPIRequest", region),
+                operation="GetSecretValue",
+                unit="Requests",
+                quantity=Decimal(monthly_api_calls) / Decimal("730"),
+                rate=Decimal(str(DEFAULT_API_CALLS_PER_10000)) / Decimal("10000"),
+                product_attributes={"region": region},
+            ),
+        ]
+
+    def get_secretsmanager_hourly_price(
+        self,
+        monthly_api_calls: int,
+        region: str = "us-east-1",
+    ) -> float:
+        """Get the hourly price for a Secrets Manager secret."""
+        return _sum_line_items(
+            self.price_secretsmanager(
+                monthly_api_calls=monthly_api_calls,
+                region=region,
+            )
+        )
+
+    def price_bedrock(
+        self,
+        provider: str,
+        model: str,
+        tier: str = "standard",
+        input_tokens_per_hour: int = 0,
+        output_tokens_per_hour: int = 0,
+        cache_read_tokens_per_hour: int = 0,
+        cache_write_tokens_per_hour: int = 0,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Calculate line items for Amazon Bedrock foundation model inference.
+
+        Args:
+            provider: Model provider (e.g., 'Amazon', 'Anthropic', 'Meta').
+            model: Model name (e.g., 'Nova 2.0 Lite', 'Claude 3 Haiku').
+            tier: Pricing tier ('standard', 'batch', 'global_standard', 'global_batch').
+            input_tokens_per_hour: Estimated input tokens consumed per hour.
+            output_tokens_per_hour: Estimated output tokens consumed per hour.
+            cache_read_tokens_per_hour: Optional prompt cache read tokens per hour.
+            cache_write_tokens_per_hour: Optional prompt cache write tokens per hour.
+            region: AWS region.
+
+        Returns:
+            List of LineItem objects for token usage.
+        """
+        cached = self._price_bedrock_cache(
+            provider,
+            model,
+            tier,
+            input_tokens_per_hour,
+            output_tokens_per_hour,
+            cache_read_tokens_per_hour,
+            cache_write_tokens_per_hour,
+            region,
+        )
+        return list(cached)
+
+    def _price_bedrock_uncached(
+        self,
+        provider: str,
+        model: str,
+        tier: str,
+        input_tokens_per_hour: int,
+        output_tokens_per_hour: int,
+        cache_read_tokens_per_hour: int,
+        cache_write_tokens_per_hour: int,
+        region: str,
+    ) -> list[LineItem]:
+        """Uncached implementation of price_bedrock."""
+        items: list[LineItem] = []
+        product_attrs = {
+            "region": region,
+            "provider": provider,
+            "model": model,
+            "tier": tier,
+        }
+
+        # Look up input token rate & usage type
+        found_in, _, in_rate = self._traverse(
+            "bedrock", region, "models", provider, model, tier, "input_per_million"
+        )
+        _, _, in_usage = self._traverse(
+            "bedrock", region, "models", provider, model, tier, "input_usagetype"
+        )
+        if not found_in or in_rate is None:
+            self._record_fallback(
+                "bedrock",
+                region,
+                f"models.{provider}.{model}.{tier}.input_per_million",
+                DEFAULT_BEDROCK_INPUT_PRICE,
+            )
+            in_rate_val = DEFAULT_BEDROCK_INPUT_PRICE
+            in_usage_val = f"USE1-{model.replace(' ', '')}-input-tokens"
+        else:
+            in_rate_val = float(in_rate)
+            in_usage_val = str(in_usage)
+
+        if input_tokens_per_hour > 0:
+            items.append(
+                LineItem(
+                    usage_type=in_usage_val,
+                    operation="InvokeModel",
+                    unit="Tokens",
+                    quantity=Decimal(input_tokens_per_hour),
+                    rate=Decimal(str(in_rate_val)) / Decimal("1000000"),
+                    product_attributes=product_attrs,
+                )
+            )
+
+        # Look up output token rate & usage type
+        found_out, _, out_rate = self._traverse(
+            "bedrock", region, "models", provider, model, tier, "output_per_million"
+        )
+        _, _, out_usage = self._traverse(
+            "bedrock", region, "models", provider, model, tier, "output_usagetype"
+        )
+        if not found_out or out_rate is None:
+            self._record_fallback(
+                "bedrock",
+                region,
+                f"models.{provider}.{model}.{tier}.output_per_million",
+                DEFAULT_BEDROCK_OUTPUT_PRICE,
+            )
+            out_rate_val = DEFAULT_BEDROCK_OUTPUT_PRICE
+            out_usage_val = f"USE1-{model.replace(' ', '')}-output-tokens"
+        else:
+            out_rate_val = float(out_rate)
+            out_usage_val = str(out_usage)
+
+        if output_tokens_per_hour > 0:
+            items.append(
+                LineItem(
+                    usage_type=out_usage_val,
+                    operation="InvokeModel",
+                    unit="Tokens",
+                    quantity=Decimal(output_tokens_per_hour),
+                    rate=Decimal(str(out_rate_val)) / Decimal("1000000"),
+                    product_attributes=product_attrs,
+                )
+            )
+
+        # Optional cache read tokens
+        if cache_read_tokens_per_hour > 0:
+            found_cr, _, cr_rate = self._traverse(
+                "bedrock", region, "models", provider, model, tier, "cache_read_per_million"
+            )
+            _, _, cr_usage = self._traverse(
+                "bedrock", region, "models", provider, model, tier, "cache_read_usagetype"
+            )
+            if found_cr and cr_rate is not None and cr_usage is not None:
+                items.append(
+                    LineItem(
+                        usage_type=str(cr_usage),
+                        operation="InvokeModel",
+                        unit="Tokens",
+                        quantity=Decimal(cache_read_tokens_per_hour),
+                        rate=Decimal(str(cr_rate)) / Decimal("1000000"),
+                        product_attributes=product_attrs,
+                    )
+                )
+
+        # Optional cache write tokens
+        if cache_write_tokens_per_hour > 0:
+            found_cw, _, cw_rate = self._traverse(
+                "bedrock", region, "models", provider, model, tier, "cache_write_per_million"
+            )
+            _, _, cw_usage = self._traverse(
+                "bedrock", region, "models", provider, model, tier, "cache_write_usagetype"
+            )
+            if found_cw and cw_rate is not None and cw_usage is not None:
+                items.append(
+                    LineItem(
+                        usage_type=str(cw_usage),
+                        operation="InvokeModel",
+                        unit="Tokens",
+                        quantity=Decimal(cache_write_tokens_per_hour),
+                        rate=Decimal(str(cw_rate)) / Decimal("1000000"),
+                        product_attributes=product_attrs,
+                    )
+                )
+
+        return items
+
+    def get_bedrock_hourly_price(
+        self,
+        provider: str,
+        model: str,
+        tier: str = "standard",
+        input_tokens_per_hour: int = 0,
+        output_tokens_per_hour: int = 0,
+        cache_read_tokens_per_hour: int = 0,
+        cache_write_tokens_per_hour: int = 0,
+        region: str = "us-east-1",
+    ) -> float:
+        """Get the hourly price for Amazon Bedrock foundation model inference."""
+        return _sum_line_items(
+            self.price_bedrock(
+                provider=provider,
+                model=model,
+                tier=tier,
+                input_tokens_per_hour=input_tokens_per_hour,
+                output_tokens_per_hour=output_tokens_per_hour,
+                cache_read_tokens_per_hour=cache_read_tokens_per_hour,
+                cache_write_tokens_per_hour=cache_write_tokens_per_hour,
+                region=region,
+            )
+        )

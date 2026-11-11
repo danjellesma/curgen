@@ -1,0 +1,87 @@
+# scenarios/scale/50k_resources.yaml
+# INTERNAL PERFORMANCE BENCHMARK, NOT AN EXAMPLE. This file stress-tests the simulator and does
+# not look like a real company. For believable data, use scenarios/presets/ (catalog.yaml).
+# Scale Test Scenario - 50K Resources
+# Purpose: Performance testing CURGen at 50K resource scale
+# Duration: 2 weeks (336 hours)
+# Multi-account setup across multiple regions
+
+scenario_name: "Scale Test - 50K Resources"
+version: "1.0"
+
+company:
+  name: "Enterprise Corp"
+  accounts:
+    - id: "123456789012"
+      name: "Production"
+      regions:
+        - us-east-1
+        - us-west-2
+        - eu-west-1
+    - id: "234567890123"
+      name: "Development"
+      regions:
+        - us-east-1
+
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 336  # 2 weeks
+
+seed: 42
+
+output:
+  cur:
+    aggregation_enabled: true
+    hourly_window_days: 5
+
+scripted_events:
+  # Launch 25000 t3.micro instances
+  - hour: 0
+    action: launch_instances
+    account_id: "123456789012"
+    count: 25000
+    instance_type: t3.micro
+    tags:
+      Environment: Production
+      CostCenter: Engineering
+      Scale: "50K"
+
+  # Launch 15000 m5.large instances
+  - hour: 0
+    action: launch_instances
+    account_id: "234567890123"
+    count: 15000
+    instance_type: m5.large
+    tags:
+      Environment: Production
+      CostCenter: Platform
+      Scale: "50K"
+
+  # Launch 10000 r5.xlarge instances
+  - hour: 0
+    action: launch_instances
+    account_id: "123456789012"
+    count: 10000
+    instance_type: r5.xlarge
+    tags:
+      Environment: Production
+      CostCenter: DataTeam
+      Scale: "50K"
+
+  # Week 1: Terminate 10000 t3.micro instances
+  - hour: 168
+    action: terminate_instances
+    count: 10000
+    selector: "instance_type=t3.micro"
+
+  # Week 2: Stop 5000 m5.large instances
+  - hour: 280
+    action: stop_instances
+    count: 5000
+    selector: "instance_type=m5.large"
+
+  # End of simulation: Terminate remaining instances
+  - hour: 335
+    action: terminate_instances
+    count: 30000
+    selector: "all"

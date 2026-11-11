@@ -1,0 +1,97 @@
+<!-- GENERATED FILE -- do not edit. Run `uv run python scripts/gen_docs.py`. -->
+
+# Selector Keys
+
+Every non-tag selector key understood by `_matches_selector` — **77 in total**. A selector is a comma-separated list of `key=value` pairs; a resource must match every pair to be selected.
+
+```
+selector: "instance_type=t3.micro,state=running"
+```
+
+Generated from `curgen.selector.VALID_SELECTOR_KEYS`, the same set the scenario loader validates against, so an unknown key is rejected at load time with a did-you-mean suggestion rather than silently matching nothing.
+
+Tag selectors use a separate `tag:<key>=<value>` form and are **not** in this vocabulary — tag keys are arbitrary user data.
+
+| Key | Matches on |
+|---|---|
+| `alias` | KMS Key |
+| `ami_type` | EKS Node Group |
+| `api_id` | API Gateway |
+| `api_name` | API Gateway |
+| `api_state` | API Gateway |
+| `api_type` | API Gateway |
+| `bedrock_state` | Bedrock |
+| `billing_mode` | Dynamo DB |
+| `bucket_name` | S3Bucket |
+| `cloudfront_state` | Cloud Front Distribution |
+| `cluster_identifier` | Redshift |
+| `cluster_name` | ECS Cluster, EKS Cluster, EKS Node Group |
+| `connectivity_type` | NAT Gateway |
+| `db_instance_class` | RDS |
+| `db_instance_identifier` | RDS |
+| `distribution_id` | Cloud Front Distribution |
+| `domain_name` | Cloud Front Distribution, Open Search |
+| `ebs_state` | EBS |
+| `ecs_state` | ECS Cluster |
+| `eks_state` | EKS Cluster |
+| `enabled` | Cloud Front Distribution |
+| `endpoint_name` | Bedrock |
+| `endpoint_type` | API Gateway |
+| `engine` | Elasti Cache, RDS |
+| `engine_version` | Elasti Cache, Open Search, RDS |
+| `fifo_queue` | SQS Queue |
+| `fifo_topic` | SNS Topic |
+| `function_name` | Lambda |
+| `instance_type` | EC2, Open Search |
+| `key_id` | KMS Key |
+| `key_spec` | KMS Key |
+| `key_usage` | KMS Key |
+| `kms_key_id` | Cloud Watch Logs, Secrets Manager |
+| `kms_state` | KMS Key |
+| `kubernetes_version` | EKS Cluster |
+| `launch_type` | ECS Service, ECS Task |
+| `lb_type` | ELB |
+| `log_group_name` | Cloud Watch Logs |
+| `logs_state` | Cloud Watch Logs |
+| `memory_mb` | Lambda |
+| `model_id` | Bedrock |
+| `monthly_requests` | API Gateway, Cloud Front Distribution, KMS Key, SQS Queue |
+| `multi_az` | RDS |
+| `nat_gateway_id` | NAT Gateway |
+| `nat_state` | NAT Gateway |
+| `node_type` | Elasti Cache, Redshift |
+| `nodegroup_name` | EKS Node Group |
+| `opensearch_state` | Open Search |
+| `origin_domain` | Cloud Front Distribution |
+| `price_class` | Cloud Front Distribution |
+| `provider` | Bedrock |
+| `queue_name` | SQS Queue |
+| `rds_state` | RDS |
+| `redshift_state` | Redshift |
+| `resource_type` | , API Gateway, Bedrock, Cloud Front Distribution, Cloud Watch Logs, Dynamo DB, EBS, EC2, ECS Cluster, ECS Service, ECS Task, EKS Cluster, EKS Node Group, ELB, Elasti Cache, KMS Key, Lambda, NAT Gateway, Open Search, RDS, Redshift, S3Bucket, SNS Topic, SQS Queue, Secrets Manager |
+| `retention_days` | Cloud Watch Logs |
+| `rotation_enabled` | Secrets Manager |
+| `runtime` | Lambda |
+| `s3_state` | S3Bucket |
+| `scheme` | ELB |
+| `secret_name` | Secrets Manager |
+| `secrets_state` | Secrets Manager |
+| `service_name` | ECS Service |
+| `sns_state` | SNS Topic |
+| `sqs_state` | SQS Queue |
+| `state` | , API Gateway, Bedrock, Cloud Front Distribution, Cloud Watch Logs, Dynamo DB, EBS, EC2, ECS Cluster, ECS Service, ECS Task, EKS Cluster, EKS Node Group, ELB, Elasti Cache, KMS Key, Lambda, NAT Gateway, Open Search, RDS, Redshift, S3Bucket, SNS Topic, SQS Queue, Secrets Manager |
+| `storage_class` | S3Bucket |
+| `storage_type` | RDS |
+| `subnet_id` | NAT Gateway |
+| `table_class` | Dynamo DB |
+| `table_name` | Dynamo DB |
+| `task_definition` | ECS Service |
+| `tier` | Bedrock |
+| `topic_name` | SNS Topic |
+| `versioning_enabled` | S3Bucket |
+| `volume_type` | EBS |
+| `vpc_id` | NAT Gateway |
+
+## Generic keys
+
+`all`, `tag:<key>=<value>`, `state=<state>` and `resource_type=<service>` work against every service. Everything else is service-specific — `instance_type` is an EC2 field, `runtime` is Lambda's, and so on.

@@ -1,0 +1,951 @@
+# Preset: enterprise
+# Who: Corvessa Holdings (invented), a global group of roughly 10,000 people with many business units.
+# What: consolidated billing over 29 accounts in five regions (one account per region, because
+# resources land in an account's first region). Mostly 4xlarge fleets rather than vast counts, a
+# GPU training fleet, large warehouses, and a multi-petabyte lake, so the bill is enterprise-sized
+# while the run stays laptop-friendly. Business-hours and nightly rhythm, weekend dev shutdown,
+# a day-14 regional migration, and waste. Daily rollup before the last 7 days keeps output small.
+
+scenario_name: "Enterprise Preset"
+version: "1.0"
+company: "Corvessa Holdings"
+seed: 106
+
+simulation:
+  start_date: "2026-10-01T00:00:00"  # a Thursday
+  duration_hours: 720  # 30 days
+  accounts:
+    - {id: '116000000001', name: corvessa-dev, regions: [us-east-1], payer_account_id: '116000000030'}
+    - {id: '116000000002', name: corvessa-retail-us-east-1, regions: [us-east-1], payer_account_id: '116000000030'}
+    - {id: '116000000003', name: corvessa-retail-eu-west-1, regions: [eu-west-1], payer_account_id: '116000000030'}
+    - {id: '116000000004', name: corvessa-retail-eu-central-1, regions: [eu-central-1], payer_account_id: '116000000030'}
+    - {id: '116000000005', name: corvessa-retail-ap-northeast-1, regions: [ap-northeast-1], payer_account_id: '116000000030'}
+    - {id: '116000000006', name: corvessa-finance-us-east-1, regions: [us-east-1], payer_account_id: '116000000030'}
+    - {id: '116000000007', name: corvessa-finance-eu-west-1, regions: [eu-west-1], payer_account_id: '116000000030'}
+    - {id: '116000000008', name: corvessa-finance-eu-central-1, regions: [eu-central-1], payer_account_id: '116000000030'}
+    - {id: '116000000009', name: corvessa-finance-ap-northeast-1, regions: [ap-northeast-1], payer_account_id: '116000000030'}
+    - {id: '116000000010', name: corvessa-travel-us-east-1, regions: [us-east-1], payer_account_id: '116000000030'}
+    - {id: '116000000011', name: corvessa-travel-eu-west-1, regions: [eu-west-1], payer_account_id: '116000000030'}
+    - {id: '116000000012', name: corvessa-travel-eu-central-1, regions: [eu-central-1], payer_account_id: '116000000030'}
+    - {id: '116000000013', name: corvessa-travel-ap-northeast-1, regions: [ap-northeast-1], payer_account_id: '116000000030'}
+    - {id: '116000000014', name: corvessa-health-us-east-1, regions: [us-east-1], payer_account_id: '116000000030'}
+    - {id: '116000000015', name: corvessa-health-eu-west-1, regions: [eu-west-1], payer_account_id: '116000000030'}
+    - {id: '116000000016', name: corvessa-health-eu-central-1, regions: [eu-central-1], payer_account_id: '116000000030'}
+    - {id: '116000000017', name: corvessa-health-ap-northeast-1, regions: [ap-northeast-1], payer_account_id: '116000000030'}
+    - {id: '116000000018', name: corvessa-insurance-us-east-1, regions: [us-east-1], payer_account_id: '116000000030'}
+    - {id: '116000000019', name: corvessa-insurance-eu-west-1, regions: [eu-west-1], payer_account_id: '116000000030'}
+    - {id: '116000000020', name: corvessa-insurance-eu-central-1, regions: [eu-central-1], payer_account_id: '116000000030'}
+    - {id: '116000000021', name: corvessa-insurance-ap-northeast-1, regions: [ap-northeast-1], payer_account_id: '116000000030'}
+    - {id: '116000000022', name: corvessa-logistics-us-east-1, regions: [us-east-1], payer_account_id: '116000000030'}
+    - {id: '116000000023', name: corvessa-logistics-eu-west-1, regions: [eu-west-1], payer_account_id: '116000000030'}
+    - {id: '116000000024', name: corvessa-logistics-eu-central-1, regions: [eu-central-1], payer_account_id: '116000000030'}
+    - {id: '116000000025', name: corvessa-logistics-ap-northeast-1, regions: [ap-northeast-1], payer_account_id: '116000000030'}
+    - {id: '116000000026', name: corvessa-data, regions: [us-west-2], payer_account_id: '116000000030'}
+    - {id: '116000000027', name: corvessa-ml, regions: [us-west-2], payer_account_id: '116000000030'}
+    - {id: '116000000028', name: corvessa-staging, regions: [us-east-1], payer_account_id: '116000000030'}
+    - {id: '116000000030', name: corvessa-shared, regions: [us-east-1]}
+
+# Estate that already exists when the window opens.
+baseline:
+  resources:
+    # retail-core team: retail-core stack (prod)
+    - {service: ec2, account_id: '116000000002', count: 54, instance_type: m6i.4xlarge, age_days: 210, tags: {team: retail-core, env: prod, service: retail-core-web, CostCenter: CC-610, stack: reta-use-a}}
+    - {service: ec2, account_id: '116000000002', count: 36, instance_type: c6i.4xlarge, age_days: 180, tags: {team: retail-core, env: prod, service: retail-core-api, CostCenter: CC-610, stack: reta-use-a}}
+    - {service: ec2, account_id: '116000000002', count: 27, instance_type: r6i.4xlarge, age_days: 150, tags: {team: retail-core, env: prod, service: retail-core-worker, CostCenter: CC-610, stack: reta-use-a}}
+    - {service: ebs, account_id: '116000000002', count: 117, volume_type: gp3, size_gb: 500, age_days: 180, tags: {team: retail-core, env: prod, service: retail-core-data, CostCenter: CC-610, stack: reta-use-a}}
+    - {service: rds, account_id: '116000000002', count: 4, db_instance_class: db.r6g.8xlarge, engine: postgres, multi_az: true, allocated_storage: 2500, age_days: 400, tags: {team: retail-core, env: prod, service: retail-core-db, CostCenter: CC-610, stack: reta-use-a}}
+    - {service: rds, account_id: '116000000002', count: 4, db_instance_class: db.r6g.4xlarge, engine: postgres, allocated_storage: 2500, age_days: 200, tags: {team: retail-core, env: prod, service: retail-core-db, CostCenter: CC-610, stack: reta-use-a, role: read-replica}}
+    - {service: elasticache, account_id: '116000000002', count: 3, engine: redis, node_type: cache.r6g.4xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: retail-core, env: prod, service: retail-core-cache, CostCenter: CC-610, stack: reta-use-a}}
+    - {service: elb, account_id: '116000000002', count: 4, lb_type: application, age_days: 210, tags: {team: retail-core, env: prod, service: retail-core-lb, CostCenter: CC-610, stack: reta-use-a}}
+    - {service: lambda, account_id: '116000000002', count: 72, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: retail-core, env: prod, service: retail-core-jobs, CostCenter: CC-610, stack: reta-use-a}}
+    - {service: dynamodb, account_id: '116000000002', count: 9, billing_mode: PROVISIONED, read_capacity_units: 950, write_capacity_units: 475, age_days: 120, tags: {team: retail-core, env: prod, service: retail-core-state, CostCenter: CC-610, stack: reta-use-a}}
+    # retail-edge team: retail-edge stack (prod)
+    - {service: ec2, account_id: '116000000002', count: 30, instance_type: m6i.xlarge, age_days: 210, tags: {team: retail-edge, env: prod, service: retail-edge-web, CostCenter: CC-610, stack: reta-use-b}}
+    - {service: ec2, account_id: '116000000002', count: 20, instance_type: c6i.2xlarge, age_days: 180, tags: {team: retail-edge, env: prod, service: retail-edge-api, CostCenter: CC-610, stack: reta-use-b}}
+    - {service: ec2, account_id: '116000000002', count: 15, instance_type: r6i.xlarge, age_days: 150, tags: {team: retail-edge, env: prod, service: retail-edge-worker, CostCenter: CC-610, stack: reta-use-b}}
+    - {service: ebs, account_id: '116000000002', count: 65, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: retail-edge, env: prod, service: retail-edge-data, CostCenter: CC-610, stack: reta-use-b}}
+    - {service: rds, account_id: '116000000002', count: 2, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: true, allocated_storage: 1000, age_days: 400, tags: {team: retail-edge, env: prod, service: retail-edge-db, CostCenter: CC-610, stack: reta-use-b}}
+    - {service: rds, account_id: '116000000002', count: 2, db_instance_class: db.r6g.xlarge, engine: postgres, allocated_storage: 1000, age_days: 200, tags: {team: retail-edge, env: prod, service: retail-edge-db, CostCenter: CC-610, stack: reta-use-b, role: read-replica}}
+    - {service: elasticache, account_id: '116000000002', count: 2, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: retail-edge, env: prod, service: retail-edge-cache, CostCenter: CC-610, stack: reta-use-b}}
+    - {service: elb, account_id: '116000000002', count: 2, lb_type: application, age_days: 210, tags: {team: retail-edge, env: prod, service: retail-edge-lb, CostCenter: CC-610, stack: reta-use-b}}
+    - {service: lambda, account_id: '116000000002', count: 40, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: retail-edge, env: prod, service: retail-edge-jobs, CostCenter: CC-610, stack: reta-use-b}}
+    - {service: dynamodb, account_id: '116000000002', count: 5, billing_mode: PROVISIONED, read_capacity_units: 550, write_capacity_units: 275, age_days: 120, tags: {team: retail-edge, env: prod, service: retail-edge-state, CostCenter: CC-610, stack: reta-use-b}}
+    - {service: s3, account_id: '116000000002', count: 1, age_days: 300, tags: {team: platform, env: prod, service: retail-assets-0, CostCenter: CC-610, stack: reta-use-net}}
+    # retail-core team: retail-core stack (prod)
+    - {service: ec2, account_id: '116000000003', count: 36, instance_type: m6i.4xlarge, age_days: 210, tags: {team: retail-core, env: prod, service: retail-core-web, CostCenter: CC-610, stack: reta-euw-a}}
+    - {service: ec2, account_id: '116000000003', count: 24, instance_type: c6i.4xlarge, age_days: 180, tags: {team: retail-core, env: prod, service: retail-core-api, CostCenter: CC-610, stack: reta-euw-a}}
+    - {service: ec2, account_id: '116000000003', count: 18, instance_type: r6i.4xlarge, age_days: 150, tags: {team: retail-core, env: prod, service: retail-core-worker, CostCenter: CC-610, stack: reta-euw-a}}
+    - {service: ebs, account_id: '116000000003', count: 78, volume_type: gp3, size_gb: 500, age_days: 180, tags: {team: retail-core, env: prod, service: retail-core-data, CostCenter: CC-610, stack: reta-euw-a}}
+    - {service: rds, account_id: '116000000003', count: 3, db_instance_class: db.r6g.8xlarge, engine: postgres, multi_az: true, allocated_storage: 2500, age_days: 400, tags: {team: retail-core, env: prod, service: retail-core-db, CostCenter: CC-610, stack: reta-euw-a}}
+    - {service: rds, account_id: '116000000003', count: 3, db_instance_class: db.r6g.4xlarge, engine: postgres, allocated_storage: 2500, age_days: 200, tags: {team: retail-core, env: prod, service: retail-core-db, CostCenter: CC-610, stack: reta-euw-a, role: read-replica}}
+    - {service: elasticache, account_id: '116000000003', count: 2, engine: redis, node_type: cache.r6g.4xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: retail-core, env: prod, service: retail-core-cache, CostCenter: CC-610, stack: reta-euw-a}}
+    - {service: elb, account_id: '116000000003', count: 3, lb_type: application, age_days: 210, tags: {team: retail-core, env: prod, service: retail-core-lb, CostCenter: CC-610, stack: reta-euw-a}}
+    - {service: lambda, account_id: '116000000003', count: 48, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: retail-core, env: prod, service: retail-core-jobs, CostCenter: CC-610, stack: reta-euw-a}}
+    - {service: dynamodb, account_id: '116000000003', count: 6, billing_mode: PROVISIONED, read_capacity_units: 650, write_capacity_units: 325, age_days: 120, tags: {team: retail-core, env: prod, service: retail-core-state, CostCenter: CC-610, stack: reta-euw-a}}
+    # retail-edge team: retail-edge stack (prod)
+    - {service: ec2, account_id: '116000000003', count: 30, instance_type: m6i.xlarge, age_days: 210, tags: {team: retail-edge, env: prod, service: retail-edge-web, CostCenter: CC-610, stack: reta-euw-b}}
+    - {service: ec2, account_id: '116000000003', count: 20, instance_type: c6i.2xlarge, age_days: 180, tags: {team: retail-edge, env: prod, service: retail-edge-api, CostCenter: CC-610, stack: reta-euw-b}}
+    - {service: ec2, account_id: '116000000003', count: 15, instance_type: r6i.xlarge, age_days: 150, tags: {team: retail-edge, env: prod, service: retail-edge-worker, CostCenter: CC-610, stack: reta-euw-b}}
+    - {service: ebs, account_id: '116000000003', count: 65, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: retail-edge, env: prod, service: retail-edge-data, CostCenter: CC-610, stack: reta-euw-b}}
+    - {service: rds, account_id: '116000000003', count: 2, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: true, allocated_storage: 1000, age_days: 400, tags: {team: retail-edge, env: prod, service: retail-edge-db, CostCenter: CC-610, stack: reta-euw-b}}
+    - {service: rds, account_id: '116000000003', count: 2, db_instance_class: db.r6g.xlarge, engine: postgres, allocated_storage: 1000, age_days: 200, tags: {team: retail-edge, env: prod, service: retail-edge-db, CostCenter: CC-610, stack: reta-euw-b, role: read-replica}}
+    - {service: elasticache, account_id: '116000000003', count: 2, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: retail-edge, env: prod, service: retail-edge-cache, CostCenter: CC-610, stack: reta-euw-b}}
+    - {service: elb, account_id: '116000000003', count: 2, lb_type: application, age_days: 210, tags: {team: retail-edge, env: prod, service: retail-edge-lb, CostCenter: CC-610, stack: reta-euw-b}}
+    - {service: lambda, account_id: '116000000003', count: 40, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: retail-edge, env: prod, service: retail-edge-jobs, CostCenter: CC-610, stack: reta-euw-b}}
+    - {service: dynamodb, account_id: '116000000003', count: 5, billing_mode: PROVISIONED, read_capacity_units: 550, write_capacity_units: 275, age_days: 120, tags: {team: retail-edge, env: prod, service: retail-edge-state, CostCenter: CC-610, stack: reta-euw-b}}
+    - {service: s3, account_id: '116000000003', count: 1, age_days: 300, tags: {team: platform, env: prod, service: retail-assets-1, CostCenter: CC-610, stack: reta-euw-net}}
+    # retail-core team: retail-core stack (prod)
+    - {service: ec2, account_id: '116000000004', count: 36, instance_type: m6i.4xlarge, age_days: 210, tags: {team: retail-core, env: prod, service: retail-core-web, CostCenter: CC-610, stack: reta-euc-a}}
+    - {service: ec2, account_id: '116000000004', count: 24, instance_type: c6i.4xlarge, age_days: 180, tags: {team: retail-core, env: prod, service: retail-core-api, CostCenter: CC-610, stack: reta-euc-a}}
+    - {service: ec2, account_id: '116000000004', count: 18, instance_type: r6i.4xlarge, age_days: 150, tags: {team: retail-core, env: prod, service: retail-core-worker, CostCenter: CC-610, stack: reta-euc-a}}
+    - {service: ebs, account_id: '116000000004', count: 78, volume_type: gp3, size_gb: 500, age_days: 180, tags: {team: retail-core, env: prod, service: retail-core-data, CostCenter: CC-610, stack: reta-euc-a}}
+    - {service: rds, account_id: '116000000004', count: 3, db_instance_class: db.r6g.8xlarge, engine: postgres, multi_az: true, allocated_storage: 2500, age_days: 400, tags: {team: retail-core, env: prod, service: retail-core-db, CostCenter: CC-610, stack: reta-euc-a}}
+    - {service: rds, account_id: '116000000004', count: 3, db_instance_class: db.r6g.4xlarge, engine: postgres, allocated_storage: 2500, age_days: 200, tags: {team: retail-core, env: prod, service: retail-core-db, CostCenter: CC-610, stack: reta-euc-a, role: read-replica}}
+    - {service: elasticache, account_id: '116000000004', count: 2, engine: redis, node_type: cache.r6g.4xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: retail-core, env: prod, service: retail-core-cache, CostCenter: CC-610, stack: reta-euc-a}}
+    - {service: elb, account_id: '116000000004', count: 3, lb_type: application, age_days: 210, tags: {team: retail-core, env: prod, service: retail-core-lb, CostCenter: CC-610, stack: reta-euc-a}}
+    - {service: lambda, account_id: '116000000004', count: 48, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: retail-core, env: prod, service: retail-core-jobs, CostCenter: CC-610, stack: reta-euc-a}}
+    - {service: dynamodb, account_id: '116000000004', count: 6, billing_mode: PROVISIONED, read_capacity_units: 650, write_capacity_units: 325, age_days: 120, tags: {team: retail-core, env: prod, service: retail-core-state, CostCenter: CC-610, stack: reta-euc-a}}
+    # retail-edge team: retail-edge stack (prod)
+    - {service: ec2, account_id: '116000000004', count: 30, instance_type: m6i.xlarge, age_days: 210, tags: {team: retail-edge, env: prod, service: retail-edge-web, CostCenter: CC-610, stack: reta-euc-b}}
+    - {service: ec2, account_id: '116000000004', count: 20, instance_type: c6i.2xlarge, age_days: 180, tags: {team: retail-edge, env: prod, service: retail-edge-api, CostCenter: CC-610, stack: reta-euc-b}}
+    - {service: ec2, account_id: '116000000004', count: 15, instance_type: r6i.xlarge, age_days: 150, tags: {team: retail-edge, env: prod, service: retail-edge-worker, CostCenter: CC-610, stack: reta-euc-b}}
+    - {service: ebs, account_id: '116000000004', count: 65, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: retail-edge, env: prod, service: retail-edge-data, CostCenter: CC-610, stack: reta-euc-b}}
+    - {service: rds, account_id: '116000000004', count: 2, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: true, allocated_storage: 1000, age_days: 400, tags: {team: retail-edge, env: prod, service: retail-edge-db, CostCenter: CC-610, stack: reta-euc-b}}
+    - {service: rds, account_id: '116000000004', count: 2, db_instance_class: db.r6g.xlarge, engine: postgres, allocated_storage: 1000, age_days: 200, tags: {team: retail-edge, env: prod, service: retail-edge-db, CostCenter: CC-610, stack: reta-euc-b, role: read-replica}}
+    - {service: elasticache, account_id: '116000000004', count: 2, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: retail-edge, env: prod, service: retail-edge-cache, CostCenter: CC-610, stack: reta-euc-b}}
+    - {service: elb, account_id: '116000000004', count: 2, lb_type: application, age_days: 210, tags: {team: retail-edge, env: prod, service: retail-edge-lb, CostCenter: CC-610, stack: reta-euc-b}}
+    - {service: lambda, account_id: '116000000004', count: 40, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: retail-edge, env: prod, service: retail-edge-jobs, CostCenter: CC-610, stack: reta-euc-b}}
+    - {service: dynamodb, account_id: '116000000004', count: 5, billing_mode: PROVISIONED, read_capacity_units: 550, write_capacity_units: 275, age_days: 120, tags: {team: retail-edge, env: prod, service: retail-edge-state, CostCenter: CC-610, stack: reta-euc-b}}
+    - {service: s3, account_id: '116000000004', count: 1, age_days: 300, tags: {team: platform, env: prod, service: retail-assets-2, CostCenter: CC-610, stack: reta-euc-net}}
+    # retail-core team: retail-core stack (prod)
+    - {service: ec2, account_id: '116000000005', count: 36, instance_type: m6i.4xlarge, age_days: 210, tags: {team: retail-core, env: prod, service: retail-core-web, CostCenter: CC-610, stack: reta-apn-a}}
+    - {service: ec2, account_id: '116000000005', count: 24, instance_type: c6i.4xlarge, age_days: 180, tags: {team: retail-core, env: prod, service: retail-core-api, CostCenter: CC-610, stack: reta-apn-a}}
+    - {service: ec2, account_id: '116000000005', count: 18, instance_type: r6i.4xlarge, age_days: 150, tags: {team: retail-core, env: prod, service: retail-core-worker, CostCenter: CC-610, stack: reta-apn-a}}
+    - {service: ebs, account_id: '116000000005', count: 78, volume_type: gp3, size_gb: 500, age_days: 180, tags: {team: retail-core, env: prod, service: retail-core-data, CostCenter: CC-610, stack: reta-apn-a}}
+    - {service: rds, account_id: '116000000005', count: 3, db_instance_class: db.r6g.8xlarge, engine: postgres, multi_az: true, allocated_storage: 2500, age_days: 400, tags: {team: retail-core, env: prod, service: retail-core-db, CostCenter: CC-610, stack: reta-apn-a}}
+    - {service: rds, account_id: '116000000005', count: 3, db_instance_class: db.r6g.4xlarge, engine: postgres, allocated_storage: 2500, age_days: 200, tags: {team: retail-core, env: prod, service: retail-core-db, CostCenter: CC-610, stack: reta-apn-a, role: read-replica}}
+    - {service: elasticache, account_id: '116000000005', count: 2, engine: redis, node_type: cache.r6g.4xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: retail-core, env: prod, service: retail-core-cache, CostCenter: CC-610, stack: reta-apn-a}}
+    - {service: elb, account_id: '116000000005', count: 3, lb_type: application, age_days: 210, tags: {team: retail-core, env: prod, service: retail-core-lb, CostCenter: CC-610, stack: reta-apn-a}}
+    - {service: lambda, account_id: '116000000005', count: 48, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: retail-core, env: prod, service: retail-core-jobs, CostCenter: CC-610, stack: reta-apn-a}}
+    - {service: dynamodb, account_id: '116000000005', count: 6, billing_mode: PROVISIONED, read_capacity_units: 650, write_capacity_units: 325, age_days: 120, tags: {team: retail-core, env: prod, service: retail-core-state, CostCenter: CC-610, stack: reta-apn-a}}
+    # retail-edge team: retail-edge stack (prod)
+    - {service: ec2, account_id: '116000000005', count: 30, instance_type: m6i.xlarge, age_days: 210, tags: {team: retail-edge, env: prod, service: retail-edge-web, CostCenter: CC-610, stack: reta-apn-b}}
+    - {service: ec2, account_id: '116000000005', count: 20, instance_type: c6i.2xlarge, age_days: 180, tags: {team: retail-edge, env: prod, service: retail-edge-api, CostCenter: CC-610, stack: reta-apn-b}}
+    - {service: ec2, account_id: '116000000005', count: 15, instance_type: r6i.xlarge, age_days: 150, tags: {team: retail-edge, env: prod, service: retail-edge-worker, CostCenter: CC-610, stack: reta-apn-b}}
+    - {service: ebs, account_id: '116000000005', count: 65, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: retail-edge, env: prod, service: retail-edge-data, CostCenter: CC-610, stack: reta-apn-b}}
+    - {service: rds, account_id: '116000000005', count: 2, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: true, allocated_storage: 1000, age_days: 400, tags: {team: retail-edge, env: prod, service: retail-edge-db, CostCenter: CC-610, stack: reta-apn-b}}
+    - {service: rds, account_id: '116000000005', count: 2, db_instance_class: db.r6g.xlarge, engine: postgres, allocated_storage: 1000, age_days: 200, tags: {team: retail-edge, env: prod, service: retail-edge-db, CostCenter: CC-610, stack: reta-apn-b, role: read-replica}}
+    - {service: elasticache, account_id: '116000000005', count: 2, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: retail-edge, env: prod, service: retail-edge-cache, CostCenter: CC-610, stack: reta-apn-b}}
+    - {service: elb, account_id: '116000000005', count: 2, lb_type: application, age_days: 210, tags: {team: retail-edge, env: prod, service: retail-edge-lb, CostCenter: CC-610, stack: reta-apn-b}}
+    - {service: lambda, account_id: '116000000005', count: 40, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: retail-edge, env: prod, service: retail-edge-jobs, CostCenter: CC-610, stack: reta-apn-b}}
+    - {service: dynamodb, account_id: '116000000005', count: 5, billing_mode: PROVISIONED, read_capacity_units: 550, write_capacity_units: 275, age_days: 120, tags: {team: retail-edge, env: prod, service: retail-edge-state, CostCenter: CC-610, stack: reta-apn-b}}
+    - {service: s3, account_id: '116000000005', count: 1, age_days: 300, tags: {team: platform, env: prod, service: retail-assets-3, CostCenter: CC-610, stack: reta-apn-net}}
+    # finance-core team: finance-core stack (prod)
+    - {service: ec2, account_id: '116000000006', count: 54, instance_type: m6i.4xlarge, age_days: 210, tags: {team: finance-core, env: prod, service: finance-core-web, CostCenter: CC-620, stack: fina-use-a}}
+    - {service: ec2, account_id: '116000000006', count: 36, instance_type: c6i.4xlarge, age_days: 180, tags: {team: finance-core, env: prod, service: finance-core-api, CostCenter: CC-620, stack: fina-use-a}}
+    - {service: ec2, account_id: '116000000006', count: 27, instance_type: r6i.4xlarge, age_days: 150, tags: {team: finance-core, env: prod, service: finance-core-worker, CostCenter: CC-620, stack: fina-use-a}}
+    - {service: ebs, account_id: '116000000006', count: 117, volume_type: gp3, size_gb: 500, age_days: 180, tags: {team: finance-core, env: prod, service: finance-core-data, CostCenter: CC-620, stack: fina-use-a}}
+    - {service: rds, account_id: '116000000006', count: 4, db_instance_class: db.r6g.8xlarge, engine: postgres, multi_az: true, allocated_storage: 2500, age_days: 400, tags: {team: finance-core, env: prod, service: finance-core-db, CostCenter: CC-620, stack: fina-use-a}}
+    - {service: rds, account_id: '116000000006', count: 4, db_instance_class: db.r6g.4xlarge, engine: postgres, allocated_storage: 2500, age_days: 200, tags: {team: finance-core, env: prod, service: finance-core-db, CostCenter: CC-620, stack: fina-use-a, role: read-replica}}
+    - {service: elasticache, account_id: '116000000006', count: 3, engine: redis, node_type: cache.r6g.4xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: finance-core, env: prod, service: finance-core-cache, CostCenter: CC-620, stack: fina-use-a}}
+    - {service: elb, account_id: '116000000006', count: 4, lb_type: application, age_days: 210, tags: {team: finance-core, env: prod, service: finance-core-lb, CostCenter: CC-620, stack: fina-use-a}}
+    - {service: lambda, account_id: '116000000006', count: 72, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: finance-core, env: prod, service: finance-core-jobs, CostCenter: CC-620, stack: fina-use-a}}
+    - {service: dynamodb, account_id: '116000000006', count: 9, billing_mode: PROVISIONED, read_capacity_units: 950, write_capacity_units: 475, age_days: 120, tags: {team: finance-core, env: prod, service: finance-core-state, CostCenter: CC-620, stack: fina-use-a}}
+    # finance-edge team: finance-edge stack (prod)
+    - {service: ec2, account_id: '116000000006', count: 30, instance_type: m6i.xlarge, age_days: 210, tags: {team: finance-edge, env: prod, service: finance-edge-web, CostCenter: CC-620, stack: fina-use-b}}
+    - {service: ec2, account_id: '116000000006', count: 20, instance_type: c6i.2xlarge, age_days: 180, tags: {team: finance-edge, env: prod, service: finance-edge-api, CostCenter: CC-620, stack: fina-use-b}}
+    - {service: ec2, account_id: '116000000006', count: 15, instance_type: r6i.xlarge, age_days: 150, tags: {team: finance-edge, env: prod, service: finance-edge-worker, CostCenter: CC-620, stack: fina-use-b}}
+    - {service: ebs, account_id: '116000000006', count: 65, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: finance-edge, env: prod, service: finance-edge-data, CostCenter: CC-620, stack: fina-use-b}}
+    - {service: rds, account_id: '116000000006', count: 2, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: true, allocated_storage: 1000, age_days: 400, tags: {team: finance-edge, env: prod, service: finance-edge-db, CostCenter: CC-620, stack: fina-use-b}}
+    - {service: rds, account_id: '116000000006', count: 2, db_instance_class: db.r6g.xlarge, engine: postgres, allocated_storage: 1000, age_days: 200, tags: {team: finance-edge, env: prod, service: finance-edge-db, CostCenter: CC-620, stack: fina-use-b, role: read-replica}}
+    - {service: elasticache, account_id: '116000000006', count: 2, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: finance-edge, env: prod, service: finance-edge-cache, CostCenter: CC-620, stack: fina-use-b}}
+    - {service: elb, account_id: '116000000006', count: 2, lb_type: application, age_days: 210, tags: {team: finance-edge, env: prod, service: finance-edge-lb, CostCenter: CC-620, stack: fina-use-b}}
+    - {service: lambda, account_id: '116000000006', count: 40, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: finance-edge, env: prod, service: finance-edge-jobs, CostCenter: CC-620, stack: fina-use-b}}
+    - {service: dynamodb, account_id: '116000000006', count: 5, billing_mode: PROVISIONED, read_capacity_units: 550, write_capacity_units: 275, age_days: 120, tags: {team: finance-edge, env: prod, service: finance-edge-state, CostCenter: CC-620, stack: fina-use-b}}
+    - {service: s3, account_id: '116000000006', count: 1, age_days: 300, tags: {team: platform, env: prod, service: finance-assets-0, CostCenter: CC-620, stack: fina-use-net}}
+    # finance-core team: finance-core stack (prod)
+    - {service: ec2, account_id: '116000000007', count: 36, instance_type: m6i.4xlarge, age_days: 210, tags: {team: finance-core, env: prod, service: finance-core-web, CostCenter: CC-620, stack: fina-euw-a}}
+    - {service: ec2, account_id: '116000000007', count: 24, instance_type: c6i.4xlarge, age_days: 180, tags: {team: finance-core, env: prod, service: finance-core-api, CostCenter: CC-620, stack: fina-euw-a}}
+    - {service: ec2, account_id: '116000000007', count: 18, instance_type: r6i.4xlarge, age_days: 150, tags: {team: finance-core, env: prod, service: finance-core-worker, CostCenter: CC-620, stack: fina-euw-a}}
+    - {service: ebs, account_id: '116000000007', count: 78, volume_type: gp3, size_gb: 500, age_days: 180, tags: {team: finance-core, env: prod, service: finance-core-data, CostCenter: CC-620, stack: fina-euw-a}}
+    - {service: rds, account_id: '116000000007', count: 3, db_instance_class: db.r6g.8xlarge, engine: postgres, multi_az: true, allocated_storage: 2500, age_days: 400, tags: {team: finance-core, env: prod, service: finance-core-db, CostCenter: CC-620, stack: fina-euw-a}}
+    - {service: rds, account_id: '116000000007', count: 3, db_instance_class: db.r6g.4xlarge, engine: postgres, allocated_storage: 2500, age_days: 200, tags: {team: finance-core, env: prod, service: finance-core-db, CostCenter: CC-620, stack: fina-euw-a, role: read-replica}}
+    - {service: elasticache, account_id: '116000000007', count: 2, engine: redis, node_type: cache.r6g.4xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: finance-core, env: prod, service: finance-core-cache, CostCenter: CC-620, stack: fina-euw-a}}
+    - {service: elb, account_id: '116000000007', count: 3, lb_type: application, age_days: 210, tags: {team: finance-core, env: prod, service: finance-core-lb, CostCenter: CC-620, stack: fina-euw-a}}
+    - {service: lambda, account_id: '116000000007', count: 48, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: finance-core, env: prod, service: finance-core-jobs, CostCenter: CC-620, stack: fina-euw-a}}
+    - {service: dynamodb, account_id: '116000000007', count: 6, billing_mode: PROVISIONED, read_capacity_units: 650, write_capacity_units: 325, age_days: 120, tags: {team: finance-core, env: prod, service: finance-core-state, CostCenter: CC-620, stack: fina-euw-a}}
+    # finance-edge team: finance-edge stack (prod)
+    - {service: ec2, account_id: '116000000007', count: 30, instance_type: m6i.xlarge, age_days: 210, tags: {team: finance-edge, env: prod, service: finance-edge-web, CostCenter: CC-620, stack: fina-euw-b}}
+    - {service: ec2, account_id: '116000000007', count: 20, instance_type: c6i.2xlarge, age_days: 180, tags: {team: finance-edge, env: prod, service: finance-edge-api, CostCenter: CC-620, stack: fina-euw-b}}
+    - {service: ec2, account_id: '116000000007', count: 15, instance_type: r6i.xlarge, age_days: 150, tags: {team: finance-edge, env: prod, service: finance-edge-worker, CostCenter: CC-620, stack: fina-euw-b}}
+    - {service: ebs, account_id: '116000000007', count: 65, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: finance-edge, env: prod, service: finance-edge-data, CostCenter: CC-620, stack: fina-euw-b}}
+    - {service: rds, account_id: '116000000007', count: 2, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: true, allocated_storage: 1000, age_days: 400, tags: {team: finance-edge, env: prod, service: finance-edge-db, CostCenter: CC-620, stack: fina-euw-b}}
+    - {service: rds, account_id: '116000000007', count: 2, db_instance_class: db.r6g.xlarge, engine: postgres, allocated_storage: 1000, age_days: 200, tags: {team: finance-edge, env: prod, service: finance-edge-db, CostCenter: CC-620, stack: fina-euw-b, role: read-replica}}
+    - {service: elasticache, account_id: '116000000007', count: 2, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: finance-edge, env: prod, service: finance-edge-cache, CostCenter: CC-620, stack: fina-euw-b}}
+    - {service: elb, account_id: '116000000007', count: 2, lb_type: application, age_days: 210, tags: {team: finance-edge, env: prod, service: finance-edge-lb, CostCenter: CC-620, stack: fina-euw-b}}
+    - {service: lambda, account_id: '116000000007', count: 40, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: finance-edge, env: prod, service: finance-edge-jobs, CostCenter: CC-620, stack: fina-euw-b}}
+    - {service: dynamodb, account_id: '116000000007', count: 5, billing_mode: PROVISIONED, read_capacity_units: 550, write_capacity_units: 275, age_days: 120, tags: {team: finance-edge, env: prod, service: finance-edge-state, CostCenter: CC-620, stack: fina-euw-b}}
+    - {service: s3, account_id: '116000000007', count: 1, age_days: 300, tags: {team: platform, env: prod, service: finance-assets-1, CostCenter: CC-620, stack: fina-euw-net}}
+    # finance-core team: finance-core stack (prod)
+    - {service: ec2, account_id: '116000000008', count: 36, instance_type: m6i.4xlarge, age_days: 210, tags: {team: finance-core, env: prod, service: finance-core-web, CostCenter: CC-620, stack: fina-euc-a}}
+    - {service: ec2, account_id: '116000000008', count: 24, instance_type: c6i.4xlarge, age_days: 180, tags: {team: finance-core, env: prod, service: finance-core-api, CostCenter: CC-620, stack: fina-euc-a}}
+    - {service: ec2, account_id: '116000000008', count: 18, instance_type: r6i.4xlarge, age_days: 150, tags: {team: finance-core, env: prod, service: finance-core-worker, CostCenter: CC-620, stack: fina-euc-a}}
+    - {service: ebs, account_id: '116000000008', count: 78, volume_type: gp3, size_gb: 500, age_days: 180, tags: {team: finance-core, env: prod, service: finance-core-data, CostCenter: CC-620, stack: fina-euc-a}}
+    - {service: rds, account_id: '116000000008', count: 3, db_instance_class: db.r6g.8xlarge, engine: postgres, multi_az: true, allocated_storage: 2500, age_days: 400, tags: {team: finance-core, env: prod, service: finance-core-db, CostCenter: CC-620, stack: fina-euc-a}}
+    - {service: rds, account_id: '116000000008', count: 3, db_instance_class: db.r6g.4xlarge, engine: postgres, allocated_storage: 2500, age_days: 200, tags: {team: finance-core, env: prod, service: finance-core-db, CostCenter: CC-620, stack: fina-euc-a, role: read-replica}}
+    - {service: elasticache, account_id: '116000000008', count: 2, engine: redis, node_type: cache.r6g.4xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: finance-core, env: prod, service: finance-core-cache, CostCenter: CC-620, stack: fina-euc-a}}
+    - {service: elb, account_id: '116000000008', count: 3, lb_type: application, age_days: 210, tags: {team: finance-core, env: prod, service: finance-core-lb, CostCenter: CC-620, stack: fina-euc-a}}
+    - {service: lambda, account_id: '116000000008', count: 48, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: finance-core, env: prod, service: finance-core-jobs, CostCenter: CC-620, stack: fina-euc-a}}
+    - {service: dynamodb, account_id: '116000000008', count: 6, billing_mode: PROVISIONED, read_capacity_units: 650, write_capacity_units: 325, age_days: 120, tags: {team: finance-core, env: prod, service: finance-core-state, CostCenter: CC-620, stack: fina-euc-a}}
+    # finance-edge team: finance-edge stack (prod)
+    - {service: ec2, account_id: '116000000008', count: 30, instance_type: m6i.xlarge, age_days: 210, tags: {team: finance-edge, env: prod, service: finance-edge-web, CostCenter: CC-620, stack: fina-euc-b}}
+    - {service: ec2, account_id: '116000000008', count: 20, instance_type: c6i.2xlarge, age_days: 180, tags: {team: finance-edge, env: prod, service: finance-edge-api, CostCenter: CC-620, stack: fina-euc-b}}
+    - {service: ec2, account_id: '116000000008', count: 15, instance_type: r6i.xlarge, age_days: 150, tags: {team: finance-edge, env: prod, service: finance-edge-worker, CostCenter: CC-620, stack: fina-euc-b}}
+    - {service: ebs, account_id: '116000000008', count: 65, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: finance-edge, env: prod, service: finance-edge-data, CostCenter: CC-620, stack: fina-euc-b}}
+    - {service: rds, account_id: '116000000008', count: 2, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: true, allocated_storage: 1000, age_days: 400, tags: {team: finance-edge, env: prod, service: finance-edge-db, CostCenter: CC-620, stack: fina-euc-b}}
+    - {service: rds, account_id: '116000000008', count: 2, db_instance_class: db.r6g.xlarge, engine: postgres, allocated_storage: 1000, age_days: 200, tags: {team: finance-edge, env: prod, service: finance-edge-db, CostCenter: CC-620, stack: fina-euc-b, role: read-replica}}
+    - {service: elasticache, account_id: '116000000008', count: 2, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: finance-edge, env: prod, service: finance-edge-cache, CostCenter: CC-620, stack: fina-euc-b}}
+    - {service: elb, account_id: '116000000008', count: 2, lb_type: application, age_days: 210, tags: {team: finance-edge, env: prod, service: finance-edge-lb, CostCenter: CC-620, stack: fina-euc-b}}
+    - {service: lambda, account_id: '116000000008', count: 40, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: finance-edge, env: prod, service: finance-edge-jobs, CostCenter: CC-620, stack: fina-euc-b}}
+    - {service: dynamodb, account_id: '116000000008', count: 5, billing_mode: PROVISIONED, read_capacity_units: 550, write_capacity_units: 275, age_days: 120, tags: {team: finance-edge, env: prod, service: finance-edge-state, CostCenter: CC-620, stack: fina-euc-b}}
+    - {service: s3, account_id: '116000000008', count: 1, age_days: 300, tags: {team: platform, env: prod, service: finance-assets-2, CostCenter: CC-620, stack: fina-euc-net}}
+    # finance-core team: finance-core stack (prod)
+    - {service: ec2, account_id: '116000000009', count: 36, instance_type: m6i.4xlarge, age_days: 210, tags: {team: finance-core, env: prod, service: finance-core-web, CostCenter: CC-620, stack: fina-apn-a}}
+    - {service: ec2, account_id: '116000000009', count: 24, instance_type: c6i.4xlarge, age_days: 180, tags: {team: finance-core, env: prod, service: finance-core-api, CostCenter: CC-620, stack: fina-apn-a}}
+    - {service: ec2, account_id: '116000000009', count: 18, instance_type: r6i.4xlarge, age_days: 150, tags: {team: finance-core, env: prod, service: finance-core-worker, CostCenter: CC-620, stack: fina-apn-a}}
+    - {service: ebs, account_id: '116000000009', count: 78, volume_type: gp3, size_gb: 500, age_days: 180, tags: {team: finance-core, env: prod, service: finance-core-data, CostCenter: CC-620, stack: fina-apn-a}}
+    - {service: rds, account_id: '116000000009', count: 3, db_instance_class: db.r6g.8xlarge, engine: postgres, multi_az: true, allocated_storage: 2500, age_days: 400, tags: {team: finance-core, env: prod, service: finance-core-db, CostCenter: CC-620, stack: fina-apn-a}}
+    - {service: rds, account_id: '116000000009', count: 3, db_instance_class: db.r6g.4xlarge, engine: postgres, allocated_storage: 2500, age_days: 200, tags: {team: finance-core, env: prod, service: finance-core-db, CostCenter: CC-620, stack: fina-apn-a, role: read-replica}}
+    - {service: elasticache, account_id: '116000000009', count: 2, engine: redis, node_type: cache.r6g.4xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: finance-core, env: prod, service: finance-core-cache, CostCenter: CC-620, stack: fina-apn-a}}
+    - {service: elb, account_id: '116000000009', count: 3, lb_type: application, age_days: 210, tags: {team: finance-core, env: prod, service: finance-core-lb, CostCenter: CC-620, stack: fina-apn-a}}
+    - {service: lambda, account_id: '116000000009', count: 48, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: finance-core, env: prod, service: finance-core-jobs, CostCenter: CC-620, stack: fina-apn-a}}
+    - {service: dynamodb, account_id: '116000000009', count: 6, billing_mode: PROVISIONED, read_capacity_units: 650, write_capacity_units: 325, age_days: 120, tags: {team: finance-core, env: prod, service: finance-core-state, CostCenter: CC-620, stack: fina-apn-a}}
+    # finance-edge team: finance-edge stack (prod)
+    - {service: ec2, account_id: '116000000009', count: 30, instance_type: m6i.xlarge, age_days: 210, tags: {team: finance-edge, env: prod, service: finance-edge-web, CostCenter: CC-620, stack: fina-apn-b}}
+    - {service: ec2, account_id: '116000000009', count: 20, instance_type: c6i.2xlarge, age_days: 180, tags: {team: finance-edge, env: prod, service: finance-edge-api, CostCenter: CC-620, stack: fina-apn-b}}
+    - {service: ec2, account_id: '116000000009', count: 15, instance_type: r6i.xlarge, age_days: 150, tags: {team: finance-edge, env: prod, service: finance-edge-worker, CostCenter: CC-620, stack: fina-apn-b}}
+    - {service: ebs, account_id: '116000000009', count: 65, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: finance-edge, env: prod, service: finance-edge-data, CostCenter: CC-620, stack: fina-apn-b}}
+    - {service: rds, account_id: '116000000009', count: 2, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: true, allocated_storage: 1000, age_days: 400, tags: {team: finance-edge, env: prod, service: finance-edge-db, CostCenter: CC-620, stack: fina-apn-b}}
+    - {service: rds, account_id: '116000000009', count: 2, db_instance_class: db.r6g.xlarge, engine: postgres, allocated_storage: 1000, age_days: 200, tags: {team: finance-edge, env: prod, service: finance-edge-db, CostCenter: CC-620, stack: fina-apn-b, role: read-replica}}
+    - {service: elasticache, account_id: '116000000009', count: 2, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: finance-edge, env: prod, service: finance-edge-cache, CostCenter: CC-620, stack: fina-apn-b}}
+    - {service: elb, account_id: '116000000009', count: 2, lb_type: application, age_days: 210, tags: {team: finance-edge, env: prod, service: finance-edge-lb, CostCenter: CC-620, stack: fina-apn-b}}
+    - {service: lambda, account_id: '116000000009', count: 40, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: finance-edge, env: prod, service: finance-edge-jobs, CostCenter: CC-620, stack: fina-apn-b}}
+    - {service: dynamodb, account_id: '116000000009', count: 5, billing_mode: PROVISIONED, read_capacity_units: 550, write_capacity_units: 275, age_days: 120, tags: {team: finance-edge, env: prod, service: finance-edge-state, CostCenter: CC-620, stack: fina-apn-b}}
+    - {service: s3, account_id: '116000000009', count: 1, age_days: 300, tags: {team: platform, env: prod, service: finance-assets-3, CostCenter: CC-620, stack: fina-apn-net}}
+    # travel-core team: travel-core stack (prod)
+    - {service: ec2, account_id: '116000000010', count: 54, instance_type: m6i.4xlarge, age_days: 210, tags: {team: travel-core, env: prod, service: travel-core-web, CostCenter: CC-630, stack: trav-use-a}}
+    - {service: ec2, account_id: '116000000010', count: 36, instance_type: c6i.4xlarge, age_days: 180, tags: {team: travel-core, env: prod, service: travel-core-api, CostCenter: CC-630, stack: trav-use-a}}
+    - {service: ec2, account_id: '116000000010', count: 27, instance_type: r6i.4xlarge, age_days: 150, tags: {team: travel-core, env: prod, service: travel-core-worker, CostCenter: CC-630, stack: trav-use-a}}
+    - {service: ebs, account_id: '116000000010', count: 117, volume_type: gp3, size_gb: 500, age_days: 180, tags: {team: travel-core, env: prod, service: travel-core-data, CostCenter: CC-630, stack: trav-use-a}}
+    - {service: rds, account_id: '116000000010', count: 4, db_instance_class: db.r6g.8xlarge, engine: postgres, multi_az: true, allocated_storage: 2500, age_days: 400, tags: {team: travel-core, env: prod, service: travel-core-db, CostCenter: CC-630, stack: trav-use-a}}
+    - {service: rds, account_id: '116000000010', count: 4, db_instance_class: db.r6g.4xlarge, engine: postgres, allocated_storage: 2500, age_days: 200, tags: {team: travel-core, env: prod, service: travel-core-db, CostCenter: CC-630, stack: trav-use-a, role: read-replica}}
+    - {service: elasticache, account_id: '116000000010', count: 3, engine: redis, node_type: cache.r6g.4xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: travel-core, env: prod, service: travel-core-cache, CostCenter: CC-630, stack: trav-use-a}}
+    - {service: elb, account_id: '116000000010', count: 4, lb_type: application, age_days: 210, tags: {team: travel-core, env: prod, service: travel-core-lb, CostCenter: CC-630, stack: trav-use-a}}
+    - {service: lambda, account_id: '116000000010', count: 72, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: travel-core, env: prod, service: travel-core-jobs, CostCenter: CC-630, stack: trav-use-a}}
+    - {service: dynamodb, account_id: '116000000010', count: 9, billing_mode: PROVISIONED, read_capacity_units: 950, write_capacity_units: 475, age_days: 120, tags: {team: travel-core, env: prod, service: travel-core-state, CostCenter: CC-630, stack: trav-use-a}}
+    # travel-edge team: travel-edge stack (prod)
+    - {service: ec2, account_id: '116000000010', count: 30, instance_type: m6i.xlarge, age_days: 210, tags: {team: travel-edge, env: prod, service: travel-edge-web, CostCenter: CC-630, stack: trav-use-b}}
+    - {service: ec2, account_id: '116000000010', count: 20, instance_type: c6i.2xlarge, age_days: 180, tags: {team: travel-edge, env: prod, service: travel-edge-api, CostCenter: CC-630, stack: trav-use-b}}
+    - {service: ec2, account_id: '116000000010', count: 15, instance_type: r6i.xlarge, age_days: 150, tags: {team: travel-edge, env: prod, service: travel-edge-worker, CostCenter: CC-630, stack: trav-use-b}}
+    - {service: ebs, account_id: '116000000010', count: 65, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: travel-edge, env: prod, service: travel-edge-data, CostCenter: CC-630, stack: trav-use-b}}
+    - {service: rds, account_id: '116000000010', count: 2, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: true, allocated_storage: 1000, age_days: 400, tags: {team: travel-edge, env: prod, service: travel-edge-db, CostCenter: CC-630, stack: trav-use-b}}
+    - {service: rds, account_id: '116000000010', count: 2, db_instance_class: db.r6g.xlarge, engine: postgres, allocated_storage: 1000, age_days: 200, tags: {team: travel-edge, env: prod, service: travel-edge-db, CostCenter: CC-630, stack: trav-use-b, role: read-replica}}
+    - {service: elasticache, account_id: '116000000010', count: 2, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: travel-edge, env: prod, service: travel-edge-cache, CostCenter: CC-630, stack: trav-use-b}}
+    - {service: elb, account_id: '116000000010', count: 2, lb_type: application, age_days: 210, tags: {team: travel-edge, env: prod, service: travel-edge-lb, CostCenter: CC-630, stack: trav-use-b}}
+    - {service: lambda, account_id: '116000000010', count: 40, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: travel-edge, env: prod, service: travel-edge-jobs, CostCenter: CC-630, stack: trav-use-b}}
+    - {service: dynamodb, account_id: '116000000010', count: 5, billing_mode: PROVISIONED, read_capacity_units: 550, write_capacity_units: 275, age_days: 120, tags: {team: travel-edge, env: prod, service: travel-edge-state, CostCenter: CC-630, stack: trav-use-b}}
+    - {service: s3, account_id: '116000000010', count: 1, age_days: 300, tags: {team: platform, env: prod, service: travel-assets-0, CostCenter: CC-630, stack: trav-use-net}}
+    # travel-core team: travel-core stack (prod)
+    - {service: ec2, account_id: '116000000011', count: 36, instance_type: m6i.4xlarge, age_days: 210, tags: {team: travel-core, env: prod, service: travel-core-web, CostCenter: CC-630, stack: trav-euw-a}}
+    - {service: ec2, account_id: '116000000011', count: 24, instance_type: c6i.4xlarge, age_days: 180, tags: {team: travel-core, env: prod, service: travel-core-api, CostCenter: CC-630, stack: trav-euw-a}}
+    - {service: ec2, account_id: '116000000011', count: 18, instance_type: r6i.4xlarge, age_days: 150, tags: {team: travel-core, env: prod, service: travel-core-worker, CostCenter: CC-630, stack: trav-euw-a}}
+    - {service: ebs, account_id: '116000000011', count: 78, volume_type: gp3, size_gb: 500, age_days: 180, tags: {team: travel-core, env: prod, service: travel-core-data, CostCenter: CC-630, stack: trav-euw-a}}
+    - {service: rds, account_id: '116000000011', count: 3, db_instance_class: db.r6g.8xlarge, engine: postgres, multi_az: true, allocated_storage: 2500, age_days: 400, tags: {team: travel-core, env: prod, service: travel-core-db, CostCenter: CC-630, stack: trav-euw-a}}
+    - {service: rds, account_id: '116000000011', count: 3, db_instance_class: db.r6g.4xlarge, engine: postgres, allocated_storage: 2500, age_days: 200, tags: {team: travel-core, env: prod, service: travel-core-db, CostCenter: CC-630, stack: trav-euw-a, role: read-replica}}
+    - {service: elasticache, account_id: '116000000011', count: 2, engine: redis, node_type: cache.r6g.4xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: travel-core, env: prod, service: travel-core-cache, CostCenter: CC-630, stack: trav-euw-a}}
+    - {service: elb, account_id: '116000000011', count: 3, lb_type: application, age_days: 210, tags: {team: travel-core, env: prod, service: travel-core-lb, CostCenter: CC-630, stack: trav-euw-a}}
+    - {service: lambda, account_id: '116000000011', count: 48, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: travel-core, env: prod, service: travel-core-jobs, CostCenter: CC-630, stack: trav-euw-a}}
+    - {service: dynamodb, account_id: '116000000011', count: 6, billing_mode: PROVISIONED, read_capacity_units: 650, write_capacity_units: 325, age_days: 120, tags: {team: travel-core, env: prod, service: travel-core-state, CostCenter: CC-630, stack: trav-euw-a}}
+    # travel-edge team: travel-edge stack (prod)
+    - {service: ec2, account_id: '116000000011', count: 30, instance_type: m6i.xlarge, age_days: 210, tags: {team: travel-edge, env: prod, service: travel-edge-web, CostCenter: CC-630, stack: trav-euw-b}}
+    - {service: ec2, account_id: '116000000011', count: 20, instance_type: c6i.2xlarge, age_days: 180, tags: {team: travel-edge, env: prod, service: travel-edge-api, CostCenter: CC-630, stack: trav-euw-b}}
+    - {service: ec2, account_id: '116000000011', count: 15, instance_type: r6i.xlarge, age_days: 150, tags: {team: travel-edge, env: prod, service: travel-edge-worker, CostCenter: CC-630, stack: trav-euw-b}}
+    - {service: ebs, account_id: '116000000011', count: 65, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: travel-edge, env: prod, service: travel-edge-data, CostCenter: CC-630, stack: trav-euw-b}}
+    - {service: rds, account_id: '116000000011', count: 2, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: true, allocated_storage: 1000, age_days: 400, tags: {team: travel-edge, env: prod, service: travel-edge-db, CostCenter: CC-630, stack: trav-euw-b}}
+    - {service: rds, account_id: '116000000011', count: 2, db_instance_class: db.r6g.xlarge, engine: postgres, allocated_storage: 1000, age_days: 200, tags: {team: travel-edge, env: prod, service: travel-edge-db, CostCenter: CC-630, stack: trav-euw-b, role: read-replica}}
+    - {service: elasticache, account_id: '116000000011', count: 2, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: travel-edge, env: prod, service: travel-edge-cache, CostCenter: CC-630, stack: trav-euw-b}}
+    - {service: elb, account_id: '116000000011', count: 2, lb_type: application, age_days: 210, tags: {team: travel-edge, env: prod, service: travel-edge-lb, CostCenter: CC-630, stack: trav-euw-b}}
+    - {service: lambda, account_id: '116000000011', count: 40, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: travel-edge, env: prod, service: travel-edge-jobs, CostCenter: CC-630, stack: trav-euw-b}}
+    - {service: dynamodb, account_id: '116000000011', count: 5, billing_mode: PROVISIONED, read_capacity_units: 550, write_capacity_units: 275, age_days: 120, tags: {team: travel-edge, env: prod, service: travel-edge-state, CostCenter: CC-630, stack: trav-euw-b}}
+    - {service: s3, account_id: '116000000011', count: 1, age_days: 300, tags: {team: platform, env: prod, service: travel-assets-1, CostCenter: CC-630, stack: trav-euw-net}}
+    # travel-core team: travel-core stack (prod)
+    - {service: ec2, account_id: '116000000012', count: 36, instance_type: m6i.4xlarge, age_days: 210, tags: {team: travel-core, env: prod, service: travel-core-web, CostCenter: CC-630, stack: trav-euc-a}}
+    - {service: ec2, account_id: '116000000012', count: 24, instance_type: c6i.4xlarge, age_days: 180, tags: {team: travel-core, env: prod, service: travel-core-api, CostCenter: CC-630, stack: trav-euc-a}}
+    - {service: ec2, account_id: '116000000012', count: 18, instance_type: r6i.4xlarge, age_days: 150, tags: {team: travel-core, env: prod, service: travel-core-worker, CostCenter: CC-630, stack: trav-euc-a}}
+    - {service: ebs, account_id: '116000000012', count: 78, volume_type: gp3, size_gb: 500, age_days: 180, tags: {team: travel-core, env: prod, service: travel-core-data, CostCenter: CC-630, stack: trav-euc-a}}
+    - {service: rds, account_id: '116000000012', count: 3, db_instance_class: db.r6g.8xlarge, engine: postgres, multi_az: true, allocated_storage: 2500, age_days: 400, tags: {team: travel-core, env: prod, service: travel-core-db, CostCenter: CC-630, stack: trav-euc-a}}
+    - {service: rds, account_id: '116000000012', count: 3, db_instance_class: db.r6g.4xlarge, engine: postgres, allocated_storage: 2500, age_days: 200, tags: {team: travel-core, env: prod, service: travel-core-db, CostCenter: CC-630, stack: trav-euc-a, role: read-replica}}
+    - {service: elasticache, account_id: '116000000012', count: 2, engine: redis, node_type: cache.r6g.4xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: travel-core, env: prod, service: travel-core-cache, CostCenter: CC-630, stack: trav-euc-a}}
+    - {service: elb, account_id: '116000000012', count: 3, lb_type: application, age_days: 210, tags: {team: travel-core, env: prod, service: travel-core-lb, CostCenter: CC-630, stack: trav-euc-a}}
+    - {service: lambda, account_id: '116000000012', count: 48, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: travel-core, env: prod, service: travel-core-jobs, CostCenter: CC-630, stack: trav-euc-a}}
+    - {service: dynamodb, account_id: '116000000012', count: 6, billing_mode: PROVISIONED, read_capacity_units: 650, write_capacity_units: 325, age_days: 120, tags: {team: travel-core, env: prod, service: travel-core-state, CostCenter: CC-630, stack: trav-euc-a}}
+    # travel-edge team: travel-edge stack (prod)
+    - {service: ec2, account_id: '116000000012', count: 30, instance_type: m6i.xlarge, age_days: 210, tags: {team: travel-edge, env: prod, service: travel-edge-web, CostCenter: CC-630, stack: trav-euc-b}}
+    - {service: ec2, account_id: '116000000012', count: 20, instance_type: c6i.2xlarge, age_days: 180, tags: {team: travel-edge, env: prod, service: travel-edge-api, CostCenter: CC-630, stack: trav-euc-b}}
+    - {service: ec2, account_id: '116000000012', count: 15, instance_type: r6i.xlarge, age_days: 150, tags: {team: travel-edge, env: prod, service: travel-edge-worker, CostCenter: CC-630, stack: trav-euc-b}}
+    - {service: ebs, account_id: '116000000012', count: 65, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: travel-edge, env: prod, service: travel-edge-data, CostCenter: CC-630, stack: trav-euc-b}}
+    - {service: rds, account_id: '116000000012', count: 2, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: true, allocated_storage: 1000, age_days: 400, tags: {team: travel-edge, env: prod, service: travel-edge-db, CostCenter: CC-630, stack: trav-euc-b}}
+    - {service: rds, account_id: '116000000012', count: 2, db_instance_class: db.r6g.xlarge, engine: postgres, allocated_storage: 1000, age_days: 200, tags: {team: travel-edge, env: prod, service: travel-edge-db, CostCenter: CC-630, stack: trav-euc-b, role: read-replica}}
+    - {service: elasticache, account_id: '116000000012', count: 2, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: travel-edge, env: prod, service: travel-edge-cache, CostCenter: CC-630, stack: trav-euc-b}}
+    - {service: elb, account_id: '116000000012', count: 2, lb_type: application, age_days: 210, tags: {team: travel-edge, env: prod, service: travel-edge-lb, CostCenter: CC-630, stack: trav-euc-b}}
+    - {service: lambda, account_id: '116000000012', count: 40, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: travel-edge, env: prod, service: travel-edge-jobs, CostCenter: CC-630, stack: trav-euc-b}}
+    - {service: dynamodb, account_id: '116000000012', count: 5, billing_mode: PROVISIONED, read_capacity_units: 550, write_capacity_units: 275, age_days: 120, tags: {team: travel-edge, env: prod, service: travel-edge-state, CostCenter: CC-630, stack: trav-euc-b}}
+    - {service: s3, account_id: '116000000012', count: 1, age_days: 300, tags: {team: platform, env: prod, service: travel-assets-2, CostCenter: CC-630, stack: trav-euc-net}}
+    # travel-core team: travel-core stack (prod)
+    - {service: ec2, account_id: '116000000013', count: 36, instance_type: m6i.4xlarge, age_days: 210, tags: {team: travel-core, env: prod, service: travel-core-web, CostCenter: CC-630, stack: trav-apn-a}}
+    - {service: ec2, account_id: '116000000013', count: 24, instance_type: c6i.4xlarge, age_days: 180, tags: {team: travel-core, env: prod, service: travel-core-api, CostCenter: CC-630, stack: trav-apn-a}}
+    - {service: ec2, account_id: '116000000013', count: 18, instance_type: r6i.4xlarge, age_days: 150, tags: {team: travel-core, env: prod, service: travel-core-worker, CostCenter: CC-630, stack: trav-apn-a}}
+    - {service: ebs, account_id: '116000000013', count: 78, volume_type: gp3, size_gb: 500, age_days: 180, tags: {team: travel-core, env: prod, service: travel-core-data, CostCenter: CC-630, stack: trav-apn-a}}
+    - {service: rds, account_id: '116000000013', count: 3, db_instance_class: db.r6g.8xlarge, engine: postgres, multi_az: true, allocated_storage: 2500, age_days: 400, tags: {team: travel-core, env: prod, service: travel-core-db, CostCenter: CC-630, stack: trav-apn-a}}
+    - {service: rds, account_id: '116000000013', count: 3, db_instance_class: db.r6g.4xlarge, engine: postgres, allocated_storage: 2500, age_days: 200, tags: {team: travel-core, env: prod, service: travel-core-db, CostCenter: CC-630, stack: trav-apn-a, role: read-replica}}
+    - {service: elasticache, account_id: '116000000013', count: 2, engine: redis, node_type: cache.r6g.4xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: travel-core, env: prod, service: travel-core-cache, CostCenter: CC-630, stack: trav-apn-a}}
+    - {service: elb, account_id: '116000000013', count: 3, lb_type: application, age_days: 210, tags: {team: travel-core, env: prod, service: travel-core-lb, CostCenter: CC-630, stack: trav-apn-a}}
+    - {service: lambda, account_id: '116000000013', count: 48, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: travel-core, env: prod, service: travel-core-jobs, CostCenter: CC-630, stack: trav-apn-a}}
+    - {service: dynamodb, account_id: '116000000013', count: 6, billing_mode: PROVISIONED, read_capacity_units: 650, write_capacity_units: 325, age_days: 120, tags: {team: travel-core, env: prod, service: travel-core-state, CostCenter: CC-630, stack: trav-apn-a}}
+    # travel-edge team: travel-edge stack (prod)
+    - {service: ec2, account_id: '116000000013', count: 30, instance_type: m6i.xlarge, age_days: 210, tags: {team: travel-edge, env: prod, service: travel-edge-web, CostCenter: CC-630, stack: trav-apn-b}}
+    - {service: ec2, account_id: '116000000013', count: 20, instance_type: c6i.2xlarge, age_days: 180, tags: {team: travel-edge, env: prod, service: travel-edge-api, CostCenter: CC-630, stack: trav-apn-b}}
+    - {service: ec2, account_id: '116000000013', count: 15, instance_type: r6i.xlarge, age_days: 150, tags: {team: travel-edge, env: prod, service: travel-edge-worker, CostCenter: CC-630, stack: trav-apn-b}}
+    - {service: ebs, account_id: '116000000013', count: 65, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: travel-edge, env: prod, service: travel-edge-data, CostCenter: CC-630, stack: trav-apn-b}}
+    - {service: rds, account_id: '116000000013', count: 2, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: true, allocated_storage: 1000, age_days: 400, tags: {team: travel-edge, env: prod, service: travel-edge-db, CostCenter: CC-630, stack: trav-apn-b}}
+    - {service: rds, account_id: '116000000013', count: 2, db_instance_class: db.r6g.xlarge, engine: postgres, allocated_storage: 1000, age_days: 200, tags: {team: travel-edge, env: prod, service: travel-edge-db, CostCenter: CC-630, stack: trav-apn-b, role: read-replica}}
+    - {service: elasticache, account_id: '116000000013', count: 2, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: travel-edge, env: prod, service: travel-edge-cache, CostCenter: CC-630, stack: trav-apn-b}}
+    - {service: elb, account_id: '116000000013', count: 2, lb_type: application, age_days: 210, tags: {team: travel-edge, env: prod, service: travel-edge-lb, CostCenter: CC-630, stack: trav-apn-b}}
+    - {service: lambda, account_id: '116000000013', count: 40, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: travel-edge, env: prod, service: travel-edge-jobs, CostCenter: CC-630, stack: trav-apn-b}}
+    - {service: dynamodb, account_id: '116000000013', count: 5, billing_mode: PROVISIONED, read_capacity_units: 550, write_capacity_units: 275, age_days: 120, tags: {team: travel-edge, env: prod, service: travel-edge-state, CostCenter: CC-630, stack: trav-apn-b}}
+    - {service: s3, account_id: '116000000013', count: 1, age_days: 300, tags: {team: platform, env: prod, service: travel-assets-3, CostCenter: CC-630, stack: trav-apn-net}}
+    # health-core team: health-core stack (prod)
+    - {service: ec2, account_id: '116000000014', count: 54, instance_type: m6i.4xlarge, age_days: 210, tags: {team: health-core, env: prod, service: health-core-web, CostCenter: CC-640, stack: heal-use-a}}
+    - {service: ec2, account_id: '116000000014', count: 36, instance_type: c6i.4xlarge, age_days: 180, tags: {team: health-core, env: prod, service: health-core-api, CostCenter: CC-640, stack: heal-use-a}}
+    - {service: ec2, account_id: '116000000014', count: 27, instance_type: r6i.4xlarge, age_days: 150, tags: {team: health-core, env: prod, service: health-core-worker, CostCenter: CC-640, stack: heal-use-a}}
+    - {service: ebs, account_id: '116000000014', count: 117, volume_type: gp3, size_gb: 500, age_days: 180, tags: {team: health-core, env: prod, service: health-core-data, CostCenter: CC-640, stack: heal-use-a}}
+    - {service: rds, account_id: '116000000014', count: 4, db_instance_class: db.r6g.8xlarge, engine: postgres, multi_az: true, allocated_storage: 2500, age_days: 400, tags: {team: health-core, env: prod, service: health-core-db, CostCenter: CC-640, stack: heal-use-a}}
+    - {service: rds, account_id: '116000000014', count: 4, db_instance_class: db.r6g.4xlarge, engine: postgres, allocated_storage: 2500, age_days: 200, tags: {team: health-core, env: prod, service: health-core-db, CostCenter: CC-640, stack: heal-use-a, role: read-replica}}
+    - {service: elasticache, account_id: '116000000014', count: 3, engine: redis, node_type: cache.r6g.4xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: health-core, env: prod, service: health-core-cache, CostCenter: CC-640, stack: heal-use-a}}
+    - {service: elb, account_id: '116000000014', count: 4, lb_type: application, age_days: 210, tags: {team: health-core, env: prod, service: health-core-lb, CostCenter: CC-640, stack: heal-use-a}}
+    - {service: lambda, account_id: '116000000014', count: 72, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: health-core, env: prod, service: health-core-jobs, CostCenter: CC-640, stack: heal-use-a}}
+    - {service: dynamodb, account_id: '116000000014', count: 9, billing_mode: PROVISIONED, read_capacity_units: 950, write_capacity_units: 475, age_days: 120, tags: {team: health-core, env: prod, service: health-core-state, CostCenter: CC-640, stack: heal-use-a}}
+    # health-edge team: health-edge stack (prod)
+    - {service: ec2, account_id: '116000000014', count: 30, instance_type: m6i.xlarge, age_days: 210, tags: {team: health-edge, env: prod, service: health-edge-web, CostCenter: CC-640, stack: heal-use-b}}
+    - {service: ec2, account_id: '116000000014', count: 20, instance_type: c6i.2xlarge, age_days: 180, tags: {team: health-edge, env: prod, service: health-edge-api, CostCenter: CC-640, stack: heal-use-b}}
+    - {service: ec2, account_id: '116000000014', count: 15, instance_type: r6i.xlarge, age_days: 150, tags: {team: health-edge, env: prod, service: health-edge-worker, CostCenter: CC-640, stack: heal-use-b}}
+    - {service: ebs, account_id: '116000000014', count: 65, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: health-edge, env: prod, service: health-edge-data, CostCenter: CC-640, stack: heal-use-b}}
+    - {service: rds, account_id: '116000000014', count: 2, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: true, allocated_storage: 1000, age_days: 400, tags: {team: health-edge, env: prod, service: health-edge-db, CostCenter: CC-640, stack: heal-use-b}}
+    - {service: rds, account_id: '116000000014', count: 2, db_instance_class: db.r6g.xlarge, engine: postgres, allocated_storage: 1000, age_days: 200, tags: {team: health-edge, env: prod, service: health-edge-db, CostCenter: CC-640, stack: heal-use-b, role: read-replica}}
+    - {service: elasticache, account_id: '116000000014', count: 2, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: health-edge, env: prod, service: health-edge-cache, CostCenter: CC-640, stack: heal-use-b}}
+    - {service: elb, account_id: '116000000014', count: 2, lb_type: application, age_days: 210, tags: {team: health-edge, env: prod, service: health-edge-lb, CostCenter: CC-640, stack: heal-use-b}}
+    - {service: lambda, account_id: '116000000014', count: 40, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: health-edge, env: prod, service: health-edge-jobs, CostCenter: CC-640, stack: heal-use-b}}
+    - {service: dynamodb, account_id: '116000000014', count: 5, billing_mode: PROVISIONED, read_capacity_units: 550, write_capacity_units: 275, age_days: 120, tags: {team: health-edge, env: prod, service: health-edge-state, CostCenter: CC-640, stack: heal-use-b}}
+    - {service: s3, account_id: '116000000014', count: 1, age_days: 300, tags: {team: platform, env: prod, service: health-assets-0, CostCenter: CC-640, stack: heal-use-net}}
+    # health-core team: health-core stack (prod)
+    - {service: ec2, account_id: '116000000015', count: 36, instance_type: m6i.4xlarge, age_days: 210, tags: {team: health-core, env: prod, service: health-core-web, CostCenter: CC-640, stack: heal-euw-a}}
+    - {service: ec2, account_id: '116000000015', count: 24, instance_type: c6i.4xlarge, age_days: 180, tags: {team: health-core, env: prod, service: health-core-api, CostCenter: CC-640, stack: heal-euw-a}}
+    - {service: ec2, account_id: '116000000015', count: 18, instance_type: r6i.4xlarge, age_days: 150, tags: {team: health-core, env: prod, service: health-core-worker, CostCenter: CC-640, stack: heal-euw-a}}
+    - {service: ebs, account_id: '116000000015', count: 78, volume_type: gp3, size_gb: 500, age_days: 180, tags: {team: health-core, env: prod, service: health-core-data, CostCenter: CC-640, stack: heal-euw-a}}
+    - {service: rds, account_id: '116000000015', count: 3, db_instance_class: db.r6g.8xlarge, engine: postgres, multi_az: true, allocated_storage: 2500, age_days: 400, tags: {team: health-core, env: prod, service: health-core-db, CostCenter: CC-640, stack: heal-euw-a}}
+    - {service: rds, account_id: '116000000015', count: 3, db_instance_class: db.r6g.4xlarge, engine: postgres, allocated_storage: 2500, age_days: 200, tags: {team: health-core, env: prod, service: health-core-db, CostCenter: CC-640, stack: heal-euw-a, role: read-replica}}
+    - {service: elasticache, account_id: '116000000015', count: 2, engine: redis, node_type: cache.r6g.4xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: health-core, env: prod, service: health-core-cache, CostCenter: CC-640, stack: heal-euw-a}}
+    - {service: elb, account_id: '116000000015', count: 3, lb_type: application, age_days: 210, tags: {team: health-core, env: prod, service: health-core-lb, CostCenter: CC-640, stack: heal-euw-a}}
+    - {service: lambda, account_id: '116000000015', count: 48, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: health-core, env: prod, service: health-core-jobs, CostCenter: CC-640, stack: heal-euw-a}}
+    - {service: dynamodb, account_id: '116000000015', count: 6, billing_mode: PROVISIONED, read_capacity_units: 650, write_capacity_units: 325, age_days: 120, tags: {team: health-core, env: prod, service: health-core-state, CostCenter: CC-640, stack: heal-euw-a}}
+    # health-edge team: health-edge stack (prod)
+    - {service: ec2, account_id: '116000000015', count: 30, instance_type: m6i.xlarge, age_days: 210, tags: {team: health-edge, env: prod, service: health-edge-web, CostCenter: CC-640, stack: heal-euw-b}}
+    - {service: ec2, account_id: '116000000015', count: 20, instance_type: c6i.2xlarge, age_days: 180, tags: {team: health-edge, env: prod, service: health-edge-api, CostCenter: CC-640, stack: heal-euw-b}}
+    - {service: ec2, account_id: '116000000015', count: 15, instance_type: r6i.xlarge, age_days: 150, tags: {team: health-edge, env: prod, service: health-edge-worker, CostCenter: CC-640, stack: heal-euw-b}}
+    - {service: ebs, account_id: '116000000015', count: 65, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: health-edge, env: prod, service: health-edge-data, CostCenter: CC-640, stack: heal-euw-b}}
+    - {service: rds, account_id: '116000000015', count: 2, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: true, allocated_storage: 1000, age_days: 400, tags: {team: health-edge, env: prod, service: health-edge-db, CostCenter: CC-640, stack: heal-euw-b}}
+    - {service: rds, account_id: '116000000015', count: 2, db_instance_class: db.r6g.xlarge, engine: postgres, allocated_storage: 1000, age_days: 200, tags: {team: health-edge, env: prod, service: health-edge-db, CostCenter: CC-640, stack: heal-euw-b, role: read-replica}}
+    - {service: elasticache, account_id: '116000000015', count: 2, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: health-edge, env: prod, service: health-edge-cache, CostCenter: CC-640, stack: heal-euw-b}}
+    - {service: elb, account_id: '116000000015', count: 2, lb_type: application, age_days: 210, tags: {team: health-edge, env: prod, service: health-edge-lb, CostCenter: CC-640, stack: heal-euw-b}}
+    - {service: lambda, account_id: '116000000015', count: 40, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: health-edge, env: prod, service: health-edge-jobs, CostCenter: CC-640, stack: heal-euw-b}}
+    - {service: dynamodb, account_id: '116000000015', count: 5, billing_mode: PROVISIONED, read_capacity_units: 550, write_capacity_units: 275, age_days: 120, tags: {team: health-edge, env: prod, service: health-edge-state, CostCenter: CC-640, stack: heal-euw-b}}
+    - {service: s3, account_id: '116000000015', count: 1, age_days: 300, tags: {team: platform, env: prod, service: health-assets-1, CostCenter: CC-640, stack: heal-euw-net}}
+    # health-core team: health-core stack (prod)
+    - {service: ec2, account_id: '116000000016', count: 36, instance_type: m6i.4xlarge, age_days: 210, tags: {team: health-core, env: prod, service: health-core-web, CostCenter: CC-640, stack: heal-euc-a}}
+    - {service: ec2, account_id: '116000000016', count: 24, instance_type: c6i.4xlarge, age_days: 180, tags: {team: health-core, env: prod, service: health-core-api, CostCenter: CC-640, stack: heal-euc-a}}
+    - {service: ec2, account_id: '116000000016', count: 18, instance_type: r6i.4xlarge, age_days: 150, tags: {team: health-core, env: prod, service: health-core-worker, CostCenter: CC-640, stack: heal-euc-a}}
+    - {service: ebs, account_id: '116000000016', count: 78, volume_type: gp3, size_gb: 500, age_days: 180, tags: {team: health-core, env: prod, service: health-core-data, CostCenter: CC-640, stack: heal-euc-a}}
+    - {service: rds, account_id: '116000000016', count: 3, db_instance_class: db.r6g.8xlarge, engine: postgres, multi_az: true, allocated_storage: 2500, age_days: 400, tags: {team: health-core, env: prod, service: health-core-db, CostCenter: CC-640, stack: heal-euc-a}}
+    - {service: rds, account_id: '116000000016', count: 3, db_instance_class: db.r6g.4xlarge, engine: postgres, allocated_storage: 2500, age_days: 200, tags: {team: health-core, env: prod, service: health-core-db, CostCenter: CC-640, stack: heal-euc-a, role: read-replica}}
+    - {service: elasticache, account_id: '116000000016', count: 2, engine: redis, node_type: cache.r6g.4xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: health-core, env: prod, service: health-core-cache, CostCenter: CC-640, stack: heal-euc-a}}
+    - {service: elb, account_id: '116000000016', count: 3, lb_type: application, age_days: 210, tags: {team: health-core, env: prod, service: health-core-lb, CostCenter: CC-640, stack: heal-euc-a}}
+    - {service: lambda, account_id: '116000000016', count: 48, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: health-core, env: prod, service: health-core-jobs, CostCenter: CC-640, stack: heal-euc-a}}
+    - {service: dynamodb, account_id: '116000000016', count: 6, billing_mode: PROVISIONED, read_capacity_units: 650, write_capacity_units: 325, age_days: 120, tags: {team: health-core, env: prod, service: health-core-state, CostCenter: CC-640, stack: heal-euc-a}}
+    # health-edge team: health-edge stack (prod)
+    - {service: ec2, account_id: '116000000016', count: 30, instance_type: m6i.xlarge, age_days: 210, tags: {team: health-edge, env: prod, service: health-edge-web, CostCenter: CC-640, stack: heal-euc-b}}
+    - {service: ec2, account_id: '116000000016', count: 20, instance_type: c6i.2xlarge, age_days: 180, tags: {team: health-edge, env: prod, service: health-edge-api, CostCenter: CC-640, stack: heal-euc-b}}
+    - {service: ec2, account_id: '116000000016', count: 15, instance_type: r6i.xlarge, age_days: 150, tags: {team: health-edge, env: prod, service: health-edge-worker, CostCenter: CC-640, stack: heal-euc-b}}
+    - {service: ebs, account_id: '116000000016', count: 65, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: health-edge, env: prod, service: health-edge-data, CostCenter: CC-640, stack: heal-euc-b}}
+    - {service: rds, account_id: '116000000016', count: 2, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: true, allocated_storage: 1000, age_days: 400, tags: {team: health-edge, env: prod, service: health-edge-db, CostCenter: CC-640, stack: heal-euc-b}}
+    - {service: rds, account_id: '116000000016', count: 2, db_instance_class: db.r6g.xlarge, engine: postgres, allocated_storage: 1000, age_days: 200, tags: {team: health-edge, env: prod, service: health-edge-db, CostCenter: CC-640, stack: heal-euc-b, role: read-replica}}
+    - {service: elasticache, account_id: '116000000016', count: 2, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: health-edge, env: prod, service: health-edge-cache, CostCenter: CC-640, stack: heal-euc-b}}
+    - {service: elb, account_id: '116000000016', count: 2, lb_type: application, age_days: 210, tags: {team: health-edge, env: prod, service: health-edge-lb, CostCenter: CC-640, stack: heal-euc-b}}
+    - {service: lambda, account_id: '116000000016', count: 40, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: health-edge, env: prod, service: health-edge-jobs, CostCenter: CC-640, stack: heal-euc-b}}
+    - {service: dynamodb, account_id: '116000000016', count: 5, billing_mode: PROVISIONED, read_capacity_units: 550, write_capacity_units: 275, age_days: 120, tags: {team: health-edge, env: prod, service: health-edge-state, CostCenter: CC-640, stack: heal-euc-b}}
+    - {service: s3, account_id: '116000000016', count: 1, age_days: 300, tags: {team: platform, env: prod, service: health-assets-2, CostCenter: CC-640, stack: heal-euc-net}}
+    # health-core team: health-core stack (prod)
+    - {service: ec2, account_id: '116000000017', count: 36, instance_type: m6i.4xlarge, age_days: 210, tags: {team: health-core, env: prod, service: health-core-web, CostCenter: CC-640, stack: heal-apn-a}}
+    - {service: ec2, account_id: '116000000017', count: 24, instance_type: c6i.4xlarge, age_days: 180, tags: {team: health-core, env: prod, service: health-core-api, CostCenter: CC-640, stack: heal-apn-a}}
+    - {service: ec2, account_id: '116000000017', count: 18, instance_type: r6i.4xlarge, age_days: 150, tags: {team: health-core, env: prod, service: health-core-worker, CostCenter: CC-640, stack: heal-apn-a}}
+    - {service: ebs, account_id: '116000000017', count: 78, volume_type: gp3, size_gb: 500, age_days: 180, tags: {team: health-core, env: prod, service: health-core-data, CostCenter: CC-640, stack: heal-apn-a}}
+    - {service: rds, account_id: '116000000017', count: 3, db_instance_class: db.r6g.8xlarge, engine: postgres, multi_az: true, allocated_storage: 2500, age_days: 400, tags: {team: health-core, env: prod, service: health-core-db, CostCenter: CC-640, stack: heal-apn-a}}
+    - {service: rds, account_id: '116000000017', count: 3, db_instance_class: db.r6g.4xlarge, engine: postgres, allocated_storage: 2500, age_days: 200, tags: {team: health-core, env: prod, service: health-core-db, CostCenter: CC-640, stack: heal-apn-a, role: read-replica}}
+    - {service: elasticache, account_id: '116000000017', count: 2, engine: redis, node_type: cache.r6g.4xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: health-core, env: prod, service: health-core-cache, CostCenter: CC-640, stack: heal-apn-a}}
+    - {service: elb, account_id: '116000000017', count: 3, lb_type: application, age_days: 210, tags: {team: health-core, env: prod, service: health-core-lb, CostCenter: CC-640, stack: heal-apn-a}}
+    - {service: lambda, account_id: '116000000017', count: 48, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: health-core, env: prod, service: health-core-jobs, CostCenter: CC-640, stack: heal-apn-a}}
+    - {service: dynamodb, account_id: '116000000017', count: 6, billing_mode: PROVISIONED, read_capacity_units: 650, write_capacity_units: 325, age_days: 120, tags: {team: health-core, env: prod, service: health-core-state, CostCenter: CC-640, stack: heal-apn-a}}
+    # health-edge team: health-edge stack (prod)
+    - {service: ec2, account_id: '116000000017', count: 30, instance_type: m6i.xlarge, age_days: 210, tags: {team: health-edge, env: prod, service: health-edge-web, CostCenter: CC-640, stack: heal-apn-b}}
+    - {service: ec2, account_id: '116000000017', count: 20, instance_type: c6i.2xlarge, age_days: 180, tags: {team: health-edge, env: prod, service: health-edge-api, CostCenter: CC-640, stack: heal-apn-b}}
+    - {service: ec2, account_id: '116000000017', count: 15, instance_type: r6i.xlarge, age_days: 150, tags: {team: health-edge, env: prod, service: health-edge-worker, CostCenter: CC-640, stack: heal-apn-b}}
+    - {service: ebs, account_id: '116000000017', count: 65, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: health-edge, env: prod, service: health-edge-data, CostCenter: CC-640, stack: heal-apn-b}}
+    - {service: rds, account_id: '116000000017', count: 2, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: true, allocated_storage: 1000, age_days: 400, tags: {team: health-edge, env: prod, service: health-edge-db, CostCenter: CC-640, stack: heal-apn-b}}
+    - {service: rds, account_id: '116000000017', count: 2, db_instance_class: db.r6g.xlarge, engine: postgres, allocated_storage: 1000, age_days: 200, tags: {team: health-edge, env: prod, service: health-edge-db, CostCenter: CC-640, stack: heal-apn-b, role: read-replica}}
+    - {service: elasticache, account_id: '116000000017', count: 2, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: health-edge, env: prod, service: health-edge-cache, CostCenter: CC-640, stack: heal-apn-b}}
+    - {service: elb, account_id: '116000000017', count: 2, lb_type: application, age_days: 210, tags: {team: health-edge, env: prod, service: health-edge-lb, CostCenter: CC-640, stack: heal-apn-b}}
+    - {service: lambda, account_id: '116000000017', count: 40, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: health-edge, env: prod, service: health-edge-jobs, CostCenter: CC-640, stack: heal-apn-b}}
+    - {service: dynamodb, account_id: '116000000017', count: 5, billing_mode: PROVISIONED, read_capacity_units: 550, write_capacity_units: 275, age_days: 120, tags: {team: health-edge, env: prod, service: health-edge-state, CostCenter: CC-640, stack: heal-apn-b}}
+    - {service: s3, account_id: '116000000017', count: 1, age_days: 300, tags: {team: platform, env: prod, service: health-assets-3, CostCenter: CC-640, stack: heal-apn-net}}
+    # insurance-core team: insurance-core stack (prod)
+    - {service: ec2, account_id: '116000000018', count: 54, instance_type: m6i.4xlarge, age_days: 210, tags: {team: insurance-core, env: prod, service: insurance-core-web, CostCenter: CC-650, stack: insu-use-a}}
+    - {service: ec2, account_id: '116000000018', count: 36, instance_type: c6i.4xlarge, age_days: 180, tags: {team: insurance-core, env: prod, service: insurance-core-api, CostCenter: CC-650, stack: insu-use-a}}
+    - {service: ec2, account_id: '116000000018', count: 27, instance_type: r6i.4xlarge, age_days: 150, tags: {team: insurance-core, env: prod, service: insurance-core-worker, CostCenter: CC-650, stack: insu-use-a}}
+    - {service: ebs, account_id: '116000000018', count: 117, volume_type: gp3, size_gb: 500, age_days: 180, tags: {team: insurance-core, env: prod, service: insurance-core-data, CostCenter: CC-650, stack: insu-use-a}}
+    - {service: rds, account_id: '116000000018', count: 4, db_instance_class: db.r6g.8xlarge, engine: postgres, multi_az: true, allocated_storage: 2500, age_days: 400, tags: {team: insurance-core, env: prod, service: insurance-core-db, CostCenter: CC-650, stack: insu-use-a}}
+    - {service: rds, account_id: '116000000018', count: 4, db_instance_class: db.r6g.4xlarge, engine: postgres, allocated_storage: 2500, age_days: 200, tags: {team: insurance-core, env: prod, service: insurance-core-db, CostCenter: CC-650, stack: insu-use-a, role: read-replica}}
+    - {service: elasticache, account_id: '116000000018', count: 3, engine: redis, node_type: cache.r6g.4xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: insurance-core, env: prod, service: insurance-core-cache, CostCenter: CC-650, stack: insu-use-a}}
+    - {service: elb, account_id: '116000000018', count: 4, lb_type: application, age_days: 210, tags: {team: insurance-core, env: prod, service: insurance-core-lb, CostCenter: CC-650, stack: insu-use-a}}
+    - {service: lambda, account_id: '116000000018', count: 72, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: insurance-core, env: prod, service: insurance-core-jobs, CostCenter: CC-650, stack: insu-use-a}}
+    - {service: dynamodb, account_id: '116000000018', count: 9, billing_mode: PROVISIONED, read_capacity_units: 950, write_capacity_units: 475, age_days: 120, tags: {team: insurance-core, env: prod, service: insurance-core-state, CostCenter: CC-650, stack: insu-use-a}}
+    # insurance-edge team: insurance-edge stack (prod)
+    - {service: ec2, account_id: '116000000018', count: 30, instance_type: m6i.xlarge, age_days: 210, tags: {team: insurance-edge, env: prod, service: insurance-edge-web, CostCenter: CC-650, stack: insu-use-b}}
+    - {service: ec2, account_id: '116000000018', count: 20, instance_type: c6i.2xlarge, age_days: 180, tags: {team: insurance-edge, env: prod, service: insurance-edge-api, CostCenter: CC-650, stack: insu-use-b}}
+    - {service: ec2, account_id: '116000000018', count: 15, instance_type: r6i.xlarge, age_days: 150, tags: {team: insurance-edge, env: prod, service: insurance-edge-worker, CostCenter: CC-650, stack: insu-use-b}}
+    - {service: ebs, account_id: '116000000018', count: 65, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: insurance-edge, env: prod, service: insurance-edge-data, CostCenter: CC-650, stack: insu-use-b}}
+    - {service: rds, account_id: '116000000018', count: 2, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: true, allocated_storage: 1000, age_days: 400, tags: {team: insurance-edge, env: prod, service: insurance-edge-db, CostCenter: CC-650, stack: insu-use-b}}
+    - {service: rds, account_id: '116000000018', count: 2, db_instance_class: db.r6g.xlarge, engine: postgres, allocated_storage: 1000, age_days: 200, tags: {team: insurance-edge, env: prod, service: insurance-edge-db, CostCenter: CC-650, stack: insu-use-b, role: read-replica}}
+    - {service: elasticache, account_id: '116000000018', count: 2, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: insurance-edge, env: prod, service: insurance-edge-cache, CostCenter: CC-650, stack: insu-use-b}}
+    - {service: elb, account_id: '116000000018', count: 2, lb_type: application, age_days: 210, tags: {team: insurance-edge, env: prod, service: insurance-edge-lb, CostCenter: CC-650, stack: insu-use-b}}
+    - {service: lambda, account_id: '116000000018', count: 40, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: insurance-edge, env: prod, service: insurance-edge-jobs, CostCenter: CC-650, stack: insu-use-b}}
+    - {service: dynamodb, account_id: '116000000018', count: 5, billing_mode: PROVISIONED, read_capacity_units: 550, write_capacity_units: 275, age_days: 120, tags: {team: insurance-edge, env: prod, service: insurance-edge-state, CostCenter: CC-650, stack: insu-use-b}}
+    - {service: s3, account_id: '116000000018', count: 1, age_days: 300, tags: {team: platform, env: prod, service: insurance-assets-0, CostCenter: CC-650, stack: insu-use-net}}
+    # insurance-core team: insurance-core stack (prod)
+    - {service: ec2, account_id: '116000000019', count: 36, instance_type: m6i.4xlarge, age_days: 210, tags: {team: insurance-core, env: prod, service: insurance-core-web, CostCenter: CC-650, stack: insu-euw-a}}
+    - {service: ec2, account_id: '116000000019', count: 24, instance_type: c6i.4xlarge, age_days: 180, tags: {team: insurance-core, env: prod, service: insurance-core-api, CostCenter: CC-650, stack: insu-euw-a}}
+    - {service: ec2, account_id: '116000000019', count: 18, instance_type: r6i.4xlarge, age_days: 150, tags: {team: insurance-core, env: prod, service: insurance-core-worker, CostCenter: CC-650, stack: insu-euw-a}}
+    - {service: ebs, account_id: '116000000019', count: 78, volume_type: gp3, size_gb: 500, age_days: 180, tags: {team: insurance-core, env: prod, service: insurance-core-data, CostCenter: CC-650, stack: insu-euw-a}}
+    - {service: rds, account_id: '116000000019', count: 3, db_instance_class: db.r6g.8xlarge, engine: postgres, multi_az: true, allocated_storage: 2500, age_days: 400, tags: {team: insurance-core, env: prod, service: insurance-core-db, CostCenter: CC-650, stack: insu-euw-a}}
+    - {service: rds, account_id: '116000000019', count: 3, db_instance_class: db.r6g.4xlarge, engine: postgres, allocated_storage: 2500, age_days: 200, tags: {team: insurance-core, env: prod, service: insurance-core-db, CostCenter: CC-650, stack: insu-euw-a, role: read-replica}}
+    - {service: elasticache, account_id: '116000000019', count: 2, engine: redis, node_type: cache.r6g.4xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: insurance-core, env: prod, service: insurance-core-cache, CostCenter: CC-650, stack: insu-euw-a}}
+    - {service: elb, account_id: '116000000019', count: 3, lb_type: application, age_days: 210, tags: {team: insurance-core, env: prod, service: insurance-core-lb, CostCenter: CC-650, stack: insu-euw-a}}
+    - {service: lambda, account_id: '116000000019', count: 48, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: insurance-core, env: prod, service: insurance-core-jobs, CostCenter: CC-650, stack: insu-euw-a}}
+    - {service: dynamodb, account_id: '116000000019', count: 6, billing_mode: PROVISIONED, read_capacity_units: 650, write_capacity_units: 325, age_days: 120, tags: {team: insurance-core, env: prod, service: insurance-core-state, CostCenter: CC-650, stack: insu-euw-a}}
+    # insurance-edge team: insurance-edge stack (prod)
+    - {service: ec2, account_id: '116000000019', count: 30, instance_type: m6i.xlarge, age_days: 210, tags: {team: insurance-edge, env: prod, service: insurance-edge-web, CostCenter: CC-650, stack: insu-euw-b}}
+    - {service: ec2, account_id: '116000000019', count: 20, instance_type: c6i.2xlarge, age_days: 180, tags: {team: insurance-edge, env: prod, service: insurance-edge-api, CostCenter: CC-650, stack: insu-euw-b}}
+    - {service: ec2, account_id: '116000000019', count: 15, instance_type: r6i.xlarge, age_days: 150, tags: {team: insurance-edge, env: prod, service: insurance-edge-worker, CostCenter: CC-650, stack: insu-euw-b}}
+    - {service: ebs, account_id: '116000000019', count: 65, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: insurance-edge, env: prod, service: insurance-edge-data, CostCenter: CC-650, stack: insu-euw-b}}
+    - {service: rds, account_id: '116000000019', count: 2, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: true, allocated_storage: 1000, age_days: 400, tags: {team: insurance-edge, env: prod, service: insurance-edge-db, CostCenter: CC-650, stack: insu-euw-b}}
+    - {service: rds, account_id: '116000000019', count: 2, db_instance_class: db.r6g.xlarge, engine: postgres, allocated_storage: 1000, age_days: 200, tags: {team: insurance-edge, env: prod, service: insurance-edge-db, CostCenter: CC-650, stack: insu-euw-b, role: read-replica}}
+    - {service: elasticache, account_id: '116000000019', count: 2, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: insurance-edge, env: prod, service: insurance-edge-cache, CostCenter: CC-650, stack: insu-euw-b}}
+    - {service: elb, account_id: '116000000019', count: 2, lb_type: application, age_days: 210, tags: {team: insurance-edge, env: prod, service: insurance-edge-lb, CostCenter: CC-650, stack: insu-euw-b}}
+    - {service: lambda, account_id: '116000000019', count: 40, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: insurance-edge, env: prod, service: insurance-edge-jobs, CostCenter: CC-650, stack: insu-euw-b}}
+    - {service: dynamodb, account_id: '116000000019', count: 5, billing_mode: PROVISIONED, read_capacity_units: 550, write_capacity_units: 275, age_days: 120, tags: {team: insurance-edge, env: prod, service: insurance-edge-state, CostCenter: CC-650, stack: insu-euw-b}}
+    - {service: s3, account_id: '116000000019', count: 1, age_days: 300, tags: {team: platform, env: prod, service: insurance-assets-1, CostCenter: CC-650, stack: insu-euw-net}}
+    # insurance-core team: insurance-core stack (prod)
+    - {service: ec2, account_id: '116000000020', count: 36, instance_type: m6i.4xlarge, age_days: 210, tags: {team: insurance-core, env: prod, service: insurance-core-web, CostCenter: CC-650, stack: insu-euc-a}}
+    - {service: ec2, account_id: '116000000020', count: 24, instance_type: c6i.4xlarge, age_days: 180, tags: {team: insurance-core, env: prod, service: insurance-core-api, CostCenter: CC-650, stack: insu-euc-a}}
+    - {service: ec2, account_id: '116000000020', count: 18, instance_type: r6i.4xlarge, age_days: 150, tags: {team: insurance-core, env: prod, service: insurance-core-worker, CostCenter: CC-650, stack: insu-euc-a}}
+    - {service: ebs, account_id: '116000000020', count: 78, volume_type: gp3, size_gb: 500, age_days: 180, tags: {team: insurance-core, env: prod, service: insurance-core-data, CostCenter: CC-650, stack: insu-euc-a}}
+    - {service: rds, account_id: '116000000020', count: 3, db_instance_class: db.r6g.8xlarge, engine: postgres, multi_az: true, allocated_storage: 2500, age_days: 400, tags: {team: insurance-core, env: prod, service: insurance-core-db, CostCenter: CC-650, stack: insu-euc-a}}
+    - {service: rds, account_id: '116000000020', count: 3, db_instance_class: db.r6g.4xlarge, engine: postgres, allocated_storage: 2500, age_days: 200, tags: {team: insurance-core, env: prod, service: insurance-core-db, CostCenter: CC-650, stack: insu-euc-a, role: read-replica}}
+    - {service: elasticache, account_id: '116000000020', count: 2, engine: redis, node_type: cache.r6g.4xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: insurance-core, env: prod, service: insurance-core-cache, CostCenter: CC-650, stack: insu-euc-a}}
+    - {service: elb, account_id: '116000000020', count: 3, lb_type: application, age_days: 210, tags: {team: insurance-core, env: prod, service: insurance-core-lb, CostCenter: CC-650, stack: insu-euc-a}}
+    - {service: lambda, account_id: '116000000020', count: 48, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: insurance-core, env: prod, service: insurance-core-jobs, CostCenter: CC-650, stack: insu-euc-a}}
+    - {service: dynamodb, account_id: '116000000020', count: 6, billing_mode: PROVISIONED, read_capacity_units: 650, write_capacity_units: 325, age_days: 120, tags: {team: insurance-core, env: prod, service: insurance-core-state, CostCenter: CC-650, stack: insu-euc-a}}
+    # insurance-edge team: insurance-edge stack (prod)
+    - {service: ec2, account_id: '116000000020', count: 30, instance_type: m6i.xlarge, age_days: 210, tags: {team: insurance-edge, env: prod, service: insurance-edge-web, CostCenter: CC-650, stack: insu-euc-b}}
+    - {service: ec2, account_id: '116000000020', count: 20, instance_type: c6i.2xlarge, age_days: 180, tags: {team: insurance-edge, env: prod, service: insurance-edge-api, CostCenter: CC-650, stack: insu-euc-b}}
+    - {service: ec2, account_id: '116000000020', count: 15, instance_type: r6i.xlarge, age_days: 150, tags: {team: insurance-edge, env: prod, service: insurance-edge-worker, CostCenter: CC-650, stack: insu-euc-b}}
+    - {service: ebs, account_id: '116000000020', count: 65, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: insurance-edge, env: prod, service: insurance-edge-data, CostCenter: CC-650, stack: insu-euc-b}}
+    - {service: rds, account_id: '116000000020', count: 2, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: true, allocated_storage: 1000, age_days: 400, tags: {team: insurance-edge, env: prod, service: insurance-edge-db, CostCenter: CC-650, stack: insu-euc-b}}
+    - {service: rds, account_id: '116000000020', count: 2, db_instance_class: db.r6g.xlarge, engine: postgres, allocated_storage: 1000, age_days: 200, tags: {team: insurance-edge, env: prod, service: insurance-edge-db, CostCenter: CC-650, stack: insu-euc-b, role: read-replica}}
+    - {service: elasticache, account_id: '116000000020', count: 2, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: insurance-edge, env: prod, service: insurance-edge-cache, CostCenter: CC-650, stack: insu-euc-b}}
+    - {service: elb, account_id: '116000000020', count: 2, lb_type: application, age_days: 210, tags: {team: insurance-edge, env: prod, service: insurance-edge-lb, CostCenter: CC-650, stack: insu-euc-b}}
+    - {service: lambda, account_id: '116000000020', count: 40, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: insurance-edge, env: prod, service: insurance-edge-jobs, CostCenter: CC-650, stack: insu-euc-b}}
+    - {service: dynamodb, account_id: '116000000020', count: 5, billing_mode: PROVISIONED, read_capacity_units: 550, write_capacity_units: 275, age_days: 120, tags: {team: insurance-edge, env: prod, service: insurance-edge-state, CostCenter: CC-650, stack: insu-euc-b}}
+    - {service: s3, account_id: '116000000020', count: 1, age_days: 300, tags: {team: platform, env: prod, service: insurance-assets-2, CostCenter: CC-650, stack: insu-euc-net}}
+    # insurance-core team: insurance-core stack (prod)
+    - {service: ec2, account_id: '116000000021', count: 36, instance_type: m6i.4xlarge, age_days: 210, tags: {team: insurance-core, env: prod, service: insurance-core-web, CostCenter: CC-650, stack: insu-apn-a}}
+    - {service: ec2, account_id: '116000000021', count: 24, instance_type: c6i.4xlarge, age_days: 180, tags: {team: insurance-core, env: prod, service: insurance-core-api, CostCenter: CC-650, stack: insu-apn-a}}
+    - {service: ec2, account_id: '116000000021', count: 18, instance_type: r6i.4xlarge, age_days: 150, tags: {team: insurance-core, env: prod, service: insurance-core-worker, CostCenter: CC-650, stack: insu-apn-a}}
+    - {service: ebs, account_id: '116000000021', count: 78, volume_type: gp3, size_gb: 500, age_days: 180, tags: {team: insurance-core, env: prod, service: insurance-core-data, CostCenter: CC-650, stack: insu-apn-a}}
+    - {service: rds, account_id: '116000000021', count: 3, db_instance_class: db.r6g.8xlarge, engine: postgres, multi_az: true, allocated_storage: 2500, age_days: 400, tags: {team: insurance-core, env: prod, service: insurance-core-db, CostCenter: CC-650, stack: insu-apn-a}}
+    - {service: rds, account_id: '116000000021', count: 3, db_instance_class: db.r6g.4xlarge, engine: postgres, allocated_storage: 2500, age_days: 200, tags: {team: insurance-core, env: prod, service: insurance-core-db, CostCenter: CC-650, stack: insu-apn-a, role: read-replica}}
+    - {service: elasticache, account_id: '116000000021', count: 2, engine: redis, node_type: cache.r6g.4xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: insurance-core, env: prod, service: insurance-core-cache, CostCenter: CC-650, stack: insu-apn-a}}
+    - {service: elb, account_id: '116000000021', count: 3, lb_type: application, age_days: 210, tags: {team: insurance-core, env: prod, service: insurance-core-lb, CostCenter: CC-650, stack: insu-apn-a}}
+    - {service: lambda, account_id: '116000000021', count: 48, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: insurance-core, env: prod, service: insurance-core-jobs, CostCenter: CC-650, stack: insu-apn-a}}
+    - {service: dynamodb, account_id: '116000000021', count: 6, billing_mode: PROVISIONED, read_capacity_units: 650, write_capacity_units: 325, age_days: 120, tags: {team: insurance-core, env: prod, service: insurance-core-state, CostCenter: CC-650, stack: insu-apn-a}}
+    # insurance-edge team: insurance-edge stack (prod)
+    - {service: ec2, account_id: '116000000021', count: 30, instance_type: m6i.xlarge, age_days: 210, tags: {team: insurance-edge, env: prod, service: insurance-edge-web, CostCenter: CC-650, stack: insu-apn-b}}
+    - {service: ec2, account_id: '116000000021', count: 20, instance_type: c6i.2xlarge, age_days: 180, tags: {team: insurance-edge, env: prod, service: insurance-edge-api, CostCenter: CC-650, stack: insu-apn-b}}
+    - {service: ec2, account_id: '116000000021', count: 15, instance_type: r6i.xlarge, age_days: 150, tags: {team: insurance-edge, env: prod, service: insurance-edge-worker, CostCenter: CC-650, stack: insu-apn-b}}
+    - {service: ebs, account_id: '116000000021', count: 65, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: insurance-edge, env: prod, service: insurance-edge-data, CostCenter: CC-650, stack: insu-apn-b}}
+    - {service: rds, account_id: '116000000021', count: 2, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: true, allocated_storage: 1000, age_days: 400, tags: {team: insurance-edge, env: prod, service: insurance-edge-db, CostCenter: CC-650, stack: insu-apn-b}}
+    - {service: rds, account_id: '116000000021', count: 2, db_instance_class: db.r6g.xlarge, engine: postgres, allocated_storage: 1000, age_days: 200, tags: {team: insurance-edge, env: prod, service: insurance-edge-db, CostCenter: CC-650, stack: insu-apn-b, role: read-replica}}
+    - {service: elasticache, account_id: '116000000021', count: 2, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: insurance-edge, env: prod, service: insurance-edge-cache, CostCenter: CC-650, stack: insu-apn-b}}
+    - {service: elb, account_id: '116000000021', count: 2, lb_type: application, age_days: 210, tags: {team: insurance-edge, env: prod, service: insurance-edge-lb, CostCenter: CC-650, stack: insu-apn-b}}
+    - {service: lambda, account_id: '116000000021', count: 40, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: insurance-edge, env: prod, service: insurance-edge-jobs, CostCenter: CC-650, stack: insu-apn-b}}
+    - {service: dynamodb, account_id: '116000000021', count: 5, billing_mode: PROVISIONED, read_capacity_units: 550, write_capacity_units: 275, age_days: 120, tags: {team: insurance-edge, env: prod, service: insurance-edge-state, CostCenter: CC-650, stack: insu-apn-b}}
+    - {service: s3, account_id: '116000000021', count: 1, age_days: 300, tags: {team: platform, env: prod, service: insurance-assets-3, CostCenter: CC-650, stack: insu-apn-net}}
+    # logistics-core team: logistics-core stack (prod)
+    - {service: ec2, account_id: '116000000022', count: 54, instance_type: m6i.4xlarge, age_days: 210, tags: {team: logistics-core, env: prod, service: logistics-core-web, CostCenter: CC-660, stack: logi-use-a}}
+    - {service: ec2, account_id: '116000000022', count: 36, instance_type: c6i.4xlarge, age_days: 180, tags: {team: logistics-core, env: prod, service: logistics-core-api, CostCenter: CC-660, stack: logi-use-a}}
+    - {service: ec2, account_id: '116000000022', count: 27, instance_type: r6i.4xlarge, age_days: 150, tags: {team: logistics-core, env: prod, service: logistics-core-worker, CostCenter: CC-660, stack: logi-use-a}}
+    - {service: ebs, account_id: '116000000022', count: 117, volume_type: gp3, size_gb: 500, age_days: 180, tags: {team: logistics-core, env: prod, service: logistics-core-data, CostCenter: CC-660, stack: logi-use-a}}
+    - {service: rds, account_id: '116000000022', count: 4, db_instance_class: db.r6g.8xlarge, engine: postgres, multi_az: true, allocated_storage: 2500, age_days: 400, tags: {team: logistics-core, env: prod, service: logistics-core-db, CostCenter: CC-660, stack: logi-use-a}}
+    - {service: rds, account_id: '116000000022', count: 4, db_instance_class: db.r6g.4xlarge, engine: postgres, allocated_storage: 2500, age_days: 200, tags: {team: logistics-core, env: prod, service: logistics-core-db, CostCenter: CC-660, stack: logi-use-a, role: read-replica}}
+    - {service: elasticache, account_id: '116000000022', count: 3, engine: redis, node_type: cache.r6g.4xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: logistics-core, env: prod, service: logistics-core-cache, CostCenter: CC-660, stack: logi-use-a}}
+    - {service: elb, account_id: '116000000022', count: 4, lb_type: application, age_days: 210, tags: {team: logistics-core, env: prod, service: logistics-core-lb, CostCenter: CC-660, stack: logi-use-a}}
+    - {service: lambda, account_id: '116000000022', count: 72, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: logistics-core, env: prod, service: logistics-core-jobs, CostCenter: CC-660, stack: logi-use-a}}
+    - {service: dynamodb, account_id: '116000000022', count: 9, billing_mode: PROVISIONED, read_capacity_units: 950, write_capacity_units: 475, age_days: 120, tags: {team: logistics-core, env: prod, service: logistics-core-state, CostCenter: CC-660, stack: logi-use-a}}
+    # logistics-edge team: logistics-edge stack (prod)
+    - {service: ec2, account_id: '116000000022', count: 30, instance_type: m6i.xlarge, age_days: 210, tags: {team: logistics-edge, env: prod, service: logistics-edge-web, CostCenter: CC-660, stack: logi-use-b}}
+    - {service: ec2, account_id: '116000000022', count: 20, instance_type: c6i.2xlarge, age_days: 180, tags: {team: logistics-edge, env: prod, service: logistics-edge-api, CostCenter: CC-660, stack: logi-use-b}}
+    - {service: ec2, account_id: '116000000022', count: 15, instance_type: r6i.xlarge, age_days: 150, tags: {team: logistics-edge, env: prod, service: logistics-edge-worker, CostCenter: CC-660, stack: logi-use-b}}
+    - {service: ebs, account_id: '116000000022', count: 65, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: logistics-edge, env: prod, service: logistics-edge-data, CostCenter: CC-660, stack: logi-use-b}}
+    - {service: rds, account_id: '116000000022', count: 2, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: true, allocated_storage: 1000, age_days: 400, tags: {team: logistics-edge, env: prod, service: logistics-edge-db, CostCenter: CC-660, stack: logi-use-b}}
+    - {service: rds, account_id: '116000000022', count: 2, db_instance_class: db.r6g.xlarge, engine: postgres, allocated_storage: 1000, age_days: 200, tags: {team: logistics-edge, env: prod, service: logistics-edge-db, CostCenter: CC-660, stack: logi-use-b, role: read-replica}}
+    - {service: elasticache, account_id: '116000000022', count: 2, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: logistics-edge, env: prod, service: logistics-edge-cache, CostCenter: CC-660, stack: logi-use-b}}
+    - {service: elb, account_id: '116000000022', count: 2, lb_type: application, age_days: 210, tags: {team: logistics-edge, env: prod, service: logistics-edge-lb, CostCenter: CC-660, stack: logi-use-b}}
+    - {service: lambda, account_id: '116000000022', count: 40, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: logistics-edge, env: prod, service: logistics-edge-jobs, CostCenter: CC-660, stack: logi-use-b}}
+    - {service: dynamodb, account_id: '116000000022', count: 5, billing_mode: PROVISIONED, read_capacity_units: 550, write_capacity_units: 275, age_days: 120, tags: {team: logistics-edge, env: prod, service: logistics-edge-state, CostCenter: CC-660, stack: logi-use-b}}
+    - {service: s3, account_id: '116000000022', count: 1, age_days: 300, tags: {team: platform, env: prod, service: logistics-assets-0, CostCenter: CC-660, stack: logi-use-net}}
+    # logistics-core team: logistics-core stack (prod)
+    - {service: ec2, account_id: '116000000023', count: 36, instance_type: m6i.4xlarge, age_days: 210, tags: {team: logistics-core, env: prod, service: logistics-core-web, CostCenter: CC-660, stack: logi-euw-a}}
+    - {service: ec2, account_id: '116000000023', count: 24, instance_type: c6i.4xlarge, age_days: 180, tags: {team: logistics-core, env: prod, service: logistics-core-api, CostCenter: CC-660, stack: logi-euw-a}}
+    - {service: ec2, account_id: '116000000023', count: 18, instance_type: r6i.4xlarge, age_days: 150, tags: {team: logistics-core, env: prod, service: logistics-core-worker, CostCenter: CC-660, stack: logi-euw-a}}
+    - {service: ebs, account_id: '116000000023', count: 78, volume_type: gp3, size_gb: 500, age_days: 180, tags: {team: logistics-core, env: prod, service: logistics-core-data, CostCenter: CC-660, stack: logi-euw-a}}
+    - {service: rds, account_id: '116000000023', count: 3, db_instance_class: db.r6g.8xlarge, engine: postgres, multi_az: true, allocated_storage: 2500, age_days: 400, tags: {team: logistics-core, env: prod, service: logistics-core-db, CostCenter: CC-660, stack: logi-euw-a}}
+    - {service: rds, account_id: '116000000023', count: 3, db_instance_class: db.r6g.4xlarge, engine: postgres, allocated_storage: 2500, age_days: 200, tags: {team: logistics-core, env: prod, service: logistics-core-db, CostCenter: CC-660, stack: logi-euw-a, role: read-replica}}
+    - {service: elasticache, account_id: '116000000023', count: 2, engine: redis, node_type: cache.r6g.4xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: logistics-core, env: prod, service: logistics-core-cache, CostCenter: CC-660, stack: logi-euw-a}}
+    - {service: elb, account_id: '116000000023', count: 3, lb_type: application, age_days: 210, tags: {team: logistics-core, env: prod, service: logistics-core-lb, CostCenter: CC-660, stack: logi-euw-a}}
+    - {service: lambda, account_id: '116000000023', count: 48, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: logistics-core, env: prod, service: logistics-core-jobs, CostCenter: CC-660, stack: logi-euw-a}}
+    - {service: dynamodb, account_id: '116000000023', count: 6, billing_mode: PROVISIONED, read_capacity_units: 650, write_capacity_units: 325, age_days: 120, tags: {team: logistics-core, env: prod, service: logistics-core-state, CostCenter: CC-660, stack: logi-euw-a}}
+    # logistics-edge team: logistics-edge stack (prod)
+    - {service: ec2, account_id: '116000000023', count: 30, instance_type: m6i.xlarge, age_days: 210, tags: {team: logistics-edge, env: prod, service: logistics-edge-web, CostCenter: CC-660, stack: logi-euw-b}}
+    - {service: ec2, account_id: '116000000023', count: 20, instance_type: c6i.2xlarge, age_days: 180, tags: {team: logistics-edge, env: prod, service: logistics-edge-api, CostCenter: CC-660, stack: logi-euw-b}}
+    - {service: ec2, account_id: '116000000023', count: 15, instance_type: r6i.xlarge, age_days: 150, tags: {team: logistics-edge, env: prod, service: logistics-edge-worker, CostCenter: CC-660, stack: logi-euw-b}}
+    - {service: ebs, account_id: '116000000023', count: 65, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: logistics-edge, env: prod, service: logistics-edge-data, CostCenter: CC-660, stack: logi-euw-b}}
+    - {service: rds, account_id: '116000000023', count: 2, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: true, allocated_storage: 1000, age_days: 400, tags: {team: logistics-edge, env: prod, service: logistics-edge-db, CostCenter: CC-660, stack: logi-euw-b}}
+    - {service: rds, account_id: '116000000023', count: 2, db_instance_class: db.r6g.xlarge, engine: postgres, allocated_storage: 1000, age_days: 200, tags: {team: logistics-edge, env: prod, service: logistics-edge-db, CostCenter: CC-660, stack: logi-euw-b, role: read-replica}}
+    - {service: elasticache, account_id: '116000000023', count: 2, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: logistics-edge, env: prod, service: logistics-edge-cache, CostCenter: CC-660, stack: logi-euw-b}}
+    - {service: elb, account_id: '116000000023', count: 2, lb_type: application, age_days: 210, tags: {team: logistics-edge, env: prod, service: logistics-edge-lb, CostCenter: CC-660, stack: logi-euw-b}}
+    - {service: lambda, account_id: '116000000023', count: 40, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: logistics-edge, env: prod, service: logistics-edge-jobs, CostCenter: CC-660, stack: logi-euw-b}}
+    - {service: dynamodb, account_id: '116000000023', count: 5, billing_mode: PROVISIONED, read_capacity_units: 550, write_capacity_units: 275, age_days: 120, tags: {team: logistics-edge, env: prod, service: logistics-edge-state, CostCenter: CC-660, stack: logi-euw-b}}
+    - {service: s3, account_id: '116000000023', count: 1, age_days: 300, tags: {team: platform, env: prod, service: logistics-assets-1, CostCenter: CC-660, stack: logi-euw-net}}
+    # logistics-core team: logistics-core stack (prod)
+    - {service: ec2, account_id: '116000000024', count: 36, instance_type: m6i.4xlarge, age_days: 210, tags: {team: logistics-core, env: prod, service: logistics-core-web, CostCenter: CC-660, stack: logi-euc-a}}
+    - {service: ec2, account_id: '116000000024', count: 24, instance_type: c6i.4xlarge, age_days: 180, tags: {team: logistics-core, env: prod, service: logistics-core-api, CostCenter: CC-660, stack: logi-euc-a}}
+    - {service: ec2, account_id: '116000000024', count: 18, instance_type: r6i.4xlarge, age_days: 150, tags: {team: logistics-core, env: prod, service: logistics-core-worker, CostCenter: CC-660, stack: logi-euc-a}}
+    - {service: ebs, account_id: '116000000024', count: 78, volume_type: gp3, size_gb: 500, age_days: 180, tags: {team: logistics-core, env: prod, service: logistics-core-data, CostCenter: CC-660, stack: logi-euc-a}}
+    - {service: rds, account_id: '116000000024', count: 3, db_instance_class: db.r6g.8xlarge, engine: postgres, multi_az: true, allocated_storage: 2500, age_days: 400, tags: {team: logistics-core, env: prod, service: logistics-core-db, CostCenter: CC-660, stack: logi-euc-a}}
+    - {service: rds, account_id: '116000000024', count: 3, db_instance_class: db.r6g.4xlarge, engine: postgres, allocated_storage: 2500, age_days: 200, tags: {team: logistics-core, env: prod, service: logistics-core-db, CostCenter: CC-660, stack: logi-euc-a, role: read-replica}}
+    - {service: elasticache, account_id: '116000000024', count: 2, engine: redis, node_type: cache.r6g.4xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: logistics-core, env: prod, service: logistics-core-cache, CostCenter: CC-660, stack: logi-euc-a}}
+    - {service: elb, account_id: '116000000024', count: 3, lb_type: application, age_days: 210, tags: {team: logistics-core, env: prod, service: logistics-core-lb, CostCenter: CC-660, stack: logi-euc-a}}
+    - {service: lambda, account_id: '116000000024', count: 48, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: logistics-core, env: prod, service: logistics-core-jobs, CostCenter: CC-660, stack: logi-euc-a}}
+    - {service: dynamodb, account_id: '116000000024', count: 6, billing_mode: PROVISIONED, read_capacity_units: 650, write_capacity_units: 325, age_days: 120, tags: {team: logistics-core, env: prod, service: logistics-core-state, CostCenter: CC-660, stack: logi-euc-a}}
+    # logistics-edge team: logistics-edge stack (prod)
+    - {service: ec2, account_id: '116000000024', count: 30, instance_type: m6i.xlarge, age_days: 210, tags: {team: logistics-edge, env: prod, service: logistics-edge-web, CostCenter: CC-660, stack: logi-euc-b}}
+    - {service: ec2, account_id: '116000000024', count: 20, instance_type: c6i.2xlarge, age_days: 180, tags: {team: logistics-edge, env: prod, service: logistics-edge-api, CostCenter: CC-660, stack: logi-euc-b}}
+    - {service: ec2, account_id: '116000000024', count: 15, instance_type: r6i.xlarge, age_days: 150, tags: {team: logistics-edge, env: prod, service: logistics-edge-worker, CostCenter: CC-660, stack: logi-euc-b}}
+    - {service: ebs, account_id: '116000000024', count: 65, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: logistics-edge, env: prod, service: logistics-edge-data, CostCenter: CC-660, stack: logi-euc-b}}
+    - {service: rds, account_id: '116000000024', count: 2, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: true, allocated_storage: 1000, age_days: 400, tags: {team: logistics-edge, env: prod, service: logistics-edge-db, CostCenter: CC-660, stack: logi-euc-b}}
+    - {service: rds, account_id: '116000000024', count: 2, db_instance_class: db.r6g.xlarge, engine: postgres, allocated_storage: 1000, age_days: 200, tags: {team: logistics-edge, env: prod, service: logistics-edge-db, CostCenter: CC-660, stack: logi-euc-b, role: read-replica}}
+    - {service: elasticache, account_id: '116000000024', count: 2, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: logistics-edge, env: prod, service: logistics-edge-cache, CostCenter: CC-660, stack: logi-euc-b}}
+    - {service: elb, account_id: '116000000024', count: 2, lb_type: application, age_days: 210, tags: {team: logistics-edge, env: prod, service: logistics-edge-lb, CostCenter: CC-660, stack: logi-euc-b}}
+    - {service: lambda, account_id: '116000000024', count: 40, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: logistics-edge, env: prod, service: logistics-edge-jobs, CostCenter: CC-660, stack: logi-euc-b}}
+    - {service: dynamodb, account_id: '116000000024', count: 5, billing_mode: PROVISIONED, read_capacity_units: 550, write_capacity_units: 275, age_days: 120, tags: {team: logistics-edge, env: prod, service: logistics-edge-state, CostCenter: CC-660, stack: logi-euc-b}}
+    - {service: s3, account_id: '116000000024', count: 1, age_days: 300, tags: {team: platform, env: prod, service: logistics-assets-2, CostCenter: CC-660, stack: logi-euc-net}}
+    # logistics-core team: logistics-core stack (prod)
+    - {service: ec2, account_id: '116000000025', count: 36, instance_type: m6i.4xlarge, age_days: 210, tags: {team: logistics-core, env: prod, service: logistics-core-web, CostCenter: CC-660, stack: logi-apn-a}}
+    - {service: ec2, account_id: '116000000025', count: 24, instance_type: c6i.4xlarge, age_days: 180, tags: {team: logistics-core, env: prod, service: logistics-core-api, CostCenter: CC-660, stack: logi-apn-a}}
+    - {service: ec2, account_id: '116000000025', count: 18, instance_type: r6i.4xlarge, age_days: 150, tags: {team: logistics-core, env: prod, service: logistics-core-worker, CostCenter: CC-660, stack: logi-apn-a}}
+    - {service: ebs, account_id: '116000000025', count: 78, volume_type: gp3, size_gb: 500, age_days: 180, tags: {team: logistics-core, env: prod, service: logistics-core-data, CostCenter: CC-660, stack: logi-apn-a}}
+    - {service: rds, account_id: '116000000025', count: 3, db_instance_class: db.r6g.8xlarge, engine: postgres, multi_az: true, allocated_storage: 2500, age_days: 400, tags: {team: logistics-core, env: prod, service: logistics-core-db, CostCenter: CC-660, stack: logi-apn-a}}
+    - {service: rds, account_id: '116000000025', count: 3, db_instance_class: db.r6g.4xlarge, engine: postgres, allocated_storage: 2500, age_days: 200, tags: {team: logistics-core, env: prod, service: logistics-core-db, CostCenter: CC-660, stack: logi-apn-a, role: read-replica}}
+    - {service: elasticache, account_id: '116000000025', count: 2, engine: redis, node_type: cache.r6g.4xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: logistics-core, env: prod, service: logistics-core-cache, CostCenter: CC-660, stack: logi-apn-a}}
+    - {service: elb, account_id: '116000000025', count: 3, lb_type: application, age_days: 210, tags: {team: logistics-core, env: prod, service: logistics-core-lb, CostCenter: CC-660, stack: logi-apn-a}}
+    - {service: lambda, account_id: '116000000025', count: 48, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: logistics-core, env: prod, service: logistics-core-jobs, CostCenter: CC-660, stack: logi-apn-a}}
+    - {service: dynamodb, account_id: '116000000025', count: 6, billing_mode: PROVISIONED, read_capacity_units: 650, write_capacity_units: 325, age_days: 120, tags: {team: logistics-core, env: prod, service: logistics-core-state, CostCenter: CC-660, stack: logi-apn-a}}
+    # logistics-edge team: logistics-edge stack (prod)
+    - {service: ec2, account_id: '116000000025', count: 30, instance_type: m6i.xlarge, age_days: 210, tags: {team: logistics-edge, env: prod, service: logistics-edge-web, CostCenter: CC-660, stack: logi-apn-b}}
+    - {service: ec2, account_id: '116000000025', count: 20, instance_type: c6i.2xlarge, age_days: 180, tags: {team: logistics-edge, env: prod, service: logistics-edge-api, CostCenter: CC-660, stack: logi-apn-b}}
+    - {service: ec2, account_id: '116000000025', count: 15, instance_type: r6i.xlarge, age_days: 150, tags: {team: logistics-edge, env: prod, service: logistics-edge-worker, CostCenter: CC-660, stack: logi-apn-b}}
+    - {service: ebs, account_id: '116000000025', count: 65, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: logistics-edge, env: prod, service: logistics-edge-data, CostCenter: CC-660, stack: logi-apn-b}}
+    - {service: rds, account_id: '116000000025', count: 2, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: true, allocated_storage: 1000, age_days: 400, tags: {team: logistics-edge, env: prod, service: logistics-edge-db, CostCenter: CC-660, stack: logi-apn-b}}
+    - {service: rds, account_id: '116000000025', count: 2, db_instance_class: db.r6g.xlarge, engine: postgres, allocated_storage: 1000, age_days: 200, tags: {team: logistics-edge, env: prod, service: logistics-edge-db, CostCenter: CC-660, stack: logi-apn-b, role: read-replica}}
+    - {service: elasticache, account_id: '116000000025', count: 2, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: logistics-edge, env: prod, service: logistics-edge-cache, CostCenter: CC-660, stack: logi-apn-b}}
+    - {service: elb, account_id: '116000000025', count: 2, lb_type: application, age_days: 210, tags: {team: logistics-edge, env: prod, service: logistics-edge-lb, CostCenter: CC-660, stack: logi-apn-b}}
+    - {service: lambda, account_id: '116000000025', count: 40, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: logistics-edge, env: prod, service: logistics-edge-jobs, CostCenter: CC-660, stack: logi-apn-b}}
+    - {service: dynamodb, account_id: '116000000025', count: 5, billing_mode: PROVISIONED, read_capacity_units: 550, write_capacity_units: 275, age_days: 120, tags: {team: logistics-edge, env: prod, service: logistics-edge-state, CostCenter: CC-660, stack: logi-apn-b}}
+    - {service: s3, account_id: '116000000025', count: 1, age_days: 300, tags: {team: platform, env: prod, service: logistics-assets-3, CostCenter: CC-660, stack: logi-apn-net}}
+    # data team: pipeline stack (prod)
+    - {service: ec2, account_id: '116000000026', count: 24, instance_type: m6i.12xlarge, age_days: 210, tags: {team: data, env: prod, service: pipeline-web, CostCenter: CC-670, stack: data-core}}
+    - {service: ec2, account_id: '116000000026', count: 16, instance_type: c6i.16xlarge, age_days: 180, tags: {team: data, env: prod, service: pipeline-api, CostCenter: CC-670, stack: data-core}}
+    - {service: ec2, account_id: '116000000026', count: 12, instance_type: r6i.16xlarge, age_days: 150, tags: {team: data, env: prod, service: pipeline-worker, CostCenter: CC-670, stack: data-core}}
+    - {service: ebs, account_id: '116000000026', count: 52, volume_type: gp3, size_gb: 1000, age_days: 180, tags: {team: data, env: prod, service: pipeline-data, CostCenter: CC-670, stack: data-core}}
+    - {service: rds, account_id: '116000000026', count: 2, db_instance_class: db.r6g.16xlarge, engine: postgres, multi_az: true, allocated_storage: 5000, age_days: 400, tags: {team: data, env: prod, service: pipeline-db, CostCenter: CC-670, stack: data-core}}
+    - {service: rds, account_id: '116000000026', count: 2, db_instance_class: db.r6g.8xlarge, engine: postgres, allocated_storage: 5000, age_days: 200, tags: {team: data, env: prod, service: pipeline-db, CostCenter: CC-670, stack: data-core, role: read-replica}}
+    - {service: elasticache, account_id: '116000000026', count: 1, engine: redis, node_type: cache.r6g.12xlarge, num_cache_nodes: 2, age_days: 200, tags: {team: data, env: prod, service: pipeline-cache, CostCenter: CC-670, stack: data-core}}
+    - {service: elb, account_id: '116000000026', count: 2, lb_type: application, age_days: 210, tags: {team: data, env: prod, service: pipeline-lb, CostCenter: CC-670, stack: data-core}}
+    - {service: lambda, account_id: '116000000026', count: 32, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: data, env: prod, service: pipeline-jobs, CostCenter: CC-670, stack: data-core}}
+    - {service: dynamodb, account_id: '116000000026', count: 4, billing_mode: PROVISIONED, read_capacity_units: 450, write_capacity_units: 225, age_days: 120, tags: {team: data, env: prod, service: pipeline-state, CostCenter: CC-670, stack: data-core}}
+    # platform team: staging stack (staging)
+    - {service: ec2, account_id: '116000000028', count: 48, instance_type: m6i.xlarge, age_days: 210, tags: {team: platform, env: staging, service: staging-web, CostCenter: CC-690, stack: staging}}
+    - {service: ec2, account_id: '116000000028', count: 32, instance_type: c6i.2xlarge, age_days: 180, tags: {team: platform, env: staging, service: staging-api, CostCenter: CC-690, stack: staging}}
+    - {service: ec2, account_id: '116000000028', count: 24, instance_type: r6i.xlarge, age_days: 150, tags: {team: platform, env: staging, service: staging-worker, CostCenter: CC-690, stack: staging}}
+    - {service: ebs, account_id: '116000000028', count: 104, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: platform, env: staging, service: staging-data, CostCenter: CC-690, stack: staging}}
+    - {service: rds, account_id: '116000000028', count: 4, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: false, allocated_storage: 1000, age_days: 400, tags: {team: platform, env: staging, service: staging-db, CostCenter: CC-690, stack: staging}}
+    - {service: elasticache, account_id: '116000000028', count: 3, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 1, age_days: 200, tags: {team: platform, env: staging, service: staging-cache, CostCenter: CC-690, stack: staging}}
+    - {service: elb, account_id: '116000000028', count: 4, lb_type: application, age_days: 210, tags: {team: platform, env: staging, service: staging-lb, CostCenter: CC-690, stack: staging}}
+    - {service: lambda, account_id: '116000000028', count: 64, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: platform, env: staging, service: staging-jobs, CostCenter: CC-690, stack: staging}}
+    - {service: dynamodb, account_id: '116000000028', count: 8, billing_mode: PROVISIONED, read_capacity_units: 850, write_capacity_units: 425, age_days: 120, tags: {team: platform, env: staging, service: staging-state, CostCenter: CC-690, stack: staging}}
+    # platform team: shared stack (dev)
+    - {service: ec2, account_id: '116000000001', count: 60, instance_type: m6i.xlarge, age_days: 210, tags: {team: platform, env: dev, service: shared-web, CostCenter: CC-690, stack: dev}}
+    - {service: ec2, account_id: '116000000001', count: 40, instance_type: c6i.2xlarge, age_days: 180, tags: {team: platform, env: dev, service: shared-api, CostCenter: CC-690, stack: dev}}
+    - {service: ec2, account_id: '116000000001', count: 30, instance_type: r6i.xlarge, age_days: 150, tags: {team: platform, env: dev, service: shared-worker, CostCenter: CC-690, stack: dev}}
+    - {service: ebs, account_id: '116000000001', count: 130, volume_type: gp3, size_gb: 200, age_days: 180, tags: {team: platform, env: dev, service: shared-data, CostCenter: CC-690, stack: dev}}
+    - {service: rds, account_id: '116000000001', count: 5, db_instance_class: db.r6g.2xlarge, engine: postgres, multi_az: false, allocated_storage: 1000, age_days: 400, tags: {team: platform, env: dev, service: shared-db, CostCenter: CC-690, stack: dev}}
+    - {service: elasticache, account_id: '116000000001', count: 3, engine: redis, node_type: cache.r6g.xlarge, num_cache_nodes: 1, age_days: 200, tags: {team: platform, env: dev, service: shared-cache, CostCenter: CC-690, stack: dev}}
+    - {service: elb, account_id: '116000000001', count: 5, lb_type: application, age_days: 210, tags: {team: platform, env: dev, service: shared-lb, CostCenter: CC-690, stack: dev}}
+    - {service: lambda, account_id: '116000000001', count: 80, runtime: python3.12, memory_mb: 512, age_days: 90, tags: {team: platform, env: dev, service: shared-jobs, CostCenter: CC-690, stack: dev}}
+    - {service: dynamodb, account_id: '116000000001', count: 10, billing_mode: PROVISIONED, read_capacity_units: 1050, write_capacity_units: 525, age_days: 120, tags: {team: platform, env: dev, service: shared-state, CostCenter: CC-690, stack: dev}}
+    # GPU training fleet
+    - {service: ec2, account_id: '116000000027', count: 40, instance_type: p4d.24xlarge, age_days: 100, tags: {team: ml, env: prod, service: training, CostCenter: CC-680, stack: ml}}
+    # GPU inference fleet
+    - {service: ec2, account_id: '116000000027', count: 60, instance_type: g5.12xlarge, age_days: 100, tags: {team: ml, env: prod, service: inference, CostCenter: CC-680, stack: ml}}
+    - {service: s3, account_id: '116000000026', count: 1, age_days: 300, tags: {team: data, env: prod, service: lake, CostCenter: CC-670, stack: data-net}}
+    - {service: s3, account_id: '116000000027', count: 1, age_days: 300, tags: {team: ml, env: prod, service: datasets, CostCenter: CC-680, stack: ml-net}}
+    - {service: s3, account_id: '116000000030', count: 1, age_days: 300, tags: {team: platform, env: prod, service: audit-logs, CostCenter: CC-600, stack: shared-net}}
+
+  # Waste a FinOps tool should flag.
+  waste:
+    # Stopped instances nobody owns
+    - {type: stopped_instances, account_id: '116000000001', count: 100, instance_type: m6i.2xlarge, age_days: 200}
+    # Orphaned volumes
+    - {type: unattached_ebs, account_id: '116000000002', count: 150, volume_type: gp3, size_gb: 2000, age_days: 150}
+    # Unused load balancers
+    - {type: unused_alb, account_id: '116000000028', count: 15, age_days: 120, tags: {env: staging}}
+    # Idle databases
+    - {type: idle_rds, account_id: '116000000001', count: 10, db_instance_class: db.r6g.2xlarge, engine: postgres, age_days: 150, tags: {env: dev, team: platform}}
+
+# Weekly and business-hours rhythm.
+patterns:
+  # retail-core scales out for the working day in reta-use-a
+  - name: business_hours_reta_use_a
+    schedule: "weekdays 08:00-20:00"
+    actions_on_start:
+      - {action: launch_instances, account_id: '116000000002', count: 20, instance_type: m6i.4xlarge, tags: {team: retail-core, env: prod, service: retail-core-web, CostCenter: CC-610, stack: reta-use-a, scaling: biz-reta-use-a}}
+    actions_on_end:
+      - {action: terminate_instances, count: 20, selector: 'tag:scaling=biz-reta-use-a'}
+  # finance-core scales out for the working day in fina-use-a
+  - name: business_hours_fina_use_a
+    schedule: "weekdays 08:00-20:00"
+    actions_on_start:
+      - {action: launch_instances, account_id: '116000000006', count: 20, instance_type: m6i.4xlarge, tags: {team: finance-core, env: prod, service: finance-core-web, CostCenter: CC-620, stack: fina-use-a, scaling: biz-fina-use-a}}
+    actions_on_end:
+      - {action: terminate_instances, count: 20, selector: 'tag:scaling=biz-fina-use-a'}
+  # travel-core scales out for the working day in trav-use-a
+  - name: business_hours_trav_use_a
+    schedule: "weekdays 08:00-20:00"
+    actions_on_start:
+      - {action: launch_instances, account_id: '116000000010', count: 20, instance_type: m6i.4xlarge, tags: {team: travel-core, env: prod, service: travel-core-web, CostCenter: CC-630, stack: trav-use-a, scaling: biz-trav-use-a}}
+    actions_on_end:
+      - {action: terminate_instances, count: 20, selector: 'tag:scaling=biz-trav-use-a'}
+  # health-core scales out for the working day in heal-use-a
+  - name: business_hours_heal_use_a
+    schedule: "weekdays 08:00-20:00"
+    actions_on_start:
+      - {action: launch_instances, account_id: '116000000014', count: 20, instance_type: m6i.4xlarge, tags: {team: health-core, env: prod, service: health-core-web, CostCenter: CC-640, stack: heal-use-a, scaling: biz-heal-use-a}}
+    actions_on_end:
+      - {action: terminate_instances, count: 20, selector: 'tag:scaling=biz-heal-use-a'}
+  # insurance-core scales out for the working day in insu-use-a
+  - name: business_hours_insu_use_a
+    schedule: "weekdays 08:00-20:00"
+    actions_on_start:
+      - {action: launch_instances, account_id: '116000000018', count: 20, instance_type: m6i.4xlarge, tags: {team: insurance-core, env: prod, service: insurance-core-web, CostCenter: CC-650, stack: insu-use-a, scaling: biz-insu-use-a}}
+    actions_on_end:
+      - {action: terminate_instances, count: 20, selector: 'tag:scaling=biz-insu-use-a'}
+  # logistics-core scales out for the working day in logi-use-a
+  - name: business_hours_logi_use_a
+    schedule: "weekdays 08:00-20:00"
+    actions_on_start:
+      - {action: launch_instances, account_id: '116000000022', count: 20, instance_type: m6i.4xlarge, tags: {team: logistics-core, env: prod, service: logistics-core-web, CostCenter: CC-660, stack: logi-use-a, scaling: biz-logi-use-a}}
+    actions_on_end:
+      - {action: terminate_instances, count: 20, selector: 'tag:scaling=biz-logi-use-a'}
+  # Nightly batch fleet in data-core
+  - name: nightly_batch_data_core
+    schedule: "daily 01:00-05:00"
+    actions_on_start:
+      - {action: launch_instances, account_id: '116000000026', count: 30, instance_type: r6i.16xlarge, tags: {team: data, env: prod, service: pipeline-batch, CostCenter: CC-670, stack: data-core, scaling: nightly-data-core}}
+    actions_on_end:
+      - {action: terminate_instances, count: 30, selector: 'tag:scaling=nightly-data-core'}
+  # Dev fleet in dev is stopped over the weekend
+  - name: weekend_stop_dev
+    schedule: "saturdays 02:00"
+    actions_on_start:
+      - {action: stop_instances, count: 30, selector: 'resource_type=ec2,tag:stack=dev,state=running'}
+  # and started again on Monday morning
+  - name: monday_start_dev
+    schedule: "mondays 06:00"
+    actions_on_start:
+      - {action: start_instances, count: 30, selector: 'resource_type=ec2,tag:stack=dev,state=stopped'}
+
+# Modest background churn. Lands in the first declared account.
+stochastic_events:
+  ec2:
+    launch:
+      rate_per_day: [3, 8]
+      instance_types:
+      - {type: t3.medium, weight: 0.5}
+      - {type: m6i.large, weight: 0.3}
+      - {type: c6i.xlarge, weight: 0.2}
+      tags: {team: platform, env: dev, service: ci-runner, CostCenter: CC-690, source: organic}
+    terminate:
+      rate_per_day: [3, 8]
+      selector: tag:source=organic
+      min_lifetime_hours: 8
+  lambda:
+    create:
+      rate_per_day: [1, 4]
+      runtimes: [python3.12, nodejs20.x]
+      memory_range: [256, 1024]
+      tags: {team: platform, env: dev, service: automation, CostCenter: CC-690, source: organic}
+    delete:
+      rate_per_day: [0, 1]
+      selector: tag:source=organic
+      min_lifetime_hours: 72
+  ebs:
+    create:
+      rate_per_day: [1, 4]
+      volume_types: [gp3]
+      size_range: [50, 500]
+      tags: {source: organic, env: dev}
+    delete:
+      rate_per_day: [0, 1]
+      selector: tag:source=organic
+      min_lifetime_hours: 48
+
+# Hour-0 and hour-1 events set up services the baseline section cannot create and
+# put traffic on them; later events are the scripted changes.
+scripted_events:
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000002', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-610, stack: reta-use-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000002', count: 3, retention_days: 30, stored_bytes: 10737418240000, ingested_bytes_per_month: 10737418240000, tags: {team: platform, env: prod, service: observability, CostCenter: CC-610, stack: reta-use-net}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '116000000002', count: 1, price_class: PriceClass_100, data_transfer_gb: 200000, tags: {team: platform, env: prod, service: cdn, CostCenter: CC-610, stack: reta-use-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=reta-use-net,tag:service=retail-assets-0', storage_gb: 1000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000002', count: 2, tags: {team: platform, env: prod, service: security, CostCenter: CC-610, stack: reta-use-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000002', count: 4, tags: {team: platform, env: prod, service: security, CostCenter: CC-610, stack: reta-use-net}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000003', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-610, stack: reta-euw-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000003', count: 3, retention_days: 30, stored_bytes: 10737418240000, ingested_bytes_per_month: 10737418240000, tags: {team: platform, env: prod, service: observability, CostCenter: CC-610, stack: reta-euw-net}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '116000000003', count: 1, price_class: PriceClass_100, data_transfer_gb: 200000, tags: {team: platform, env: prod, service: cdn, CostCenter: CC-610, stack: reta-euw-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=reta-euw-net,tag:service=retail-assets-1', storage_gb: 1000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000003', count: 2, tags: {team: platform, env: prod, service: security, CostCenter: CC-610, stack: reta-euw-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000003', count: 4, tags: {team: platform, env: prod, service: security, CostCenter: CC-610, stack: reta-euw-net}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000004', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-610, stack: reta-euc-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000004', count: 3, retention_days: 30, stored_bytes: 10737418240000, ingested_bytes_per_month: 10737418240000, tags: {team: platform, env: prod, service: observability, CostCenter: CC-610, stack: reta-euc-net}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '116000000004', count: 1, price_class: PriceClass_100, data_transfer_gb: 200000, tags: {team: platform, env: prod, service: cdn, CostCenter: CC-610, stack: reta-euc-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=reta-euc-net,tag:service=retail-assets-2', storage_gb: 1000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000004', count: 2, tags: {team: platform, env: prod, service: security, CostCenter: CC-610, stack: reta-euc-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000004', count: 4, tags: {team: platform, env: prod, service: security, CostCenter: CC-610, stack: reta-euc-net}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000005', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-610, stack: reta-apn-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000005', count: 3, retention_days: 30, stored_bytes: 10737418240000, ingested_bytes_per_month: 10737418240000, tags: {team: platform, env: prod, service: observability, CostCenter: CC-610, stack: reta-apn-net}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '116000000005', count: 1, price_class: PriceClass_100, data_transfer_gb: 200000, tags: {team: platform, env: prod, service: cdn, CostCenter: CC-610, stack: reta-apn-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=reta-apn-net,tag:service=retail-assets-3', storage_gb: 1000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000005', count: 2, tags: {team: platform, env: prod, service: security, CostCenter: CC-610, stack: reta-apn-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000005', count: 4, tags: {team: platform, env: prod, service: security, CostCenter: CC-610, stack: reta-apn-net}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000006', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-620, stack: fina-use-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000006', count: 3, retention_days: 30, stored_bytes: 10737418240000, ingested_bytes_per_month: 10737418240000, tags: {team: platform, env: prod, service: observability, CostCenter: CC-620, stack: fina-use-net}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '116000000006', count: 1, price_class: PriceClass_100, data_transfer_gb: 200000, tags: {team: platform, env: prod, service: cdn, CostCenter: CC-620, stack: fina-use-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=fina-use-net,tag:service=finance-assets-0', storage_gb: 1000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000006', count: 2, tags: {team: platform, env: prod, service: security, CostCenter: CC-620, stack: fina-use-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000006', count: 4, tags: {team: platform, env: prod, service: security, CostCenter: CC-620, stack: fina-use-net}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000007', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-620, stack: fina-euw-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000007', count: 3, retention_days: 30, stored_bytes: 10737418240000, ingested_bytes_per_month: 10737418240000, tags: {team: platform, env: prod, service: observability, CostCenter: CC-620, stack: fina-euw-net}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '116000000007', count: 1, price_class: PriceClass_100, data_transfer_gb: 200000, tags: {team: platform, env: prod, service: cdn, CostCenter: CC-620, stack: fina-euw-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=fina-euw-net,tag:service=finance-assets-1', storage_gb: 1000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000007', count: 2, tags: {team: platform, env: prod, service: security, CostCenter: CC-620, stack: fina-euw-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000007', count: 4, tags: {team: platform, env: prod, service: security, CostCenter: CC-620, stack: fina-euw-net}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000008', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-620, stack: fina-euc-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000008', count: 3, retention_days: 30, stored_bytes: 10737418240000, ingested_bytes_per_month: 10737418240000, tags: {team: platform, env: prod, service: observability, CostCenter: CC-620, stack: fina-euc-net}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '116000000008', count: 1, price_class: PriceClass_100, data_transfer_gb: 200000, tags: {team: platform, env: prod, service: cdn, CostCenter: CC-620, stack: fina-euc-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=fina-euc-net,tag:service=finance-assets-2', storage_gb: 1000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000008', count: 2, tags: {team: platform, env: prod, service: security, CostCenter: CC-620, stack: fina-euc-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000008', count: 4, tags: {team: platform, env: prod, service: security, CostCenter: CC-620, stack: fina-euc-net}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000009', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-620, stack: fina-apn-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000009', count: 3, retention_days: 30, stored_bytes: 10737418240000, ingested_bytes_per_month: 10737418240000, tags: {team: platform, env: prod, service: observability, CostCenter: CC-620, stack: fina-apn-net}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '116000000009', count: 1, price_class: PriceClass_100, data_transfer_gb: 200000, tags: {team: platform, env: prod, service: cdn, CostCenter: CC-620, stack: fina-apn-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=fina-apn-net,tag:service=finance-assets-3', storage_gb: 1000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000009', count: 2, tags: {team: platform, env: prod, service: security, CostCenter: CC-620, stack: fina-apn-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000009', count: 4, tags: {team: platform, env: prod, service: security, CostCenter: CC-620, stack: fina-apn-net}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000010', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-630, stack: trav-use-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000010', count: 3, retention_days: 30, stored_bytes: 10737418240000, ingested_bytes_per_month: 10737418240000, tags: {team: platform, env: prod, service: observability, CostCenter: CC-630, stack: trav-use-net}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '116000000010', count: 1, price_class: PriceClass_100, data_transfer_gb: 200000, tags: {team: platform, env: prod, service: cdn, CostCenter: CC-630, stack: trav-use-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=trav-use-net,tag:service=travel-assets-0', storage_gb: 1000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000010', count: 2, tags: {team: platform, env: prod, service: security, CostCenter: CC-630, stack: trav-use-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000010', count: 4, tags: {team: platform, env: prod, service: security, CostCenter: CC-630, stack: trav-use-net}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000011', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-630, stack: trav-euw-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000011', count: 3, retention_days: 30, stored_bytes: 10737418240000, ingested_bytes_per_month: 10737418240000, tags: {team: platform, env: prod, service: observability, CostCenter: CC-630, stack: trav-euw-net}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '116000000011', count: 1, price_class: PriceClass_100, data_transfer_gb: 200000, tags: {team: platform, env: prod, service: cdn, CostCenter: CC-630, stack: trav-euw-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=trav-euw-net,tag:service=travel-assets-1', storage_gb: 1000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000011', count: 2, tags: {team: platform, env: prod, service: security, CostCenter: CC-630, stack: trav-euw-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000011', count: 4, tags: {team: platform, env: prod, service: security, CostCenter: CC-630, stack: trav-euw-net}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000012', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-630, stack: trav-euc-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000012', count: 3, retention_days: 30, stored_bytes: 10737418240000, ingested_bytes_per_month: 10737418240000, tags: {team: platform, env: prod, service: observability, CostCenter: CC-630, stack: trav-euc-net}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '116000000012', count: 1, price_class: PriceClass_100, data_transfer_gb: 200000, tags: {team: platform, env: prod, service: cdn, CostCenter: CC-630, stack: trav-euc-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=trav-euc-net,tag:service=travel-assets-2', storage_gb: 1000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000012', count: 2, tags: {team: platform, env: prod, service: security, CostCenter: CC-630, stack: trav-euc-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000012', count: 4, tags: {team: platform, env: prod, service: security, CostCenter: CC-630, stack: trav-euc-net}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000013', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-630, stack: trav-apn-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000013', count: 3, retention_days: 30, stored_bytes: 10737418240000, ingested_bytes_per_month: 10737418240000, tags: {team: platform, env: prod, service: observability, CostCenter: CC-630, stack: trav-apn-net}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '116000000013', count: 1, price_class: PriceClass_100, data_transfer_gb: 200000, tags: {team: platform, env: prod, service: cdn, CostCenter: CC-630, stack: trav-apn-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=trav-apn-net,tag:service=travel-assets-3', storage_gb: 1000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000013', count: 2, tags: {team: platform, env: prod, service: security, CostCenter: CC-630, stack: trav-apn-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000013', count: 4, tags: {team: platform, env: prod, service: security, CostCenter: CC-630, stack: trav-apn-net}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000014', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-640, stack: heal-use-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000014', count: 3, retention_days: 30, stored_bytes: 10737418240000, ingested_bytes_per_month: 10737418240000, tags: {team: platform, env: prod, service: observability, CostCenter: CC-640, stack: heal-use-net}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '116000000014', count: 1, price_class: PriceClass_100, data_transfer_gb: 200000, tags: {team: platform, env: prod, service: cdn, CostCenter: CC-640, stack: heal-use-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=heal-use-net,tag:service=health-assets-0', storage_gb: 1000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000014', count: 2, tags: {team: platform, env: prod, service: security, CostCenter: CC-640, stack: heal-use-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000014', count: 4, tags: {team: platform, env: prod, service: security, CostCenter: CC-640, stack: heal-use-net}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000015', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-640, stack: heal-euw-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000015', count: 3, retention_days: 30, stored_bytes: 10737418240000, ingested_bytes_per_month: 10737418240000, tags: {team: platform, env: prod, service: observability, CostCenter: CC-640, stack: heal-euw-net}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '116000000015', count: 1, price_class: PriceClass_100, data_transfer_gb: 200000, tags: {team: platform, env: prod, service: cdn, CostCenter: CC-640, stack: heal-euw-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=heal-euw-net,tag:service=health-assets-1', storage_gb: 1000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000015', count: 2, tags: {team: platform, env: prod, service: security, CostCenter: CC-640, stack: heal-euw-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000015', count: 4, tags: {team: platform, env: prod, service: security, CostCenter: CC-640, stack: heal-euw-net}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000016', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-640, stack: heal-euc-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000016', count: 3, retention_days: 30, stored_bytes: 10737418240000, ingested_bytes_per_month: 10737418240000, tags: {team: platform, env: prod, service: observability, CostCenter: CC-640, stack: heal-euc-net}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '116000000016', count: 1, price_class: PriceClass_100, data_transfer_gb: 200000, tags: {team: platform, env: prod, service: cdn, CostCenter: CC-640, stack: heal-euc-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=heal-euc-net,tag:service=health-assets-2', storage_gb: 1000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000016', count: 2, tags: {team: platform, env: prod, service: security, CostCenter: CC-640, stack: heal-euc-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000016', count: 4, tags: {team: platform, env: prod, service: security, CostCenter: CC-640, stack: heal-euc-net}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000017', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-640, stack: heal-apn-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000017', count: 3, retention_days: 30, stored_bytes: 10737418240000, ingested_bytes_per_month: 10737418240000, tags: {team: platform, env: prod, service: observability, CostCenter: CC-640, stack: heal-apn-net}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '116000000017', count: 1, price_class: PriceClass_100, data_transfer_gb: 200000, tags: {team: platform, env: prod, service: cdn, CostCenter: CC-640, stack: heal-apn-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=heal-apn-net,tag:service=health-assets-3', storage_gb: 1000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000017', count: 2, tags: {team: platform, env: prod, service: security, CostCenter: CC-640, stack: heal-apn-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000017', count: 4, tags: {team: platform, env: prod, service: security, CostCenter: CC-640, stack: heal-apn-net}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000018', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-650, stack: insu-use-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000018', count: 3, retention_days: 30, stored_bytes: 10737418240000, ingested_bytes_per_month: 10737418240000, tags: {team: platform, env: prod, service: observability, CostCenter: CC-650, stack: insu-use-net}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '116000000018', count: 1, price_class: PriceClass_100, data_transfer_gb: 200000, tags: {team: platform, env: prod, service: cdn, CostCenter: CC-650, stack: insu-use-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=insu-use-net,tag:service=insurance-assets-0', storage_gb: 1000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000018', count: 2, tags: {team: platform, env: prod, service: security, CostCenter: CC-650, stack: insu-use-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000018', count: 4, tags: {team: platform, env: prod, service: security, CostCenter: CC-650, stack: insu-use-net}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000019', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-650, stack: insu-euw-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000019', count: 3, retention_days: 30, stored_bytes: 10737418240000, ingested_bytes_per_month: 10737418240000, tags: {team: platform, env: prod, service: observability, CostCenter: CC-650, stack: insu-euw-net}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '116000000019', count: 1, price_class: PriceClass_100, data_transfer_gb: 200000, tags: {team: platform, env: prod, service: cdn, CostCenter: CC-650, stack: insu-euw-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=insu-euw-net,tag:service=insurance-assets-1', storage_gb: 1000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000019', count: 2, tags: {team: platform, env: prod, service: security, CostCenter: CC-650, stack: insu-euw-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000019', count: 4, tags: {team: platform, env: prod, service: security, CostCenter: CC-650, stack: insu-euw-net}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000020', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-650, stack: insu-euc-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000020', count: 3, retention_days: 30, stored_bytes: 10737418240000, ingested_bytes_per_month: 10737418240000, tags: {team: platform, env: prod, service: observability, CostCenter: CC-650, stack: insu-euc-net}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '116000000020', count: 1, price_class: PriceClass_100, data_transfer_gb: 200000, tags: {team: platform, env: prod, service: cdn, CostCenter: CC-650, stack: insu-euc-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=insu-euc-net,tag:service=insurance-assets-2', storage_gb: 1000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000020', count: 2, tags: {team: platform, env: prod, service: security, CostCenter: CC-650, stack: insu-euc-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000020', count: 4, tags: {team: platform, env: prod, service: security, CostCenter: CC-650, stack: insu-euc-net}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000021', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-650, stack: insu-apn-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000021', count: 3, retention_days: 30, stored_bytes: 10737418240000, ingested_bytes_per_month: 10737418240000, tags: {team: platform, env: prod, service: observability, CostCenter: CC-650, stack: insu-apn-net}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '116000000021', count: 1, price_class: PriceClass_100, data_transfer_gb: 200000, tags: {team: platform, env: prod, service: cdn, CostCenter: CC-650, stack: insu-apn-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=insu-apn-net,tag:service=insurance-assets-3', storage_gb: 1000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000021', count: 2, tags: {team: platform, env: prod, service: security, CostCenter: CC-650, stack: insu-apn-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000021', count: 4, tags: {team: platform, env: prod, service: security, CostCenter: CC-650, stack: insu-apn-net}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000022', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-660, stack: logi-use-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000022', count: 3, retention_days: 30, stored_bytes: 10737418240000, ingested_bytes_per_month: 10737418240000, tags: {team: platform, env: prod, service: observability, CostCenter: CC-660, stack: logi-use-net}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '116000000022', count: 1, price_class: PriceClass_100, data_transfer_gb: 200000, tags: {team: platform, env: prod, service: cdn, CostCenter: CC-660, stack: logi-use-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=logi-use-net,tag:service=logistics-assets-0', storage_gb: 1000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000022', count: 2, tags: {team: platform, env: prod, service: security, CostCenter: CC-660, stack: logi-use-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000022', count: 4, tags: {team: platform, env: prod, service: security, CostCenter: CC-660, stack: logi-use-net}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000023', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-660, stack: logi-euw-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000023', count: 3, retention_days: 30, stored_bytes: 10737418240000, ingested_bytes_per_month: 10737418240000, tags: {team: platform, env: prod, service: observability, CostCenter: CC-660, stack: logi-euw-net}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '116000000023', count: 1, price_class: PriceClass_100, data_transfer_gb: 200000, tags: {team: platform, env: prod, service: cdn, CostCenter: CC-660, stack: logi-euw-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=logi-euw-net,tag:service=logistics-assets-1', storage_gb: 1000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000023', count: 2, tags: {team: platform, env: prod, service: security, CostCenter: CC-660, stack: logi-euw-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000023', count: 4, tags: {team: platform, env: prod, service: security, CostCenter: CC-660, stack: logi-euw-net}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000024', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-660, stack: logi-euc-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000024', count: 3, retention_days: 30, stored_bytes: 10737418240000, ingested_bytes_per_month: 10737418240000, tags: {team: platform, env: prod, service: observability, CostCenter: CC-660, stack: logi-euc-net}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '116000000024', count: 1, price_class: PriceClass_100, data_transfer_gb: 200000, tags: {team: platform, env: prod, service: cdn, CostCenter: CC-660, stack: logi-euc-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=logi-euc-net,tag:service=logistics-assets-2', storage_gb: 1000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000024', count: 2, tags: {team: platform, env: prod, service: security, CostCenter: CC-660, stack: logi-euc-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000024', count: 4, tags: {team: platform, env: prod, service: security, CostCenter: CC-660, stack: logi-euc-net}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000025', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-660, stack: logi-apn-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000025', count: 3, retention_days: 30, stored_bytes: 10737418240000, ingested_bytes_per_month: 10737418240000, tags: {team: platform, env: prod, service: observability, CostCenter: CC-660, stack: logi-apn-net}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '116000000025', count: 1, price_class: PriceClass_100, data_transfer_gb: 200000, tags: {team: platform, env: prod, service: cdn, CostCenter: CC-660, stack: logi-apn-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=logi-apn-net,tag:service=logistics-assets-3', storage_gb: 1000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000025', count: 2, tags: {team: platform, env: prod, service: security, CostCenter: CC-660, stack: logi-apn-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000025', count: 4, tags: {team: platform, env: prod, service: security, CostCenter: CC-660, stack: logi-apn-net}}
+  # Warehouses
+  - {hour: 0, action: create_redshift_clusters, account_id: '116000000026', count: 4, node_type: ra3.16xlarge, number_of_nodes: 8, tags: {team: data, env: prod, service: warehouse, CostCenter: CC-670, stack: data-core}}
+  # Log search
+  - {hour: 0, action: create_opensearch_domains, account_id: '116000000030', count: 3, instance_type: r6g.8xlarge.search, instance_count: 9, ebs_volume_size: 8000, tags: {team: platform, env: prod, service: logsearch, CostCenter: CC-600, stack: shared}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000026', count: 4, tags: {team: data, env: prod, service: network, CostCenter: CC-670, stack: data-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000026', count: 3, retention_days: 30, stored_bytes: 21474836480000, ingested_bytes_per_month: 21474836480000, tags: {team: data, env: prod, service: observability, CostCenter: CC-670, stack: data-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=data-net,tag:service=lake', storage_gb: 30000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000026', count: 2, tags: {team: data, env: prod, service: security, CostCenter: CC-670, stack: data-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000026', count: 4, tags: {team: data, env: prod, service: security, CostCenter: CC-670, stack: data-net}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000027', count: 2, tags: {team: ml, env: prod, service: network, CostCenter: CC-680, stack: ml-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000027', count: 3, retention_days: 30, stored_bytes: 4294967296000, ingested_bytes_per_month: 4294967296000, tags: {team: ml, env: prod, service: observability, CostCenter: CC-680, stack: ml-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=ml-net,tag:service=datasets', storage_gb: 10000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000027', count: 2, tags: {team: ml, env: prod, service: security, CostCenter: CC-680, stack: ml-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000027', count: 4, tags: {team: ml, env: prod, service: security, CostCenter: CC-680, stack: ml-net}}
+  - {hour: 0, action: create_nat_gateways, account_id: '116000000030', count: 2, tags: {team: platform, env: prod, service: network, CostCenter: CC-600, stack: shared-net}}
+  - {hour: 0, action: create_log_groups, account_id: '116000000030', count: 3, retention_days: 30, stored_bytes: 10737418240000, ingested_bytes_per_month: 10737418240000, tags: {team: platform, env: prod, service: observability, CostCenter: CC-600, stack: shared-net}}
+  - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:stack=shared-net,tag:service=audit-logs', storage_gb: 2000000}
+  - {hour: 0, action: create_kms_keys, account_id: '116000000030', count: 2, tags: {team: platform, env: prod, service: security, CostCenter: CC-600, stack: shared-net}}
+  - {hour: 0, action: create_secrets, account_id: '116000000030', count: 4, tags: {team: platform, env: prod, service: security, CostCenter: CC-600, stack: shared-net}}
+  - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:stack=reta-use-net', data_transfer_gb: 150}
+  - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:stack=reta-euw-net', data_transfer_gb: 150}
+  - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:stack=reta-euc-net', data_transfer_gb: 150}
+  - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:stack=reta-apn-net', data_transfer_gb: 150}
+  - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:stack=fina-use-net', data_transfer_gb: 150}
+  - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:stack=fina-euw-net', data_transfer_gb: 150}
+  - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:stack=fina-euc-net', data_transfer_gb: 150}
+  - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:stack=fina-apn-net', data_transfer_gb: 150}
+  - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:stack=trav-use-net', data_transfer_gb: 150}
+  - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:stack=trav-euw-net', data_transfer_gb: 150}
+  - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:stack=trav-euc-net', data_transfer_gb: 150}
+  - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:stack=trav-apn-net', data_transfer_gb: 150}
+  - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:stack=heal-use-net', data_transfer_gb: 150}
+  - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:stack=heal-euw-net', data_transfer_gb: 150}
+  - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:stack=heal-euc-net', data_transfer_gb: 150}
+  - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:stack=heal-apn-net', data_transfer_gb: 150}
+  - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:stack=insu-use-net', data_transfer_gb: 150}
+  - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:stack=insu-euw-net', data_transfer_gb: 150}
+  - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:stack=insu-euc-net', data_transfer_gb: 150}
+  - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:stack=insu-apn-net', data_transfer_gb: 150}
+  - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:stack=logi-use-net', data_transfer_gb: 150}
+  - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:stack=logi-euw-net', data_transfer_gb: 150}
+  - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:stack=logi-euc-net', data_transfer_gb: 150}
+  - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:stack=logi-apn-net', data_transfer_gb: 150}
+  - {hour: 1, action: update_nat_gateways, count: 4, selector: 'tag:service=network,tag:stack=data-net', data_transfer_gb: 300}
+  - {hour: 1, action: update_nat_gateways, count: 2, selector: 'tag:service=network,tag:stack=ml-net', data_transfer_gb: 100}
+  - {hour: 1, action: update_nat_gateways, count: 2, selector: 'tag:service=network,tag:stack=shared-net', data_transfer_gb: 40}
+  # Day 14: regional migration brings a new fleet online
+  - {hour: 336, action: launch_instances, account_id: '116000000003', count: 60, instance_type: c6i.4xlarge, tags: {team: retail-core, env: prod, service: retail-core-api, CostCenter: CC-610, stack: reta-euw-a, deploy: region-migration}}
+  # Day 21: the old fleet drains
+  - {hour: 504, action: terminate_instances, count: 20, selector: 'resource_type=ec2,tag:stack=reta-euw-a,instance_type=m6i.4xlarge,tag:service=retail-core-web'}
+
+output:
+  cur:
+    aggregation_enabled: true
+    hourly_window_days: 7

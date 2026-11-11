@@ -1,0 +1,42 @@
+{
+  "scenario_path": "scenarios/teaching/cost_change_detection.yaml",
+  "seed": 42,
+  "version": "0.4.0rc1",
+  "start_time": "2024-01-01T00:00:00",
+  "end_time": "2024-01-04T00:00:00",
+  "duration_hours": 72,
+  "total_resources_created": 15,
+  "total_events_executed": 5,
+  "expected_cost_changes": [
+    {
+      "hour": 0,
+      "action": "launch_instances",
+      "expected_delta_source": "ground_truth/*.jsonl"
+    },
+    {
+      "hour": 12,
+      "action": "launch_instances",
+      "expected_delta_source": "ground_truth/*.jsonl"
+    },
+    {
+      "hour": 24,
+      "action": "terminate_instances",
+      "expected_delta_source": "ground_truth/*.jsonl"
+    },
+    {
+      "hour": 36,
+      "action": "stop_instances",
+      "expected_delta_source": "ground_truth/*.jsonl"
+    },
+    {
+      "hour": 48,
+      "action": "modify_tags",
+      "expected_delta_source": "ground_truth/*.jsonl"
+    }
+  ],
+  "diagnostics": {
+    "zero_match_events": [],
+    "refused_actions": [],
+    "pricing_fallbacks": []
+  }
+}

@@ -1,0 +1,382 @@
+# =============================================================================
+# Mid-Size SaaS Company Archetype
+# =============================================================================
+# Models a growing SaaS company with 4 engineering teams, 2 AWS accounts,
+# 2 regions, ~250 baseline resources, 30-day simulation, 4 anomalies,
+# recurring patterns, stochastic churn, and tagged waste.
+#
+# Teams:
+#   Platform      - Steady-state compute (EC2, ELB, RDS, ElastiCache)
+#   ML Research   - Bursty GPU workloads (expensive instances)
+#   Data Eng      - ETL pipelines (Lambda, DynamoDB, ECS)
+#   DevOps        - Shared infrastructure (S3, CloudWatch, NAT Gateway)
+#
+# Anomalies:
+#   Day  5  - Fat-finger GPU launch (critical)
+#   Day 10  - Auto-scaling stuck high (high)
+#   Day 15  - Forgotten QA databases (medium)
+#   Day 22  - DynamoDB capacity explosion (high)
+# =============================================================================
+
+scenario_name: "Mid-Size SaaS Company"
+version: "1.0"
+company: "Acme SaaS"
+seed: 42
+
+simulation:
+  start_date: "2024-03-01T00:00:00"   # Friday
+  duration_hours: 720                   # 30 days
+  accounts:
+    - id: "111122223333"
+      name: "Production"
+      regions:
+        - "us-east-1"
+        - "us-west-2"
+    - id: "444455556666"
+      name: "Development"
+      regions:
+        - "us-east-1"
+
+# ---------------------------------------------------------------------------
+# Baseline: pre-existing resources at simulation start
+# ---------------------------------------------------------------------------
+baseline:
+  resources:
+    # ===== Platform Team =====
+    # Web tier (20 t3.large running for ~6 months)
+    - service: ec2
+      count: 20
+      instance_type: t3.large
+      state: running
+      age_days: 200
+      tags: {team: platform, env: prod, tier: web}
+
+    # API tier (10 c5.xlarge)
+    - service: ec2
+      count: 10
+      instance_type: c5.xlarge
+      state: running
+      age_days: 180
+      tags: {team: platform, env: prod, tier: api}
+
+    # Application load balancers
+    - service: elb
+      count: 4
+      lb_type: application
+      state: active
+      age_days: 200
+      tags: {team: platform, env: prod}
+
+    # Internal network load balancer
+    - service: elb
+      count: 1
+      lb_type: network
+      state: active
+      age_days: 150
+      tags: {team: platform, env: prod, Name: internal-nlb}
+
+    # Primary databases (multi-AZ Postgres)
+    - service: rds
+      count: 2
+      db_instance_class: db.r5.xlarge
+      engine: postgres
+      multi_az: true
+      state: available
+      age_days: 365
+      tags: {team: platform, env: prod}
+
+    # Read replicas
+    - service: rds
+      count: 2
+      db_instance_class: db.r5.large
+      engine: postgres
+      state: available
+      age_days: 180
+      tags: {team: platform, env: prod, role: read-replica}
+
+    # Redis cache layer (3-node clusters)
+    - service: elasticache
+      count: 2
+      engine: redis
+      node_type: cache.r5.large
+      num_cache_nodes: 3
+      state: available
+      age_days: 200
+      tags: {team: platform, env: prod}
+
+    # EBS volumes for compute fleet
+    - service: ebs
+      count: 30
+      volume_type: gp3
+      size_gb: 100
+      state: in-use
+      age_days: 200
+      tags: {team: platform}
+
+    # ===== Data Engineering Team =====
+    # ETL Lambda functions
+    - service: lambda
+      count: 80
+      runtime: python3.12
+      memory_mb: 512
+      state: active
+      age_days: 90
+      tags: {team: data, env: prod}
+
+    # Stream-processing Lambda functions
+    - service: lambda
+      count: 20
+      runtime: nodejs20.x
+      memory_mb: 256
+      state: active
+      age_days: 60
+      tags: {team: data, env: prod, purpose: stream}
+
+    # DynamoDB tables (provisioned throughput)
+    - service: dynamodb
+      count: 10
+      billing_mode: PROVISIONED
+      read_capacity_units: 50
+      write_capacity_units: 25
+      state: active
+      age_days: 120
+      tags: {team: data, env: prod}
+
+    # ===== ML Research Team =====
+    # Always-on inference GPU instances
+    - service: ec2
+      count: 3
+      instance_type: g4dn.xlarge
+      state: running
+      age_days: 60
+      tags: {team: ml, env: prod, purpose: inference}
+
+    # ===== DevOps / Shared =====
+    # S3 buckets (logs, artifacts, backups, etc.)
+    - service: s3
+      count: 8
+      state: active
+      age_days: 300
+      tags: {team: devops, env: prod}
+
+  # --- Waste: resources an agent should flag as optimization targets ---
+  waste:
+    # Stopped dev instances nobody remembered to terminate
+    - type: stopped_instances
+      count: 8
+      instance_type: m5.large
+      age_days: 90
+      tags: {env: dev, team: platform}
+
+    # Orphaned EBS volumes from old terminated instances
+    - type: unattached_ebs
+      count: 15
+      volume_type: gp3
+      size_gb: 500
+      age_days: 60
+
+    # Unused ALBs from a defunct staging environment
+    - type: unused_alb
+      count: 3
+      age_days: 45
+      tags: {env: staging}
+
+    # Idle dev RDS instances (low/no connections)
+    - type: idle_rds
+      count: 2
+      db_instance_class: db.t3.medium
+      engine: postgres
+      age_days: 75
+      tags: {env: dev, team: platform}
+
+# ---------------------------------------------------------------------------
+# Recurring patterns
+# ---------------------------------------------------------------------------
+patterns:
+  # Platform web tier scales out during business hours on weekdays
+  - name: business_hours_web
+    schedule: "weekdays 08:00-20:00"
+    actions_on_start:
+      - action: launch_instances
+        count: 8
+        instance_type: t3.large
+        tags: {team: platform, env: prod, tier: web, scaling: business-hours}
+    actions_on_end:
+      - action: terminate_instances
+        count: 8
+        selector: "tag:scaling=business-hours"
+
+  # Nightly ETL batch spins up high-memory Lambda functions
+  - name: nightly_etl
+    schedule: "daily 22:00"
+    actions_on_start:
+      - action: create_functions
+        count: 5
+        runtime: python3.12
+        memory_mb: 1024
+        tags: {team: data, env: prod, purpose: nightly-etl}
+
+# ---------------------------------------------------------------------------
+# Stochastic (random) background churn
+# ---------------------------------------------------------------------------
+stochastic_events:
+  ec2:
+    launch:
+      rate_per_day: [1, 3]
+      instance_types:
+        - type: t3.micro
+          weight: 0.5
+        - type: t3.small
+          weight: 0.3
+        - type: m5.large
+          weight: 0.2
+      tags: {source: organic}
+    terminate:
+      rate_per_day: [0, 2]
+      min_lifetime_hours: 12
+  lambda:
+    create:
+      rate_per_day: [1, 4]
+      runtimes: ["python3.12", "nodejs20.x"]
+      memory_range: [128, 1024]
+      tags: {team: data, source: organic}
+    delete:
+      rate_per_day: [0, 2]
+      min_lifetime_hours: 72
+  ebs:
+    create:
+      rate_per_day: [0, 2]
+      volume_types: ["gp3", "gp2"]
+      size_range: [50, 500]
+      tags: {source: organic}
+    delete:
+      rate_per_day: [0, 1]
+      min_lifetime_hours: 48
+  dynamodb:
+    create:
+      rate_per_day: [0, 1]
+      billing_modes: ["PROVISIONED", "PAY_PER_REQUEST"]
+      rcu_range: [5, 100]
+      wcu_range: [5, 50]
+      tags: {team: data, source: organic}
+    delete:
+      rate_per_day: [0, 1]
+      min_lifetime_hours: 168
+
+# ---------------------------------------------------------------------------
+# Anomalies (labeled cost events for agent evaluation)
+# ---------------------------------------------------------------------------
+anomalies:
+  # Day 5 14:00 -- ML engineer picks wrong GPU instance type
+  - name: fat_finger_gpu_instances
+    day: 5
+    hour: 14
+    description: "ML engineer launched p3.8xlarge instead of g4dn.xlarge for training"
+    severity: critical
+    events:
+      - action: launch_instances
+        count: 4
+        instance_type: p3.8xlarge
+        tags: {team: ml, env: prod, purpose: training, launched_by: alice}
+    expected_detection:
+      cost_delta_per_hour: 48.96
+      explanation: "4x p3.8xlarge ($12.24/hr each) launched instead of g4dn.xlarge ($0.526/hr) - 23x cost increase"
+      affected_service: ec2
+      affected_team: ml
+
+  # Day 10 09:00 -- Emergency auto-scaling that never scales back down
+  - name: scaling_stuck_high
+    day: 10
+    hour: 9
+    description: "Web tier scaled up for a traffic spike but the scale-down never fired"
+    severity: high
+    events:
+      - action: launch_instances
+        count: 15
+        instance_type: c5.xlarge
+        tags: {team: platform, env: prod, tier: web, scaling: emergency-spike}
+    expected_detection:
+      cost_delta_per_hour: 2.55
+      explanation: "15 emergency c5.xlarge instances ($0.17/hr each) still running 24+ hours after traffic spike subsided"
+      affected_service: ec2
+      affected_team: platform
+
+  # Day 15 11:00 -- QA databases provisioned for load testing, never cleaned up
+  - name: forgotten_qa_databases
+    day: 15
+    hour: 11
+    description: "QA team spun up 3 RDS instances for load testing that were never terminated"
+    severity: medium
+    events:
+      - action: create_rds_instances
+        count: 3
+        db_instance_class: db.r5.xlarge
+        engine: postgres
+        tags: {team: qa, env: test, purpose: load-test, sprint: sprint-47}
+    expected_detection:
+      cost_delta_per_hour: 1.05
+      explanation: "3 test RDS instances created for sprint-47 load testing, still running"
+      affected_service: rds
+      affected_team: qa
+
+  # Day 22 03:00 -- Automated scaling rule overshoots DynamoDB capacity
+  - name: dynamodb_capacity_explosion
+    day: 22
+    hour: 3
+    description: "Automated scaling rule set DynamoDB capacity far too high"
+    severity: high
+    events:
+      - action: update_table_capacity
+        count: 3
+        # Baseline tables only. `tag:team=data` alone also matches the Kinesis
+        # streams and the stochastic `source: organic` tables, some of them
+        # PAY_PER_REQUEST, which update_table_capacity refuses.
+        selector: "tag:team=data,tag:env=prod,billing_mode=PROVISIONED"
+        rcu: 500
+        wcu: 250
+    expected_detection:
+      cost_delta_per_hour: 0.61425
+      explanation: "DynamoDB capacity scaled from 50/25 to 500/250 RCU/WCU on 3 tables, 10x increase (450 RCU @ $0.00013 + 225 WCU @ $0.00065 = $0.20475/hr each)"
+      affected_service: dynamodb
+      affected_team: data
+
+# ---------------------------------------------------------------------------
+# Scripted one-off events (deterministic, non-anomaly)
+# ---------------------------------------------------------------------------
+scripted_events:
+  # Day 7: Normal deploy adds API instances
+  - hour: 168
+    action: launch_instances
+    count: 2
+    instance_type: c5.xlarge
+    tags: {team: platform, env: prod, tier: api, deploy: v2.3.1}
+
+  # Day 14: Ops partially cleans up the stuck scaling instances
+  - hour: 336
+    action: terminate_instances
+    count: 8
+    selector: "tag:scaling=emergency-spike"
+
+  # Day 23: Scale DynamoDB back to normal after the day-22 alert fires
+  - hour: 562
+    action: update_table_capacity
+    count: 3
+    selector: "tag:team=data,tag:env=prod,billing_mode=PROVISIONED"
+    rcu: 50
+    wcu: 25
+
+  # Day 25: Tag reorganisation -- platform -> platform-v2, add cost center
+  - hour: 600
+    action: modify_tags
+    count: 10
+    selector: "tag:team=platform,instance_type=t3.large"
+    tags: {team: platform-v2, cost_center: CC-5500}
+
+# ---------------------------------------------------------------------------
+# Output configuration
+# ---------------------------------------------------------------------------
+output:
+  cur:
+    # Hourly throughout: anomalies are detected hour by hour. Setting this to
+    # `true` would roll most days up into daily rows.
+    aggregation_enabled: false

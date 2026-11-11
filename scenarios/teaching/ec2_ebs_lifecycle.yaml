@@ -1,0 +1,224 @@
+# EC2 + EBS Lifecycle Scenario with Volume Resizing
+#
+# Purpose: Validate that EC2 and EBS lifecycle events (including volume resizing)
+# are correctly reflected in CUR and ground truth data.
+#
+# This scenario creates 25 EC2 instances and 25 EBS volumes, then modifies
+# both during their lifecycle. Volume sizes are increased at specific hours
+# to verify cost changes propagate correctly through all data streams.
+#
+# Pricing (us-east-1 On-Demand):
+#   EC2:
+#     - t3.medium: $0.0416/hr
+#     - m5.large:  $0.096/hr
+#     - c5.xlarge: $0.170/hr
+#   EBS:
+#     - gp3 100GB: ~$0.08/GB-month = $0.0001096/GB-hr
+#     - gp3 500GB: ~$0.04384/hr
+#     - io2 200GB: ~$0.125/GB-month + IOPS charges
+
+scenario_name: "EC2 + EBS Lifecycle with Volume Resizing"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-15T00:00:00"
+  duration_hours: 168  # 7 days
+  accounts:
+    - id: "123456789012"
+      name: "Production"
+      regions:
+        - "us-east-1"
+
+output:
+  cur:
+    aggregation_enabled: false
+    hourly_window_days: 7
+
+scripted_events:
+  # === HOUR 0: Launch initial EC2 fleet ===
+  # 10x t3.medium (web tier)
+  # Expected: +$0.416/hr (10 x $0.0416)
+  - hour: 0
+    action: launch_instances
+    count: 10
+    instance_type: t3.medium
+    tags:
+      Environment: production
+      Tier: web
+      CostCenter: frontend
+
+  # 10x m5.large (API tier)
+  # Expected: +$0.96/hr (10 x $0.096)
+  - hour: 0
+    action: launch_instances
+    count: 10
+    instance_type: m5.large
+    tags:
+      Environment: production
+      Tier: api
+      CostCenter: backend
+
+  # 5x c5.xlarge (compute tier)
+  # Expected: +$0.85/hr (5 x $0.170)
+  - hour: 0
+    action: launch_instances
+    count: 5
+    instance_type: c5.xlarge
+    tags:
+      Environment: production
+      Tier: compute
+      CostCenter: data-processing
+
+  # === HOUR 0: Create EBS volumes ===
+  # 15x gp3 100GB (general purpose)
+  - hour: 0
+    action: create_volumes
+    count: 15
+    volume_type: gp3
+    size_gb: 100
+    iops: 3000
+    throughput: 125
+    tags:
+      Environment: production
+      VolumeType: general-purpose
+      CostCenter: storage
+
+  # 10x gp3 200GB (database storage)
+  - hour: 0
+    action: create_volumes
+    count: 10
+    volume_type: gp3
+    size_gb: 200
+    iops: 5000
+    throughput: 250
+    tags:
+      Environment: production
+      VolumeType: database
+      CostCenter: database
+
+  # === HOUR 12: Attach volumes to instances ===
+  - hour: 12
+    action: attach_volumes
+    count: 25
+    selector: "resource_type=ebs"
+
+  # === HOUR 24: First volume resize - general purpose volumes ===
+  # Increase 15x gp3 from 100GB -> 250GB
+  # Expected cost increase: 15 * (250-100) * $0.08/GB-month
+  - hour: 24
+    action: modify_volumes
+    count: 15
+    selector: "tag:VolumeType=general-purpose"
+    size_gb: 250
+
+  # === HOUR 36: Scale up compute tier ===
+  # Stop 3 t3.medium instances
+  # Expected: -$0.1248/hr (3 x $0.0416)
+  - hour: 36
+    action: stop_instances
+    count: 3
+    selector: "instance_type=t3.medium"
+
+  # === HOUR 48: Second volume resize - database volumes ===
+  # Increase 10x gp3 from 200GB -> 500GB with higher IOPS
+  # Expected: significant cost increase from both size and IOPS
+  - hour: 48
+    action: modify_volumes
+    count: 10
+    selector: "tag:VolumeType=database"
+    size_gb: 500
+    iops: 8000
+    throughput: 500
+
+  # === HOUR 60: Restart stopped instances ===
+  # Expected: +$0.1248/hr (3 x $0.0416)
+  - hour: 60
+    action: start_instances
+    count: 3
+    selector: "instance_type=t3.medium"
+
+  # === HOUR 72: Tag update for cost allocation ===
+  # Expected: $0 cost change (tags don't affect cost)
+  - hour: 72
+    action: modify_tags
+    selector: "tag:Environment=production"
+    tags:
+      BillingProject: core-platform
+      Owner: platform-team
+
+  # === HOUR 84: Third volume resize - all gp3 volumes get bigger ===
+  # Increase general-purpose volumes from 250GB -> 500GB
+  - hour: 84
+    action: modify_volumes
+    count: 15
+    selector: "tag:VolumeType=general-purpose"
+    size_gb: 500
+
+  # === HOUR 96: Scale down API tier ===
+  # Terminate 3 m5.large instances
+  # Expected: -$0.288/hr (3 x $0.096)
+  - hour: 96
+    action: terminate_instances
+    count: 3
+    selector: "instance_type=m5.large"
+
+  # === HOUR 108: Fourth volume resize - database volumes max out ===
+  # Increase 10x gp3 from 500GB -> 1000GB with max IOPS
+  - hour: 108
+    action: modify_volumes
+    count: 10
+    selector: "tag:VolumeType=database"
+    size_gb: 1000
+    iops: 16000
+    throughput: 1000
+
+  # === HOUR 120: Stop compute instances for cost savings ===
+  # Expected: -$0.51/hr (3 x $0.170)
+  - hour: 120
+    action: stop_instances
+    count: 3
+    selector: "instance_type=c5.xlarge"
+
+  # === HOUR 132: Detach and delete some volumes ===
+  # Detach 5 general-purpose volumes
+  - hour: 132
+    action: detach_volumes
+    count: 5
+    selector: "tag:VolumeType=general-purpose"
+
+  # Delete the detached volumes
+  - hour: 132
+    action: delete_volumes
+    count: 5
+    selector: "tag:VolumeType=general-purpose"
+
+  # === HOUR 144: Final volume resize on remaining general-purpose ===
+  # Increase remaining 10x gp3 from 500GB -> 750GB
+  - hour: 144
+    action: modify_volumes
+    count: 10
+    selector: "tag:VolumeType=general-purpose"
+    size_gb: 750
+
+  # === HOUR 156: Terminate remaining compute instances ===
+  # Expected: -$0.34/hr (2 x $0.170)
+  - hour: 156
+    action: terminate_instances
+    count: 2
+    selector: "instance_type=c5.xlarge"
+
+# Expected cost timeline summary:
+#   Hour 0:    EC2: $2.226/hr, EBS: ~$0.30/hr (25 volumes at various sizes)
+#   Hour 24:   EBS increases (gp3 100->250GB)
+#   Hour 36:   EC2 decreases (3 t3.medium stopped)
+#   Hour 48:   EBS increases significantly (gp3 200->500GB + higher IOPS)
+#   Hour 60:   EC2 increases (3 t3.medium restarted)
+#   Hour 84:   EBS increases (gp3 250->500GB)
+#   Hour 96:   EC2 decreases (3 m5.large terminated)
+#   Hour 108:  EBS increases significantly (gp3 500->1000GB + max IOPS)
+#   Hour 120:  EC2 decreases (3 c5.xlarge stopped)
+#   Hour 132:  EBS decreases (5 volumes deleted)
+#   Hour 144:  EBS increases (gp3 500->750GB)
+#   Hour 156:  EC2 decreases (2 c5.xlarge terminated)

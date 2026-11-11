@@ -1,0 +1,120 @@
+"""Which resource type each selecting scripted-event action operates on.
+
+A selector filters *every* live resource, so before this table existed
+``update_ecs_services`` with ``selector: all, count: 15`` took the 15 lowest-ID
+resources of any service, and the ECS method then refused the non-ECS ones --
+341 refused targets in ``scale/large_multi_service``. The
+dispatcher now narrows to the action's type *before* truncating to ``count``.
+
+Every action that calls ``_select_for_event`` must have an entry; a missing one
+raises ``KeyError`` at dispatch, and ``tests/test_selector_type_scoping.py``
+exercises every action in ``VALID_ACTIONS`` so that cannot reach a release.
+``None`` means the action applies to any resource type.
+"""
+
+from __future__ import annotations
+
+from curgen.models import (
+    APIGatewayResource,
+    BedrockResource,
+    CloudFrontDistributionResource,
+    CloudWatchLogsResource,
+    DynamoDBResource,
+    EBSResource,
+    EC2Resource,
+    ECSClusterResource,
+    ECSServiceResource,
+    ECSTaskResource,
+    EKSClusterResource,
+    EKSNodeGroupResource,
+    ElastiCacheResource,
+    ELBResource,
+    KMSKeyResource,
+    LambdaResource,
+    NATGatewayResource,
+    OpenSearchResource,
+    RDSResource,
+    RedshiftResource,
+    Resource,
+    S3BucketResource,
+    SecretsManagerResource,
+    SNSTopicResource,
+    SQSQueueResource,
+)
+
+ACTION_TARGET_TYPES: dict[str, type[Resource] | None] = {
+    # Type-agnostic
+    "modify_tags": None,
+    # EC2
+    "terminate_instances": EC2Resource,
+    "stop_instances": EC2Resource,
+    "start_instances": EC2Resource,
+    "modify_instance_type": EC2Resource,
+    # ELB
+    "delete_load_balancers": ELBResource,
+    "update_load_balancers": ELBResource,
+    # EBS
+    "delete_volumes": EBSResource,
+    "attach_volumes": EBSResource,
+    "detach_volumes": EBSResource,
+    "modify_volumes": EBSResource,
+    # Lambda
+    "delete_functions": LambdaResource,
+    "invoke_functions": LambdaResource,
+    # DynamoDB
+    "delete_tables": DynamoDBResource,
+    "update_table_capacity": DynamoDBResource,
+    # RDS
+    "delete_rds_instances": RDSResource,
+    "stop_rds_instances": RDSResource,
+    "start_rds_instances": RDSResource,
+    # EKS
+    "delete_eks_clusters": EKSClusterResource,
+    "delete_eks_nodegroups": EKSNodeGroupResource,
+    "scale_eks_nodegroups": EKSNodeGroupResource,
+    # ECS
+    "delete_ecs_clusters": ECSClusterResource,
+    "delete_ecs_services": ECSServiceResource,
+    "update_ecs_services": ECSServiceResource,
+    "stop_ecs_tasks": ECSTaskResource,
+    # ElastiCache
+    "delete_elasticache_clusters": ElastiCacheResource,
+    "modify_elasticache_clusters": ElastiCacheResource,
+    # OpenSearch
+    "delete_opensearch_domains": OpenSearchResource,
+    "update_opensearch_domains": OpenSearchResource,
+    # S3
+    "delete_s3_buckets": S3BucketResource,
+    "update_s3_bucket_storage": S3BucketResource,
+    # SQS
+    "delete_sqs_queues": SQSQueueResource,
+    "update_sqs_queues": SQSQueueResource,
+    # SNS
+    "delete_sns_topics": SNSTopicResource,
+    "update_sns_topics": SNSTopicResource,
+    # NAT Gateway
+    "delete_nat_gateways": NATGatewayResource,
+    "update_nat_gateways": NATGatewayResource,
+    # CloudWatch Logs
+    "delete_log_groups": CloudWatchLogsResource,
+    "update_log_group_retention": CloudWatchLogsResource,
+    # API Gateway
+    "delete_api_gateways": APIGatewayResource,
+    "update_api_gateways": APIGatewayResource,
+    # CloudFront
+    "delete_cloudfront_distributions": CloudFrontDistributionResource,
+    "disable_cloudfront_distributions": CloudFrontDistributionResource,
+    # Secrets Manager
+    "delete_secrets": SecretsManagerResource,
+    "update_secrets": SecretsManagerResource,
+    # KMS
+    "delete_kms_keys": KMSKeyResource,
+    "cancel_kms_key_deletions": KMSKeyResource,
+    # Redshift
+    "delete_redshift_clusters": RedshiftResource,
+    "pause_redshift_clusters": RedshiftResource,
+    "resume_redshift_clusters": RedshiftResource,
+    # Amazon Bedrock
+    "delete_bedrock_endpoints": BedrockResource,
+    "update_bedrock_endpoints": BedrockResource,
+}

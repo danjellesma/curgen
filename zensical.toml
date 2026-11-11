@@ -1,0 +1,98 @@
+# CURGen documentation site. Build with `make docs-build`, preview with `make docs`.
+#
+# Every Markdown file under docs/ must be in `nav` or in `exclude_docs`: Zensical still
+# renders a page that is merely missing from `nav`, and strict mode does not warn about it.
+
+[project]
+site_name = "CURGen"
+site_description = "Synthetic AWS Cost and Usage Report data with a built-in answer key"
+docs_dir = "docs"
+site_dir = "site"
+
+repo_url = "https://github.com/AOTCLabs/curgen"
+repo_name = "AOTCLabs/curgen"
+# TODO: set site_url once the documentation domain is decided.
+
+nav = [
+  { "Home" = "index.md" },
+  { "Get started" = "get-started.md" },
+  { "Presets" = "presets.md" },
+  { "Guides" = [
+    { "Use the data with your tool" = "guides/using-the-data.md" },
+    { "Test anomaly detection" = "guides/anomaly-detection.md" },
+    { "CUR-only and FOCUS output" = "guides/output-options.md" },
+    { "Simulate a longer period" = "guides/longer-periods.md" },
+  ] },
+  { "Advanced" = [
+    { "Write your own scenarios" = "scenarios.md" },
+    { "Output format spec" = "OUTPUT_FORMAT_SPEC.md" },
+    { "Architecture" = "architecture.md" },
+    { "Benchmarks" = "benchmarks.md" },
+    { "Glossary" = "GLOSSARY.md" },
+  ] },
+  { "Reference" = [
+    { "CLI" = "reference/cli.md" },
+    { "Presets" = "reference/presets.md" },
+    { "Actions" = "reference/actions.md" },
+    { "Selectors" = "reference/selectors.md" },
+    { "Schema" = "reference/schema.md" },
+    { "Pricing" = "reference/pricing.md" },
+    { "Pricing file schema" = "reference/pricing-schema.md" },
+  ] },
+  { "Limitations" = "limitations.md" },
+  { "Roadmap" = "roadmap.md" },
+  { "Contributing" = "contributing.md" },
+]
+
+[project.theme]
+features = [
+  "content.code.annotate",
+  "content.code.copy",
+  "content.tabs.link",
+  "navigation.footer",
+  "navigation.indexes",
+  "navigation.instant",
+  "navigation.path",
+  "navigation.sections",
+  "navigation.tabs",
+  "navigation.top",
+  "navigation.tracking",
+  "search.highlight",
+]
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme)"
+toggle.icon = "lucide/sun-moon"
+toggle.name = "Switch to light mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to system preference"
+
+[project.markdown_extensions]
+admonition = {}
+attr_list = {}
+def_list = {}
+footnotes = {}
+md_in_html = {}
+toc.permalink = true
+pymdownx.betterem = {}
+pymdownx.details = {}
+pymdownx.highlight.anchor_linenums = true
+pymdownx.highlight.line_spans = "__span"
+pymdownx.highlight.pygments_lang_class = true
+pymdownx.inlinehilite = {}
+pymdownx.superfences.custom_fences = [
+  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
+]
+pymdownx.tabbed.alternate_style = true
+pymdownx.tabbed.combine_header_slug = true
+pymdownx.tasklist.custom_checkbox = true

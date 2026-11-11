@@ -1,0 +1,209 @@
+<!-- GENERATED FILE -- do not edit. Run `uv run python scripts/gen_docs.py`. -->
+
+# Scripted Event Actions
+
+Every action a `scripted_events` entry may use — **76 in total** across 20 services.
+
+Generated from `curgen.scenario.VALID_ACTIONS`, the same vocabulary the scenario loader validates against, so an action listed here cannot be rejected as invalid. Descriptions come from the docstring of the director method that implements the action. Every action here is asserted to have a dispatch branch in `FluxDirector._execute_scripted_event` by `tests/test_scenario_action_coverage.py`.
+
+To use one:
+
+```yaml
+scripted_events:
+  - hour: 12
+    action: stop_instances
+    count: 5
+    selector: "instance_type=t3.micro"
+```
+
+Which resources an action applies to is chosen by its `selector`; see [selectors.md](selectors.md). The selector is **scoped to the action's target type** (the *Targets* column, from `curgen.director.targets.ACTION_TARGET_TYPES`) before `count` is applied, so `selector: all` on `update_ecs_services` means every ECS service, not every resource. *Creates* means the action takes no selector.
+
+## API Gateway
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_api_gateways` | creates | Create a new API Gateway API. |
+| `delete_api_gateways` | API Gateway | Delete an API Gateway API. |
+| `update_api_gateways` | API Gateway | Update an API Gateway API configuration. |
+
+## bedrock
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_bedrock_endpoints` | creates | Create a new Bedrock model endpoint / application. |
+| `delete_bedrock_endpoints` | Bedrock | Delete an Amazon Bedrock model endpoint. |
+| `update_bedrock_endpoints` | Bedrock | Update a Bedrock endpoint's model or token throughput. |
+
+## CloudFront
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_cloudfront_distributions` | creates | Create a new CloudFront distribution. |
+| `delete_cloudfront_distributions` | Cloud Front Distribution | Delete a CloudFront distribution. |
+| `disable_cloudfront_distributions` | Cloud Front Distribution | Disable a CloudFront distribution. |
+
+## CloudWatch Logs
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_log_groups` | creates | Create a new CloudWatch Logs log group. |
+| `delete_log_groups` | Cloud Watch Logs | Delete a CloudWatch Logs log group. |
+| `update_log_group_retention` | Cloud Watch Logs | Update the retention policy of a CloudWatch Logs log group. |
+
+## DynamoDB
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_tables` | creates | Create a new DynamoDB table. |
+| `delete_tables` | Dynamo DB | Delete a DynamoDB table. |
+| `update_table_capacity` | Dynamo DB | Update the provisioned capacity of a DynamoDB table. |
+
+## EBS
+
+| Action | Targets | Description |
+|---|---|---|
+| `attach_volumes` | EBS | Attach an EBS volume to an EC2 instance. |
+| `create_volumes` | creates | Create a new EBS volume. |
+| `delete_volumes` | EBS | Delete an EBS volume. |
+| `detach_volumes` | EBS | Detach an EBS volume from an EC2 instance. |
+| `modify_volumes` | EBS | Modify an EBS volume's size, IOPS, or throughput. |
+
+## EC2
+
+| Action | Targets | Description |
+|---|---|---|
+| `launch_instances` | creates | Launch a new EC2 instance. |
+| `modify_instance_type` | EC2 | Modify an EC2 instance's instance type while stopped. |
+| `start_instances` | EC2 | Start a stopped EC2 instance. |
+| `stop_instances` | EC2 | Stop a running EC2 instance. |
+| `terminate_instances` | EC2 | Terminate an EC2 instance. |
+
+## ECS
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_ecs_clusters` | creates | Create a new ECS cluster. |
+| `create_ecs_services` | creates | Create a new ECS service. |
+| `delete_ecs_clusters` | ECS Cluster | Delete an ECS cluster. |
+| `delete_ecs_services` | ECS Service | Delete an ECS service. |
+| `run_ecs_tasks` | creates | Run a standalone ECS task. |
+| `stop_ecs_tasks` | ECS Task | Stop an ECS task. |
+| `update_ecs_services` | ECS Service | Update an ECS service. |
+
+## EKS
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_eks_clusters` | creates | Create a new EKS cluster. |
+| `create_eks_nodegroups` | creates | Create a new EKS node group. |
+| `delete_eks_clusters` | EKS Cluster | Delete an EKS cluster. |
+| `delete_eks_nodegroups` | EKS Node Group | Delete an EKS node group. |
+| `scale_eks_nodegroups` | EKS Node Group | Scale an EKS node group. |
+
+## ElastiCache
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_elasticache_clusters` | creates | Create a new ElastiCache cluster. |
+| `delete_elasticache_clusters` | Elasti Cache | Delete an ElastiCache cluster. |
+| `modify_elasticache_clusters` | Elasti Cache | Modify an ElastiCache cluster. |
+
+## ELB
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_load_balancers` | creates | Create a new Elastic Load Balancer. |
+| `delete_load_balancers` | ELB | Delete an Elastic Load Balancer. |
+| `update_load_balancers` | ELB | Update a load balancer's LCU-hours (capacity units consumed per hour). |
+
+## KMS
+
+| Action | Targets | Description |
+|---|---|---|
+| `cancel_kms_key_deletions` | KMS Key | Cancel a scheduled KMS key deletion. |
+| `create_kms_keys` | creates | Create a new KMS key. |
+| `delete_kms_keys` | KMS Key | Schedule a KMS key for deletion. |
+
+## Lambda
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_functions` | creates | Create a new Lambda function. |
+| `delete_functions` | Lambda | Delete a Lambda function. |
+| `invoke_functions` | Lambda | Simulate invocations of a Lambda function. |
+
+## NAT Gateway
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_nat_gateways` | creates | Create a new NAT Gateway. |
+| `delete_nat_gateways` | NAT Gateway | Delete a NAT Gateway. |
+| `update_nat_gateways` | NAT Gateway | Update a NAT Gateway's data processed volume. |
+
+## OpenSearch
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_opensearch_domains` | creates | Create a new OpenSearch domain. |
+| `delete_opensearch_domains` | Open Search | Delete an OpenSearch domain. |
+| `update_opensearch_domains` | Open Search | Update an OpenSearch domain configuration. |
+
+## RDS
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_rds_instances` | creates | Create a new RDS database instance. |
+| `delete_rds_instances` | RDS | Delete an RDS database instance. |
+| `start_rds_instances` | RDS | Start a stopped RDS database instance. |
+| `stop_rds_instances` | RDS | Stop an RDS database instance. |
+
+## Redshift
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_redshift_clusters` | creates | Create a new Redshift cluster. |
+| `delete_redshift_clusters` | Redshift | Delete a Redshift cluster. |
+| `pause_redshift_clusters` | Redshift | Pause a Redshift cluster. |
+| `resume_redshift_clusters` | Redshift | Resume a paused Redshift cluster. |
+
+## S3
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_s3_buckets` | creates | Create a new S3 bucket. |
+| `delete_s3_buckets` | S3Bucket | Delete an S3 bucket. |
+| `update_s3_bucket_storage` | S3Bucket | Update storage metrics for an S3 bucket. |
+
+## Secrets Manager
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_secrets` | creates | Create a new Secrets Manager secret. |
+| `delete_secrets` | Secrets Manager | Delete a Secrets Manager secret. |
+| `update_secrets` | Secrets Manager | Update a Secrets Manager secret's usage volume. |
+
+## SNS
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_sns_topics` | creates | Create a new SNS topic. |
+| `delete_sns_topics` | SNS Topic | Delete an SNS topic. |
+| `update_sns_topics` | SNS Topic | Update an SNS topic's usage-volume attribute. |
+
+## SQS
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_sqs_queues` | creates | Create a new SQS queue. |
+| `delete_sqs_queues` | SQS Queue | Delete an SQS queue. |
+| `update_sqs_queues` | SQS Queue | Update an SQS queue's usage-volume attribute. |
+
+## All services
+
+| Action | Targets | Description |
+|---|---|---|
+| `modify_tags` | any | Modify tags on a resource. |
+
+## Unknown actions fail loudly
+
+An unrecognised `action`, an unrecognised selector key, or an event scheduled at or past `simulation.duration_hours` is **rejected when the scenario loads**, not silently skipped. A selector that parses but matches nothing is the different case: the run still succeeds, and the miss is recorded in `manifest.json` under `diagnostics.zero_match_events`. A selected resource the action declines to change (wrong state, or a `PAY_PER_REQUEST` table for `update_table_capacity`) is recorded under `diagnostics.refused_actions`. Pass `--strict` to turn either into exit code 3.

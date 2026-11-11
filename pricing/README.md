@@ -1,0 +1,78 @@
+# Pricing data
+
+`aws_pricing.json` is CURGen's bundled AWS price snapshot. It is produced outside this
+repository from the public AWS Price List offer files, never scraped at run time, and
+never edited by hand. `aws_pricing.schema.json` is the contract:
+[`docs/reference/pricing-schema.md`](../docs/reference/pricing-schema.md) renders it,
+and [`docs/reference/pricing.md`](../docs/reference/pricing.md) renders this file's
+contents, including every price and the full provenance.
+
+## What the snapshot is
+
+- **Schema version:** `2.1.0`, exported `2026-11-01` (`last_updated`).
+- **Source:** `AWS Price List API (public on-demand offer files)`, in USD.
+- **Price type:** on-demand list prices only. No Savings Plans, Reserved, Spot (except
+  where a service key explicitly models it), negotiated rates, credits or free-tier
+  subtraction. The first paid tier is exported.
+- **Coverage:** all 20 services, the same 36 standard AWS regions each, GovCloud
+  included. `preserved_services` is empty, so nothing is carried over from an earlier
+  snapshot.
+- **Per-offer dates:** every AWS offer used is dated from its own offer file
+  (`provenance.offers`), rather than from a single snapshot date. The dates span
+  `2026-09-11` to `2026-10-26`; the generated reference lists each offer and its
+  publication date.
+
+## Deliberately omitted values
+
+Where the offer has no usable row, the key is omitted and listed in `provenance.omitted`;
+CURGen falls back to a documented default and records the fallback as a diagnostic. Look
+for `pricing_fallbacks` in a run manifest (and `--strict` to make a fallback fail a run).
+The current omissions are:
+
+- **S3 `DEEP_ARCHIVE` storage.** The AmazonS3 offer has a staging fee but no
+  `TimedStorage-GDA-ByteHrs` row, so no storage price is published.
+- **ECS Fargate Spot.** The AmazonECS offer carries no Fargate Spot rows, and Spot prices
+  float, so they are not scraped from the web page.
+- **SNS FIFO in `us-gov-east-1` / `us-gov-west-1`.** The offer has no FIFO publish rows in
+  GovCloud. FIFO is priced in every other region.
+- **55 SQL Server EE instance classes.** Only licence-excluded (unbundled) rows exist for
+  classes such as `m7i`, `m8a`, `m8i`, `r7i`, `r8a`, `r8i` and `x2m`. Publishing those
+  would understate cost, so they are omitted; CURGen's fallback is floored at the EC2
+  infrastructure cost for the class.
+
+## Constants and derived values
+
+- **Constants** are AWS product specifications rather than prices: the gp3 baseline of
+  3,000 IOPS and 125 MiB/s (`provenance.constants`).
+- **Derived** values are computed from other exported values by a documented formula:
+  DynamoDB `storage.gb_per_hour` (the GB-month price ÷ 730, 6 dp) and Lambda
+  `base_hourly_rates.*` (`memory_mb / 1024 × duration_price_per_gb_second × 3600`,
+  4 dp). They are listed in `provenance.derived`.
+
+CloudFront is priced by edge geography rather than region. Every region block carries
+the rates of the geography that region belongs to; the region-to-geography table, and the
+two edge cases (`mx-central-1` uses the United States rates, `ap-southeast-6` uses
+Australia), are recorded in `provenance.curation_notes`.
+
+## Refreshing the snapshot
+
+A new delivery is validated and imported, never copied over the file by hand:
+
+```bash
+# Validate without copying, and print the scenario fallback diff:
+uv run python scripts/import_pricing.py "$CURGEN_PRICING_HANDOFF" --check-only
+
+# Validate and copy only aws_pricing.json into pricing/:
+make import-pricing SRC="$CURGEN_PRICING_HANDOFF"
+
+# Regenerate the reference docs, then regenerate any golden fixtures the prices move.
+uv run python scripts/gen_docs.py
+make all
+```
+
+The import gate checks the schema, completeness against `provenance.omitted`, provenance
+shape, forbidden content, no-shrink against the current artifact, and scenario fallbacks
+(current → candidate). An exported service that still falls back on a key it does not list
+as omitted fails the import. Do not edit `aws_pricing.json` afterwards: the next import
+would overwrite the edit, and the gate's no-shrink and fallback checks would no longer
+describe the committed file.

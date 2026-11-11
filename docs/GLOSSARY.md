@@ -1,0 +1,258 @@
+# Glossary
+
+Terms CURGen uses precisely, in the sense the code uses them. For how the pieces fit together see
+[architecture.md](architecture.md); for the output contract see
+[OUTPUT_FORMAT_SPEC.md](OUTPUT_FORMAT_SPEC.md); for authoring scenarios see [scenarios.md](scenarios.md).
+
+Terms marked ⚠️ are accepted by the schema but not fully wired up — see [Known gaps](#known-gaps).
+
+---
+
+## Output artifacts — what a run produces
+
+### CUR (Cost and Usage Report)
+The AWS billing export format. CURGen emits **CUR 2.0** only. Line-item oriented: every row is one
+dimension of one charge for one hour of one resource.
+
+### CUR 2.0
+The current AWS CUR schema. 131 columns are pinned in `schemas/cur2_columns.json`, of which **81 are
+marked `in_scope`** — the subset CURGen is expected to populate correctly. Output lands at
+`cur2/data/BILLING_PERIOD=YYYY-MM/`, one file per calendar month (see
+[OUTPUT_FORMAT_SPEC.md](OUTPUT_FORMAT_SPEC.md#billing-periods)). Columns outside `in_scope` are present in the file but may be null; 43 of
+the 81 in-scope ones are not yet populated.
+
+### FOCUS
+FinOps Cost and Reporting Specification — a vendor-neutral, emerging alternative to CUR. 65 columns,
+all in scope. `FocusObserver` renders it when you pass `curgen run --focus` (or set `output.focus_enabled`),
+into `focus/`. `curgen query` then exposes a `focus` view.
+
+### Ground truth / answer key
+The **expected-cost record** of a run: for every resource transition, what it cost and why, and for
+every hour, the total the bill *should* show. Written as JSONL to `ground_truth/ground_truth_<date>.jsonl`.
+
+It is the reference your tooling is graded against. See [Ground truth in depth](#ground-truth-in-depth).
+
+### Manifest
+`manifest.json` — run metadata: scenario path, seed, version, time bounds, resource and event counts,
+and a `diagnostics` block listing every silent degradation the run hit. Written by the director, not an
+observer. `expected_cost_changes[]` lists each scripted event's `hour` and `action` only; per-event
+costs live in `ground_truth/*.jsonl` (`expected_delta_source` points there).
+
+### Diagnostics
+The three ways a run can quietly do the wrong thing, all surfaced in `manifest.json` and the CLI summary:
+
+| Diagnostic | Meaning |
+|---|---|
+| `zero_match_events` | A scripted event's selector matched no resources, so it did nothing |
+| `refused_actions` | A selected resource that the action declined to change — wrong type, wrong state, or e.g. a capacity update on a `PAY_PER_REQUEST` table. One entry per resource, with its `resource_type` and `state` |
+| `pricing_fallbacks` | A price lookup missed and fell back to a flat default |
+
+All three are why `curgen run --strict` exists: it exits **3** if any list is non-empty, after still
+writing output. Detection only — no prices or behaviour change.
+
+---
+
+## Core concepts — how cost is actually computed
+
+### Resource
+A simulated piece of infrastructure: `EC2Resource`, `RDSResource`, `S3BucketResource`, and so on for
+20 services. Each lives in `models.py` and carries its own state, attributes, account, region and tags.
+
+### Resource state
+Where a resource is in its lifecycle (`PENDING`, `RUNNING`, `STOPPING`, `STOPPED`, `DELETING`, …).
+Not every service uses every state.
+
+### Billable / `is_billable()`
+The single predicate deciding whether a resource is currently accruing cost.
+`billing_interval.is_billable()` is the only authority — it is deliberately *not* a base-state check
+on `RUNNING`/`ACTIVE`, because some services carry a sub-state that leaves the billable range while
+the base state stays put (a disabled CloudFront distribution never leaves `DEPLOYED` at the
+`resource.state` level). Ground truth shares this exact predicate so the answer key cannot drift
+from the bill.
+
+### Billing key
+A hashable tuple identifying *what is being billed* — service, resource id, region, and the
+service-specific priced attributes. `extract_billing_key(resource)` produces it. Two mutations with the
+same billing key are the same charge and must share one interval.
+
+### Billing interval
+A span of simulation time over which a resource's billing key is **constant**. One interval = one
+stable configuration, priced once, expanded to many hourly rows later. Created by a mutation, closed
+by the next mutation of that resource, or by end-of-simulation.
+
+### Interval ledger
+`billing_interval.IntervalLedger` — the ordered record of every closed and currently-open interval.
+This is the actual source of truth for CUR rows. It snapshots the *billing key*, not a live resource
+reference, so later mutations cannot retroactively rewrite recorded history.
+
+### Chokepoint
+`_record_billing_change()` in `director/core.py`. Every priced mutation in every service mixin routes
+through it, and its only consumer is the interval ledger. If you add a priced attribute, this is the
+function that must hear about it.
+
+### Line item
+One billable dimension from `pricing.price_<svc>()`: a `usage_type`, `operation`, `unit`, `quantity`
+and `rate`. Pricing returns these decomposed rather than a single blended hourly float.
+
+### Decomposed line items
+One resource-hour emitting **several rows**, one per line item. An RDS instance-hour is four rows
+(instance, storage, IOPS, backup); DynamoDB is three (RCU, WCU, storage). Same total cost, more rows —
+which matters when sizing datasets.
+
+### Observer
+An object notified of simulation events, responsible for rendering output. Three exist:
+`CUR2Observer`, `GroundTruthObserver`, `FocusObserver`.
+
+Critically, `CUR2Observer` **ignores the notifications entirely** — its `on_state_change`,
+`on_hour_boundary` and `on_tag_change` are all no-ops. It reads the interval ledger once at
+`finalize()`. Ground truth is the opposite: it reacts per event.
+
+---
+
+## Scenario authoring — the inputs
+
+### Scenario
+A YAML file describing a simulated organisation and timeline. Validated by `scenario.py` into a
+`ScenarioConfig`. Top-level keys: `scenario_name`, `version`, `company`, `simulation`, `seed`,
+`scripted_events`, `stochastic_events`, `baseline`, `patterns`, `anomalies`, `tagging_policy`,
+`output`, plus the two vestigial ones below.
+
+### Scripted event
+An explicit, hand-authored instruction: *"at hour 240, stop these EC2 instances"*. Carries an `hour`,
+an `action` from the [generated action reference](reference/actions.md), and optionally a `selector`,
+attributes and tags. The primary way scenarios describe change.
+
+### Patterns
+A reusable, repeating schedule that **compiles into scripted events** at load time
+(`patterns.py`). Write "every 6 hours, add an instance" once instead of listing 60 events.
+
+### Anomaly
+A deliberately planted cost spike or drop, with a `day`, `hour`, `severity` and optional
+`expected_detection`. The scenario plants it; ground truth records the ground truth for it; you test
+whether your detector finds it.
+
+### Stochastic events
+Config for a **precomputed** pseudo-random timeline (`stochastic.py`) — churn in instance types,
+Lambda invocations, EBS volumes, DynamoDB and RDS capacity. Randomness is resolved *before* the
+simulation starts, then replayed deterministically, which keeps runs reproducible.
+
+### Selector
+The targeting expression on an event: which resources it applies to. Validated at load time against
+`VALID_SELECTOR_KEYS` — an unknown key is a hard error with a did-you-mean suggestion, because a typo
+used to make an event silently match nothing.
+
+### Archetype
+A reusable starting point for a scenario (e.g. `scenarios/archetypes/saas_startup.yaml`). A convention
+over the file format, not a distinct code path.
+
+### Baseline resource
+Infrastructure that exists *before* hour 0 — pre-existing instances, volumes, buckets — so a run has
+something running at the start rather than an empty world that fills up. Each declares a
+`resource_type` and `count`.
+
+### Baseline waste
+The subset of baseline resources that represent cost leakage (e.g. `old_snapshots`). ⚠️ Two waste types
+were removed as unimplemented; the director now raises rather than silently skipping.
+
+### Payer / member account
+AWS Organizations consolidated billing. `AccountConfig.payer_account_id` points a member account at its
+payer. `bill_payer_account_id` resolves through it, so CUR reports the payer while
+`line_item_usage_account_id` keeps the member. Single-level only — chained hierarchies are rejected.
+Standalone accounts (the default) are unaffected.
+
+---
+
+## Run mechanics — flags and modes
+
+### Seed
+The integer driving all randomness. Same seed + same scenario = byte-identical output. Two streams are
+derived: `Random(seed)` for the world and `Random(seed + 1)` for the stochastic planner, so stochastic
+configuration cannot shift resource IDs.
+
+### Discrete-event simulation / SimPy
+The engine advances a simulated clock event by event rather than tracking every resource every hour.
+What makes long runs cheap.
+
+### Hour tick
+One simulated hour boundary. The director fires scripted events due at that hour and notifies
+observers. Registered *before* the stochastic process — reversing them changes interleaving and
+therefore output.
+
+### Duration
+`simulation.duration_hours`. A scripted event at or past it is now a **load-time error**, because it
+previously loaded fine and then never fired.
+
+### Fidelity
+`--fidelity=full|aggregated`. `full` (the default) is hourly throughout. `aggregated` rolls usage
+older than the last `output.cur.hourly_window_days` days up to one row per day; see
+[OUTPUT_FORMAT_SPEC.md](OUTPUT_FORMAT_SPEC.md#daily-aggregation). With the flag unset,
+`output.cur.aggregation_enabled` decides.
+
+### Pricing fallback
+When `price_<svc>()` cannot find a real rate for a `(service, region, key)`, it substitutes a
+documented default (for an unknown EC2 type, commonly `$0.10/hr`) and records the miss. All 20
+services cover the 36 standard regions; a fallback now means either the key is in
+`provenance.omitted` (for example S3 Deep Archive storage) or the resource names something the
+offer does not carry. `scenarios/teaching/multi_region.yaml` exercises real per-region rates.
+
+### LCU
+Load Capacity Unit — the usage dimension for ELB/ALB/NLB/GLB, billed alongside the fixed hourly rate.
+ALB, NLB and GLB bill differently-named capacity units.
+
+---
+
+## Ground truth in depth
+
+Because it's the thing most likely to confuse a new reader.
+
+**What it is.** A per-event and per-hour record of what the bill should contain, generated
+independently of the CUR renderer but from the same director and the same pricing loader.
+
+**What it's for.** Grading your tooling. If your anomaly detector says "RDS spiked at 14:00" and
+ground truth has a `state_change` for an RDS instance at 14:00, you caught the real cause. Without it
+you would be eyeballing two spreadsheets hoping they agree.
+
+**Three record types:**
+
+| `event_type` | Emitted | Carries |
+|---|---|---|
+| `state_change` | Every resource transition | `previous_state`, `new_state`, `cost_delta`, resource id/type |
+| `hourly_checkpoint` | Every hour | `total_expected_cost`, `cost_delta_from_previous_hour`, `active_resources`, `changes_this_hour` |
+| `tag_change` | Every tag mutation | `added_tags`, `modified_tags`, `removed_tags`, `cost_delta: 0.0` |
+
+Plus `ground_truth/anomalies.json` when the scenario defines anomalies — the detection target list.
+
+**The correlation guarantee.** CUR rows and ground truth records land in the same hour because both are
+driven by the same director at the same timestamp. That is the product; everything else is a
+consequence.
+
+**Its cost.** Ground truth re-prices *every* resource at *every* hour boundary to build checkpoints,
+measured at **9.60s vs 7.00s** on `scenarios/scale/10k_resources.yaml` — roughly **27% of total
+runtime**. Hence `--no-ground-truth` / `output.ground_truth_enabled: false`. **CUR output is
+byte-for-byte identical with it on or off**, because CUR rows are rendered from the interval ledger,
+not from ground truth. There is a test asserting exactly that.
+
+**So do you want it?**
+
+| You are… | Want it? |
+|---|---|
+| Testing cost-change or anomaly detection | **Yes** — it is the whole point |
+| Checking whether a scenario produced the intended changes | **Yes** |
+| Exercising CUR parsing at scale | **No** — `--no-ground-truth` is ~27% faster |
+| Generating a large dataset for load/perf testing | **No** |
+| Unsure | Leave it on (the default) |
+
+---
+
+## Known gaps
+
+Accepted by the schema, silently ignored or partially wired. Each is a candidate for the same
+"make silence illegal" treatment already applied to selector keys, out-of-range events, and unimplemented
+baseline types:
+
+- ⚠️ **`growth_curve`** and ⚠️ **`tech_mix`** — validate their shape, then nothing reads them. A valid
+  `growth_curve` in a scenario has no effect whatsoever.
+- ⚠️ **Pricing omissions** — a few individual keys have no AWS source (see
+  `provenance.omitted`); they fall back and are recorded, not silently guessed.
+
+See [Limitations](limitations.md) for the full list.

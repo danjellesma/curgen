@@ -1,0 +1,78 @@
+# Cost Spike Scenarios (US-019)
+#
+# Purpose: Test the cost-detection tool's ability to detect cost changes of different magnitudes
+# Teaches: Threshold detection - which changes are significant?
+#
+# This scenario creates three distinct cost spikes of varying sizes:
+#   - Small: ~$0.01/hr delta (1 t3.micro terminated)
+#   - Medium: ~$2/hr delta (20 m5.large launched)
+#   - Large: ~$10/hr delta (100 t3.medium launched)
+#
+# the cost-detection tool should be able to:
+#   1. Detect all three spikes
+#   2. Rank them by magnitude
+#   3. Apply configurable thresholds to filter noise
+
+scenario_name: "Cost Spike Detection Scenarios"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 120  # 5 days
+  accounts:
+    - id: "123456789012"
+      name: "Production"
+      regions:
+        - "us-east-1"
+
+scripted_events:
+  # === BASELINE SETUP (Hour 0) ===
+  # Launch a small baseline fleet to have something running
+  - hour: 0
+    action: launch_instances
+    count: 10
+    instance_type: t3.micro
+    # Baseline: $0.104/hr (10 x $0.0104)
+
+  # === SMALL SPIKE (Hour 24) ===
+  # Terminate 1 t3.micro - barely noticeable
+  # Expected: -$0.0104/hr (~1% of baseline)
+  - hour: 24
+    action: terminate_instances
+    count: 1
+    selector: "instance_type=t3.micro"
+
+  # === MEDIUM SPIKE (Hour 48) ===
+  # Launch 20 m5.large instances - significant but not dramatic
+  # Expected: +$1.92/hr (20 x $0.096)
+  # This represents ~18x the baseline - should definitely be flagged
+  - hour: 48
+    action: launch_instances
+    count: 20
+    instance_type: m5.large
+
+  # === LARGE SPIKE (Hour 72) ===
+  # Launch 100 t3.medium instances - major infrastructure event
+  # Expected: +$4.16/hr (100 x $0.0416)
+  # Combined with m5.large, total new cost is ~$6/hr
+  - hour: 72
+    action: launch_instances
+    count: 100
+    instance_type: t3.medium
+
+  # === CLEANUP (Hour 96) ===
+  # Terminate the large batch to show cost drop
+  # Expected: -$4.16/hr
+  - hour: 96
+    action: terminate_instances
+    count: 100
+    selector: "instance_type=t3.medium"
+
+# Expected cost timeline:
+#   Hour 0-23:   $0.104/hr (baseline)
+#   Hour 24-47:  $0.0936/hr (small drop, -$0.0104)
+#   Hour 48-71:  $2.0136/hr (medium spike, +$1.92)
+#   Hour 72-95:  $6.1736/hr (large spike, +$4.16)
+#   Hour 96-119: $2.0136/hr (back to medium level, -$4.16)

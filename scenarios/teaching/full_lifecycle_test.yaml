@@ -1,0 +1,418 @@
+# Full Lifecycle Test Scenario with EC2 Instance Type Modification
+#
+# Purpose: Validate all resource types generate CUR data, and specifically test
+# EC2 instance type modifications (stop → change type → start) with cost changes
+# reflected in CUR and ground truth.
+#
+# Services: EC2, EBS, ELB, Lambda, DynamoDB, EKS, ECS, ElastiCache, OpenSearch
+# Duration: 7 days (168 hours)
+#
+# Key test scenarios:
+#   1. EC2 instance type change: t3.medium → c5.xlarge (stop, modify, start)
+#   2. EBS volume resize: 100GB → 500GB
+#   3. All resource types generate CUR rows
+#   4. Ground truth records the instance type change and its cost delta
+
+scenario_name: "Full Lifecycle Test with Instance Type Modification"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 168  # 7 days
+  accounts:
+    - id: "123456789012"
+      name: "Production"
+      regions:
+        - "us-east-1"
+
+output:
+  cur:
+    aggregation_enabled: false
+    hourly_window_days: 7
+
+scripted_events:
+  # ===================================================================
+  # HOUR 0: Launch baseline infrastructure across all services
+  # ===================================================================
+
+  # EC2 - Web tier (these will be modified later)
+  # 10x t3.medium @ $0.0416/hr = $0.416/hr
+  - hour: 0
+    action: launch_instances
+    count: 10
+    instance_type: t3.medium
+    tags:
+      Environment: production
+      Tier: web
+      CostCenter: frontend
+      ModifyCandidate: "true"
+
+  # EC2 - API tier
+  # 5x c5.xlarge @ $0.170/hr = $0.85/hr
+  - hour: 0
+    action: launch_instances
+    count: 5
+    instance_type: c5.xlarge
+    tags:
+      Environment: production
+      Tier: api
+      CostCenter: backend
+
+  # EBS - GP3 volumes
+  - hour: 0
+    action: create_volumes
+    count: 10
+    volume_type: gp3
+    size_gb: 100
+    iops: 3000
+    throughput: 125
+    tags:
+      Environment: production
+      VolumeType: general-purpose
+      CostCenter: storage
+
+  # EBS - IO2 volumes (high-performance)
+  - hour: 0
+    action: create_volumes
+    count: 5
+    volume_type: io2
+    size_gb: 200
+    iops: 10000
+    tags:
+      Environment: production
+      VolumeType: high-iops
+      CostCenter: database
+
+  # ELB - Application Load Balancers
+  - hour: 0
+    action: create_load_balancers
+    count: 3
+    lb_type: application
+    tags:
+      Environment: production
+      CostCenter: infrastructure
+      LBType: application
+
+  # ELB - Network Load Balancers
+  - hour: 0
+    action: create_load_balancers
+    count: 2
+    lb_type: network
+    tags:
+      Environment: production
+      CostCenter: infrastructure
+      LBType: network
+
+  # Lambda - Event processors
+  - hour: 0
+    action: create_functions
+    count: 10
+    runtime: python3.12
+    memory_mb: 512
+    timeout_seconds: 60
+    handler: index.handler
+    tags:
+      Environment: production
+      CostCenter: serverless
+      FunctionType: event-processor
+
+  # Lambda - API handlers
+  - hour: 0
+    action: create_functions
+    count: 5
+    runtime: nodejs20.x
+    memory_mb: 1024
+    timeout_seconds: 30
+    handler: index.handler
+    tags:
+      Environment: production
+      CostCenter: serverless
+      FunctionType: api-handler
+
+  # DynamoDB - Provisioned tables
+  - hour: 0
+    action: create_tables
+    count: 5
+    billing_mode: PROVISIONED
+    rcu: 500
+    wcu: 250
+    storage_gb: 50.0
+    tags:
+      Environment: production
+      CostCenter: database
+      TableType: core-data
+
+  # DynamoDB - On-demand tables
+  - hour: 0
+    action: create_tables
+    count: 3
+    billing_mode: PAY_PER_REQUEST
+    storage_gb: 20.0
+    tags:
+      Environment: production
+      CostCenter: database
+      TableType: session-data
+
+  # EKS - Production cluster
+  - hour: 0
+    action: create_eks_clusters
+    count: 1
+    kubernetes_version: "1.29"
+    tags:
+      Environment: production
+      CostCenter: containers
+      ClusterType: production
+
+  # EKS - Node group
+  - hour: 0
+    action: create_eks_nodegroups
+    count: 2
+    cluster_name: "eks-cluster-1"
+    instance_types:
+      - m5.xlarge
+    desired_size: 5
+    min_size: 3
+    max_size: 10
+    ami_type: AL2_x86_64
+    disk_size: 100
+    tags:
+      Environment: production
+      CostCenter: containers
+      NodeGroupType: general-purpose
+
+  # ECS - Application cluster
+  - hour: 0
+    action: create_ecs_clusters
+    count: 1
+    tags:
+      Environment: production
+      CostCenter: containers
+      ClusterType: fargate
+
+  # ECS - Fargate services
+  - hour: 0
+    action: create_ecs_services
+    count: 1
+    cluster_name: "ecs-cluster-1"
+    service_name: "api-service"
+    task_definition: "api-task:1"
+    launch_type: FARGATE
+    desired_size: 5
+    cpu: "1024"
+    memory: "2048"
+    tags:
+      Environment: production
+      CostCenter: containers
+      ServiceType: api
+
+  # OpenSearch - Analytics domain
+  - hour: 0
+    action: create_opensearch_domains
+    count: 2
+    engine_version: "OpenSearch_2.11"
+    instance_type: m5.large.search
+    instance_count: 2
+    ebs_volume_size: 200
+    ebs_volume_type: gp3
+    dedicated_master_enabled: false
+    tags:
+      Environment: production
+      CostCenter: search
+      Purpose: log-analytics
+
+  # ElastiCache - Redis clusters
+  - hour: 0
+    action: create_elasticache_clusters
+    count: 3
+    engine: redis
+    node_type: cache.r5.large
+    num_cache_nodes: 2
+    tags:
+      Environment: production
+      CostCenter: caching
+      Engine: redis
+
+  # ElastiCache - Memcached clusters
+  - hour: 0
+    action: create_elasticache_clusters
+    count: 2
+    engine: memcached
+    node_type: cache.m5.large
+    num_cache_nodes: 2
+    tags:
+      Environment: production
+      CostCenter: caching
+      Engine: memcached
+
+  # ===================================================================
+  # HOUR 12: Lambda invocations (generate Lambda CUR cost data)
+  # ===================================================================
+
+  - hour: 12
+    action: invoke_functions
+    selector: "tag:FunctionType=event-processor"
+    invocation_count: 10000
+
+  - hour: 12
+    action: invoke_functions
+    selector: "tag:FunctionType=api-handler"
+    invocation_count: 20000
+
+  # ===================================================================
+  # HOUR 24: EBS volume resize
+  # Increase GP3 volumes from 100GB → 500GB
+  # ===================================================================
+
+  - hour: 24
+    action: modify_volumes
+    count: 10
+    selector: "tag:VolumeType=general-purpose"
+    size_gb: 500
+
+  # ===================================================================
+  # HOUR 36: STOP web tier instances (preparation for type change)
+  # 5 of 10 t3.medium instances stopped
+  # Expected: -$0.208/hr (5 x $0.0416)
+  # ===================================================================
+
+  - hour: 36
+    action: stop_instances
+    count: 5
+    selector: "tag:ModifyCandidate=true"
+
+  # ===================================================================
+  # HOUR 48: MODIFY INSTANCE TYPE (key test!)
+  # Change stopped t3.medium → c5.xlarge
+  # This should generate:
+  #   - CUR: no change yet (instances still stopped)
+  #   - CUR/ground truth: new instance_type billed from hour 60 start
+  # ===================================================================
+
+  - hour: 48
+    action: modify_instance_type
+    count: 5
+    selector: "tag:ModifyCandidate=true"
+    new_instance_type: c5.xlarge
+
+  # ===================================================================
+  # HOUR 60: START modified instances
+  # Now running as c5.xlarge instead of t3.medium
+  # Expected: +$0.85/hr (5 x $0.170) instead of +$0.208/hr (5 x $0.0416)
+  # Net cost increase vs original: +$0.642/hr
+  # ===================================================================
+
+  - hour: 60
+    action: start_instances
+    count: 5
+    selector: "tag:ModifyCandidate=true"
+
+  # ===================================================================
+  # HOUR 72: Scale EKS and ECS
+  # ===================================================================
+
+  - hour: 72
+    action: scale_eks_nodegroups
+    selector: "tag:NodeGroupType=general-purpose"
+    desired_size: 8
+    min_size: 5
+    max_size: 15
+
+  - hour: 72
+    action: update_ecs_services
+    selector: "tag:ServiceType=api"
+    desired_size: 10
+
+  # ===================================================================
+  # HOUR 84: DynamoDB capacity update
+  # ===================================================================
+
+  - hour: 84
+    action: update_table_capacity
+    selector: "tag:TableType=core-data"
+    rcu: 1000
+    wcu: 500
+
+  # ===================================================================
+  # HOUR 96: Run ECS batch tasks
+  # ===================================================================
+
+  - hour: 96
+    action: run_ecs_tasks
+    count: 20
+    cluster_name: "ecs-cluster-1"
+    task_definition: "batch-task:1"
+    launch_type: FARGATE
+    cpu: "2048"
+    memory: "4096"
+    tags:
+      Environment: production
+      TaskType: batch-processing
+
+  # ===================================================================
+  # HOUR 108: More Lambda invocations
+  # ===================================================================
+
+  - hour: 108
+    action: invoke_functions
+    selector: "tag:FunctionType=event-processor"
+    invocation_count: 50000
+
+  # ===================================================================
+  # HOUR 120: OpenSearch storage expansion
+  # ===================================================================
+
+  - hour: 120
+    action: update_opensearch_domains
+    selector: "tag:Purpose=log-analytics"
+    ebs_volume_size: 500
+
+  # ===================================================================
+  # HOUR 132: Tag update for cost allocation
+  # ===================================================================
+
+  - hour: 132
+    action: modify_tags
+    selector: "tag:Environment=production"
+    tags:
+      BillingProject: core-platform
+      Compliance: soc2
+
+  # ===================================================================
+  # HOUR 144: Terminate some resources (cost reduction)
+  # ===================================================================
+
+  # Terminate 3 API instances
+  - hour: 144
+    action: terminate_instances
+    count: 3
+    selector: "tag:Tier=api"
+
+  # Delete some EBS volumes
+  - hour: 144
+    action: delete_volumes
+    count: 3
+    selector: "tag:VolumeType=general-purpose"
+
+  # ===================================================================
+  # HOUR 156: Scale down for weekend
+  # ===================================================================
+
+  - hour: 156
+    action: stop_instances
+    count: 3
+    selector: "tag:Tier=web"
+
+  - hour: 156
+    action: update_ecs_services
+    selector: "tag:ServiceType=api"
+    desired_size: 3
+
+# Expected cost verification points:
+#   Hour 0-35:   Baseline costs across all services
+#   Hour 36:     EC2 cost decrease (5 t3.medium stopped)
+#   Hour 48:     No cost change (instances still stopped, type changed)
+#   Hour 60:     EC2 cost increase (5 c5.xlarge started, was t3.medium)
+#   Hour 144:    EC2 cost decrease (3 c5.xlarge terminated)
+#   Hour 156:    EC2 cost decrease (3 instances stopped)

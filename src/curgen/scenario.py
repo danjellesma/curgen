@@ -1,0 +1,1628 @@
+"""Scenario configuration loading and validation for CURGen.
+
+This module provides Pydantic models for validating scenario YAML files
+and a function to load them with clear validation error messages.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+
+from curgen.data import data_root
+from curgen.selector import validate_selector_string
+
+logger = logging.getLogger(__name__)
+
+# Every scripted-event action the simulation engine accepts. The single source of
+# truth for the action vocabulary: `ScriptedEvent.validate_action` gates on this,
+# `director.core.FluxDirector._execute_scripted_event` dispatches it, and
+# `scripts/gen_docs.py` generates `docs/reference/actions.md` from it. Comments
+# below group actions by service and are preserved in the generated reference.
+VALID_ACTIONS: frozenset[str] = frozenset(
+    {
+        "launch_instances",
+        "terminate_instances",
+        "stop_instances",
+        "start_instances",
+        "modify_tags",
+        "modify_instance_type",
+        # EBS actions
+        "create_volumes",
+        "delete_volumes",
+        "attach_volumes",
+        "detach_volumes",
+        "modify_volumes",
+        # ELB actions
+        "create_load_balancers",
+        "delete_load_balancers",
+        "update_load_balancers",
+        # Lambda actions
+        "create_functions",
+        "delete_functions",
+        "invoke_functions",
+        # DynamoDB actions
+        "create_tables",
+        "delete_tables",
+        "update_table_capacity",
+        # RDS actions
+        "create_rds_instances",
+        "delete_rds_instances",
+        "stop_rds_instances",
+        "start_rds_instances",
+        # EKS actions
+        "create_eks_clusters",
+        "delete_eks_clusters",
+        "create_eks_nodegroups",
+        "delete_eks_nodegroups",
+        "scale_eks_nodegroups",
+        # ECS actions
+        "create_ecs_clusters",
+        "delete_ecs_clusters",
+        "create_ecs_services",
+        "delete_ecs_services",
+        "update_ecs_services",
+        "run_ecs_tasks",
+        "stop_ecs_tasks",
+        # OpenSearch actions
+        "create_opensearch_domains",
+        "delete_opensearch_domains",
+        "update_opensearch_domains",
+        # ElastiCache actions
+        "create_elasticache_clusters",
+        "delete_elasticache_clusters",
+        "modify_elasticache_clusters",
+        # S3 actions
+        "create_s3_buckets",
+        "delete_s3_buckets",
+        "update_s3_bucket_storage",
+        # SQS actions
+        "create_sqs_queues",
+        "delete_sqs_queues",
+        "update_sqs_queues",
+        # SNS actions
+        "create_sns_topics",
+        "delete_sns_topics",
+        "update_sns_topics",
+        # NAT Gateway actions
+        "create_nat_gateways",
+        "delete_nat_gateways",
+        "update_nat_gateways",
+        # CloudWatch Logs actions
+        "create_log_groups",
+        "delete_log_groups",
+        "update_log_group_retention",
+        # API Gateway actions
+        "create_api_gateways",
+        "delete_api_gateways",
+        "update_api_gateways",
+        # CloudFront actions
+        "create_cloudfront_distributions",
+        "delete_cloudfront_distributions",
+        "disable_cloudfront_distributions",
+        # Secrets Manager actions
+        "create_secrets",
+        "delete_secrets",
+        "update_secrets",
+        # KMS actions
+        "create_kms_keys",
+        "delete_kms_keys",
+        "cancel_kms_key_deletions",
+        # Redshift actions
+        "create_redshift_clusters",
+        "delete_redshift_clusters",
+        "pause_redshift_clusters",
+        "resume_redshift_clusters",
+        # Amazon Bedrock actions
+        "create_bedrock_endpoints",
+        "delete_bedrock_endpoints",
+        "update_bedrock_endpoints",
+    }
+)
+
+
+def _validate_selector_field(v: str | None) -> str | None:
+    """Shared field-validator body for every model that carries a `selector`.
+
+    Raises ValueError (via `curgen.selector.validate_selector_string`) if the
+    selector references an unrecognized selector key, with a did-you-mean
+    suggestion. `selector.py` is the single source of truth for the valid
+    key vocabulary -- this does not duplicate it.
+    """
+    if v is not None:
+        validate_selector_string(v)
+    return v
+
+
+class ScriptedEvent(BaseModel):
+    """A scripted event that occurs at a specific simulation hour.
+
+    Scripted events enable deterministic cost change scenarios with known impacts.
+    Supported actions: launch_instances, terminate_instances, stop_instances,
+    start_instances, modify_tags.
+
+    Attributes:
+        hour: The simulation hour when this event should occur (0-indexed).
+        action: The action to perform (e.g., 'launch_instances').
+        count: Number of instances affected (optional, depends on action). For terminate/delete
+            actions with a selector and no explicit count, defaults to all matching resources.
+            When neither selector nor count is provided, defaults to 1.
+        instance_type: EC2 instance type (optional, for launch actions).
+        selector: Query string to select target instances (optional).
+        tags: Tags to apply or modify (optional).
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    hour: int = Field(..., ge=0, description="Simulation hour when event occurs")
+    action: str = Field(..., description="Action to perform")
+    account_id: str | None = Field(
+        default=None,
+        description="Account to create resources in. Defaults to the first declared account.",
+    )
+    count: int | None = Field(
+        default=None,
+        ge=1,
+        description="Number of resources affected. For terminate/delete with selector, defaults to all matching.",
+    )
+    instance_type: str | None = Field(default=None, description="EC2 instance type")
+    new_instance_type: str | None = Field(
+        default=None, description="New EC2 instance type for modify_instance_type"
+    )
+    selector: str | None = Field(default=None, description="Query to select target resources")
+    tags: dict[str, str] | None = Field(default=None, description="Tags to apply or modify")
+    # EBS-specific fields
+    volume_type: str | None = Field(default=None, description="EBS volume type")
+    size_gb: int | None = Field(default=None, ge=1, description="EBS volume size in GB")
+    new_size_gb: int | None = Field(
+        default=None, ge=1, description="New EBS volume size in GB for modify_volumes"
+    )
+    iops: int | None = Field(default=None, ge=100, description="Provisioned IOPS")
+    throughput: int | None = Field(default=None, ge=125, description="Throughput in MB/s")
+    # Lambda-specific fields
+    runtime: str | None = Field(default=None, description="Lambda runtime (e.g., python3.12)")
+    memory_mb: int | None = Field(default=None, ge=128, le=10240, description="Lambda memory in MB")
+    timeout_seconds: int | None = Field(default=None, ge=1, le=900, description="Lambda timeout")
+    handler: str | None = Field(default=None, description="Lambda handler")
+    invocation_count: int | None = Field(default=None, ge=1, description="Number of invocations")
+
+    # EKS-specific fields
+    cluster_name: str | None = Field(default=None, description="EKS/ECS cluster name")
+    kubernetes_version: str | None = Field(default=None, description="Kubernetes version")
+    nodegroup_name: str | None = Field(default=None, description="EKS node group name")
+    desired_size: int | None = Field(default=None, ge=0, description="Desired node/task count")
+    min_size: int | None = Field(default=None, ge=0, description="Minimum node count")
+    max_size: int | None = Field(default=None, ge=1, description="Maximum node count")
+    ami_type: str | None = Field(default=None, description="AMI type for EKS nodes")
+    disk_size: int | None = Field(default=None, ge=1, description="Node disk size in GB")
+    # ECS-specific fields
+    service_name: str | None = Field(default=None, description="ECS service name")
+    task_definition: str | None = Field(default=None, description="ECS task definition")
+    launch_type: str | None = Field(default=None, description="ECS launch type (FARGATE, EC2)")
+    cpu: str | None = Field(default=None, description="ECS task CPU units")
+    memory: str | None = Field(default=None, description="ECS task memory in MB")
+    # OpenSearch-specific fields
+    domain_name: str | None = Field(default=None, description="OpenSearch domain name")
+    engine_version: str | None = Field(default=None, description="OpenSearch engine version")
+    instance_count: int | None = Field(
+        default=None, ge=1, description="Number of data node instances"
+    )
+    ebs_volume_size: int | None = Field(
+        default=None, ge=10, description="EBS volume size in GB per node"
+    )
+    ebs_volume_type: str | None = Field(default=None, description="EBS volume type (gp3, gp2)")
+    dedicated_master_enabled: bool | None = Field(
+        default=None, description="Enable dedicated master nodes"
+    )
+    dedicated_master_type: str | None = Field(
+        default=None, description="Dedicated master instance type"
+    )
+    dedicated_master_count: int | None = Field(
+        default=None, ge=0, description="Number of dedicated masters"
+    )
+    # ElastiCache-specific fields
+    engine: str | None = Field(default=None, description="ElastiCache engine (redis, memcached)")
+    node_type: str | None = Field(
+        default=None, description="ElastiCache node type (e.g., cache.t3.micro)"
+    )
+    num_cache_nodes: int | None = Field(default=None, ge=1, description="Number of cache nodes")
+    instance_types: str | list[str] | None = Field(
+        default=None, description="Instance types for EKS nodegroups"
+    )
+    # S3-specific fields
+    bucket_name: str | None = Field(default=None, description="S3 bucket name")
+    storage_class: str | None = Field(default=None, description="S3 storage class")
+    versioning_enabled: bool | None = Field(default=None, description="Enable S3 versioning")
+    encryption_enabled: bool | None = Field(default=None, description="Enable S3 encryption")
+    storage_gb: int | None = Field(default=None, ge=0, description="Storage size in GB")
+    # SQS-specific fields
+    queue_name: str | None = Field(default=None, description="SQS queue name")
+    fifo_queue: bool | None = Field(default=None, description="FIFO queue flag")
+    message_retention_seconds: int | None = Field(
+        default=None, ge=60, le=1209600, description="Message retention"
+    )
+    visibility_timeout: int | None = Field(
+        default=None, ge=0, le=43200, description="Visibility timeout"
+    )
+    # SNS-specific fields
+    topic_name: str | None = Field(default=None, description="SNS topic name")
+    fifo_topic: bool | None = Field(default=None, description="FIFO topic flag")
+    monthly_notifications: int | None = Field(
+        default=None, ge=0, description="Monthly notification estimate"
+    )
+    # NAT Gateway-specific fields
+    subnet_id: str | None = Field(default=None, description="NAT Gateway subnet ID")
+    allocation_id: str | None = Field(default=None, description="Elastic IP allocation ID")
+    connectivity_type: str | None = Field(default=None, description="NAT Gateway connectivity type")
+    # CloudWatch Logs-specific fields
+    log_group_name: str | None = Field(default=None, description="CloudWatch log group name")
+    retention_days: int | None = Field(default=None, description="Log retention in days")
+    stored_bytes: int | None = Field(
+        default=None, ge=0, description="CloudWatch Logs stored bytes for cost calculation"
+    )
+    ingested_bytes_per_month: int | None = Field(
+        default=None, ge=0, description="CloudWatch Logs estimated monthly ingestion in bytes"
+    )
+    # API Gateway-specific fields
+    api_name: str | None = Field(default=None, description="API Gateway name")
+    api_type: str | None = Field(default=None, description="API type (REST, HTTP, WEBSOCKET)")
+    endpoint_type: str | None = Field(
+        default=None, description="Endpoint type (REGIONAL, EDGE, PRIVATE)"
+    )
+    monthly_requests: int | None = Field(default=None, ge=0, description="Monthly request estimate")
+    # CloudFront-specific fields
+    origin_domain: str | None = Field(default=None, description="CloudFront origin domain")
+    price_class: str | None = Field(default=None, description="CloudFront price class")
+    data_transfer_gb: float | None = Field(
+        default=None, ge=0, description="Monthly data transfer in GB"
+    )
+    # Secrets Manager-specific fields
+    secret_name: str | None = Field(default=None, description="Secret name")
+    rotation_enabled: bool | None = Field(default=None, description="Enable secret rotation")
+    monthly_api_calls: int | None = Field(
+        default=None, ge=0, description="Monthly API calls estimate"
+    )
+    # KMS-specific fields
+    key_spec: str | None = Field(default=None, description="KMS key spec")
+    key_usage: str | None = Field(default=None, description="KMS key usage type")
+    pending_window_days: int | None = Field(
+        default=None, ge=7, le=30, description="KMS deletion window"
+    )
+    # Redshift-specific fields
+    number_of_nodes: int | None = Field(default=None, ge=1, description="Redshift node count")
+    # Fields the dispatcher reads via getattr(). Declared so they validate,
+    # type-check, and do not trip the unknown-field warning below.
+    # ELB
+    lb_type: str | None = Field(
+        default=None, description="Load balancer type (application, network, gateway)"
+    )
+    scheme: str | None = Field(default=None, description="LB scheme (internet-facing, internal)")
+    lcu_hours: float | None = Field(
+        default=None, ge=0, description="Load Balancer Capacity Units consumed per hour"
+    )
+    # DynamoDB
+    billing_mode: str | None = Field(
+        default=None, description="DynamoDB billing mode (PROVISIONED, PAY_PER_REQUEST)"
+    )
+    rcu: int | None = Field(default=None, ge=1, description="DynamoDB read capacity units")
+    wcu: int | None = Field(default=None, ge=1, description="DynamoDB write capacity units")
+    table_class: str | None = Field(default=None, description="DynamoDB table class")
+    # RDS
+    db_instance_class: str | None = Field(default=None, description="RDS instance class")
+    allocated_storage: int | None = Field(
+        default=None,
+        ge=1,
+        description="RDS allocated storage in GB. AWS minimums vary by engine, so this "
+        "is a sanity bound only -- engine-specific validation is not modeled.",
+    )
+    storage_type: str | None = Field(default=None, description="RDS storage type")
+    multi_az: bool | None = Field(default=None, description="RDS Multi-AZ deployment")
+    # Amazon Bedrock-specific fields
+    endpoint_name: str | None = Field(default=None, description="Bedrock endpoint name")
+    provider: str | None = Field(default=None, description="Bedrock model provider")
+    model_id: str | None = Field(default=None, description="Bedrock model ID")
+    model: str | None = Field(default=None, description="Alias for model_id")
+    tier: str | None = Field(default=None, description="Bedrock pricing tier")
+    hourly_input_tokens: int | None = Field(
+        default=None, ge=0, description="Bedrock hourly input tokens"
+    )
+    hourly_output_tokens: int | None = Field(
+        default=None, ge=0, description="Bedrock hourly output tokens"
+    )
+    hourly_cache_read_tokens: int | None = Field(
+        default=None, ge=0, description="Bedrock hourly cache read tokens"
+    )
+    hourly_cache_write_tokens: int | None = Field(
+        default=None, ge=0, description="Bedrock hourly cache write tokens"
+    )
+
+    @model_validator(mode="after")
+    def warn_on_unknown_fields(self) -> ScriptedEvent:
+        """Warn about fields this model does not recognize.
+
+        ScriptedEvent stays ``extra="allow"`` so that scenarios can carry
+        annotations alongside real parameters, but an unrecognized key is far
+        more often a typo. Those keys are silently ignored by the director, so
+        a misspelled ``account_id`` or ``instance_type`` would otherwise change
+        nothing and report nothing.
+        """
+        for key in self.model_extra or {}:
+            logger.warning(
+                "Scripted event at hour %d (action=%s) has unrecognized field %r. "
+                "It will be ignored. Check the spelling against the ScriptedEvent fields.",
+                self.hour,
+                self.action,
+                key,
+            )
+        return self
+
+    @field_validator("selector")
+    @classmethod
+    def validate_selector(cls, v: str | None) -> str | None:
+        """Validate that the selector only uses recognized selector keys."""
+        return _validate_selector_field(v)
+
+    @field_validator("action")
+    @classmethod
+    def validate_action(cls, v: str) -> str:
+        """Validate that the action is a supported action type."""
+        return _validate_action(v)
+
+
+def _validate_action(v: str) -> str:
+    """Reject an action name that is not in ``VALID_ACTIONS``."""
+    if v not in VALID_ACTIONS:
+        raise ValueError(
+            f"Invalid action '{v}'. Must be one of: {', '.join(sorted(VALID_ACTIONS))}"
+        )
+    return v
+
+
+def _validate_account_id_format(v: str) -> str:
+    """Validate that an AWS account ID is a 12-digit string."""
+    if not v.isdigit() or len(v) != 12:
+        raise ValueError(f"Account ID must be a 12-digit string, got: '{v}'")
+    return v
+
+
+class AccountConfig(BaseModel):
+    """Configuration for a simulated AWS account.
+
+    Attributes:
+        id: AWS account ID (12-digit string).
+        name: Human-readable account name.
+        regions: List of AWS regions this account operates in.
+        payer_account_id: AWS account ID of this account's payer/management
+            account, for AWS Organizations consolidated billing.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(..., description="AWS account ID")
+    name: str = Field(..., description="Account name")
+    regions: list[str] = Field(..., min_length=1, description="List of AWS regions")
+    payer_account_id: str | None = Field(
+        default=None,
+        description="AWS account ID of this account's payer/management account, "
+        "for AWS Organizations consolidated billing. Omit when this account "
+        "pays for itself (the default -- matches today's behavior).",
+    )
+
+    @field_validator("id")
+    @classmethod
+    def validate_account_id(cls, v: str) -> str:
+        """Validate that account ID is a 12-digit string."""
+        return _validate_account_id_format(v)
+
+    @field_validator("payer_account_id")
+    @classmethod
+    def validate_payer_account_id(cls, v: str | None) -> str | None:
+        """Validate that payer_account_id, if set, is a 12-digit string."""
+        if v is None:
+            return v
+        return _validate_account_id_format(v)
+
+    @field_validator("regions")
+    @classmethod
+    def validate_regions(cls, v: list[str]) -> list[str]:
+        """Validate that regions are valid AWS region names."""
+        valid_region_prefixes = {
+            "af-",
+            "ap-",
+            "ca-",
+            "eu-",
+            "il-",
+            "me-",
+            "mx-",
+            "sa-",
+            "us-",
+            "us-gov-",
+        }
+        for region in v:
+            if not any(region.startswith(prefix) for prefix in valid_region_prefixes):
+                raise ValueError(
+                    f"Invalid region '{region}'. Must start with one of: "
+                    f"{', '.join(sorted(valid_region_prefixes))}"
+                )
+        return v
+
+
+class SimulationConfig(BaseModel):
+    """Configuration for the simulation period and scope.
+
+    Attributes:
+        start_date: ISO 8601 datetime when simulation begins.
+        duration_hours: Total duration of simulation in hours.
+        accounts: List of AWS accounts to simulate.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    start_date: datetime = Field(..., description="Simulation start date (ISO 8601)")
+    duration_hours: int = Field(..., gt=0, le=8760, description="Duration in hours (max 1 year)")
+    accounts: list[AccountConfig] = Field(
+        ..., min_length=1, description="List of AWS accounts to simulate"
+    )
+
+    @model_validator(mode="after")
+    def validate_payer_account_hierarchy(self) -> SimulationConfig:
+        """Validate payer_account_id references across the accounts list.
+
+        AccountConfig's own field validators can't see sibling accounts, so
+        cross-account checks (payer exists, no self-payer, no chained
+        hierarchies) live here instead.
+        """
+        by_id = {account.id: account for account in self.accounts}
+        for account in self.accounts:
+            payer_id = account.payer_account_id
+            if payer_id is None:
+                continue
+            if payer_id == account.id:
+                raise ValueError(
+                    f"Account '{account.id}' names itself as its own payer_account_id. "
+                    "Omit payer_account_id instead of self-referencing."
+                )
+            payer = by_id.get(payer_id)
+            if payer is None:
+                raise ValueError(
+                    f"Account '{account.id}' has payer_account_id '{payer_id}', which does "
+                    "not match any account 'id' in this scenario's accounts list."
+                )
+            if payer.payer_account_id is not None:
+                raise ValueError(
+                    f"Account '{account.id}' has payer_account_id '{payer_id}', but that "
+                    f"account itself has payer_account_id '{payer.payer_account_id}' set. "
+                    "Chained payer hierarchies are not supported -- AWS Organizations "
+                    "consolidated billing is a single-level payer/member relationship."
+                )
+        return self
+
+
+def resolve_payer_account_ids(accounts: list[AccountConfig]) -> dict[str, str]:
+    """Map every account's id to its effective payer account id.
+
+    An account's effective payer is its own ``payer_account_id`` if set,
+    otherwise the account's own id (self-payer -- today's implicit default
+    behavior, preserved unchanged).
+    """
+    return {account.id: (account.payer_account_id or account.id) for account in accounts}
+
+
+class GrowthCurve(BaseModel):
+    """Configuration for resource growth patterns.
+
+    Attributes:
+        type: Growth curve type (linear, exponential, migration_spike, steady_state).
+        baseline_resources: Starting number of resources.
+        growth_rate: Growth rate for linear/exponential curves.
+        spike_multiplier: Multiplier for migration_spike type.
+        spike_start_date: When the spike begins (ISO 8601).
+        spike_duration_days: How long the spike lasts.
+        churn_rate: Daily resource turnover rate for steady_state.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: str = Field(..., description="Growth curve type")
+    baseline_resources: int | None = Field(default=None, ge=0, description="Starting resources")
+    growth_rate: float | None = Field(default=None, description="Growth rate")
+    spike_multiplier: float | None = Field(default=None, gt=0, description="Spike multiplier")
+    spike_start_date: datetime | None = Field(default=None, description="Spike start date")
+    spike_duration_days: int | None = Field(default=None, gt=0, description="Spike duration")
+    churn_rate: float | None = Field(default=None, ge=0, le=1, description="Churn rate")
+
+    @field_validator("type")
+    @classmethod
+    def validate_type(cls, v: str) -> str:
+        """Validate that the growth curve type is supported."""
+        valid_types = {"linear", "exponential", "migration_spike", "steady_state"}
+        if v not in valid_types:
+            raise ValueError(
+                f"Invalid growth curve type '{v}'. Must be one of: {', '.join(sorted(valid_types))}"
+            )
+        return v
+
+
+class TechMix(BaseModel):
+    """Configuration for service distribution ratios.
+
+    Service ratios should sum to 1.0.
+
+    Attributes:
+        ec2: Ratio of EC2 resources (0.0 to 1.0).
+        s3: Ratio of S3 resources (0.0 to 1.0).
+        rds: Ratio of RDS resources (0.0 to 1.0).
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    ec2: float = Field(default=1.0, ge=0, le=1, description="EC2 ratio")
+    s3: float = Field(default=0.0, ge=0, le=1, description="S3 ratio")
+    rds: float = Field(default=0.0, ge=0, le=1, description="RDS ratio")
+
+
+class CUROutputConfig(BaseModel):
+    """Configuration for CUR output.
+
+    Attributes:
+        compression: Compression algorithm (zstd).
+        aggregation_enabled: Whether to roll usage before the last
+            ``hourly_window_days`` days up to daily rows. Off by default;
+            ``--fidelity`` overrides it.
+        hourly_window_days: Days of hourly detail to keep before the
+            simulation end when aggregating (1-30).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    compression: str = Field(default="zstd")
+    aggregation_enabled: bool = Field(default=False)
+    hourly_window_days: int = Field(default=7, ge=1, le=30)
+
+
+class OutputConfig(BaseModel):
+    """Configuration for all output formats.
+
+    Attributes:
+        cur: Configuration for CUR output.
+        ground_truth_enabled: Whether to emit the ground-truth JSONL answer key.
+            Defaults to True. Set False (or pass ``--no-ground-truth``) for a
+            CUR-only run: this skips the GroundTruthObserver entirely, including
+            the per-hour full re-pricing of every resource, measured at 9.60s
+            vs 7.00s (~27% of runtime) on scenarios/scale/10k_resources.yaml.
+            CUR output is unaffected -- it is rendered from the interval
+            ledger, not from ground truth.
+        focus_enabled: Whether to also emit FOCUS v1.4 Parquet under
+            ``focus/``. Off by default; ``--focus`` / ``--no-focus`` override it.
+            Rendered from the same interval ledger as CUR, so it never changes
+            CUR output.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    cur: CUROutputConfig = Field(default_factory=CUROutputConfig)
+    ground_truth_enabled: bool = True
+    focus_enabled: bool = False
+
+
+class StochasticInstanceTypeWeight(BaseModel):
+    """Weight for a stochastic instance type selection.
+
+    Attributes:
+        type: EC2 instance type string (e.g., 't3.micro').
+        weight: Selection weight between 0 and 1.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: str = Field(..., description="EC2 instance type")
+    weight: float = Field(..., gt=0, le=1, description="Selection weight (0-1)")
+
+
+class StochasticEC2LaunchConfig(BaseModel):
+    """Configuration for stochastic EC2 instance launches.
+
+    Attributes:
+        rate_per_day: Tuple of (min, max) launches per day. A uniform random
+            count is chosen from this range each day.
+        instance_types: Weighted list of instance types to launch.
+        region: Optional region override (defaults to scenario default).
+        tags: Optional default tags for launched instances.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    rate_per_day: tuple[int, int] = Field(..., description="[min, max] launches per day")
+    instance_types: list[StochasticInstanceTypeWeight] = Field(
+        ..., min_length=1, description="Weighted instance type selections"
+    )
+    region: str | None = Field(default=None, description="Region override")
+    tags: dict[str, str] | None = Field(
+        default=None, description="Default tags for launched instances"
+    )
+
+    @field_validator("rate_per_day")
+    @classmethod
+    def validate_rate_per_day(cls, v: tuple[int, int]) -> tuple[int, int]:
+        """Validate rate_per_day: min <= max, both >= 0."""
+        if v[0] < 0 or v[1] < 0:
+            raise ValueError(f"rate_per_day values must be >= 0, got {v}")
+        if v[0] > v[1]:
+            raise ValueError(f"rate_per_day min ({v[0]}) must be <= max ({v[1]})")
+        return v
+
+    @model_validator(mode="after")
+    def validate_weights_sum(self) -> StochasticEC2LaunchConfig:
+        """Validate that instance type weights sum to approximately 1.0."""
+        total = sum(w.weight for w in self.instance_types)
+        if not (0.99 <= total <= 1.01):
+            raise ValueError(f"Instance type weights must sum to ~1.0, got {total:.4f}")
+        return self
+
+
+class StochasticEC2LifecycleConfig(BaseModel):
+    """Configuration for stochastic EC2 lifecycle events (terminate, stop, start).
+
+    Attributes:
+        rate_per_day: Tuple of (min, max) events per day.
+        selector: Optional selector to filter eligible resources.
+        min_lifetime_hours: Minimum instance age before it can be targeted.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    rate_per_day: tuple[int, int] = Field(..., description="[min, max] events per day")
+    selector: str | None = Field(default=None, description="Resource selector filter")
+    min_lifetime_hours: int = Field(default=0, ge=0, description="Minimum instance age in hours")
+
+    @field_validator("rate_per_day")
+    @classmethod
+    def validate_rate_per_day(cls, v: tuple[int, int]) -> tuple[int, int]:
+        """Validate rate_per_day: min <= max, both >= 0."""
+        if v[0] < 0 or v[1] < 0:
+            raise ValueError(f"rate_per_day values must be >= 0, got {v}")
+        if v[0] > v[1]:
+            raise ValueError(f"rate_per_day min ({v[0]}) must be <= max ({v[1]})")
+        return v
+
+    @field_validator("selector")
+    @classmethod
+    def validate_selector(cls, v: str | None) -> str | None:
+        """Validate that the selector only uses recognized selector keys."""
+        return _validate_selector_field(v)
+
+
+class StochasticEC2Config(BaseModel):
+    """Configuration for stochastic EC2 events.
+
+    Attributes:
+        launch: Optional launch configuration.
+        terminate: Optional terminate configuration.
+        stop: Optional stop configuration.
+        start: Optional start configuration.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    launch: StochasticEC2LaunchConfig | None = Field(default=None, description="Launch config")
+    terminate: StochasticEC2LifecycleConfig | None = Field(
+        default=None, description="Terminate config"
+    )
+    stop: StochasticEC2LifecycleConfig | None = Field(default=None, description="Stop config")
+    start: StochasticEC2LifecycleConfig | None = Field(default=None, description="Start config")
+
+
+class StochasticLambdaCreateConfig(BaseModel):
+    """Configuration for stochastic Lambda function creation.
+
+    Attributes:
+        rate_per_day: Tuple of (min, max) creations per day.
+        runtimes: List of runtime environments to randomly choose from.
+        memory_range: Tuple of (min, max) memory in MB.
+        tags: Optional default tags for created functions.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    rate_per_day: tuple[int, int] = Field(..., description="(min, max) creations per day")
+    runtimes: list[str] = Field(default=["python3.12"], description="Runtimes to choose from")
+    memory_range: tuple[int, int] = Field(
+        default=(128, 1024), description="(min, max) memory in MB"
+    )
+    tags: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("rate_per_day")
+    @classmethod
+    def validate_rate_per_day(cls, v: tuple[int, int]) -> tuple[int, int]:
+        """Validate rate_per_day: min <= max, both >= 0."""
+        if v[0] < 0 or v[1] < 0:
+            raise ValueError(f"rate_per_day values must be >= 0, got {v}")
+        if v[0] > v[1]:
+            raise ValueError(f"rate_per_day min ({v[0]}) must be <= max ({v[1]})")
+        return v
+
+
+class StochasticLambdaDeleteConfig(BaseModel):
+    """Configuration for stochastic Lambda function deletion.
+
+    Attributes:
+        rate_per_day: Tuple of (min, max) deletions per day.
+        selector: Optional resource selector string.
+        min_lifetime_hours: Minimum function age before it can be targeted.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    rate_per_day: tuple[int, int] = Field(..., description="(min, max) deletions per day")
+    selector: str | None = Field(default=None, description="Optional resource selector")
+    min_lifetime_hours: int = Field(default=0, ge=0, description="Minimum function age")
+
+    @field_validator("rate_per_day")
+    @classmethod
+    def validate_rate_per_day(cls, v: tuple[int, int]) -> tuple[int, int]:
+        """Validate rate_per_day: min <= max, both >= 0."""
+        if v[0] < 0 or v[1] < 0:
+            raise ValueError(f"rate_per_day values must be >= 0, got {v}")
+        if v[0] > v[1]:
+            raise ValueError(f"rate_per_day min ({v[0]}) must be <= max ({v[1]})")
+        return v
+
+    @field_validator("selector")
+    @classmethod
+    def validate_selector(cls, v: str | None) -> str | None:
+        """Validate that the selector only uses recognized selector keys."""
+        return _validate_selector_field(v)
+
+
+class StochasticLambdaConfig(BaseModel):
+    """Stochastic event configuration for Lambda.
+
+    Attributes:
+        create: Optional creation configuration.
+        delete: Optional deletion configuration.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    create: StochasticLambdaCreateConfig | None = None
+    delete: StochasticLambdaDeleteConfig | None = None
+
+
+class StochasticEBSCreateConfig(BaseModel):
+    """Configuration for stochastic EBS volume creation.
+
+    Attributes:
+        rate_per_day: Tuple of (min, max) creations per day.
+        volume_types: List of EBS volume types to randomly choose from.
+        size_range: Tuple of (min, max) volume size in GB.
+        tags: Optional default tags for created volumes.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    rate_per_day: tuple[int, int] = Field(..., description="(min, max) creations per day")
+    volume_types: list[str] = Field(default=["gp3"], description="Volume types to choose from")
+    size_range: tuple[int, int] = Field(default=(50, 500), description="(min, max) size in GB")
+    tags: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("rate_per_day")
+    @classmethod
+    def validate_rate_per_day(cls, v: tuple[int, int]) -> tuple[int, int]:
+        """Validate rate_per_day: min <= max, both >= 0."""
+        if v[0] < 0 or v[1] < 0:
+            raise ValueError(f"rate_per_day values must be >= 0, got {v}")
+        if v[0] > v[1]:
+            raise ValueError(f"rate_per_day min ({v[0]}) must be <= max ({v[1]})")
+        return v
+
+
+class StochasticEBSDeleteConfig(BaseModel):
+    """Configuration for stochastic EBS volume deletion.
+
+    Attributes:
+        rate_per_day: Tuple of (min, max) deletions per day.
+        selector: Optional resource selector string.
+        min_lifetime_hours: Minimum volume age before it can be targeted.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    rate_per_day: tuple[int, int] = Field(..., description="(min, max) deletions per day")
+    selector: str | None = Field(default=None, description="Optional resource selector")
+    min_lifetime_hours: int = Field(default=0, ge=0, description="Minimum volume age")
+
+    @field_validator("rate_per_day")
+    @classmethod
+    def validate_rate_per_day(cls, v: tuple[int, int]) -> tuple[int, int]:
+        """Validate rate_per_day: min <= max, both >= 0."""
+        if v[0] < 0 or v[1] < 0:
+            raise ValueError(f"rate_per_day values must be >= 0, got {v}")
+        if v[0] > v[1]:
+            raise ValueError(f"rate_per_day min ({v[0]}) must be <= max ({v[1]})")
+        return v
+
+    @field_validator("selector")
+    @classmethod
+    def validate_selector(cls, v: str | None) -> str | None:
+        """Validate that the selector only uses recognized selector keys."""
+        return _validate_selector_field(v)
+
+
+class StochasticEBSConfig(BaseModel):
+    """Stochastic event configuration for EBS.
+
+    Attributes:
+        create: Optional creation configuration.
+        delete: Optional deletion configuration.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    create: StochasticEBSCreateConfig | None = None
+    delete: StochasticEBSDeleteConfig | None = None
+
+
+class StochasticDynamoDBCreateConfig(BaseModel):
+    """Configuration for stochastic DynamoDB table creation.
+
+    Attributes:
+        rate_per_day: Tuple of (min, max) creations per day.
+        billing_modes: List of billing modes to randomly choose from.
+        rcu_range: Tuple of (min, max) read capacity units.
+        wcu_range: Tuple of (min, max) write capacity units.
+        tags: Optional default tags for created tables.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    rate_per_day: tuple[int, int] = Field(..., description="(min, max) creations per day")
+    billing_modes: list[str] = Field(default=["PROVISIONED"], description="Billing modes")
+    rcu_range: tuple[int, int] = Field(default=(5, 100), description="(min, max) RCU")
+    wcu_range: tuple[int, int] = Field(default=(5, 50), description="(min, max) WCU")
+    tags: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("rate_per_day")
+    @classmethod
+    def validate_rate_per_day(cls, v: tuple[int, int]) -> tuple[int, int]:
+        """Validate rate_per_day: min <= max, both >= 0."""
+        if v[0] < 0 or v[1] < 0:
+            raise ValueError(f"rate_per_day values must be >= 0, got {v}")
+        if v[0] > v[1]:
+            raise ValueError(f"rate_per_day min ({v[0]}) must be <= max ({v[1]})")
+        return v
+
+
+class StochasticDynamoDBDeleteConfig(BaseModel):
+    """Configuration for stochastic DynamoDB table deletion.
+
+    Attributes:
+        rate_per_day: Tuple of (min, max) deletions per day.
+        selector: Optional resource selector string.
+        min_lifetime_hours: Minimum table age before it can be targeted.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    rate_per_day: tuple[int, int] = Field(..., description="(min, max) deletions per day")
+    selector: str | None = Field(default=None, description="Optional resource selector")
+    min_lifetime_hours: int = Field(default=0, ge=0, description="Minimum table age")
+
+    @field_validator("rate_per_day")
+    @classmethod
+    def validate_rate_per_day(cls, v: tuple[int, int]) -> tuple[int, int]:
+        """Validate rate_per_day: min <= max, both >= 0."""
+        if v[0] < 0 or v[1] < 0:
+            raise ValueError(f"rate_per_day values must be >= 0, got {v}")
+        if v[0] > v[1]:
+            raise ValueError(f"rate_per_day min ({v[0]}) must be <= max ({v[1]})")
+        return v
+
+    @field_validator("selector")
+    @classmethod
+    def validate_selector(cls, v: str | None) -> str | None:
+        """Validate that the selector only uses recognized selector keys."""
+        return _validate_selector_field(v)
+
+
+class StochasticDynamoDBConfig(BaseModel):
+    """Stochastic event configuration for DynamoDB.
+
+    Attributes:
+        create: Optional creation configuration.
+        delete: Optional deletion configuration.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    create: StochasticDynamoDBCreateConfig | None = None
+    delete: StochasticDynamoDBDeleteConfig | None = None
+
+
+class StochasticRDSCreateConfig(BaseModel):
+    """Configuration for stochastic RDS instance creation.
+
+    Attributes:
+        rate_per_day: Tuple of (min, max) creations per day.
+        db_instance_classes: List of RDS instance classes to randomly choose from.
+        engines: List of database engines to randomly choose from.
+        allocated_storage_range: Tuple of (min, max) storage in GB.
+        tags: Optional default tags for created instances.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    rate_per_day: tuple[int, int] = Field(..., description="(min, max) creations per day")
+    db_instance_classes: list[str] = Field(
+        default=["db.t3.micro"], description="RDS instance classes to choose from"
+    )
+    engines: list[str] = Field(default=["mysql"], description="Database engines to choose from")
+    allocated_storage_range: tuple[int, int] = Field(
+        default=(20, 100), description="(min, max) allocated storage in GB"
+    )
+    tags: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("rate_per_day")
+    @classmethod
+    def validate_rate_per_day(cls, v: tuple[int, int]) -> tuple[int, int]:
+        """Validate rate_per_day: min <= max, both >= 0."""
+        if v[0] < 0 or v[1] < 0:
+            raise ValueError(f"rate_per_day values must be >= 0, got {v}")
+        if v[0] > v[1]:
+            raise ValueError(f"rate_per_day min ({v[0]}) must be <= max ({v[1]})")
+        return v
+
+
+class StochasticRDSDeleteConfig(BaseModel):
+    """Configuration for stochastic RDS instance deletion.
+
+    Attributes:
+        rate_per_day: Tuple of (min, max) deletions per day.
+        selector: Optional resource selector string.
+        min_lifetime_hours: Minimum instance age before it can be targeted.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    rate_per_day: tuple[int, int] = Field(..., description="(min, max) deletions per day")
+    selector: str | None = Field(default=None, description="Optional resource selector")
+    min_lifetime_hours: int = Field(default=0, ge=0, description="Minimum instance age")
+
+    @field_validator("rate_per_day")
+    @classmethod
+    def validate_rate_per_day(cls, v: tuple[int, int]) -> tuple[int, int]:
+        """Validate rate_per_day: min <= max, both >= 0."""
+        if v[0] < 0 or v[1] < 0:
+            raise ValueError(f"rate_per_day values must be >= 0, got {v}")
+        if v[0] > v[1]:
+            raise ValueError(f"rate_per_day min ({v[0]}) must be <= max ({v[1]})")
+        return v
+
+    @field_validator("selector")
+    @classmethod
+    def validate_selector(cls, v: str | None) -> str | None:
+        """Validate that the selector only uses recognized selector keys."""
+        return _validate_selector_field(v)
+
+
+class StochasticRDSConfig(BaseModel):
+    """Stochastic event configuration for RDS.
+
+    Attributes:
+        create: Optional creation configuration.
+        delete: Optional deletion configuration.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    create: StochasticRDSCreateConfig | None = None
+    delete: StochasticRDSDeleteConfig | None = None
+
+
+class StochasticEventsConfig(BaseModel):
+    """Top-level configuration for stochastic events.
+
+    Attributes:
+        ec2: Optional EC2 stochastic event configuration.
+        lambda_: Optional Lambda stochastic event configuration (YAML key: "lambda").
+        ebs: Optional EBS stochastic event configuration.
+        dynamodb: Optional DynamoDB stochastic event configuration.
+        rds: Optional RDS stochastic event configuration.
+    """
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    ec2: StochasticEC2Config | None = Field(default=None, description="EC2 stochastic config")
+    lambda_: StochasticLambdaConfig | None = Field(
+        default=None, alias="lambda", description="Lambda stochastic config"
+    )
+    ebs: StochasticEBSConfig | None = Field(default=None, description="EBS stochastic config")
+    dynamodb: StochasticDynamoDBConfig | None = Field(
+        default=None, description="DynamoDB stochastic config"
+    )
+    rds: StochasticRDSConfig | None = Field(default=None, description="RDS stochastic config")
+
+
+class PatternAction(BaseModel):
+    """An action to execute as part of a pattern.
+
+    PatternActions are used within SchedulePattern and AnomalyDefinition
+    to specify what should happen when a pattern triggers. They mirror
+    ScriptedEvent fields but without the hour (which is calculated by
+    the pattern compiler).
+
+    Attributes:
+        action: The action to perform (e.g., 'launch_instances').
+        count: Number of resources affected (optional).
+        selector: Query string to select target instances (optional).
+        instance_type: EC2 instance type (optional).
+        desired_size: Desired node/task count (optional).
+        tags: Tags to apply or modify (optional).
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    action: str = Field(..., description="Action to perform")
+    count: int | None = Field(default=None, ge=1)
+    selector: str | None = None
+    instance_type: str | None = None
+    desired_size: int | None = None
+    tags: dict[str, str] | None = None
+    # Allow any additional fields for service-specific params
+
+    @field_validator("selector")
+    @classmethod
+    def validate_selector(cls, v: str | None) -> str | None:
+        """Validate that the selector only uses recognized selector keys."""
+        return _validate_selector_field(v)
+
+    @field_validator("action")
+    @classmethod
+    def validate_action(cls, v: str) -> str:
+        """Validate that the action is a supported action type."""
+        return _validate_action(v)
+
+
+#: Schedule formats a ``SchedulePattern`` accepts, shared with the compiler in
+#: ``curgen.patterns`` so validation and expansion cannot disagree. Matched in order.
+SCHEDULE_RANGE_RE = re.compile(r"(weekdays|daily|weekends)\s+(\d{2}):(\d{2})-(\d{2}):(\d{2})")
+SCHEDULE_ONESHOT_RE = re.compile(r"(weekdays|daily|weekends)\s+(\d{2}):(\d{2})$")
+SCHEDULE_DOW_RE = re.compile(
+    r"(mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)"
+    r"\s+(\d{2}):(\d{2})"
+)
+
+
+class SchedulePattern(BaseModel):
+    """A recurring pattern that expands into scripted events.
+
+    Patterns define recurring operations on a schedule. During scenario
+    loading, patterns are compiled into concrete ScriptedEvent instances
+    and merged with the scripted_events list.
+
+    Schedule formats:
+      - "weekdays HH:MM-HH:MM"  (Mon-Fri between times)
+      - "daily HH:MM-HH:MM"     (every day between times)
+      - "weekends HH:MM-HH:MM"  (Sat-Sun between times)
+      - "weekdays HH:MM"         (one-shot each weekday at time)
+      - "daily HH:MM"            (one-shot every day at time)
+      - "mondays HH:MM"          (one-shot each Monday at time)
+
+    Attributes:
+        name: Pattern name for documentation.
+        schedule: Schedule expression string.
+        actions_on_start: Actions when pattern activates.
+        actions_on_end: Actions when pattern deactivates.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(..., description="Pattern name for documentation")
+    schedule: str = Field(..., description="Schedule expression")
+    actions_on_start: list[PatternAction] = Field(
+        default_factory=list, description="Actions when pattern activates"
+    )
+    actions_on_end: list[PatternAction] = Field(
+        default_factory=list, description="Actions when pattern deactivates"
+    )
+
+    @field_validator("schedule")
+    @classmethod
+    def validate_schedule(cls, v: str) -> str:
+        """Reject a schedule no format matches; it would otherwise compile to nothing."""
+        s = v.strip()
+        if not any(rx.match(s) for rx in (SCHEDULE_RANGE_RE, SCHEDULE_ONESHOT_RE, SCHEDULE_DOW_RE)):
+            raise ValueError(
+                f"Unrecognized schedule '{v}'. Expected 'weekdays|daily|weekends HH:MM-HH:MM', "
+                "'weekdays|daily|weekends HH:MM' or '<day>s HH:MM' (e.g. 'mondays 09:00')"
+            )
+        return v
+
+
+class ExpectedDetection(BaseModel):
+    """Expected detection metadata for agent evaluation.
+
+    This metadata describes what an automated agent should detect
+    when analyzing cost data that includes the associated anomaly.
+
+    Attributes:
+        cost_delta_per_hour: Expected hourly cost change in USD.
+        explanation: Expected explanation of the anomaly.
+        affected_service: Primary affected AWS service.
+        affected_team: Primary affected team.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    cost_delta_per_hour: float = Field(..., description="Expected hourly cost change")
+    explanation: str = Field(..., description="Expected explanation")
+    affected_service: str | None = Field(default=None, description="Primary affected service")
+    affected_team: str | None = Field(default=None, description="Primary affected team")
+
+
+class AnomalyDefinition(BaseModel):
+    """A labeled cost anomaly for agent evaluation.
+
+    Anomalies are compiled into scripted events, and their metadata
+    is written to ground_truth/anomalies.json for evaluation.
+
+    Attributes:
+        name: Anomaly name.
+        day: Day of simulation (0-indexed).
+        hour: Hour of day (0-23).
+        description: Human-readable description.
+        severity: Severity level (low, medium, high, or critical).
+        events: Events that constitute the anomaly.
+        expected_detection: Expected agent detection metadata.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(..., description="Anomaly name")
+    day: int = Field(..., ge=0, description="Day of simulation (0-indexed)")
+    hour: int = Field(default=0, ge=0, le=23, description="Hour of day (0-23)")
+    description: str = Field(..., description="Human-readable description")
+    severity: str = Field(..., description="low, medium, high, or critical")
+    events: list[PatternAction] = Field(..., description="Events that constitute the anomaly")
+    expected_detection: ExpectedDetection | None = Field(
+        default=None, description="Expected agent detection"
+    )
+
+    @field_validator("severity")
+    @classmethod
+    def validate_severity(cls, v: str) -> str:
+        """Validate that severity is one of the allowed values."""
+        valid = {"low", "medium", "high", "critical"}
+        if v not in valid:
+            raise ValueError(f"severity must be one of {valid}")
+        return v
+
+
+class BaselineResource(BaseModel):
+    """A pre-existing resource that exists at simulation start.
+
+    Baseline resources are created with backdated timestamps and appear
+    in the world state from hour 0. They represent resources that existed
+    before the simulation window.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    service: str = Field(..., description="AWS service type (ec2, ebs, rds, lambda, etc.)")
+    account_id: str | None = Field(
+        default=None,
+        description="Account to create resources in. Defaults to the first declared account.",
+    )
+    count: int = Field(default=1, ge=1, description="Number of resources to create")
+    age_days: int = Field(
+        default=0, ge=0, description="Days before simulation start when resource was created"
+    )
+    state: str = Field(
+        default="running",
+        description="Target state after creation (running, stopped, active, available)",
+    )
+    tags: dict[str, str] = Field(default_factory=dict, description="Resource tags")
+    # EC2-specific
+    instance_type: str | None = Field(default=None, description="EC2 instance type")
+    # EBS-specific
+    volume_type: str | None = Field(default=None, description="EBS volume type")
+    size_gb: int | None = Field(default=None, ge=1, description="Volume/storage size in GB")
+    iops: int | None = Field(default=None, ge=100, description="Provisioned IOPS")
+    throughput: int | None = Field(default=None, ge=125, description="Throughput in MB/s")
+    # RDS-specific
+    db_instance_class: str | None = Field(default=None, description="RDS instance class")
+    engine: str | None = Field(default=None, description="Database/cache engine")
+    engine_version: str | None = Field(default=None, description="Engine version")
+    allocated_storage: int | None = Field(
+        default=None, ge=20, description="RDS allocated storage in GB"
+    )
+    storage_type: str | None = Field(default=None, description="RDS storage type")
+    multi_az: bool | None = Field(default=None, description="Multi-AZ deployment")
+    # Lambda-specific
+    runtime: str | None = Field(default=None, description="Lambda runtime")
+    memory_mb: int | None = Field(default=None, ge=128, le=10240, description="Lambda memory in MB")
+    timeout_seconds: int | None = Field(default=None, ge=1, le=900, description="Lambda timeout")
+    handler: str | None = Field(default=None, description="Lambda handler")
+    # DynamoDB-specific
+    billing_mode: str | None = Field(default=None, description="DynamoDB billing mode")
+    read_capacity_units: int | None = Field(default=None, ge=1, description="Read capacity units")
+    write_capacity_units: int | None = Field(default=None, ge=1, description="Write capacity units")
+    table_class: str | None = Field(default=None, description="DynamoDB table class")
+    storage_gb_ddb: float | None = Field(default=None, ge=0, description="DynamoDB storage in GB")
+    # ELB-specific
+    lb_type: str | None = Field(
+        default=None, description="Load balancer type (application, network, gateway)"
+    )
+    scheme: str | None = Field(default=None, description="LB scheme (internet-facing, internal)")
+    # EKS-specific
+    cluster_name: str | None = Field(default=None, description="EKS/ECS cluster name")
+    kubernetes_version: str | None = Field(default=None, description="Kubernetes version")
+    # ElastiCache-specific
+    node_type: str | None = Field(default=None, description="Cache node type")
+    num_cache_nodes: int | None = Field(default=None, ge=1, description="Number of cache nodes")
+
+    @field_validator("service")
+    @classmethod
+    def validate_service(cls, v: str) -> str:
+        # Only services with a real implementation in
+        # `_create_single_baseline_resource` (director/core.py) are
+        # accepted as baseline-able.
+        valid_services = {
+            "ec2",
+            "ebs",
+            "elb",
+            "lambda",
+            "dynamodb",
+            "rds",
+            "elasticache",
+            "s3",
+        }
+        # Implemented AWS services that just don't have a baseline
+        # implementation yet (they previously fell into the director's
+        # unsupported-service branch and silently produced nothing). Get a
+        # more specific error than a bare "invalid service".
+        not_yet_baseline_services = {
+            "eks",
+            "ecs",
+            "opensearch",
+            "redshift",
+            "sqs",
+            "sns",
+            "nat_gateway",
+            "cloudwatch_logs",
+            "api_gateway",
+            "cloudfront",
+            "secrets_manager",
+            "kms",
+            "bedrock",
+        }
+        if v in not_yet_baseline_services:
+            raise ValueError(
+                f"Service '{v}' is not yet supported as a baseline resource. "
+                "Use scripted_events to create it instead, or use one of: "
+                f"{', '.join(sorted(valid_services))}"
+            )
+        if v not in valid_services:
+            raise ValueError(
+                f"Invalid service '{v}'. Must be one of: {', '.join(sorted(valid_services))}"
+            )
+        return v
+
+
+class WastePattern(BaseModel):
+    """A waste pattern representing resources in suboptimal states.
+
+    Waste patterns create resources that an agent should detect as
+    optimization opportunities (stopped instances, unattached volumes, etc.).
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    type: str = Field(..., description="Waste pattern type")
+    account_id: str | None = Field(
+        default=None,
+        description="Account to create resources in. Defaults to the first declared account.",
+    )
+    count: int = Field(default=1, ge=1, description="Number of waste resources")
+    age_days: int = Field(default=30, ge=0, description="Days since creation")
+    tags: dict[str, str] = Field(
+        default_factory=dict, description="Resource tags (often empty for waste)"
+    )
+    # Service-specific fields
+    instance_type: str | None = Field(default=None, description="EC2 instance type")
+    volume_type: str | None = Field(default=None, description="EBS volume type")
+    size_gb: int | None = Field(default=None, ge=1, description="Volume size in GB")
+    lb_type: str | None = Field(default=None, description="Load balancer type")
+    db_instance_class: str | None = Field(default=None, description="RDS instance class")
+    engine: str | None = Field(default=None, description="Database engine")
+    node_type: str | None = Field(default=None, description="Cache/Redshift node type")
+
+    @field_validator("type")
+    @classmethod
+    def validate_type(cls, v: str) -> str:
+        # Only waste types with a real implementation in
+        # `_create_single_waste_resource` (director/core.py) are accepted.
+        # `old_snapshots` and `untagged_resources` were previously accepted
+        # here but silently skipped there -- removed until implemented.
+        valid_types = {
+            "stopped_instances",
+            "unattached_ebs",
+            "unused_alb",
+            "idle_rds",
+        }
+        if v not in valid_types:
+            raise ValueError(
+                f"Invalid waste type '{v}'. Must be one of: {', '.join(sorted(valid_types))}"
+            )
+        return v
+
+
+class BaselineConfig(BaseModel):
+    """Configuration for pre-existing resources at simulation start."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    resources: list[BaselineResource] = Field(
+        default_factory=list, description="Pre-existing resources"
+    )
+    waste: list[WastePattern] = Field(default_factory=list, description="Waste patterns to detect")
+
+
+class ScenarioConfig(BaseModel):
+    """Root configuration for a CURGen simulation scenario.
+
+    This is the top-level model that represents a complete scenario YAML file.
+    It contains all configuration needed to run a deterministic simulation
+    with known cost change events for validating cost-change-detection tooling.
+
+    Attributes:
+        scenario_name: Human-readable name for this scenario.
+        version: Schema version of this scenario file.
+        company: Company identifier string.
+        simulation: Simulation period and account configuration.
+        growth_curve: Optional resource growth pattern configuration.
+        tech_mix: Optional service distribution ratios.
+        seed: Random seed for deterministic generation.
+        scripted_events: List of scripted infrastructure events.
+        stochastic_events: Optional stochastic event configuration.
+        baseline: Optional pre-existing resources at simulation start.
+        tagging_policy: Optional tagging compliance configuration.
+        output: Output format configuration.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    scenario_name: str | None = Field(default=None, description="Scenario name")
+    version: str | None = Field(default=None, description="Schema version")
+    company: str = Field(..., description="Company identifier")
+    simulation: SimulationConfig = Field(..., description="Simulation configuration")
+    growth_curve: GrowthCurve | None = Field(default=None, description="Growth curve configuration")
+    tech_mix: TechMix | None = Field(default=None, description="Service distribution ratios")
+    seed: int = Field(..., description="Random seed for deterministic generation")
+    scripted_events: list[ScriptedEvent] = Field(
+        default_factory=list, description="List of scripted events"
+    )
+    stochastic_events: StochasticEventsConfig | None = Field(
+        default=None, description="Stochastic event configuration"
+    )
+    baseline: BaselineConfig | None = Field(
+        default=None, description="Pre-existing resources at simulation start"
+    )
+    patterns: list[SchedulePattern] = Field(
+        default_factory=list, description="Recurring schedule patterns"
+    )
+    anomalies: list[AnomalyDefinition] = Field(
+        default_factory=list, description="Labeled cost anomalies for evaluation"
+    )
+    tagging_policy: dict[str, Any] | None = Field(
+        default=None, description="Tagging policy configuration"
+    )
+    output: OutputConfig = Field(
+        default_factory=OutputConfig, description="Output format configuration"
+    )
+
+    @field_validator("scripted_events")
+    @classmethod
+    def validate_scripted_events_order(cls, v: list[ScriptedEvent]) -> list[ScriptedEvent]:
+        """Validate that scripted events are in chronological order."""
+        if len(v) > 1:
+            for i in range(1, len(v)):
+                if v[i].hour < v[i - 1].hour:
+                    raise ValueError(
+                        f"Scripted events must be in chronological order. "
+                        f"Event at index {i} (hour={v[i].hour}) comes before "
+                        f"event at index {i - 1} (hour={v[i - 1].hour})"
+                    )
+        return v
+
+    @model_validator(mode="after")
+    def validate_scripted_events_within_duration(self) -> ScenarioConfig:
+        """Reject hand-authored scripted events at or past the simulation end.
+
+        An event at `hour >= duration_hours` is accepted by the per-field
+        validators but the director's hour-tick loop never reaches that
+        hour, so the event silently never fires. That's exactly the kind of
+        misconfiguration this validator turns into a load-time error instead.
+
+        Anomalies are checked here too. They are compiled into events only
+        after this model is built (see `load_scenario`), and the compiler used
+        to skip a past-the-end anomaly with a warning while
+        `ground_truth/anomalies.json` still listed it -- an answer key pointing
+        a detector at a cost change that never happens.
+        `patterns` are still skipped rather than rejected: a recurring schedule
+        is expected to run off the end.
+        """
+        duration_hours = self.simulation.duration_hours
+        for i, event in enumerate(self.scripted_events):
+            if event.hour >= duration_hours:
+                raise ValueError(
+                    f"Scripted event at index {i} (action={event.action!r}, "
+                    f"hour={event.hour}) occurs at or after the simulation "
+                    f"duration ({duration_hours} hours) and would never fire. "
+                    "Reduce its hour or extend simulation.duration_hours."
+                )
+        for anomaly in self.anomalies:
+            sim_hour = anomaly.day * 24 + anomaly.hour
+            if sim_hour >= duration_hours:
+                raise ValueError(
+                    f"Anomaly {anomaly.name!r} (day={anomaly.day}, hour={anomaly.hour}, "
+                    f"sim hour {sim_hour}) occurs at or after the simulation duration "
+                    f"({duration_hours} hours) and would never fire, but would still be "
+                    "listed in ground_truth/anomalies.json. Move it earlier or extend "
+                    "simulation.duration_hours."
+                )
+        return self
+
+
+class ScenarioValidationError(Exception):
+    """Raised when a scenario file fails validation.
+
+    Attributes:
+        path: Path to the scenario file that failed validation.
+        errors: List of validation error messages.
+    """
+
+    def __init__(self, path: str, errors: list[str]) -> None:
+        self.path = path
+        self.errors = errors
+        error_list = "\n  - ".join(errors)
+        super().__init__(f"Scenario validation failed for '{path}':\n  - {error_list}")
+
+
+def load_scenario(path: str) -> ScenarioConfig:
+    """Load and validate a scenario YAML file.
+
+    This function reads a YAML file from disk, parses it, and validates
+    the contents against the ScenarioConfig Pydantic model. It provides
+    clear, actionable error messages when validation fails.
+
+    Args:
+        path: Path to the scenario YAML file. A relative ``scenarios/...`` path
+            that does not exist in the working directory falls back to the
+            example scenarios bundled with CURGen, so an installed CLI can run
+            the documented ``scenarios/...`` examples from anywhere.
+
+    Returns:
+        A validated ScenarioConfig instance.
+
+    Raises:
+        ScenarioValidationError: If the file cannot be read or fails validation.
+        FileNotFoundError: If the scenario file does not exist.
+
+    Example:
+        >>> config = load_scenario("scenarios/teaching/cost_change_detection.yaml")
+        >>> print(config.seed)
+        42
+    """
+    file_path = Path(path)
+
+    if not file_path.exists() and file_path.parts[:1] == ("scenarios",):
+        bundled = data_root() / file_path
+        if bundled.is_file():
+            file_path = bundled
+
+    if not file_path.exists():
+        raise FileNotFoundError(f"Scenario file not found: {path}")
+
+    if not file_path.is_file():
+        raise ScenarioValidationError(path, [f"Path is not a file: {path}"])
+
+    try:
+        with file_path.open("r", encoding="utf-8") as f:
+            raw_data = yaml.safe_load(f)
+    except yaml.YAMLError as e:
+        raise ScenarioValidationError(path, [f"Invalid YAML syntax: {e}"]) from e
+
+    if raw_data is None:
+        raise ScenarioValidationError(path, ["Scenario file is empty"])
+
+    if not isinstance(raw_data, dict):
+        raise ScenarioValidationError(
+            path, [f"Scenario must be a YAML mapping, got: {type(raw_data).__name__}"]
+        )
+
+    # Transform 'company' field if it's a dict with accounts/regions
+    # to extract a company name string
+    if "company" in raw_data and isinstance(raw_data["company"], dict):
+        company_data = raw_data["company"]
+        # Extract company name or use a default
+        company_name = company_data.get("name", "Unknown Company")
+        raw_data["company"] = company_name
+
+        # If simulation doesn't have accounts, create them from company config
+        if "simulation" in raw_data and isinstance(raw_data["simulation"], dict):
+            sim = raw_data["simulation"]
+            if "accounts" not in sim:
+                # Get accounts from company config - can be int (count) or list (account objects)
+                company_accounts = company_data.get("accounts", 1)
+                regions = company_data.get("regions", ["us-east-1"])
+
+                if isinstance(company_accounts, list):
+                    # accounts is already a list of account objects - use directly
+                    sim["accounts"] = company_accounts
+                else:
+                    # accounts is an int count - generate account objects
+                    accounts = []
+                    for i in range(company_accounts):
+                        accounts.append(
+                            {
+                                "id": f"{100000000000 + i}",
+                                "name": f"Account-{i + 1}",
+                                "regions": regions,
+                            }
+                        )
+                    sim["accounts"] = accounts
+
+            # Convert duration_days to duration_hours if needed
+            if "duration_days" in sim and "duration_hours" not in sim:
+                sim["duration_hours"] = sim.pop("duration_days") * 24
+
+    try:
+        config = ScenarioConfig.model_validate(raw_data)
+    except ValidationError as e:
+        # Extract meaningful error messages from Pydantic validation errors
+        errors: list[str] = []
+        for err in e.errors():
+            loc = ".".join(str(x) for x in err.get("loc", []))
+            msg = err.get("msg", str(err))
+            if loc:
+                errors.append(f"{loc}: {msg}")
+            else:
+                errors.append(msg)
+        raise ScenarioValidationError(path, errors) from e
+    except Exception as e:
+        raise ScenarioValidationError(path, [str(e)]) from e
+
+    # Compile patterns and anomalies into scripted events
+    if config.patterns or config.anomalies:
+        from curgen.patterns import compile_anomalies, compile_patterns
+
+        additional_events: list[ScriptedEvent] = []
+
+        if config.patterns:
+            pattern_events = compile_patterns(
+                config.patterns,
+                config.simulation.start_date,
+                config.simulation.duration_hours,
+            )
+            additional_events.extend(pattern_events)
+
+        if config.anomalies:
+            anomaly_events = compile_anomalies(
+                config.anomalies,
+                config.simulation.duration_hours,
+            )
+            additional_events.extend(anomaly_events)
+
+        if additional_events:
+            # Merge with existing scripted events and re-sort
+            all_events = list(config.scripted_events) + additional_events
+            all_events.sort(key=lambda e: e.hour)
+            config.scripted_events = all_events
+
+    return config

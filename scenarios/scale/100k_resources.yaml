@@ -1,0 +1,100 @@
+# scenarios/scale/100k_resources.yaml
+# INTERNAL PERFORMANCE BENCHMARK, NOT AN EXAMPLE. This file stress-tests the simulator and does
+# not look like a real company. For believable data, use scenarios/presets/ (catalog.yaml).
+# Scale Test Scenario - 100K Resources
+# Purpose: Performance testing CURGen at enterprise scale (100K resources)
+# Duration: 1 month (730 hours)
+# Multi-account setup across multiple regions
+# Target: < 2 hours runtime
+
+scenario_name: "Scale Test - 100K Resources"
+version: "1.0"
+
+company:
+  name: "Hyperscale Corp"
+  accounts:
+    - id: "123456789012"
+      name: "Production"
+      regions:
+        - us-east-1
+        - us-west-2
+        - eu-west-1
+        - ap-southeast-1
+    - id: "234567890123"
+      name: "Development"
+      regions:
+        - us-east-1
+        - us-west-2
+    - id: "345678901234"
+      name: "Staging"
+      regions:
+        - us-east-1
+
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 730  # ~1 month
+
+seed: 42
+
+output:
+  cur:
+    aggregation_enabled: true
+    hourly_window_days: 7
+
+scripted_events:
+  # Launch 50000 t3.micro instances
+  - hour: 0
+    action: launch_instances
+    account_id: "123456789012"
+    count: 50000
+    instance_type: t3.micro
+    tags:
+      Environment: Production
+      CostCenter: Engineering
+      Scale: "100K"
+
+  # Launch 30000 m5.large instances
+  - hour: 0
+    action: launch_instances
+    account_id: "234567890123"
+    count: 30000
+    instance_type: m5.large
+    tags:
+      Environment: Production
+      CostCenter: Platform
+      Scale: "100K"
+
+  # Launch 20000 r5.xlarge instances
+  - hour: 0
+    action: launch_instances
+    account_id: "345678901234"
+    count: 20000
+    instance_type: r5.xlarge
+    tags:
+      Environment: Production
+      CostCenter: DataTeam
+      Scale: "100K"
+
+  # Mid-month: Terminate 20000 t3.micro instances
+  - hour: 365
+    action: terminate_instances
+    count: 20000
+    selector: "instance_type=t3.micro"
+
+  # 3 weeks in: Stop 10000 m5.large instances
+  - hour: 500
+    action: stop_instances
+    count: 10000
+    selector: "instance_type=m5.large"
+
+  # Week 4: Start 5000 of the stopped m5.large instances back up
+  - hour: 600
+    action: start_instances
+    count: 5000
+    selector: "instance_type=m5.large"
+
+  # End of month: Terminate remaining instances
+  - hour: 729
+    action: terminate_instances
+    count: 55000
+    selector: "all"

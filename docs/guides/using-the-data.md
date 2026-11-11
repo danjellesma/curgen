@@ -1,0 +1,73 @@
+# Use the data with your tool
+
+CURGen writes standard Parquet in the layout of an AWS CUR 2.0 export, so anything that reads a
+real export should need little or no change. In the examples below, `<run_dir>` is the directory
+printed at the end of a run.
+
+## DuckDB
+
+`curgen query` is the shortest route. To use your own DuckDB session or script, read the files
+directly. `BILLING_PERIOD` comes from the directory name when you turn on Hive partitioning:
+
+```sql
+SELECT BILLING_PERIOD,
+       line_item_product_code,
+       ROUND(SUM(line_item_unblended_cost), 2) AS cost
+FROM read_parquet('<run_dir>/cur2/data/*/*.parquet', hive_partitioning = true)
+GROUP BY 1, 2
+ORDER BY 3 DESC;
+```
+
+To keep a copy in a table:
+
+```sql
+CREATE TABLE cur AS
+SELECT * FROM read_parquet('<run_dir>/cur2/data/*/*.parquet');
+```
+
+## Polars
+
+```python
+import polars as pl
+
+top_services = (
+    pl.scan_parquet("<run_dir>/cur2/data/**/*.parquet", hive_partitioning=False)
+    .group_by("line_item_product_code")
+    .agg(pl.col("line_item_unblended_cost").sum())
+    .sort("line_item_unblended_cost", descending=True)
+    .collect()
+)
+```
+
+## pyarrow
+
+```python
+import pyarrow.parquet as pq
+
+table = pq.read_table(
+    "<run_dir>/cur2/data",
+    partitioning=None,
+    filters=[("line_item_product_code", "=", "AmazonEC2")],
+    columns=["line_item_resource_id", "line_item_unblended_cost"],
+)
+```
+
+## Athena and other S3-based query engines
+
+We have not tested this end to end against Athena, so treat it as a starting point:
+
+1. Copy `cur2/data/` to S3, keeping the `BILLING_PERIOD=YYYY-MM/` prefixes.
+2. Define a table over that location with `BILLING_PERIOD` as a partition column, the way you
+   would for a real CUR 2.0 export. The [schema reference](../reference/schema.md) has every column
+   and type, and `schemas/cur2_columns.json` is the machine-readable copy.
+3. If your pipeline reads the export manifest, it's under
+   `cur2/metadata/BILLING_PERIOD=YYYY-MM/`.
+
+## Things that catch people out
+
+- **Every column is present, but many are null.** A column being in the schema doesn't mean it
+  has data. See [Limitations](../limitations.md#cost-model).
+- **Everything is on-demand.** There are no Reserved Instance, Savings Plan, credit or tax rows,
+  so tooling that handles those paths gets no coverage here.
+- **Dates are real dates in the simulated period**, not today's. Use `--start` to set them.
+- **Use `--seed` in test fixtures** so a fixture regenerates identically.

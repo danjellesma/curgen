@@ -1,0 +1,458 @@
+# CURGen Output Format Specification
+
+**Version:** 3.5
+**Status:** Stable
+**Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
+
+This document defines the contract for CURGen's output directory structure and file formats. Any tool that consumes CURGen output should implement against this spec.
+
+## Changelog
+
+| Version | Date | Changes |
+|---------|------|---------|
+| 3.5 | 2026-11-08 | CUR 2.0 tag maps use AWS's key prefixes (`user_` in `resource_tags`, `resourceTags/` in `tags`); the `product` map and the derived product/pricing columns (SKU, rate IDs, location, operation, unit, instance family, product family, legal entity, availability zone) are populated; CloudFront data-transfer usage is hourly, not the monthly total repeated; 30 commitment/split-cost/tax/transfer columns are marked out of scope. |
+| 3.4 | 2026-10-17 | FOCUS v1.4 is reachable: `curgen run --focus` / `output.focus_enabled`. FOCUS `BillingPeriodStart`/`End`/`InvoiceId` are per calendar month, matching CUR. FOCUS no longer bills the partial hour a resource launched in. `curgen query` runs in UTC. |
+| 3.3 | 2026-10-17 | `--fidelity aggregated` / `output.cur.aggregation_enabled` work: usage before the last `hourly_window_days` days is rolled up to daily rows (see §Daily aggregation). `full` is the default. |
+| 3.2 | 2026-10-17 | CUR 2.0 is partitioned by calendar-month billing period, in the AWS export layout: `cur2/data/BILLING_PERIOD=YYYY-MM/curgen-cur2-00001.zstd.parquet` plus a manifest per month under `cur2/metadata/`. `bill_billing_period_*` are calendar-month bounds and `bill_invoice_id` is per month. Replaces the single `cur2/curgen-cur2.parquet`. |
+| 3.1 | 2026-09-17 | Removed CloudTrail and Inventory outputs (and the `--with-cloudtrail`/`--with-inventory` flags) entirely; the last commit containing them is tagged `pre-cloudtrail-inventory-removal`. Sections renumbered. |
+| 3.0 | 2026-09-14 | Migrated to CUR (Cost and Usage Report) 2.0 Parquet as the sole CUR output (pinned 131-column schema); removed the CSV format, the separate hourly/daily aggregated-Parquet format, and `output.cur.format`/`--cur-format`/`aggregation_enabled`/`hourly_window_days`, none of which exist anymore. Documented the (unit-tested but not CLI-wired) FOCUS v1.4 output. |
+| 2.0 | 2025-02-04 | Added Parquet CUR format, aggregation support, scale optimizations |
+| 1.0 | 2025-01-15 | Initial specification |
+
+---
+
+## Directory Structure
+
+`{output_dir}` below is **one run's directory**, not the `--output` value you passed.
+`curgen run` creates a fresh subdirectory per run — `<output>/<scenario_name>_<UTC timestamp>/` —
+so successive runs accumulate side by side. Every path in this document, and the argument to
+`curgen query`, is relative to that run directory. Passing the parent `--output` directory to
+`curgen query` will not find the Parquet file.
+
+```
+{output_dir}/
+├── cur2/                              # always written
+│   ├── data/BILLING_PERIOD={YYYY-MM}/
+│   │   └── curgen-cur2-00001.zstd.parquet   # one per calendar month the run touches
+│   └── metadata/BILLING_PERIOD={YYYY-MM}/
+│       └── curgen-cur2-Manifest.json
+├── focus/                             # only with --focus (§1b)
+│   ├── curgen-focus-v1_4.parquet
+│   └── README.md
+├── ground_truth/                      # unless --no-ground-truth
+│   ├── ground_truth_{YYYY-MM-DD}.jsonl
+│   └── anomalies.json                 # only when the scenario defines `anomalies`
+└── manifest.json                      # always written
+```
+
+CUR 2.0 is always registered. Ground truth is registered by default and is skipped when `--no-ground-truth` is passed or the scenario sets `output.ground_truth_enabled: false`; this removes the per-hour full re-pricing of every resource (~27% of runtime) and does not change CUR output, which is rendered from the interval ledger rather than from ground truth. CloudTrail and Inventory outputs were removed in spec 3.1 (recoverable from git tag `pre-cloudtrail-inventory-removal`). There is no separate "standard" vs. "scale" output mode and no CSV CUR format — CUR 2.0 Parquet is the only CUR format CURGen emits, at any scale.
+
+---
+
+## 1. Cost and Usage Report (CUR 2.0)
+
+CURGen emits exactly one CUR format: **CUR 2.0 Parquet**. There is no CSV output. Hourly and daily rows share one file per billing period, rather than separate hourly and daily files as in versions before 3.0.
+
+### Path Pattern
+```
+cur2/data/BILLING_PERIOD=YYYY-MM/curgen-cur2-00001.zstd.parquet
+cur2/metadata/BILLING_PERIOD=YYYY-MM/curgen-cur2-Manifest.json
+```
+
+Always registered on `curgen run` (`CUR2Observer`, `src/curgen/observers/cur2.py`) — not opt-in.
+
+The layout follows the [AWS CUR 2.0 export](https://docs.aws.amazon.com/cur/latest/userguide/dataexports-export-delivery.html), with `curgen-cur2` as the export name. There are two deliberate differences. AWS names a chunk `<export-name>-<NNNNN>.snappy.parquet`, but CURGen writes zstd, so the name says `zstd`. And CURGen always writes exactly one chunk per month.
+
+### Billing periods
+
+AWS bills by calendar month, and so does CURGen:
+
+- **Partitions.** There is one partition per calendar month that the simulation window `[start, end)` overlaps. Every such month gets a data file and a manifest, even if no usage falls in it. A run that ends exactly at a month boundary does not create the next month. A run with no billable usage still writes a schema-only file for its first month.
+- **Row placement.** A row belongs to the month its `line_item_usage_start_date` falls in. Rows are hourly and months start on the hour, so no row spans two months.
+- **`bill_billing_period_start_date` / `bill_billing_period_end_date`.** These are the full calendar month (first of the month 00:00 UTC to the first of the next month), even when the run covers only part of it.
+- **`bill_invoice_id`.** This is `curgen-<seed>-<YYYYMM>`, one invoice per month.
+- **`identity_line_item_id`.** IDs run `1..n` across the whole run, in month order, so a union of all months has no duplicate IDs.
+
+Each `curgen-cur2-Manifest.json` holds:
+
+| Field | Meaning |
+|---|---|
+| `exportName` | `"curgen-cur2"` |
+| `billingPeriod` | `{"start", "end"}`: the month's bounds, ISO 8601 UTC |
+| `dataFiles` | that month's data files, relative to `cur2/` |
+| `rowCount` | the total rows in `dataFiles` |
+| `columns` | `[{"name", "type"}]` for every column, in pinned order |
+
+AWS documents what its manifest contains but not the exact field names, so these names are CURGen's own. Read `dataFiles` rather than globbing, as AWS recommends.
+
+**Reading a partitioned directory.** pyarrow, Polars and DuckDB read a `BILLING_PERIOD=` directory as a hive partition by default, which adds a `BILLING_PERIOD` column that isn't in the 131-column schema. Turn that off if you need exactly the pinned schema: pyarrow `partitioning=None`, DuckDB `hive_partitioning=false`. `curgen query` already does.
+
+### Daily aggregation
+
+Off by default (`--fidelity full`). Turn it on with `--fidelity aggregated` or with `output.cur.aggregation_enabled: true`; the flag wins when both are given.
+
+- **Cutoff.** Usage starting before midnight UTC of the simulation end, minus `output.cur.hourly_window_days` days, is rolled up. Everything from the cutoff on stays hourly. If the window covers the whole run, the output is byte-identical to `full`.
+- **One daily row** per UTC day, for each distinct combination of: resource, account, region, product code, usage type, operation, rate, pricing unit, the product attributes (`instanceType`, `volumeType`, `memory`, `billingMode`, `loadbalancerType`), and tag set.
+  - A tag change or a price change mid-day therefore gives two rows. Each keeps its own tags and has `line_item_unblended_cost == line_item_usage_amount × line_item_unblended_rate`.
+  - A stop and restart with the same tags and rate stays one row.
+- **Amounts and cost** are the day's sums. The rate is unchanged.
+- **`line_item_usage_start_date` / `_end_date`** (and `identity_time_interval`) cover the hours actually billed that day, not the whole day. A run starting at 20:00 gives `20:00 → 00:00`. No row starts before the simulation, and none crosses a month.
+- **Order.** Daily rows come first in each billing period's file, then the hourly rows. Both are sorted by usage start, with tie-breakers that make the order and `identity_line_item_id` deterministic.
+
+**This is a CURGen extension.** An AWS CUR 2.0 export has a single time granularity: hourly, daily or monthly. A consumer that assumes every row is one hour long will misread aggregated output; use `--fidelity full` for that.
+
+### Rendering Model
+
+`CUR2Observer` is **ledger-driven**, not event-driven: `on_state_change`, `on_hour_boundary`, and `on_tag_change` are no-ops. The director closes every open billing interval at simulation end. Only then does `finalize()` render the closed-interval ledger, one billing period at a time. Within a period it emits daily rollups first (when aggregating), then hourly rows one window of hours at a time. Each block is rendered 65,536 rows at a time and streamed to that month's file. No step holds the whole run's hourly rows at once.
+
+### Schema
+
+The schema is **pinned as committed data** in `schemas/cur2_columns.json` (131 columns) and built by `curgen.schemas.cur2_schema()` — it is never hand-derived in code, so that file is the source of truth, not this document. Every column is written to the file, in pinned order; columns CURGen doesn't populate are still present, typed, and `null` (CUR 2.0 consumers expect the full data dictionary, not a subset).
+
+Of the 131 pinned columns, 51 are `in_scope` (CURGen populates them where the attribute applies) and 80 are out-of-scope (present as typed nulls):
+
+| Column group | In scope / total | Notes |
+|---|---|---|
+| `bill_*` | 8 / 8 | Invoice, billing period, payer account |
+| `identity_*` | 2 / 2 | Line item ID, time interval |
+| `line_item_*` | 19 / 25 | Cost, rate, usage, resource ID, product code, usage type, availability zone, legal entity, etc. Commitment/tax/user/split-cost fields are out of scope |
+| `pricing_*` | 7 / 10 | Rate, unit, term, rate code/ID. Reserved Instance fields are out of scope |
+| `product_*` (+ `product` map) | 13 / 22 | Service code, region, location, SKU, instance family/type, operation, unit, product family, attributes map. Fee and data-transfer from/to fields are out of scope |
+| `split_line_item_*` | 0 / 11 | Not modeled — split cost allocation is not enabled |
+| `cost_category`, `resource_tags`, `tags` | 2 / 3 | `resource_tags` and `tags` are `MAP<string, string>`; `cost_category` is out of scope |
+| `reservation_*` | 0 / 27 | Not modeled — CURGen has no reservation/commitment simulation |
+| `savings_plan_*` | 0 / 17 | Not modeled |
+| `discount_*` | 0 / 3 | Not modeled |
+| `capacity_reservation_*` | 0 / 3 | Not modeled |
+
+Pinned `type` strings map to pyarrow types as follows (see `src/curgen/schemas.py` module docstring):
+
+| Pinned type | pyarrow type |
+|---|---|
+| `string` / `String` | `pa.string()` |
+| `double` | `pa.float64()` |
+| `timestamp` / `Date/Time` | `pa.timestamp("us", tz="UTC")` |
+| `Decimal` | `pa.decimal128(20, 10)` |
+| `JSON` | `pa.string()` |
+| `mapmap<string, string>` | `pa.map_(pa.string(), pa.string())` |
+| `mapmap<string, double>` | `pa.map_(pa.string(), pa.float64())` |
+
+`cost_category`, `product`, `resource_tags`, and `tags` are `MAP<string, string>` and round-trip as a true Arrow `map` logical type (not `list<struct<key, value>>`) — this is why the file is written via the record-batch path (`write_batches`) rather than Polars' `sink_parquet`, which has no MAP dtype and would demote them. Schema conformance (column names, types, MAP fidelity) is asserted by `tests/test_schema_conformance.py`.
+
+**Tag map keys.** CUR 2.0 prefixes tag keys by source. `resource_tags` uses `user_` — for example a resource tag `Environment=prod` is `resource_tags.user_Environment` — and the combined `tags` column repeats it as `resourceTags/Environment`. Underscore-prefixed simulator tags are filtered out of both. `cost_category` is out of scope, so `resource_tags` and `tags` are the only tag-shaped columns.
+
+**Derived identifiers.** `product_sku`, `product_instanceSKU`, `pricing_rate_code` and `pricing_rate_id` are stable hashes of the fields AWS documents (a SKU is `ProductCode + UsageType + Operation`), not AWS's own identifiers. `product_product_family` values are CURGen's display labels for each simulated service. The `product` map carries matching keys: `sku`, `servicecode`, `location`, `locationType`, `operation`, `usagetype`, `pricingUnit`, `productFamily`, `instanceFamily`, `instanceSKU`, plus the service attributes (`instanceType`, `volumeType`, `loadbalancerType`, `memory`, `billingMode`).
+
+`line_item_availability_zone` is populated only for zonal products (EC2 including NAT Gateway, EBS, RDS, ElastiCache, OpenSearch and Redshift) and follows the simulator's fixed `a` zone; regional and global products leave it null. The instance fields (`product_instance_type`, `product_instance_family`, `product_instanceSKU`) are likewise populated only where the product has an instance type.
+
+### Write Settings
+
+From `src/curgen/parquet_writer.py` (`DEFAULT_COMPRESSION`, `DEFAULT_ZSTD_LEVEL`, `DEFAULT_ROW_GROUP_SIZE`):
+
+- **Compression:** zstd, level 7 (benchmark-chosen; the pyarrow/library default is level 3)
+- **Row group size:** 262,144 rows
+- **Dictionary encoding:** every string-typed top-level column by default (not a curated subset) — pyarrow falls back to plain encoding per chunk if a dictionary would exceed the page-size limit, so near-unique columns aren't pessimized
+
+### Product Codes (`line_item_product_code`)
+
+| Service | ProductCode |
+|---------|-------------|
+| EC2 | `AmazonEC2` |
+| EBS | `AmazonEBS` |
+| ELB | `AWSELB` |
+| Lambda | `AWSLambda` |
+| DynamoDB | `AmazonDynamoDB` |
+| EKS | `AmazonEKS` |
+| ECS | `AmazonECS` |
+| ElastiCache | `AmazonElastiCache` |
+| Redshift | `AmazonRedshift` |
+| OpenSearch | `AmazonES` |
+| RDS | `AmazonRDS` |
+| S3 | `AmazonS3` |
+| SQS | `AWSQueueService` |
+| SNS | `AmazonSNS` |
+| NAT Gateway | `AmazonEC2` (usage type `NatGateway-Hours`) |
+| CloudFront | `AmazonCloudFront` |
+| CloudWatch Logs | `AmazonCloudWatch` |
+| KMS | `AWSKMS` |
+| API Gateway | `AmazonApiGateway` |
+| Secrets Manager | `AWSSecretsManager` |
+| Bedrock | `AmazonBedrock` |
+
+Source: `product_code=` assignments in `src/curgen/expansion.py`.
+
+### Usage Type Examples (`line_item_usage_type`)
+- EC2: `BoxUsage:m5.large`
+- EBS: `EBS:VolumeUsage.gp3` / `EBS:VolumeP-IOPS.gp3` / `EBS:VolumeP-Throughput.gp3`
+  (io1 is `piops`; gp2, st1 and sc1 bill neither IOPS nor throughput, so no such rows)
+- ELB: `LoadBalancerUsage` / `LCUUsage`
+- Lambda: `Lambda-GB-Second` / `Request`
+- DynamoDB: `ReadCapacityUnit-Hrs` / `WriteCapacityUnit-Hrs` (provisioned),
+  `ReadRequestUnits` / `WriteRequestUnits` (on-demand), `TimedStorage-ByteHrs` (storage)
+- NAT Gateway: `NatGateway-Hours` / `NatGateway-Bytes`
+- S3: `TimedStorage-ByteHrs` (storage; each class has its own base name, for example
+  `TimedStorage-SIA-ByteHrs`, and the `product` map carries `storageClass`),
+  `Requests-Tier1` / `Requests-Tier2` (requests), `DataTransfer-Out-Bytes` (transfer)
+- CloudFront: `Requests-Tier2-HTTPS` / `DataTransfer-Out-Bytes`
+- KMS: `KMS-Keys` / `KMS-Requests` / `KMS-Requests-Asymmetric`
+- Secrets Manager: `AWSSecretsManager-Secrets` / `AWSSecretsManagerAPIRequest`
+- CloudWatch Logs: `DataProcessing-Bytes` / `TimedStorage-ByteHrs`
+- API Gateway: `ApiGatewayRequest` / `ApiGatewayHttpRequest` /
+  `ApiGatewayMessage` / `ApiGatewayMinute`
+- ElastiCache: `NodeUsage:cache.r6g.xlarge`
+- Redshift: `Node:ra3.16xlarge`
+- EKS control plane: `AmazonEKS-Hours:perCluster`; EKS node groups are `AmazonEC2` `BoxUsage:<type>`
+- RDS: `InstanceUsage:<class>`, `RDS:GP3-Storage` / `RDS:PIOPS-Storage` (io1), `RDS:GP3-PIOPS` /
+  `RDS:PIOPS` (io1), `RDS:ChargedBackupUsage`
+- OpenSearch: `ESInstance:<type>` (data and dedicated-master nodes alike), `ES:GP3-Storage` /
+  `ES:GP2-Storage`
+- ECS Fargate: `Fargate-vCPU-Hours:perCPU` / `Fargate-GB-Hours`; EC2-launch-type services emit no
+  ECS row (AWS bills only the instances)
+- SQS: `Requests-RBP` / `Requests-FIFO-RBP` in us-east-1, `<prefix>-Requests-Tier1` /
+  `<prefix>-Requests-FIFO-Tier1` elsewhere
+- SNS: `Requests-Tier1` / `F-Request-Tier1`
+
+These base names match AWS's offer spelling. Outside us-east-1 the emitted type is
+prefixed with the region code (`USW2-BoxUsage:m5.large`, `EU-Requests-Tier1`,
+`APS1-NatGateway-Hours`); us-east-1 is unprefixed. Three services differ: API Gateway
+and Secrets Manager also prefix us-east-1 (`USE1-...`), KMS uses the full region name
+(`us-east-1-KMS-Keys`), and Bedrock usage types already carry the exporter's prefix.
+CloudFront stays unprefixed until its edge-geography mapping lands. What is still different
+from AWS is listed in [Limitations](limitations.md).
+
+### Reading CUR 2.0 Output
+
+The bundled CLI is the intended way to query a run without loading it into pandas or Athena:
+
+```bash
+curgen query <run_output_dir> "SELECT line_item_product_code, SUM(line_item_unblended_cost) FROM cur2 GROUP BY 1"
+```
+
+This registers every `cur2/data/**/*.parquet` file as one DuckDB view named `cur2` (and, when the run wrote FOCUS output — see §1b — a `focus` view too). Raw pyarrow also works directly:
+
+```python
+import pyarrow.parquet as pq
+
+month = "cur2/data/BILLING_PERIOD=2024-01/curgen-cur2-00001.zstd.parquet"
+table = pq.read_table(month, partitioning=None)
+table = pq.read_table(
+    "cur2/data",
+    partitioning=None,
+    filters=[("line_item_product_code", "=", "AmazonEC2")],
+    columns=["line_item_resource_id", "line_item_unblended_cost"],
+)
+df = table.to_pandas()
+```
+
+---
+
+## 1b. FOCUS v1.4 (opt-in: `--focus`)
+
+CURGen also renders FOCUS v1.4 through `FocusObserver` (`src/curgen/observers/focus.py`). It is pinned against `schemas/focus_v1_4_columns.json` (65 columns, all in scope) and built by `curgen.schemas.focus_v1_4_schema()`. Like `CUR2Observer`, it is ledger-driven: rendering happens once, in `finalize()`.
+
+It is **off by default**. Turn it on with `curgen run --focus` or with `output.focus_enabled: true` in the scenario; `--no-focus` forces it off. It renders from the same interval ledger as CUR 2.0, so:
+
+- **CUR is unaffected.** Turning FOCUS on never changes a CUR byte.
+- **Costs agree.** FOCUS has one row per hourly CUR row, at the same cost.
+- **Billing periods agree.** `BillingPeriodStart` / `BillingPeriodEnd` / `InvoiceId` are the calendar month and per-month invoice of the CUR row (§Billing periods).
+
+Two differences from CUR remain:
+
+- **Always hourly.** FOCUS ignores `--fidelity aggregated`. Under aggregation, FOCUS and CUR have different row counts, but the same totals.
+- **One file per run.** FOCUS is not partitioned by month.
+- **Not built for scale.** FOCUS still expands every hour in one pass and builds per-row Python lists. On `scale/10k_resources`, `--focus` raises peak RSS from 1.10 to 4.55 GB and run time from 7 to 22 s. Avoid it on `scale/50k_resources` and `scale/100k_resources`.
+
+All three agreements are asserted in `tests/test_cli_focus.py`. It writes:
+
+```
+focus/
+├── curgen-focus-v1_4.parquet
+└── README.md
+```
+
+`focus/README.md` carries a **thinness caveat** that any consumer must read before trusting a passing FOCUS validator: CURGen models no reservations, savings plans, negotiated discounts, or amortized prepaid commitments, so on every row `EffectiveCost == BilledCost == ContractedCost == ListCost` and `ChargeCategory == "Usage"`. A green FOCUS validator confirms schema/structural conformance only — not commitment-discount, credit, refund, or tax coverage.
+
+`curgen query` (§1, above) registers a `focus` view whenever `focus/curgen-focus-v1_4.parquet` exists in the run directory.
+
+---
+
+## 2. Ground Truth
+
+### Path Pattern
+```
+ground_truth/ground_truth_{YYYY-MM-DD}.jsonl
+```
+
+**Examples:**
+- `ground_truth/ground_truth_2024-01-15.jsonl`
+
+### File Format
+- **Format:** JSONL (one JSON object per line)
+- **Compression:** None
+- **Encoding:** UTF-8
+
+### Record Types
+
+Every record shares this envelope: `timestamp` (ISO 8601, no `Z`), `event_type`, `resource_id`,
+`resource_type`, `cost_delta`, `cause`. `resource_type` is **the AWS service type** — `"ec2"`,
+`"ebs"`, `"lambda"`, `"elb"`, `"rds"`, `"s3"` — *not* a per-resource model name. There is no
+`"ec2_instance"`; match on `"ec2"`.
+
+Individual record types then add their own fields:
+
+**State Change Event:**
+```json
+{
+  "timestamp": "2024-01-15T12:00:00",
+  "event_type": "state_change",
+  "resource_id": "i-0123456789abcdef0",
+  "resource_type": "ec2",
+  "previous_state": "pending",
+  "new_state": "running",
+  "cost_delta": 0.096,
+  "cause": "scripted_event",
+  "instance_type": "m5.large"
+}
+```
+
+**Hourly Checkpoint:**
+```json
+{
+  "timestamp": "2024-01-15T01:00:00",
+  "event_type": "hourly_checkpoint",
+  "hour": 1,
+  "active_resources": 10,
+  "total_expected_cost": 0.96,
+  "cost_delta_from_previous_hour": 0.104,
+  "changes_this_hour": 1
+}
+```
+
+A checkpoint at hour *H* reports the delta of the hour that just closed, so an event scripted at
+hour *H-1* first appears in the checkpoint at *H*. `cost_delta` on a state change is non-zero
+only when the transition crosses the billable boundary (non-billable → billable, or the reverse);
+transitions between two billable states report `0.0` even when the priced attributes changed.
+
+**Tag Change Event:**
+```json
+{
+  "timestamp": "2024-01-15T12:00:00",
+  "event_type": "tag_change",
+  "resource_id": "i-0123456789abcdef0",
+  "resource_type": "ec2",
+  "added_tags": {"environment": "production"},
+  "modified_tags": {},
+  "removed_tags": [],
+  "cost_delta": 0.0,
+  "cause": "scripted_event",
+  "instance_type": "m5.large"
+}
+```
+
+### Service-Specific Fields
+
+State-change and tag-change records for non-EC2 resources carry **additional fields describing
+the priced attributes**, so a consumer can tell *what* changed without cross-referencing CUR:
+
+| Service | Extra fields |
+|---------|--------------|
+| ELB | `lb_type`, `scheme` |
+| EBS | `volume_type`, `size_gb` |
+| Lambda | `function_name`, `runtime`, `memory_mb` |
+| DynamoDB | `table_name`, `billing_mode`, `read_capacity_units`, `write_capacity_units` |
+| RDS | `db_instance_identifier`, `db_instance_class`, `engine`, `multi_az` |
+
+The EC2 record above is not the general shape — **parse defensively** and treat any field
+outside the common envelope as optional.
+
+---
+
+## 3. Manifest
+
+### Path
+```
+manifest.json
+```
+
+### Schema
+
+Generated by `FluxDirector._generate_manifest()` (`src/curgen/director/core.py`). This is every field actually written — earlier drafts of this spec listed `format_version`, `output_config`, and `accounts` fields that do not exist in the current implementation; don't rely on them.
+
+```json
+{
+  "scenario_path": "scenarios/teaching/cost_change_detection.yaml",
+  "seed": 12345,
+  "version": "0.4.0",
+  "start_time": "2024-01-01T00:00:00",
+  "end_time": "2024-01-08T00:00:00",
+  "duration_hours": 168,
+  "total_resources_created": 42,
+  "total_events_executed": 156,
+  "expected_cost_changes": [
+    {
+      "hour": 12,
+      "action": "launch_instances",
+      "expected_delta_source": "ground_truth/*.jsonl"
+    }
+  ],
+  "diagnostics": {
+    "zero_match_events": [],
+    "refused_actions": [],
+    "pricing_fallbacks": []
+  }
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `scenario_path` | string | Path to source scenario YAML. **Empty string (`""`) on `curgen run`** — the CLI does not currently pass it through; populated when `FluxDirector` is constructed directly |
+| `seed` | integer | Random seed for reproduction |
+| `version` | string | CURGen version (`curgen.__version__`) |
+| `start_time` | ISO 8601 | Simulation start |
+| `end_time` | ISO 8601 | Simulation end |
+| `duration_hours` | integer | Total hours simulated |
+| `total_resources_created` | integer | Count of resources created |
+| `total_events_executed` | integer | Count of scripted events |
+| `expected_cost_changes` | array | One entry per scripted event (`hour`, `action`, `expected_delta_source`) |
+| `diagnostics` | object | `zero_match_events` (scripted events whose selector matched nothing), `refused_actions` (one `{hour, action, selector, resource_id, resource_type, state}` per selected resource the action declined to change) and `pricing_fallbacks` (`[service, region, key]` lookups that fell back to a default price). Any is non-empty when the run silently degraded; `curgen run --strict` exits `3` if any is |
+
+The manifest carries no per-event cost. It is not exactly computable per event — see [Limitations](limitations.md#correctness-and-reproducibility) — so per-transition deltas live only in `ground_truth/*.jsonl` (§2), which `expected_delta_source` points to.
+
+`diagnostics` is the field to check before trusting a run. A non-empty
+`pricing_fallbacks` means some rows were billed at a default rather than a real published rate —
+see the [pricing notes](limitations.md#pricing) under Limitations.
+
+---
+
+## Timestamp Formats
+
+| Location | Format | Example |
+|----------|--------|---------|
+| CUR dates | ISO 8601 + Z | `2024-01-15T00:00:00Z` |
+| Manifest times | ISO 8601 (no Z) | `2024-01-01T00:00:00` |
+| Ground truth | ISO 8601 (no Z) | `2024-01-15T12:00:00` |
+
+---
+
+## Scale Characteristics
+
+Measured sizes, run times and memory are on the [benchmarks](benchmarks.md) page.
+
+zstd compression cuts CUR 2.0 Parquet size by roughly 90% versus an equivalent uncompressed CSV at the same row count. Daily aggregation (§Daily aggregation) shrinks it further. On `scale/10k_resources` it takes rows from 1,577,000 to 679,000 and the file from 10.1 to 4.4 MB.
+
+---
+
+## Validation Checklist
+
+A valid CURGen output directory must have:
+
+- [ ] `manifest.json` exists and is valid JSON
+- [ ] `cur2/data/BILLING_PERIOD=YYYY-MM/curgen-cur2-00001.zstd.parquet` exists and is valid Parquet for every calendar month the run overlaps, with a matching `cur2/metadata/BILLING_PERIOD=YYYY-MM/curgen-cur2-Manifest.json` (the only CUR output; always present)
+- [ ] `ground_truth/ground_truth_*.jsonl` exists (always present); `ground_truth/anomalies.json` if the scenario defines `anomalies`
+- [ ] each CUR data file conforms to `schemas/cur2_columns.json` (131 columns, in pinned order)
+
+---
+
+## External Consumers
+
+CURGen output is designed to conform to standard AWS formats. External consumers (such as mock AWS servers or analysis tools) should rely on this specification as the contract for understanding CURGen output structure and contents.

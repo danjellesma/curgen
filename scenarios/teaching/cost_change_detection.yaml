@@ -1,0 +1,63 @@
+# Cost Change Detection Scenario (US-017)
+#
+# This scenario provides a 3-day simulation with scripted infrastructure events
+# designed to produce known, predictable cost changes for cost-change-detection validation.
+#
+# Pricing (us-east-1 On-Demand):
+#   - t3.micro: $0.0104/hr
+#   - m5.large: $0.096/hr
+
+scenario_name: "Cost Change Detection Teaching Scenario"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 72  # 3 days
+  accounts:
+    - id: "123456789012"
+      name: "Production"
+      regions:
+        - "us-east-1"
+
+scripted_events:
+  # Hour 0: Launch initial t3.micro fleet
+  # Expected: +$0.104/hr (10 * $0.0104)
+  - hour: 0
+    action: launch_instances
+    count: 10
+    instance_type: t3.micro
+
+  # Hour 12: Add m5.large compute capacity
+  # Expected: +$0.48/hr (5 * $0.096)
+  - hour: 12
+    action: launch_instances
+    count: 5
+    instance_type: m5.large
+
+  # Hour 24: Scale down t3.micro fleet by 50%
+  # Expected: -$0.052/hr (5 * $0.0104)
+  - hour: 24
+    action: terminate_instances
+    count: 5
+    selector: "instance_type=t3.micro"
+
+  # Hour 36: Stop some m5.large instances (stopped instances don't incur compute cost)
+  # Expected: -$0.192/hr (2 * $0.096)
+  - hour: 36
+    action: stop_instances
+    count: 2
+    selector: "instance_type=m5.large"
+
+  # Hour 48: Add production tags to all instances
+  # Expected: $0 cost change (tags don't affect cost)
+  # count must cover every resource still active at hour 48 (10 of the 15
+  # created survive hour 24's termination) -- selector "all" only filters to
+  # non-terminated resources, count still caps how many are actually tagged.
+  - hour: 48
+    action: modify_tags
+    count: 15
+    selector: "all"
+    tags:
+      environment: "production"

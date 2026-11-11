@@ -1,0 +1,61 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+ENV/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+*.cover
+.hypothesis/
+
+# Project specific
+output/
+*.log
+
+# Deferred features (ignore for now)
+CHAOS_SCENARIOS_DEFERRED.md
+old/*
+.DS_Store
+
+# Accidentally extracted system directories (should never be in project)
+/Library/
+/bin/
+/etc
+/home
+/sbin/
+/usr/
+/var
+# Local agent tooling (not part of the project)
+.claude/
+
+# Build artifacts from `uv build`
+dist/
+build/
+*.egg-info/
+
+# Local working notes and private configuration. Planning documents, status
+# reports and the pricing-import denylist are never committed.
+.private-denylist
+docs/plans/
+docs/PRICING_*.md
+EXECUTIVE_STATUS_REPORT.md
+tasks/
+
+# Docs site build output
+site/
+.cache/

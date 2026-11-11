@@ -1,0 +1,994 @@
+"""Billing interval representations and ledger for vectorized CUR 2.0 generation.
+
+This module defines:
+1. `extract_billing_key(resource: Resource) -> tuple[Any, ...]`: Extracts the full
+   tuple of price-determining attributes per service.
+2. `is_billable(resource: Resource | None = None, key: tuple[Any, ...] | None = None) -> bool`:
+   Evaluates whether a resource / key is in a billable state per Section 4.
+3. `BillingInterval`: Dataclass representing a closed billing interval.
+4. `ActiveInterval`: Dataclass representing an active (open) billing interval.
+5. `IntervalLedger` (alias `BillingIntervalLedger`): Ledger tracking billing intervals
+   driven by resource state and configuration changes.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, get_args
+
+from curgen.models import (
+    APIGatewayResource,
+    APIGatewayState,
+    BedrockResource,
+    BedrockState,
+    CloudFrontDistributionResource,
+    CloudFrontState,
+    CloudWatchLogsResource,
+    CloudWatchLogsState,
+    DynamoDBResource,
+    EBSResource,
+    EBSState,
+    EBSVolumeType,
+    EC2Resource,
+    ECSClusterResource,
+    ECSClusterState,
+    ECSServiceResource,
+    ECSServiceState,
+    ECSTaskResource,
+    ECSTaskState,
+    EKSClusterResource,
+    EKSClusterState,
+    EKSNodeGroupResource,
+    EKSNodeGroupState,
+    ElastiCacheResource,
+    ElastiCacheState,
+    ELBResource,
+    KMSKeyResource,
+    KMSKeyState,
+    LambdaResource,
+    LambdaState,
+    NATGatewayResource,
+    NATGatewayState,
+    OpenSearchResource,
+    OpenSearchState,
+    RDSResource,
+    RDSState,
+    RedshiftResource,
+    RedshiftState,
+    Resource,
+    ResourceState,
+    S3BucketResource,
+    S3BucketState,
+    SecretsManagerResource,
+    SecretsManagerState,
+    SNSTopicResource,
+    SNSTopicState,
+    SQSQueueResource,
+    SQSQueueState,
+)
+
+
+def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
+    """Extract the price-determining billing key tuple for a resource.
+
+    The key representation captures every price-determining input:
+    - Universal prefix: (state, account_id, region, ...) or (state, sub_state, account_id, region, ...)
+    - Plus per-service priced attributes.
+    """
+    if isinstance(resource, EC2Resource):
+        return (
+            resource.state,
+            resource.account_id,
+            resource.region,
+            resource.instance_type,
+        )
+
+    if isinstance(resource, EBSResource):
+        return (
+            resource.state,
+            resource.account_id,
+            resource.region,
+            resource.volume_type,
+            resource.size_gb,
+            resource.iops,
+            resource.throughput,
+        )
+
+    if isinstance(resource, S3BucketResource):
+        storage_class_val = (
+            resource.storage_class.value
+            if hasattr(resource.storage_class, "value")
+            else str(resource.storage_class)
+        )
+        return (
+            resource.state,
+            resource.account_id,
+            resource.region,
+            storage_class_val,
+            resource.storage_bytes,
+        )
+
+    if isinstance(resource, DynamoDBResource):
+        billing_mode_val = (
+            resource.billing_mode.value
+            if hasattr(resource.billing_mode, "value")
+            else str(resource.billing_mode)
+        )
+        return (
+            resource.state,
+            resource.account_id,
+            resource.region,
+            billing_mode_val,
+            resource.read_capacity_units,
+            resource.write_capacity_units,
+            resource.storage_gb,
+        )
+
+    if isinstance(resource, RDSResource):
+        return (
+            resource.state,
+            resource.rds_state,
+            resource.account_id,
+            resource.region,
+            resource.engine,
+            resource.db_instance_class,
+            resource.allocated_storage,
+            resource.storage_type,
+            resource.iops,
+            resource.multi_az,
+        )
+
+    if isinstance(resource, EKSNodeGroupResource):
+        return (
+            resource.state,
+            resource.nodegroup_state,
+            resource.account_id,
+            resource.region,
+            tuple(resource.instance_types),
+            resource.desired_size,
+        )
+
+    if isinstance(resource, EKSClusterResource):
+        return (
+            resource.state,
+            resource.eks_state,
+            resource.account_id,
+            resource.region,
+        )
+
+    if isinstance(resource, ECSServiceResource):
+        launch_type_val = (
+            resource.launch_type.value
+            if hasattr(resource.launch_type, "value")
+            else str(resource.launch_type)
+        )
+        cpu = getattr(resource, "cpu", None)
+        if cpu is None:
+            cpu = resource.tags.get("_cpu", "256")
+        memory = getattr(resource, "memory", None)
+        if memory is None:
+            memory = resource.tags.get("_memory", "512")
+        return (
+            resource.state,
+            resource.ecs_service_state,
+            resource.account_id,
+            resource.region,
+            launch_type_val,
+            resource.running_count,
+            cpu,
+            memory,
+        )
+
+    if isinstance(resource, ECSTaskResource):
+        launch_type_val = (
+            resource.launch_type.value
+            if hasattr(resource.launch_type, "value")
+            else str(resource.launch_type)
+        )
+        return (
+            resource.state,
+            resource.ecs_task_state,
+            resource.account_id,
+            resource.region,
+            launch_type_val,
+            resource.cpu,
+            resource.memory,
+        )
+
+    if isinstance(resource, ECSClusterResource):
+        return (
+            resource.state,
+            resource.ecs_state,
+            resource.account_id,
+            resource.region,
+        )
+
+    if isinstance(resource, ElastiCacheResource):
+        return (
+            resource.state,
+            resource.elasticache_state,
+            resource.account_id,
+            resource.region,
+            resource.engine,
+            resource.node_type,
+            resource.num_cache_nodes,
+        )
+
+    if isinstance(resource, OpenSearchResource):
+        return (
+            resource.state,
+            resource.opensearch_state,
+            resource.account_id,
+            resource.region,
+            resource.instance_type,
+            resource.instance_count,
+            resource.ebs_volume_size,
+            resource.ebs_volume_type,
+            resource.dedicated_master_enabled,
+            resource.dedicated_master_type,
+            resource.dedicated_master_count,
+        )
+
+    if isinstance(resource, RedshiftResource):
+        return (
+            resource.state,
+            resource.redshift_state,
+            resource.account_id,
+            resource.region,
+            resource.node_type,
+            resource.number_of_nodes,
+        )
+
+    if isinstance(resource, LambdaResource):
+        return (
+            resource.state,
+            resource.lambda_state,
+            resource.account_id,
+            resource.region,
+            resource.memory_mb,
+        )
+
+    if isinstance(resource, ELBResource):
+        return (
+            resource.state,
+            resource.account_id,
+            resource.region,
+            resource.lb_type,
+            resource.lcu_hours,
+        )
+
+    if isinstance(resource, SQSQueueResource):
+        return (
+            resource.state,
+            resource.sqs_state,
+            resource.account_id,
+            resource.region,
+            resource.fifo_queue,
+            resource.monthly_requests,
+        )
+
+    if isinstance(resource, SNSTopicResource):
+        return (
+            resource.state,
+            resource.sns_state,
+            resource.account_id,
+            resource.region,
+            resource.fifo_topic,
+            resource.monthly_notifications,
+        )
+
+    if isinstance(resource, NATGatewayResource):
+        return (
+            resource.state,
+            resource.nat_state,
+            resource.account_id,
+            resource.region,
+            resource.data_processed_gb,
+        )
+
+    if isinstance(resource, CloudWatchLogsResource):
+        return (
+            resource.state,
+            resource.logs_state,
+            resource.account_id,
+            resource.region,
+            resource.stored_bytes,
+            resource.ingested_bytes_per_month,
+        )
+
+    if isinstance(resource, CloudFrontDistributionResource):
+        return (
+            resource.state,
+            resource.cloudfront_state,
+            resource.enabled,
+            resource.account_id,
+            resource.region,
+            resource.monthly_requests,
+            resource.data_transfer_gb,
+        )
+
+    if isinstance(resource, KMSKeyResource):
+        return (
+            resource.state,
+            resource.kms_state,
+            resource.account_id,
+            resource.region,
+            resource.key_spec,
+            resource.monthly_requests,
+        )
+
+    if isinstance(resource, SecretsManagerResource):
+        return (
+            resource.state,
+            resource.secrets_state,
+            resource.account_id,
+            resource.region,
+            resource.monthly_api_calls,
+        )
+
+    if isinstance(resource, APIGatewayResource):
+        return (
+            resource.state,
+            resource.api_state,
+            resource.account_id,
+            resource.region,
+            resource.api_type,
+            resource.monthly_requests,
+        )
+
+    if isinstance(resource, BedrockResource):
+        return (
+            resource.state,
+            resource.bedrock_state,
+            resource.account_id,
+            resource.region,
+            resource.provider,
+            resource.model_id,
+            resource.tier,
+            resource.hourly_input_tokens,
+            resource.hourly_output_tokens,
+            resource.hourly_cache_read_tokens,
+            resource.hourly_cache_write_tokens,
+        )
+
+    # Fallback for unknown / generic resources
+    return (resource.state, resource.account_id, resource.region)
+
+
+_INTERNAL_TAG_PREFIX = "_"
+
+
+def filter_customer_tags(tags: Mapping[str, str]) -> dict[str, str]:
+    """Return tags excluding internal (underscore-prefixed) simulator plumbing.
+
+    Underscore-prefixed keys (e.g. ``_cpu``, ``_memory``, ``_last_invocation_count``)
+    are simulator sizing/tracking plumbing smuggled through ``resource.tags`` by
+    several director code paths (ECS sizing, transient per-service update
+    notifications). They are never customer allocation data: they must not
+    reach the bill, and a change to one of them must not spuriously split a
+    billing interval.
+
+    Args:
+        tags: The raw tag mapping to filter.
+
+    Returns:
+        A new dict containing only non-underscore-prefixed tags.
+    """
+    return {key: value for key, value in tags.items() if not key.startswith(_INTERNAL_TAG_PREFIX)}
+
+
+def customer_tags_key(tags: Mapping[str, str]) -> tuple[tuple[str, str], ...]:
+    """Build a hashable, deterministically-ordered customer-tags key.
+
+    Used both as the ``tags`` field on :class:`BillingInterval` /
+    :class:`ActiveInterval` and to decide whether a tag mutation should split
+    the active interval. Sorted by key so the representation -- and therefore
+    interval-splitting behavior -- is independent of tag insertion order.
+
+    Args:
+        tags: The raw tag mapping (may include internal keys).
+
+    Returns:
+        A tuple of ``(key, value)`` pairs, sorted by key, with internal
+        (underscore-prefixed) keys excluded.
+    """
+    return tuple(sorted(filter_customer_tags(tags).items()))
+
+
+# EBS volume type strings, used by is_billable()'s key-only dispatch to
+# recognize an EBS-shaped key (whose key[1] is a plain account_id string,
+# indistinguishable by shape alone from DynamoDB's equally 7-long key) so it
+# can refuse to guess rather than silently answering True. Derived from the
+# Literal in models.py rather than duplicated so the two can't drift apart.
+_EBS_VOLUME_TYPES: frozenset[str] = frozenset(get_args(EBSVolumeType))
+_ELB_LB_TYPES: frozenset[str] = frozenset({"application", "network", "gateway"})
+
+
+def is_billable(
+    resource: Resource | None = None,
+    key: tuple[Any, ...] | None = None,
+) -> bool:
+    """Determine whether a resource or interval key represents a billable state.
+
+    Conditions:
+    - EC2: ResourceState.RUNNING
+    - EBS: ResourceState.RUNNING and ebs_state in (AVAILABLE, IN_USE)
+    - S3: ResourceState.ACTIVE and s3_state == ACTIVE
+    - DynamoDB: ResourceState.ACTIVE or UPDATING
+    - RDS: ResourceState.ACTIVE and rds_state == AVAILABLE
+    - EKS NodeGroup: ResourceState.ACTIVE and nodegroup_state in (ACTIVE, UPDATING)
+    - EKS Cluster: ResourceState.ACTIVE and eks_state == ACTIVE
+    - ECS Service: ResourceState.ACTIVE and ecs_service_state == ACTIVE and running_count > 0
+    - ECS Task: ResourceState.RUNNING and ecs_task_state == RUNNING
+    - ECS Cluster: False (free control plane)
+    - ElastiCache: ResourceState.ACTIVE and elasticache_state in (AVAILABLE, MODIFYING)
+    - OpenSearch: ResourceState.ACTIVE and opensearch_state in (ACTIVE, PROCESSING)
+    - Redshift: ResourceState.ACTIVE and redshift_state == AVAILABLE
+    - Lambda: ResourceState.ACTIVE and lambda_state == ACTIVE
+    - ELB: ResourceState.ACTIVE
+    - SQS: ResourceState.ACTIVE and sqs_state == ACTIVE
+    - SNS: ResourceState.ACTIVE and sns_state == ACTIVE
+    - NAT Gateway: ResourceState.ACTIVE and nat_state == AVAILABLE
+    - CloudWatch Logs: ResourceState.ACTIVE and logs_state == ACTIVE
+    - CloudFront: ResourceState.ACTIVE and cloudfront_state == DEPLOYED and enabled == True
+    - KMS: ResourceState.ACTIVE and kms_state == ENABLED
+    - Secrets Manager: ResourceState.ACTIVE and secrets_state == ACTIVE
+    - API Gateway: ResourceState.ACTIVE and api_state in (ACTIVE, UPDATING)
+
+    An in-place update keeps billing. AWS bills provisioned
+    DynamoDB capacity, node-group instances, cache nodes, search domains and API
+    stages throughout a modification. Treating the 2-60 s update window as free
+    cost a whole billed hour in CUR per update (updates fire on the hour, and
+    CUR bills an hour by the state at that tick) and a spurious dip in ground
+    truth.
+
+    The ``key=`` call form answers the same question from an
+    ``extract_billing_key()`` tuple instead of a live resource, by
+    recognizing each service's sub-state Enum at ``key[1]`` (see the
+    dispatch below). Two services' billing keys do not carry the sub-state
+    their billability rule needs -- EBS (``ebs_state``) and S3
+    (``s3_state``) -- because it is not itself a price-determining
+    attribute; for those, ``key=`` raises ``ValueError`` rather than
+    guessing. Call ``is_billable(resource=...)`` for EBS/S3.
+    """
+    if resource is not None:
+        if isinstance(resource, EC2Resource):
+            return resource.state in (ResourceState.RUNNING, "running")
+
+        if isinstance(resource, EBSResource):
+            return resource.state in (
+                ResourceState.RUNNING,
+                "running",
+            ) and resource.ebs_state in (
+                EBSState.AVAILABLE,
+                EBSState.IN_USE,
+                "available",
+                "in-use",
+            )
+
+        if isinstance(resource, S3BucketResource):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.s3_state in (S3BucketState.ACTIVE, "active")
+
+        if isinstance(resource, DynamoDBResource):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+                ResourceState.UPDATING,
+                "UPDATING",
+            )
+
+        if isinstance(resource, RDSResource):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.rds_state in (RDSState.AVAILABLE, "available")
+
+        if isinstance(resource, EKSNodeGroupResource):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.nodegroup_state in (
+                EKSNodeGroupState.ACTIVE,
+                "ACTIVE",
+                EKSNodeGroupState.UPDATING,
+                "UPDATING",
+            )
+
+        if isinstance(resource, EKSClusterResource):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.eks_state in (EKSClusterState.ACTIVE, "ACTIVE")
+
+        if isinstance(resource, ECSServiceResource):
+            return (
+                resource.state in (ResourceState.ACTIVE, "active")
+                and resource.ecs_service_state in (ECSServiceState.ACTIVE, "ACTIVE")
+                and resource.running_count > 0
+            )
+
+        if isinstance(resource, ECSTaskResource):
+            return resource.state in (
+                ResourceState.RUNNING,
+                "running",
+            ) and resource.ecs_task_state in (ECSTaskState.RUNNING, "RUNNING")
+
+        if isinstance(resource, ECSClusterResource):
+            return False
+
+        if isinstance(resource, ElastiCacheResource):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.elasticache_state in (
+                ElastiCacheState.AVAILABLE,
+                "available",
+                ElastiCacheState.MODIFYING,
+                "modifying",
+            )
+
+        if isinstance(resource, OpenSearchResource):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.opensearch_state in (
+                OpenSearchState.ACTIVE,
+                "ACTIVE",
+                OpenSearchState.PROCESSING,
+                "PROCESSING",
+            )
+
+        if isinstance(resource, RedshiftResource):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.redshift_state in (
+                RedshiftState.AVAILABLE,
+                "available",
+            )
+
+        if isinstance(resource, LambdaResource):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.lambda_state in (LambdaState.ACTIVE, "Active")
+
+        if isinstance(resource, ELBResource):
+            return resource.state in (ResourceState.ACTIVE, "active")
+
+        if isinstance(resource, SQSQueueResource):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.sqs_state in (SQSQueueState.ACTIVE, "active")
+
+        if isinstance(resource, SNSTopicResource):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.sns_state in (SNSTopicState.ACTIVE, "active")
+
+        if isinstance(resource, NATGatewayResource):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.nat_state in (NATGatewayState.AVAILABLE, "available")
+
+        if isinstance(resource, CloudWatchLogsResource):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.logs_state in (CloudWatchLogsState.ACTIVE, "active")
+
+        if isinstance(resource, CloudFrontDistributionResource):
+            return (
+                resource.state in (ResourceState.ACTIVE, "active")
+                and resource.cloudfront_state in (CloudFrontState.DEPLOYED, "Deployed")
+                and bool(resource.enabled)
+            )
+
+        if isinstance(resource, KMSKeyResource):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.kms_state in (KMSKeyState.ENABLED, "Enabled")
+
+        if isinstance(resource, SecretsManagerResource):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.secrets_state in (SecretsManagerState.ACTIVE, "active")
+
+        if isinstance(resource, APIGatewayResource):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.api_state in (
+                APIGatewayState.ACTIVE,
+                "ACTIVE",
+                APIGatewayState.UPDATING,
+                "UPDATING",
+            )
+
+        if isinstance(resource, BedrockResource):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.bedrock_state in (
+                BedrockState.ACTIVE,
+                "active",
+            )
+
+        # Fallback
+        return resource.state in (
+            ResourceState.ACTIVE,
+            "active",
+            ResourceState.RUNNING,
+            "running",
+        )
+
+    if key is not None and len(key) > 0:
+        state = key[0]
+        # UPDATING is only ever a top-level state for DynamoDB (an in-place
+        # capacity update, which keeps billing); services
+        # with a sub-state are decided by it below.
+        if state not in (
+            ResourceState.RUNNING,
+            "running",
+            ResourceState.ACTIVE,
+            "active",
+            ResourceState.UPDATING,
+            "UPDATING",
+        ):
+            return False
+
+        # Every service whose resource-based billability check gates on a
+        # sub-state beyond the universal top-level `state` carries that
+        # sub-state as key[1], and each service has its own distinct Enum
+        # class -- so isinstance() disambiguates unambiguously regardless of
+        # tuple length or shared string *values* (e.g. EKSClusterState.ACTIVE
+        # and ECSClusterState.ACTIVE are both "ACTIVE"; SQSQueueState,
+        # SNSTopicState and CloudWatchLogsState all share
+        # {"creating", "active", "deleting", "deleted"}). Do NOT go back to
+        # `key[1] in [s.value for s in X] + list(X)` membership / length
+        # matching -- that is exactly the bug class this dispatch replaced
+        # (it silently misrouted EKS Cluster keys into the ECS Cluster
+        # branch, and its CloudWatch Logs length check was simply wrong).
+        substate = key[1] if len(key) > 1 else None
+
+        # CloudFront: (state, cloudfront_state, enabled, account_id, region, monthly_requests, data_transfer_gb)
+        if isinstance(substate, CloudFrontState):
+            enabled = key[2] if len(key) > 2 else False
+            return substate == CloudFrontState.DEPLOYED and bool(enabled)
+
+        # ECS Service: (state, ecs_service_state, account_id, region, launch_type, running_count, cpu, memory)
+        if isinstance(substate, ECSServiceState):
+            running_count = key[5] if len(key) > 5 else 0
+            return (
+                substate == ECSServiceState.ACTIVE
+                and isinstance(running_count, int)
+                and running_count > 0
+            )
+
+        # RDS: (state, rds_state, account_id, region, engine, db_instance_class, allocated_storage, storage_type, iops, multi_az)
+        if isinstance(substate, RDSState):
+            return substate == RDSState.AVAILABLE
+
+        # OpenSearch: (state, opensearch_state, ...)
+        if isinstance(substate, OpenSearchState):
+            return substate in (OpenSearchState.ACTIVE, OpenSearchState.PROCESSING)
+
+        # ECS Task: (state, ecs_task_state, account_id, region, launch_type, cpu, memory)
+        if isinstance(substate, ECSTaskState):
+            return substate == ECSTaskState.RUNNING
+
+        # ECS Cluster: (state, ecs_state, account_id, region) -- checked before EKS
+        # Cluster because both are 4-tuples whose sub-state value can be the
+        # literal string "ACTIVE"; isinstance() on the Enum class (not the
+        # value) is what tells them apart.
+        if isinstance(substate, ECSClusterState):
+            return False
+
+        # EKS Cluster: (state, eks_state, account_id, region)
+        if isinstance(substate, EKSClusterState):
+            return substate == EKSClusterState.ACTIVE
+
+        # EKS NodeGroup: (state, nodegroup_state, account_id, region, tuple(instance_types), desired_size)
+        if isinstance(substate, EKSNodeGroupState):
+            return substate in (EKSNodeGroupState.ACTIVE, EKSNodeGroupState.UPDATING)
+
+        # ElastiCache: (state, elasticache_state, account_id, region, engine, node_type, num_cache_nodes)
+        if isinstance(substate, ElastiCacheState):
+            return substate in (ElastiCacheState.AVAILABLE, ElastiCacheState.MODIFYING)
+
+        # Redshift: (state, redshift_state, account_id, region, node_type, number_of_nodes)
+        if isinstance(substate, RedshiftState):
+            return substate == RedshiftState.AVAILABLE
+
+        # Lambda: (state, lambda_state, account_id, region, memory_mb)
+        if isinstance(substate, LambdaState):
+            return substate == LambdaState.ACTIVE
+
+        # NAT Gateway: (state, nat_state, account_id, region, data_processed_gb)
+        if isinstance(substate, NATGatewayState):
+            return substate == NATGatewayState.AVAILABLE
+
+        # CloudWatch Logs: (state, logs_state, account_id, region, stored_bytes, ingested_bytes_per_month)
+        if isinstance(substate, CloudWatchLogsState):
+            return substate == CloudWatchLogsState.ACTIVE
+
+        # Secrets Manager: (state, secrets_state, account_id, region, monthly_api_calls)
+        if isinstance(substate, SecretsManagerState):
+            return substate == SecretsManagerState.ACTIVE
+
+        # KMS: (state, kms_state, account_id, region, key_spec, monthly_requests)
+        if isinstance(substate, KMSKeyState):
+            return substate == KMSKeyState.ENABLED
+
+        # API Gateway: (state, api_state, account_id, region, api_type, monthly_requests)
+        if isinstance(substate, APIGatewayState):
+            return substate in (APIGatewayState.ACTIVE, APIGatewayState.UPDATING)
+
+        # Bedrock: (state, bedrock_state, account_id, region, provider, model_id, tier, ...)
+        if isinstance(substate, BedrockState):
+            return substate == BedrockState.ACTIVE
+
+        # SQS: (state, sqs_state, account_id, region, fifo_queue, monthly_requests)
+        if isinstance(substate, SQSQueueState):
+            return substate == SQSQueueState.ACTIVE
+
+        # SNS: (state, sns_state, account_id, region, fifo_topic, monthly_notifications)
+        if isinstance(substate, SNSTopicState):
+            return substate == SNSTopicState.ACTIVE
+
+        # No recognized sub-state Enum at key[1]: this key belongs to either
+        # a service with no sub-state gate at all -- EC2 (len 4), ELB
+        # (len 5, since lcu_hours was added), DynamoDB (len 7), or the
+        # generic fallback (len 3), all already fully answered by the
+        # top-level state check above -- or to EBS / S3, whose
+        # resource-based billability additionally requires ebs_state /
+        # s3_state. extract_billing_key() does NOT include those sub-states
+        # in the EBS / S3 key tuples (see their price-determining attributes
+        # in extract_billing_key()), so
+        # a key-only caller has no way to answer the EBS/S3 question
+        # correctly. Silently returning True here was the original bug
+        # (EBSResource(state=RUNNING, ebs_state=DELETED, ...) reported
+        # billable via the key while is_billable(resource=...) correctly
+        # said False) -- refuse instead of guessing.
+        #
+        # EBS key: (state, account_id, region, volume_type, size_gb, iops, throughput)
+        if len(key) == 7 and isinstance(key[3], str) and key[3] in _EBS_VOLUME_TYPES:
+            raise ValueError(
+                "is_billable(key=...) cannot determine EBS billability: the billing "
+                "key does not carry ebs_state (only ebs_state in (AVAILABLE, IN_USE) "
+                "is billable; CREATING/DELETING/DELETED are not). Call "
+                "is_billable(resource=...) with the EBSResource instead."
+            )
+
+        # ELB key: (state, account_id, region, lb_type, lcu_hours) -- also a
+        # 5-tuple whose key[3] is a string, same shape as the S3 key below.
+        # Disambiguate on key[3]'s value (lb_type vs. storage_class) rather
+        # than length/type alone. ELB has no sub-state gate, so once the
+        # top-level state check above has passed, it is billable.
+        if len(key) == 5 and isinstance(key[3], str) and key[3] in _ELB_LB_TYPES:
+            return True
+
+        # S3 key: (state, account_id, region, storage_class, storage_bytes)
+        if len(key) == 5 and isinstance(substate, str):
+            raise ValueError(
+                "is_billable(key=...) cannot determine S3 billability: the billing "
+                "key does not carry s3_state (only s3_state == ACTIVE is billable). "
+                "Call is_billable(resource=...) with the S3BucketResource instead."
+            )
+
+        return True
+
+    return False
+
+
+@dataclass(frozen=True)
+class BillingInterval:
+    """Represents a closed billing interval for a resource.
+
+    Attributes:
+        resource_id: Unique identifier of the resource.
+        resource_type: AWS service type of the resource (e.g. 'ec2', 's3').
+        account_id: AWS account ID owning the resource.
+        region: AWS region where the resource is located.
+        start_time: Interval start timestamp.
+        end_time: Interval end timestamp.
+        key: Price-determining input tuple.
+        is_billable: Whether the resource was in a billable state during this interval.
+        tags: Sorted customer-tag ``(key, value)`` pairs in force during this
+            interval (see :func:`customer_tags_key`). Carried alongside
+            ``key`` rather than folded into it -- tags do not affect price,
+            only which cost-allocation bucket a CUR/FOCUS row lands in.
+    """
+
+    resource_id: str
+    resource_type: str
+    account_id: str
+    region: str
+    start_time: datetime
+    end_time: datetime
+    key: tuple[Any, ...]
+    is_billable: bool
+    tags: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def duration_hours(self) -> float:
+        """Return the interval duration in hours."""
+        return (self.end_time - self.start_time).total_seconds() / 3600.0
+
+
+@dataclass(frozen=True)
+class ActiveInterval:
+    """Represents an active (open) billing interval currently in progress."""
+
+    resource_id: str
+    resource_type: str
+    account_id: str
+    region: str
+    start_time: datetime
+    key: tuple[Any, ...]
+    is_billable: bool
+    tags: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def end_time(self) -> None:
+        """Return None since the interval is active and open-ended."""
+        return None
+
+    @property
+    def duration_hours(self) -> float:
+        """Active intervals have no closed duration."""
+        return 0.0
+
+    def close(self, end_time: datetime) -> BillingInterval:
+        """Close this interval at end_time and return the closed BillingInterval."""
+        return BillingInterval(
+            resource_id=self.resource_id,
+            resource_type=self.resource_type,
+            account_id=self.account_id,
+            region=self.region,
+            start_time=self.start_time,
+            end_time=end_time,
+            key=self.key,
+            is_billable=self.is_billable,
+            tags=self.tags,
+        )
+
+
+class IntervalLedger:
+    """Tracks active and closed billing intervals across resources in a simulation."""
+
+    def __init__(self) -> None:
+        self._active_intervals: dict[str, ActiveInterval] = {}
+        self._closed_intervals: list[BillingInterval] = []
+
+    @property
+    def closed_intervals(self) -> list[BillingInterval]:
+        """Return a copy of all closed intervals recorded so far."""
+        return list(self._closed_intervals)
+
+    @property
+    def active_intervals(self) -> dict[str, ActiveInterval]:
+        """Return dictionary of currently active intervals keyed by resource_id."""
+        return self._active_intervals
+
+    def record_change(self, resource: Resource, timestamp: datetime) -> BillingInterval | None:
+        """Record a resource state, configuration, or tag change at timestamp.
+
+        If an active interval exists for the resource:
+          - If current_key == active_interval.key AND current_tags ==
+            active_interval.tags: no-op (return None).
+          - Else: close the active interval at timestamp (end_time = timestamp),
+            append to closed intervals list, open new active interval with
+            start_time = timestamp, current_key and current_tags. Return the
+            closed interval.
+        Else:
+          - Open new active interval with start_time = timestamp, current_key
+            and current_tags. Return None.
+
+        Tags are carried alongside the key rather than folded into it (see
+        :func:`customer_tags_key`): they never affect ``is_billable`` or price,
+        only which cost-allocation bucket a rendered CUR/FOCUS row reports.
+
+        Args:
+            resource: The AWS resource whose state or attributes were checked.
+            timestamp: The simulation timestamp of the change.
+
+        Returns:
+            The closed BillingInterval if a key or tag change caused an
+            interval to close, otherwise None.
+        """
+        current_key = extract_billing_key(resource)
+        current_tags = customer_tags_key(resource.tags)
+        billable = is_billable(resource=resource, key=current_key)
+
+        if resource.id in self._active_intervals:
+            active = self._active_intervals[resource.id]
+            if current_key == active.key and current_tags == active.tags:
+                return None
+
+            closed = active.close(timestamp)
+            self._closed_intervals.append(closed)
+            self._active_intervals[resource.id] = ActiveInterval(
+                resource_id=resource.id,
+                resource_type=resource.resource_type,
+                account_id=resource.account_id,
+                region=resource.region,
+                start_time=timestamp,
+                key=current_key,
+                is_billable=billable,
+                tags=current_tags,
+            )
+            return closed
+        else:
+            self._active_intervals[resource.id] = ActiveInterval(
+                resource_id=resource.id,
+                resource_type=resource.resource_type,
+                account_id=resource.account_id,
+                region=resource.region,
+                start_time=timestamp,
+                key=current_key,
+                is_billable=billable,
+                tags=current_tags,
+            )
+            return None
+
+    def close_interval(self, resource_id: str, timestamp: datetime) -> BillingInterval | None:
+        """Close the active interval for resource_id at timestamp.
+
+        Args:
+            resource_id: Identifier of the resource to close.
+            timestamp: Closing timestamp.
+
+        Returns:
+            The closed BillingInterval, or None if no active interval existed.
+        """
+        if resource_id not in self._active_intervals:
+            return None
+        active = self._active_intervals.pop(resource_id)
+        closed = active.close(timestamp)
+        self._closed_intervals.append(closed)
+        return closed
+
+    def close_all(self, end_time: datetime) -> list[BillingInterval]:
+        """Close all currently active intervals at end_time.
+
+        Args:
+            end_time: Simulation end timestamp.
+
+        Returns:
+            List of BillingInterval objects closed by this operation.
+        """
+        closed_list: list[BillingInterval] = []
+        for resource_id in sorted(self._active_intervals.keys()):
+            active = self._active_intervals.pop(resource_id)
+            closed = active.close(end_time)
+            self._closed_intervals.append(closed)
+            closed_list.append(closed)
+        return closed_list
+
+    def get_intervals(self, resource_id: str | None = None) -> list[BillingInterval]:
+        """Return closed intervals, optionally filtered by resource_id.
+
+        Args:
+            resource_id: Optional resource ID filter.
+
+        Returns:
+            List of closed intervals matching the filter.
+        """
+        if resource_id is None:
+            return list(self._closed_intervals)
+        return [i for i in self._closed_intervals if i.resource_id == resource_id]
+
+
+# Alias for compatibility
+BillingIntervalLedger = IntervalLedger

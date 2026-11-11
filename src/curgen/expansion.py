@@ -1,0 +1,1413 @@
+"""Polars vectorized expansion of billing intervals into hourly CUR rows.
+
+This module implements:
+1. `UsageGeneratorSpec` (alias `GeneratorSpec`): Specification for parameterized
+   usage curves over time (constant, linear growth, step, seasonal, seeded random)
+   for dynamic resources like S3 storage growth, Lambda invocations, and data transfer.
+2. `expand_intervals_to_hours`: Vectorized expansion of closed `BillingInterval`s
+   into hourly rows via Polars expressions, with hoisted ISO timestamp formatting,
+   vectorized pricing and cost evaluation, and explicit deterministic sorting.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+
+import polars as pl
+
+from curgen.billing_interval import BillingInterval
+from curgen.pricing import LineItem, PricingLoader
+
+# CUR column headers following AWS CUR specification (legacy 1.0 schema)
+CUR_COLUMNS: list[str] = [
+    "lineItem/UsageStartDate",
+    "lineItem/UsageEndDate",
+    "lineItem/ResourceId",
+    "lineItem/UsageAccountId",
+    "lineItem/ProductCode",
+    "lineItem/UsageType",
+    "lineItem/UnblendedCost",
+    "lineItem/UnblendedRate",
+    "product/instanceType",
+    "product/region",
+    "product/loadBalancerType",
+    "product/volumeType",
+    "product/memorySize",
+    "product/billingMode",
+]
+
+
+@dataclass(frozen=True)
+class UsageGeneratorSpec:
+    """Specification for parameterized usage curves over time.
+
+    Used for resources with varying usage (e.g. S3 storage growth, Lambda
+    invocations, data transfer) evaluated vectorially over expanded intervals.
+
+    Attributes:
+        pattern: Curve shape ("constant", "linear", "linear_growth", "step",
+            "seasonal", "random", "seeded_random").
+        base_value: Initial or base quantity at hour 0.
+        growth_rate: Rate of change per hour.
+        amplitude: Peak amplitude for periodic / sinusoidal variations.
+        period_hours: Period in hours for seasonal variations.
+        step_hour: Hour threshold where step change occurs.
+        seed: Seed for deterministic pseudo-random noise.
+        noise_scale: Magnitude of random fluctuations.
+        min_value: Optional lower bound for usage values.
+        max_value: Optional upper bound for usage values.
+        target_attribute: Attribute or metric this spec governs
+            (e.g. "storage_bytes", "storage_gb", "invocations", "requests", "usage").
+        unit_rate: Optional explicit price per unit. If None, derived from pricing loader.
+    """
+
+    pattern: str = "constant"
+    base_value: float = 0.0
+    growth_rate: float = 0.0
+    amplitude: float = 0.0
+    period_hours: float = 24.0
+    step_hour: float = 12.0
+    seed: int | None = None
+    noise_scale: float = 0.0
+    min_value: float | None = None
+    max_value: float | None = None
+    target_attribute: str = "usage"
+    unit_rate: float | None = None
+
+    def evaluate_expr(self, hour_col: str = "hour_offset") -> pl.Expr:
+        """Construct a vectorized Polars expression for this curve over an hour column."""
+        h = pl.col(hour_col)
+        pat = self.pattern.lower()
+
+        if pat in ("constant", "flat"):
+            expr = pl.lit(float(self.base_value))
+        elif pat in ("linear", "linear_growth", "growth"):
+            expr = pl.lit(float(self.base_value)) + pl.lit(float(self.growth_rate)) * h.cast(
+                pl.Float64
+            )
+        elif pat in ("step",):
+            expr = (
+                pl.when(h.cast(pl.Float64) >= float(self.step_hour))
+                .then(pl.lit(float(self.base_value + self.growth_rate)))
+                .otherwise(pl.lit(float(self.base_value)))
+            )
+        elif pat in ("seasonal", "sinusoidal", "diurnal", "periodic"):
+            omega = 2.0 * math.pi / float(self.period_hours)
+            expr = (
+                pl.lit(float(self.base_value))
+                + pl.lit(float(self.amplitude)) * (h.cast(pl.Float64) * omega).sin()
+            )
+        elif pat in ("random", "seeded_random"):
+            seed_val = self.seed if self.seed is not None else 42
+            # Deterministic 64-bit hash mapped to uniform [-1.0, 1.0]
+            uniform = h.hash(seed=seed_val).cast(pl.Float64) / 18446744073709551615.0
+            noise = (uniform * 2.0 - 1.0) * float(self.noise_scale)
+            expr = (
+                pl.lit(float(self.base_value))
+                + pl.lit(float(self.growth_rate)) * h.cast(pl.Float64)
+                + noise
+            )
+        else:
+            expr = pl.lit(float(self.base_value)) + pl.lit(float(self.growth_rate)) * h.cast(
+                pl.Float64
+            )
+
+        if self.min_value is not None:
+            expr = (
+                pl.when(expr < float(self.min_value))
+                .then(pl.lit(float(self.min_value)))
+                .otherwise(expr)
+            )
+        if self.max_value is not None:
+            expr = (
+                pl.when(expr > float(self.max_value))
+                .then(pl.lit(float(self.max_value)))
+                .otherwise(expr)
+            )
+
+        return expr
+
+    def evaluate(
+        self, hours: int | float | Sequence[int | float] | pl.Series
+    ) -> list[float] | float:
+        """Evaluate the generator spec for given hour offset(s)."""
+        if isinstance(hours, (int, float)):
+            df = pl.DataFrame({"hour_offset": [int(hours)]})
+            res = df.select(self.evaluate_expr("hour_offset").alias("val"))["val"].to_list()
+            return float(res[0])
+        elif isinstance(hours, pl.Series):
+            df = pl.DataFrame({"hour_offset": hours})
+            res_series: list[float] = df.select(self.evaluate_expr("hour_offset").alias("val"))[
+                "val"
+            ].to_list()
+            return res_series
+        else:
+            df = pl.DataFrame({"hour_offset": list(hours)})
+            res_list: list[float] = df.select(self.evaluate_expr("hour_offset").alias("val"))[
+                "val"
+            ].to_list()
+            return res_list
+
+
+# Alias for compatibility
+GeneratorSpec = UsageGeneratorSpec
+
+
+@dataclass(frozen=True)
+class _IntervalCURMetadata:
+    """Resolved CUR attributes and base pricing for a billing interval."""
+
+    product_code: str
+    usage_type: str
+    base_rate: float
+    base_cost: float
+    instance_type: str
+    region: str
+    lb_type: str
+    volume_type: str
+    memory_size: str
+    billing_mode: str
+    unit_rate_for_varying: float | None = None
+    target_attribute: str = "usage"
+
+
+def get_interval_cur_metadata(
+    interval: BillingInterval,
+    pricing_loader: PricingLoader,
+) -> _IntervalCURMetadata:
+    """Extract the 12 fixed CUR attributes and base pricing for an interval.
+
+    Matches the mapping originally implemented by the retired CUR 1.0
+    `CURObserver._write_*_cur_row`.
+    """
+    key = interval.key
+    svc = interval.resource_type.lower().replace("-", "_")
+
+    if svc == "ec2":
+        instance_type = str(key[3]) if len(key) > 3 else "m5.large"
+        rate = pricing_loader.get_hourly_price(
+            service="ec2",
+            region=interval.region,
+            instance_type=instance_type,
+        )
+        return _IntervalCURMetadata(
+            product_code="AmazonEC2",
+            usage_type=f"BoxUsage:{instance_type}",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type=instance_type,
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
+    if svc == "elb":
+        lb_type = str(key[3]) if len(key) > 3 else "application"
+        lcu_hours = float(key[4]) if len(key) > 4 else 0.0
+        rate = pricing_loader.get_elb_hourly_price(
+            lb_type=lb_type,
+            lcu_hours=lcu_hours,
+            region=interval.region,
+        )
+        usage_type_map = {
+            "application": "LoadBalancerUsage",
+            "network": "LoadBalancerUsage",
+            "gateway": "LoadBalancerUsage",
+        }
+        usage_type = usage_type_map.get(lb_type, "LoadBalancerUsage")
+        return _IntervalCURMetadata(
+            product_code="AWSELB",
+            usage_type=usage_type,
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type=lb_type,
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
+    if svc == "ebs":
+        volume_type = str(key[3]) if len(key) > 3 else "gp3"
+        size_gb = int(key[4]) if len(key) > 4 else 20
+        iops = int(key[5]) if len(key) > 5 and key[5] is not None else 3000
+        throughput = int(key[6]) if len(key) > 6 and key[6] is not None else 125
+        rate = pricing_loader.get_ebs_hourly_price(
+            volume_type=volume_type,
+            size_gb=size_gb,
+            iops=iops,
+            throughput=throughput,
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            product_code="AmazonEBS",
+            usage_type=f"EBS:VolumeUsage.{volume_type}",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type=volume_type,
+            memory_size="",
+            billing_mode="",
+        )
+
+    if svc == "lambda":
+        memory_mb = int(key[4]) if len(key) > 4 else 128
+        rate = pricing_loader.get_lambda_hourly_price(
+            memory_mb=memory_mb,
+            region=interval.region,
+        )
+        unit_rate = pricing_loader.get_lambda_hourly_price(
+            memory_mb=memory_mb,
+            region=interval.region,
+            estimated_invocations_per_hour=1,
+        )
+        return _IntervalCURMetadata(
+            product_code="AWSLambda",
+            usage_type="Lambda-GB-Second",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size=str(memory_mb),
+            billing_mode="",
+            unit_rate_for_varying=unit_rate,
+            target_attribute="invocations",
+        )
+
+    if svc == "dynamodb":
+        billing_mode = str(key[3]) if len(key) > 3 else "PROVISIONED"
+        rcu = int(key[4]) if len(key) > 4 else 5
+        wcu = int(key[5]) if len(key) > 5 else 5
+        storage_gb = float(key[6]) if len(key) > 6 else 1.0
+        rate = pricing_loader.get_dynamodb_hourly_price(
+            billing_mode=billing_mode,
+            read_capacity_units=rcu,
+            write_capacity_units=wcu,
+            storage_gb=storage_gb,
+            region=interval.region,
+        )
+        usage_type = (
+            "ReadCapacityUnit-Hrs" if billing_mode == "PROVISIONED" else "PayPerRequestThroughput"
+        )
+        return _IntervalCURMetadata(
+            product_code="AmazonDynamoDB",
+            usage_type=usage_type,
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode=billing_mode,
+        )
+
+    if svc in ("eks_cluster", "eks"):
+        rate = pricing_loader.get_eks_cluster_hourly_price(region=interval.region)
+        return _IntervalCURMetadata(
+            product_code="AmazonEKS",
+            usage_type="AmazonEKS-Hours:perCluster",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
+    if svc in ("eks_nodegroup", "nodegroup"):
+        instance_types = (
+            list(key[4]) if len(key) > 4 and isinstance(key[4], (list, tuple)) else ["t3.medium"]
+        )
+        desired_size = int(key[5]) if len(key) > 5 else 2
+        primary_type = instance_types[0] if instance_types else "t3.medium"
+        rate = pricing_loader.get_eks_nodegroup_hourly_price(
+            instance_types=instance_types,
+            desired_size=desired_size,
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            # Node-group instances are billed as EC2, not EKS.
+            product_code="AmazonEC2",
+            usage_type=f"BoxUsage:{primary_type}",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type=primary_type,
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
+    if svc == "ecs_service":
+        launch_type = str(key[4]) if len(key) > 4 else "FARGATE"
+        running_count = int(key[5]) if len(key) > 5 else 1
+        cpu = str(key[6]) if len(key) > 6 else "256"
+        memory = str(key[7]) if len(key) > 7 else "512"
+        rate = pricing_loader.get_ecs_service_hourly_price(
+            cpu=cpu,
+            memory=memory,
+            desired_count=running_count,
+            launch_type=launch_type,
+            region=interval.region,
+        )
+        usage_type = (
+            "Fargate-vCPU-Hours:perTask" if launch_type == "FARGATE" else "EC2-Hours:perTask"
+        )
+        return _IntervalCURMetadata(
+            product_code="AmazonECS",
+            usage_type=usage_type,
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size=memory,
+            billing_mode=launch_type,
+        )
+
+    if svc == "ecs_task":
+        launch_type = str(key[4]) if len(key) > 4 else "FARGATE"
+        cpu_val = str(key[5]) if len(key) > 5 else "256"
+        memory_val = str(key[6]) if len(key) > 6 else "512"
+        rate = pricing_loader.get_ecs_fargate_hourly_price(
+            cpu=cpu_val,
+            memory=memory_val,
+            region=interval.region,
+            spot=(launch_type == "FARGATE_SPOT"),
+        )
+        return _IntervalCURMetadata(
+            product_code="AmazonECS",
+            usage_type="Fargate-vCPU-Hours:perTask",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size=str(memory_val),
+            billing_mode=launch_type,
+        )
+
+    if svc == "elasticache":
+        engine = str(key[4]) if len(key) > 4 else "redis"
+        node_type = str(key[5]) if len(key) > 5 else "cache.t3.micro"
+        num_cache_nodes = int(key[6]) if len(key) > 6 else 1
+        rate = pricing_loader.get_elasticache_hourly_price(
+            node_type=node_type,
+            engine=engine,
+            num_nodes=num_cache_nodes,
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            product_code="AmazonElastiCache",
+            usage_type=f"NodeUsage:{node_type}",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type=node_type,
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode=engine,
+        )
+
+    if svc == "redshift":
+        node_type = str(key[4]) if len(key) > 4 else "dc2.large"
+        number_of_nodes = int(key[5]) if len(key) > 5 else 1
+        rate = pricing_loader.get_redshift_hourly_price(
+            node_type=node_type,
+            number_of_nodes=number_of_nodes,
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            product_code="AmazonRedshift",
+            usage_type=f"NodeUsage:{node_type}",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type=node_type,
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
+    if svc == "opensearch":
+        instance_type = str(key[4]) if len(key) > 4 else "m5.large.search"
+        instance_count = int(key[5]) if len(key) > 5 else 1
+        ebs_volume_size = int(key[6]) if len(key) > 6 else 20
+        ebs_volume_type = str(key[7]) if len(key) > 7 else "gp3"
+        dedicated_master_enabled = bool(key[8]) if len(key) > 8 else False
+        dedicated_master_type = str(key[9]) if len(key) > 9 and key[9] is not None else None
+        dedicated_master_count = int(key[10]) if len(key) > 10 else 0
+        rate = pricing_loader.get_opensearch_hourly_price(
+            instance_type=instance_type,
+            instance_count=instance_count,
+            ebs_volume_size=ebs_volume_size,
+            region=interval.region,
+            ebs_volume_type=ebs_volume_type,
+            dedicated_master_enabled=dedicated_master_enabled,
+            dedicated_master_type=dedicated_master_type,
+            dedicated_master_count=dedicated_master_count,
+        )
+        return _IntervalCURMetadata(
+            product_code="AmazonES",
+            usage_type=f"ESInstance:{instance_type}",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type=instance_type,
+            region=interval.region,
+            lb_type="",
+            volume_type=ebs_volume_type,
+            memory_size="",
+            billing_mode="",
+        )
+
+    if svc == "rds":
+        engine = str(key[4]) if len(key) > 4 else "mysql"
+        db_instance_class = str(key[5]) if len(key) > 5 else "db.t3.medium"
+        allocated_storage = int(key[6]) if len(key) > 6 else 20
+        storage_type = str(key[7]) if len(key) > 7 else "gp2"
+        iops_val = int(key[8]) if len(key) > 8 and key[8] is not None else 0
+        multi_az = bool(key[9]) if len(key) > 9 else False
+        rate = pricing_loader.get_rds_hourly_price(
+            engine=engine,
+            db_instance_class=db_instance_class,
+            allocated_storage=allocated_storage,
+            storage_type=storage_type,
+            iops=iops_val,
+            multi_az=multi_az,
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            product_code="AmazonRDS",
+            usage_type=f"InstanceUsage:{db_instance_class}",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type=db_instance_class,
+            region=interval.region,
+            lb_type="",
+            volume_type=storage_type,
+            memory_size="",
+            billing_mode=engine,
+        )
+
+    if svc == "sqs":
+        fifo_queue = bool(key[4]) if len(key) > 4 else False
+        monthly_requests = int(key[5]) if len(key) > 5 else 0
+        queue_type = "FIFO" if fifo_queue else "Standard"
+        rate = pricing_loader.get_sqs_hourly_price(
+            fifo_queue=fifo_queue,
+            monthly_requests=monthly_requests,
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            product_code="AWSQueueService",
+            usage_type=f"Requests-{queue_type}",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode=queue_type,
+        )
+
+    if svc == "sns":
+        fifo_topic = bool(key[4]) if len(key) > 4 else False
+        monthly_notifications = int(key[5]) if len(key) > 5 else 0
+        topic_type = "FIFO" if fifo_topic else "Standard"
+        rate = pricing_loader.get_sns_hourly_price(
+            monthly_notifications=monthly_notifications,
+            region=interval.region,
+            fifo_topic=fifo_topic,
+        )
+        return _IntervalCURMetadata(
+            product_code="AmazonSNS",
+            usage_type=f"Publish-{topic_type}",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode=topic_type,
+        )
+
+    if svc == "s3":
+        storage_class = str(key[3]) if len(key) > 3 else "STANDARD"
+        storage_bytes = int(key[4]) if len(key) > 4 else 0
+        storage_gb = storage_bytes / (1024.0**3)
+        rate = pricing_loader.get_s3_hourly_price(
+            storage_class=storage_class,
+            storage_gb=storage_gb,
+            region=interval.region,
+        )
+        unit_rate_gb = pricing_loader.get_s3_hourly_price(
+            storage_class=storage_class,
+            storage_gb=1.0,
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            product_code="AmazonS3",
+            usage_type=f"TimedStorage-{storage_class}",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type=storage_class,
+            memory_size="",
+            billing_mode="",
+            unit_rate_for_varying=unit_rate_gb,
+            target_attribute="storage_bytes",
+        )
+
+    if svc in ("natgateway", "nat_gateway"):
+        data_processed_gb = float(key[4]) if len(key) > 4 else 0.0
+        rate = pricing_loader.get_natgateway_hourly_price(
+            data_processed_gb=data_processed_gb,
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            product_code="AmazonEC2",
+            usage_type="NatGateway-Hours",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="public",
+        )
+
+    if svc in ("cloudwatchlogs", "cloudwatch_logs", "logs"):
+        stored_bytes = int(key[4]) if len(key) > 4 else 0
+        ingested_bytes = int(key[5]) if len(key) > 5 else 0
+        stored_gb = stored_bytes / (1024.0**3)
+        ingested_gb = ingested_bytes / (1024.0**3)
+        rate = pricing_loader.get_cloudwatchlogs_hourly_price(
+            stored_gb=stored_gb,
+            ingested_gb_per_month=ingested_gb,
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            product_code="AmazonCloudWatch",
+            usage_type="DataProcessing-Bytes",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
+    if svc == "cloudfront":
+        monthly_reqs = int(key[5]) if len(key) > 5 else 0
+        dt_gb = float(key[6]) if len(key) > 6 else 0.0
+        price_class = "PriceClass_100"
+        rate = pricing_loader.get_cloudfront_hourly_price(
+            monthly_requests=monthly_reqs,
+            data_transfer_gb=dt_gb,
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            product_code="AmazonCloudFront",
+            usage_type=f"Requests-{price_class}",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode=price_class,
+        )
+
+    if svc in ("secretsmanager", "secrets_manager"):
+        monthly_api_calls = int(key[4]) if len(key) > 4 else 0
+        rate = pricing_loader.get_secretsmanager_hourly_price(
+            monthly_api_calls=monthly_api_calls,
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            product_code="AWSSecretsManager",
+            usage_type="SecretsManagerSecret",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
+    if svc == "kms":
+        key_spec = str(key[4]) if len(key) > 4 else "SYMMETRIC_DEFAULT"
+        monthly_reqs = int(key[5]) if len(key) > 5 else 0
+        rate = pricing_loader.get_kms_hourly_price(
+            key_spec=key_spec,
+            monthly_requests=monthly_reqs,
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            product_code="AWSKMS",
+            usage_type="KMS-Requests",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
+    if svc in ("apigateway", "api_gateway"):
+        api_type = str(key[4]) if len(key) > 4 else "REST"
+        monthly_reqs = int(key[5]) if len(key) > 5 else 0
+        rate = pricing_loader.get_apigateway_hourly_price(
+            api_type=api_type,
+            monthly_requests=monthly_reqs,
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            product_code="AmazonApiGateway",
+            usage_type=f"ApiGateway-{api_type}",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
+    if svc == "bedrock":
+        provider = str(key[4]) if len(key) > 4 else "Amazon"
+        model_id = str(key[5]) if len(key) > 5 else "Nova 2.0 Lite"
+        tier = str(key[6]) if len(key) > 6 else "standard"
+        hourly_in = int(key[7]) if len(key) > 7 else 0
+        hourly_out = int(key[8]) if len(key) > 8 else 0
+        hourly_cr = int(key[9]) if len(key) > 9 else 0
+        hourly_cw = int(key[10]) if len(key) > 10 else 0
+        rate = pricing_loader.get_bedrock_hourly_price(
+            provider=provider,
+            model=model_id,
+            tier=tier,
+            input_tokens_per_hour=hourly_in,
+            output_tokens_per_hour=hourly_out,
+            cache_read_tokens_per_hour=hourly_cr,
+            cache_write_tokens_per_hour=hourly_cw,
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            product_code="AmazonBedrock",
+            usage_type="InvokeModel",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type=model_id,
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode=tier,
+        )
+
+    # Generic fallback
+    return _IntervalCURMetadata(
+        product_code=f"Amazon{interval.resource_type.upper()}",
+        usage_type="Usage",
+        base_rate=0.0,
+        base_cost=0.0,
+        instance_type="",
+        region=interval.region,
+        lb_type="",
+        volume_type="",
+        memory_size="",
+        billing_mode="",
+    )
+
+
+def get_interval_line_items(
+    interval: BillingInterval,
+    pricing_loader: PricingLoader,
+) -> list[LineItem]:
+    """Resolve the decomposed, usage-driven pricing line items for an interval.
+
+    Companion to :func:`get_interval_cur_metadata`: that function resolves
+    the interval's *descriptive* CUR attributes (product code, instance
+    type, ...), which stay constant across an interval's line items. This
+    function resolves the *priced* side -- real quantity, unit and rate per
+    component -- by calling the same ``price_<svc>()`` methods
+    ``ground_truth.py`` already uses, instead of the blended
+    ``get_<svc>_hourly_price()`` wrapper ``get_interval_cur_metadata`` calls.
+    Key parsing mirrors that function's branches exactly (same tuple
+    positions), so keep the two in sync if ``extract_billing_key`` changes.
+
+    Renderers must sum a resource-hour's line items to get its total cost;
+    never read ``base_cost``/``base_rate`` off :func:`get_interval_cur_metadata`
+    and also add these -- that double-bills.
+
+    Args:
+        interval: The closed billing interval to resolve.
+        pricing_loader: Loader for AWS pricing data.
+
+    Returns:
+        One or more :class:`~curgen.pricing.LineItem`, each with a real
+        ``quantity``, ``unit`` and ``rate`` (``cost = quantity * rate``).
+    """
+    key = interval.key
+    svc = interval.resource_type.lower().replace("-", "_")
+
+    if svc == "ec2":
+        instance_type = str(key[3]) if len(key) > 3 else "m5.large"
+        return pricing_loader.price_ec2(region=interval.region, instance_type=instance_type)
+
+    if svc == "elb":
+        lb_type = str(key[3]) if len(key) > 3 else "application"
+        lcu_hours = float(key[4]) if len(key) > 4 else 0.0
+        return pricing_loader.price_elb(
+            lb_type=lb_type, lcu_hours=lcu_hours, region=interval.region
+        )
+
+    if svc == "ebs":
+        volume_type = str(key[3]) if len(key) > 3 else "gp3"
+        size_gb = int(key[4]) if len(key) > 4 else 20
+        iops = int(key[5]) if len(key) > 5 and key[5] is not None else 3000
+        throughput = int(key[6]) if len(key) > 6 and key[6] is not None else 125
+        return pricing_loader.price_ebs(
+            volume_type=volume_type,
+            size_gb=size_gb,
+            iops=iops,
+            throughput=throughput,
+            region=interval.region,
+        )
+
+    if svc == "lambda":
+        memory_mb = int(key[4]) if len(key) > 4 else 128
+        return pricing_loader.price_lambda(memory_mb=memory_mb, region=interval.region)
+
+    if svc == "dynamodb":
+        billing_mode = str(key[3]) if len(key) > 3 else "PROVISIONED"
+        rcu = int(key[4]) if len(key) > 4 else 5
+        wcu = int(key[5]) if len(key) > 5 else 5
+        storage_gb = float(key[6]) if len(key) > 6 else 1.0
+        return pricing_loader.price_dynamodb(
+            billing_mode=billing_mode,
+            read_capacity_units=rcu,
+            write_capacity_units=wcu,
+            storage_gb=storage_gb,
+            region=interval.region,
+        )
+
+    if svc in ("eks_cluster", "eks"):
+        return pricing_loader.price_eks_cluster(region=interval.region)
+
+    if svc in ("eks_nodegroup", "nodegroup"):
+        instance_types = (
+            list(key[4]) if len(key) > 4 and isinstance(key[4], (list, tuple)) else ["t3.medium"]
+        )
+        desired_size = int(key[5]) if len(key) > 5 else 2
+        return pricing_loader.price_eks_nodegroup(
+            instance_types=instance_types,
+            desired_size=desired_size,
+            region=interval.region,
+        )
+
+    if svc == "ecs_service":
+        launch_type = str(key[4]) if len(key) > 4 else "FARGATE"
+        running_count = int(key[5]) if len(key) > 5 else 1
+        cpu = str(key[6]) if len(key) > 6 else "256"
+        memory = str(key[7]) if len(key) > 7 else "512"
+        return pricing_loader.price_ecs_service(
+            cpu=cpu,
+            memory=memory,
+            desired_count=running_count,
+            launch_type=launch_type,
+            region=interval.region,
+        )
+
+    if svc == "ecs_task":
+        launch_type = str(key[4]) if len(key) > 4 else "FARGATE"
+        cpu_val = str(key[5]) if len(key) > 5 else "256"
+        memory_val = str(key[6]) if len(key) > 6 else "512"
+        return pricing_loader.price_ecs_fargate(
+            cpu=cpu_val,
+            memory=memory_val,
+            region=interval.region,
+            spot=(launch_type == "FARGATE_SPOT"),
+        )
+
+    if svc == "elasticache":
+        engine = str(key[4]) if len(key) > 4 else "redis"
+        node_type = str(key[5]) if len(key) > 5 else "cache.t3.micro"
+        num_cache_nodes = int(key[6]) if len(key) > 6 else 1
+        return pricing_loader.price_elasticache(
+            node_type=node_type,
+            engine=engine,
+            num_nodes=num_cache_nodes,
+            region=interval.region,
+        )
+
+    if svc == "redshift":
+        node_type = str(key[4]) if len(key) > 4 else "dc2.large"
+        number_of_nodes = int(key[5]) if len(key) > 5 else 1
+        return pricing_loader.price_redshift(
+            node_type=node_type,
+            number_of_nodes=number_of_nodes,
+            region=interval.region,
+        )
+
+    if svc == "opensearch":
+        instance_type = str(key[4]) if len(key) > 4 else "m5.large.search"
+        instance_count = int(key[5]) if len(key) > 5 else 1
+        ebs_volume_size = int(key[6]) if len(key) > 6 else 20
+        ebs_volume_type = str(key[7]) if len(key) > 7 else "gp3"
+        dedicated_master_enabled = bool(key[8]) if len(key) > 8 else False
+        dedicated_master_type = str(key[9]) if len(key) > 9 and key[9] is not None else None
+        dedicated_master_count = int(key[10]) if len(key) > 10 else 0
+        return pricing_loader.price_opensearch(
+            instance_type=instance_type,
+            instance_count=instance_count,
+            ebs_volume_size=ebs_volume_size,
+            region=interval.region,
+            ebs_volume_type=ebs_volume_type,
+            dedicated_master_enabled=dedicated_master_enabled,
+            dedicated_master_type=dedicated_master_type,
+            dedicated_master_count=dedicated_master_count,
+        )
+
+    if svc == "rds":
+        engine = str(key[4]) if len(key) > 4 else "mysql"
+        db_instance_class = str(key[5]) if len(key) > 5 else "db.t3.medium"
+        allocated_storage = int(key[6]) if len(key) > 6 else 20
+        storage_type = str(key[7]) if len(key) > 7 else "gp2"
+        iops_val = int(key[8]) if len(key) > 8 and key[8] is not None else None
+        multi_az = bool(key[9]) if len(key) > 9 else False
+        return pricing_loader.price_rds(
+            engine=engine,
+            db_instance_class=db_instance_class,
+            allocated_storage=allocated_storage,
+            storage_type=storage_type,
+            iops=iops_val,
+            multi_az=multi_az,
+            region=interval.region,
+        )
+
+    if svc == "sqs":
+        fifo_queue = bool(key[4]) if len(key) > 4 else False
+        monthly_requests = int(key[5]) if len(key) > 5 else 0
+        return pricing_loader.price_sqs(
+            fifo_queue=fifo_queue,
+            monthly_requests=monthly_requests,
+            region=interval.region,
+        )
+
+    if svc == "sns":
+        fifo_topic = bool(key[4]) if len(key) > 4 else False
+        monthly_notifications = int(key[5]) if len(key) > 5 else 0
+        return pricing_loader.price_sns(
+            monthly_notifications=monthly_notifications,
+            region=interval.region,
+            fifo_topic=fifo_topic,
+        )
+
+    if svc == "s3":
+        storage_class = str(key[3]) if len(key) > 3 else "STANDARD"
+        storage_bytes = int(key[4]) if len(key) > 4 else 0
+        storage_gb = storage_bytes / (1024.0**3)
+        return pricing_loader.price_s3(
+            storage_class=storage_class,
+            storage_gb=storage_gb,
+            region=interval.region,
+        )
+
+    if svc in ("natgateway", "nat_gateway"):
+        data_processed_gb = float(key[4]) if len(key) > 4 else 0.0
+        return pricing_loader.price_natgateway(
+            data_processed_gb=data_processed_gb,
+            region=interval.region,
+        )
+
+    if svc in ("cloudwatchlogs", "cloudwatch_logs", "logs"):
+        stored_bytes = int(key[4]) if len(key) > 4 else 0
+        ingested_bytes = int(key[5]) if len(key) > 5 else 0
+        stored_gb = stored_bytes / (1024.0**3)
+        ingested_gb = ingested_bytes / (1024.0**3)
+        return pricing_loader.price_cloudwatchlogs(
+            stored_gb=stored_gb,
+            ingested_gb_per_month=ingested_gb,
+            region=interval.region,
+        )
+
+    if svc == "cloudfront":
+        monthly_reqs = int(key[5]) if len(key) > 5 else 0
+        dt_gb = float(key[6]) if len(key) > 6 else 0.0
+        return pricing_loader.price_cloudfront(
+            monthly_requests=monthly_reqs,
+            data_transfer_gb=dt_gb,
+            region=interval.region,
+        )
+
+    if svc in ("secretsmanager", "secrets_manager"):
+        monthly_api_calls = int(key[4]) if len(key) > 4 else 0
+        return pricing_loader.price_secretsmanager(
+            monthly_api_calls=monthly_api_calls,
+            region=interval.region,
+        )
+
+    if svc == "kms":
+        key_spec = str(key[4]) if len(key) > 4 else "SYMMETRIC_DEFAULT"
+        monthly_reqs = int(key[5]) if len(key) > 5 else 0
+        return pricing_loader.price_kms(
+            key_spec=key_spec,
+            monthly_requests=monthly_reqs,
+            region=interval.region,
+        )
+
+    if svc in ("apigateway", "api_gateway"):
+        api_type = str(key[4]) if len(key) > 4 else "REST"
+        monthly_reqs = int(key[5]) if len(key) > 5 else 0
+        return pricing_loader.price_apigateway(
+            api_type=api_type,
+            monthly_requests=monthly_reqs,
+            region=interval.region,
+        )
+
+    if svc == "bedrock":
+        provider = str(key[4]) if len(key) > 4 else "Amazon"
+        model_id = str(key[5]) if len(key) > 5 else "Nova 2.0 Lite"
+        tier = str(key[6]) if len(key) > 6 else "standard"
+        hourly_in = int(key[7]) if len(key) > 7 else 0
+        hourly_out = int(key[8]) if len(key) > 8 else 0
+        hourly_cr = int(key[9]) if len(key) > 9 else 0
+        hourly_cw = int(key[10]) if len(key) > 10 else 0
+        return pricing_loader.price_bedrock(
+            provider=provider,
+            model=model_id,
+            tier=tier,
+            input_tokens_per_hour=hourly_in,
+            output_tokens_per_hour=hourly_out,
+            cache_read_tokens_per_hour=hourly_cr,
+            cache_write_tokens_per_hour=hourly_cw,
+            region=interval.region,
+        )
+
+    # Generic fallback: no price_<svc>() exists for this resource type, so
+    # wrap the blended rate as a single passthrough item rather than
+    # silently pricing at zero.
+    meta = get_interval_cur_metadata(interval, pricing_loader)
+    return [
+        LineItem(
+            usage_type=meta.usage_type,
+            operation="",
+            unit="Hrs",
+            quantity=Decimal("1"),
+            rate=Decimal(str(meta.base_rate)),
+        )
+    ]
+
+
+@dataclass(frozen=True)
+class _IntervalFocusMetadata:
+    """Resolved vendor-neutral FOCUS attributes and base pricing for an interval.
+
+    Deliberately excludes ``usage_type`` and ``operation``: those are CUR
+    (AWS) vocabulary and must not leak into a FOCUS renderer.
+    """
+
+    service_name: str
+    service_category: str
+    service_subcategory: str
+    resource_type: str
+    region: str
+    base_cost: float
+    consumed_unit: str
+    pricing_unit: str
+
+
+# resource_type -> (ServiceName, ServiceCategory, ServiceSubcategory), following
+# the FOCUS v1.4 service taxonomy. Keyed by `Resource.resource_type` (not CUR's
+# `product_code`) so that services sharing a CUR product code (e.g. NAT
+# Gateway and EC2 both bill under "AmazonEC2") still resolve to distinct FOCUS
+# service identities.
+_FOCUS_SERVICE_INFO: dict[str, tuple[str, str, str]] = {
+    "ec2": ("Amazon Elastic Compute Cloud", "Compute", "Virtual Machine"),
+    "elb": ("Amazon Elastic Load Balancing", "Networking", "Load Balancing"),
+    "ebs": ("Amazon Elastic Block Store", "Storage", "Block Storage"),
+    "lambda": ("AWS Lambda", "Compute", "Serverless"),
+    "dynamodb": ("Amazon DynamoDB", "Databases", "NoSQL Database"),
+    "eks_cluster": ("Amazon Elastic Kubernetes Service", "Containers", "Container Orchestration"),
+    "eks_nodegroup": (
+        "Amazon Elastic Kubernetes Service",
+        "Containers",
+        "Container Orchestration",
+    ),
+    "ecs_service": ("Amazon Elastic Container Service", "Containers", "Container Orchestration"),
+    "ecs_task": ("Amazon Elastic Container Service", "Containers", "Container Orchestration"),
+    "elasticache": ("Amazon ElastiCache", "Databases", "Caching"),
+    "redshift": ("Amazon Redshift", "Analytics", "Data Warehouse"),
+    "opensearch": ("Amazon OpenSearch Service", "Analytics", "Search"),
+    "rds": ("Amazon Relational Database Service", "Databases", "Relational Database"),
+    "s3": ("Amazon Simple Storage Service", "Storage", "Object Storage"),
+    "sqs": ("Amazon Simple Queue Service", "Application Integration", "Messaging"),
+    "sns": ("Amazon Simple Notification Service", "Application Integration", "Messaging"),
+    "natgateway": ("Amazon Virtual Private Cloud", "Networking", "NAT Gateway"),
+    "cloudfront": ("Amazon CloudFront", "Networking", "Content Delivery Network"),
+    "cloudwatchlogs": ("Amazon CloudWatch", "Management and Governance", "Monitoring"),
+    "kms": ("AWS Key Management Service", "Security, Identity, & Compliance", "Key Management"),
+    "apigateway": ("Amazon API Gateway", "Application Integration", "API Management"),
+    "secretsmanager": (
+        "AWS Secrets Manager",
+        "Security, Identity, & Compliance",
+        "Secrets Management",
+    ),
+    "bedrock": (
+        "Amazon Bedrock",
+        "Artificial Intelligence",
+        "Foundation Models",
+    ),
+}
+
+_FOCUS_DEFAULT_SERVICE_INFO: tuple[str, str, str] = ("AWS", "Other", "Other")
+
+
+def get_interval_focus_metadata(
+    interval: BillingInterval,
+    pricing_loader: PricingLoader,
+) -> _IntervalFocusMetadata:
+    """Resolve vendor-neutral FOCUS attributes and base pricing for an interval.
+
+    Reuses :func:`get_interval_cur_metadata`'s per-service pricing resolution
+    internally (same module, not exported to renderers) but strips away
+    CUR-vocabulary fields (``usage_type``, CUR's ``product_code``) before
+    returning, so a FOCUS renderer importing only this function never has
+    access to AWS-line-item-shaped data.
+
+    Args:
+        interval: The closed billing interval to resolve.
+        pricing_loader: Loader for AWS pricing data.
+
+    Returns:
+        The resolved vendor-neutral per-interval FOCUS metadata.
+    """
+    cur_meta = get_interval_cur_metadata(interval, pricing_loader)
+    svc = interval.resource_type.lower().replace("-", "_")
+    service_name, service_category, service_subcategory = _FOCUS_SERVICE_INFO.get(
+        svc, _FOCUS_DEFAULT_SERVICE_INFO
+    )
+    return _IntervalFocusMetadata(
+        service_name=service_name,
+        service_category=service_category,
+        service_subcategory=service_subcategory,
+        resource_type=interval.resource_type,
+        region=interval.region,
+        base_cost=cur_meta.base_cost,
+        consumed_unit="Hours",
+        pricing_unit="Hours",
+    )
+
+
+def hourly_expansion_anchor_expr(start_time_col: str = "start_time") -> pl.Expr:
+    """Build the ``start_hour`` anchor expression for hourly expansion.
+
+    Anchors at the first hour boundary at or after ``start_time``, not the
+    truncated hour containing it. A mid-hour start (e.g. a resource going
+    ``pending`` -> ``running`` seconds after the hour tick) never bills the
+    hour it lands in, matching ground truth's hourly checkpoint, which
+    snapshots state at the boundary itself (before the transition) and so
+    drops that partial hour rather than prorating it. Boundary-exact starts
+    are unaffected.
+    """
+    truncated = pl.col(start_time_col).dt.truncate("1h")
+    return (
+        pl.when(pl.col(start_time_col) == truncated)
+        .then(truncated)
+        .otherwise(truncated + pl.duration(hours=1))
+    )
+
+
+def _evaluate_varying_cost_expr(
+    interval: BillingInterval,
+    meta: _IntervalCURMetadata,
+    spec: UsageGeneratorSpec,
+    pricing_loader: PricingLoader,
+) -> tuple[pl.Expr, pl.Expr]:
+    """Build expressions for (cost, rate) when an interval carries a UsageGeneratorSpec."""
+    qty_expr = spec.evaluate_expr("hour_offset")
+    target = spec.target_attribute.lower()
+    svc = interval.resource_type.lower().replace("-", "_")
+
+    if spec.unit_rate is not None:
+        cost_expr = qty_expr * pl.lit(float(spec.unit_rate))
+        return cost_expr, cost_expr
+
+    if svc == "s3":
+        storage_class = str(interval.key[3]) if len(interval.key) > 3 else "STANDARD"
+        unit_rate = pricing_loader.get_s3_hourly_price(
+            storage_class=storage_class,
+            storage_gb=1.0,
+            region=interval.region,
+        )
+        if target in ("storage_bytes", "bytes", "usage") and (
+            spec.base_value >= 1024 or spec.growth_rate >= 1024
+        ):
+            gb_expr = qty_expr / (1024.0**3)
+        else:
+            gb_expr = qty_expr
+        cost_expr = gb_expr * pl.lit(float(unit_rate))
+        return cost_expr, cost_expr
+
+    if svc == "lambda":
+        memory_mb = int(interval.key[4]) if len(interval.key) > 4 else 128
+        unit_rate = pricing_loader.get_lambda_hourly_price(
+            memory_mb=memory_mb,
+            region=interval.region,
+            estimated_invocations_per_hour=1,
+        )
+        cost_expr = qty_expr * pl.lit(float(unit_rate))
+        return cost_expr, cost_expr
+
+    if target in ("multiplier", "factor", "pct"):
+        cost_expr = pl.lit(float(meta.base_cost)) * qty_expr
+        return cost_expr, cost_expr
+
+    if meta.base_cost > 0.0 and spec.base_value > 0.0:
+        unit_rate = meta.base_cost / spec.base_value
+        cost_expr = qty_expr * pl.lit(float(unit_rate))
+        return cost_expr, cost_expr
+
+    cost_expr = qty_expr
+    return cost_expr, cost_expr
+
+
+def expand_intervals_to_hours(
+    intervals: Sequence[BillingInterval],
+    pricing_loader: PricingLoader | None = None,
+    generator_specs: Mapping[str, UsageGeneratorSpec] | None = None,
+    sort_columns: Sequence[str] | None = None,
+) -> pl.DataFrame:
+    """Expand billing intervals into hourly CUR rows using Polars vectorized expressions.
+
+    Args:
+        intervals: Sequence of closed `BillingInterval`s.
+        pricing_loader: Optional loader for AWS pricing data. If omitted, default is used.
+        generator_specs: Optional dictionary of `UsageGeneratorSpec`s keyed by `resource_id`.
+        sort_columns: Optional explicit list of columns to sort by before returning.
+
+    Returns:
+        A Polars DataFrame containing the expanded hourly records matching legacy CUR columns.
+    """
+    # 1. Filter to billable intervals with non-zero duration
+    billable = [i for i in intervals if i.is_billable and i.start_time < i.end_time]
+    if not billable:
+        return pl.DataFrame(schema=dict.fromkeys(CUR_COLUMNS, pl.String))
+
+    loader = pricing_loader if pricing_loader is not None else PricingLoader()
+
+    steady_records: dict[str, list[Any]] = {
+        "resource_id": [],
+        "account_id": [],
+        "start_time": [],
+        "end_time": [],
+        "product_code": [],
+        "usage_type": [],
+        "unblended_cost": [],
+        "unblended_rate": [],
+        "instance_type": [],
+        "region": [],
+        "lb_type": [],
+        "volume_type": [],
+        "memory_size": [],
+        "billing_mode": [],
+    }
+
+    varying_dfs: list[pl.DataFrame] = []
+
+    # 2. Separate into steady intervals vs varying intervals with generator specs
+    for interval in billable:
+        spec = getattr(interval, "generator_spec", None) or (
+            generator_specs.get(interval.resource_id) if generator_specs else None
+        )
+        meta = get_interval_cur_metadata(interval, loader)
+
+        if spec is None:
+            steady_records["resource_id"].append(interval.resource_id)
+            steady_records["account_id"].append(interval.account_id)
+            steady_records["start_time"].append(interval.start_time)
+            steady_records["end_time"].append(interval.end_time)
+            steady_records["product_code"].append(meta.product_code)
+            steady_records["usage_type"].append(meta.usage_type)
+            steady_records["unblended_cost"].append(f"{meta.base_cost:.10f}")
+            steady_records["unblended_rate"].append(f"{meta.base_rate:.10f}")
+            steady_records["instance_type"].append(meta.instance_type)
+            steady_records["region"].append(meta.region)
+            steady_records["lb_type"].append(meta.lb_type)
+            steady_records["volume_type"].append(meta.volume_type)
+            steady_records["memory_size"].append(meta.memory_size)
+            steady_records["billing_mode"].append(meta.billing_mode)
+        else:
+            var_df = pl.DataFrame(
+                {
+                    "resource_id": [interval.resource_id],
+                    "account_id": [interval.account_id],
+                    "start_time": [interval.start_time],
+                    "end_time": [interval.end_time],
+                    "product_code": [meta.product_code],
+                    "usage_type": [meta.usage_type],
+                    "instance_type": [meta.instance_type],
+                    "region": [meta.region],
+                    "lb_type": [meta.lb_type],
+                    "volume_type": [meta.volume_type],
+                    "memory_size": [meta.memory_size],
+                    "billing_mode": [meta.billing_mode],
+                }
+            )
+
+            # Vectorized hourly expansion
+            var_expanded = (
+                var_df.with_columns(start_hour=hourly_expansion_anchor_expr())
+                .with_columns(
+                    usage_start=pl.datetime_ranges(
+                        "start_hour",
+                        "end_time",
+                        interval="1h",
+                        closed="left",
+                    )
+                )
+                .explode("usage_start", empty_as_null=False)
+                .drop_nulls("usage_start")
+                .with_columns(
+                    usage_end=pl.col("usage_start") + pl.duration(hours=1),
+                    hour_offset=(pl.col("usage_start") - pl.col("start_hour")).dt.total_hours(),
+                )
+            )
+
+            cost_expr, rate_expr = _evaluate_varying_cost_expr(interval, meta, spec, loader)
+            var_expanded = var_expanded.with_columns(
+                unblended_cost=cost_expr.map_elements(
+                    lambda x: f"{float(x):.10f}", return_dtype=pl.String
+                ),
+                unblended_rate=rate_expr.map_elements(
+                    lambda x: f"{float(x):.10f}", return_dtype=pl.String
+                ),
+            )
+            varying_dfs.append(var_expanded)
+
+    # 3. Vectorized expansion of steady intervals
+    expanded_parts: list[pl.DataFrame] = []
+    if steady_records["resource_id"]:
+        steady_df = pl.DataFrame(steady_records)
+        steady_expanded = (
+            steady_df.with_columns(start_hour=hourly_expansion_anchor_expr())
+            .with_columns(
+                usage_start=pl.datetime_ranges(
+                    "start_hour",
+                    "end_time",
+                    interval="1h",
+                    closed="left",
+                )
+            )
+            .explode("usage_start", empty_as_null=False)
+            .drop_nulls("usage_start")
+            .with_columns(
+                usage_end=pl.col("usage_start") + pl.duration(hours=1),
+            )
+        )
+        expanded_parts.append(steady_expanded)
+
+    if varying_dfs:
+        for vdf in varying_dfs:
+            # Keep common columns
+            v_common = vdf.select(
+                "resource_id",
+                "account_id",
+                "start_time",
+                "end_time",
+                "product_code",
+                "usage_type",
+                "unblended_cost",
+                "unblended_rate",
+                "instance_type",
+                "region",
+                "lb_type",
+                "volume_type",
+                "memory_size",
+                "billing_mode",
+                "start_hour",
+                "usage_start",
+                "usage_end",
+            )
+            expanded_parts.append(v_common)
+
+    if not expanded_parts:
+        return pl.DataFrame(schema=dict.fromkeys(CUR_COLUMNS, pl.String))
+
+    full_df = pl.concat(expanded_parts)
+
+    # 4. Hoist ISO timestamp formatting: pre-compute formatted strings for unique hour timestamps
+    unique_start_dts = full_df["usage_start"].unique().to_list()
+    unique_end_dts = full_df["usage_end"].unique().to_list()
+    distinct_dts = set(unique_start_dts)
+    distinct_dts.update(unique_end_dts)
+
+    ts_lut: dict[datetime, str] = {dt: dt.strftime("%Y-%m-%dT%H:%M:%SZ") for dt in distinct_dts}
+
+    # 5. Populate the exact legacy CUR columns
+    result_df = full_df.with_columns(
+        pl.col("usage_start").replace_strict(ts_lut).alias("lineItem/UsageStartDate"),
+        pl.col("usage_end").replace_strict(ts_lut).alias("lineItem/UsageEndDate"),
+    ).select(
+        pl.col("lineItem/UsageStartDate"),
+        pl.col("lineItem/UsageEndDate"),
+        pl.col("resource_id").alias("lineItem/ResourceId"),
+        pl.col("account_id").alias("lineItem/UsageAccountId"),
+        pl.col("product_code").alias("lineItem/ProductCode"),
+        pl.col("usage_type").alias("lineItem/UsageType"),
+        pl.col("unblended_cost").alias("lineItem/UnblendedCost"),
+        pl.col("unblended_rate").alias("lineItem/UnblendedRate"),
+        pl.col("instance_type").alias("product/instanceType"),
+        pl.col("region").alias("product/region"),
+        pl.col("lb_type").alias("product/loadBalancerType"),
+        pl.col("volume_type").alias("product/volumeType"),
+        pl.col("memory_size").alias("product/memorySize"),
+        pl.col("billing_mode").alias("product/billingMode"),
+    )
+
+    # 6. Explicit deterministic sort before output
+    sort_by = (
+        list(sort_columns)
+        if sort_columns is not None
+        else [
+            "lineItem/UsageStartDate",
+            "lineItem/ResourceId",
+            "lineItem/UsageType",
+            "lineItem/ProductCode",
+        ]
+    )
+    return result_df.sort(sort_by)

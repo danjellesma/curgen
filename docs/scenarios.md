@@ -1,0 +1,478 @@
+# Scenario Authoring
+
+A scenario is a YAML file describing an estate and the changes that happen to it over time.
+You only need one when the [presets](presets.md) do not fit: run it with
+`curgen run --scenario FILE.yaml`. This is the full authoring reference. For the *reference
+data*, see the pages generated from the code: [actions](reference/actions.md),
+[selectors](reference/selectors.md), [pricing](reference/pricing.md) and
+[schema](reference/schema.md).
+
+Start with a shipped scenario rather than a blank file. `scenarios/presets/` has complete companies, `scenarios/teaching/`
+has small, focused examples, and `scenarios/archetypes/` has two realistic multi-service estates.
+
+---
+
+## Top-level keys
+
+| Key | Required | Does anything? |
+|---|---|---|
+| `simulation` | **yes** | Accounts, regions, start date, duration |
+| `seed` | **yes** | Makes the whole run reproducible |
+| `company` | **yes** | A name for the bill |
+| `scripted_events` | no | Exact changes at exact hours. **The core of most scenarios.** |
+| `baseline` | no | Resources that already exist, plus simulated waste |
+| `stochastic_events` | no | Seeded random churn, for five services |
+| `patterns` | no | Recurring calendar-driven changes, compiled into scripted events |
+| `anomalies` | no | Labelled cost events, written to `ground_truth/anomalies.json` |
+| `output` | no | Only `ground_truth_enabled` affects anything (see below) |
+| `scenario_name` | no | Used for the run directory name and the output banner |
+| `version` | no | Free-form |
+| `growth_curve` | no | **Parsed, validated, and never read.** Reserved. |
+| `tech_mix` | no | **Parsed and never read.** Reserved. |
+| `tagging_policy` | no | **Parsed and never read.** Reserved. |
+
+An **unknown top-level key is a hard load error** (`extra="forbid"`), so a typo like
+`base_line:` fails immediately. That is deliberate — but it does not extend to nested models,
+which vary (see the warning under [baseline](#baseline)).
+
+---
+
+## `simulation`
+
+```yaml
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 72          # 1..8760
+  accounts:
+    - id: "123456789012"      # exactly 12 digits, required
+      name: "Production"
+      regions: ["us-east-1"]
+```
+
+`duration_hours` is capped at 8760 (one year). Each account needs `id`, `name` and at least one
+region; region names must start with a real AWS prefix (`af-`, `ap-`, `ca-`, `eu-`, `il-`, `me-`,
+`mx-`, `sa-`, `us-`, `us-gov-`), though the set is not otherwise validated.
+
+The bundled pricing snapshot covers all 36 standard regions, GovCloud included, so every
+region using one of those prefixes bills from real data. A region with a valid prefix but no
+pricing block (for example `eu-west-4`) is accepted by the validator and recorded as a pricing
+fallback at run time.
+
+### Consolidated billing (payer accounts)
+
+```yaml
+  accounts:
+    - id: "123456789012"
+      name: "Payer"
+      regions: ["us-east-1"]
+    - id: "234567890123"
+      name: "Staging"
+      regions: ["us-east-1"]
+      payer_account_id: "123456789012"   # optional
+```
+
+`payer_account_id` puts the account in an AWS Organizations payer/member relationship, which
+sets `bill_payer_account_id` / `bill_payer_account_name` on CUR rows while leaving the usage
+account columns pointing at the member. Omit it and the account pays for itself, which is the
+default and the common case.
+
+The hierarchy is **single-level**, matching Organizations. Four things are rejected at load
+time: a payer that is not in the `accounts` list, an account naming itself as its own payer, a
+chained hierarchy (a payer that itself has a payer), and an id that is not 12 digits.
+
+---
+
+## `seed`
+
+Required, and the basis of every reproducibility guarantee. The same scenario plus the same
+seed produces byte-identical CUR and ground truth, independent of `PYTHONHASHSEED` — the
+set-ordering nondeterminism that used to qualify this is fixed and guarded by
+`tests/test_hash_seed_independence.py`. Byte-identity still holds only within one pyarrow version;
+see [Limitations](limitations.md#correctness-and-reproducibility).
+
+`--seed N` on the CLI overrides the file. The stochastic planner draws from its own generator
+seeded `seed + 1`, so adding or removing stochastic configuration does not perturb the resource
+IDs that the main generator produces.
+
+---
+
+## `scripted_events`
+
+The main event list. Each entry names an hour and an action:
+
+```yaml
+scripted_events:
+  - hour: 0
+    action: launch_instances
+    count: 10
+    instance_type: t3.micro
+
+  - hour: 24
+    action: terminate_instances
+    count: 5
+    selector: "instance_type=t3.micro"
+```
+
+Two rules are enforced **at load time**, both of which have caught real bugs:
+
+- **Entries must be in chronological order.** Out-of-order entries are rejected. Equal hours
+  are fine.
+- **No event may sit at or past `duration_hours`.** `hour == duration_hours` counts as past,
+  because such an event could never fire.
+
+Beyond `hour` and `action`, a `ScriptedEvent` accepts roughly 90 service-specific fields
+(`count`, `instance_type`, `volume_type`, `desired_size`, `engine`, …). An unrecognised *field*
+is accepted and warned about rather than rejected, but an unrecognised *action* is a hard error
+— so a misspelled action can never silently do nothing.
+
+All 73 actions, with descriptions: [`reference/actions.md`](reference/actions.md).
+All 72 selector keys: [`reference/selectors.md`](reference/selectors.md).
+
+Two kinds of action are easy to miss, because neither creates or destroys anything:
+
+- `modify_instance_type` stops an instance, changes its type and starts it again. Cost changes
+  while the resource stays the same.
+- `update_*` actions change a usage-volume attribute mid-life, which models cost drift with no
+  infrastructure change at all.
+
+### The hour offset
+
+An event scripted at hour *H* is first visible in the `hourly_checkpoint` ground-truth record at
+hour *H+1*, because a checkpoint reports the delta of the hour that just closed. In CUR rows the
+change appears in the hour interval beginning at *H*. If you are writing a detector against
+ground truth, that +1 matters.
+
+---
+
+## `baseline`
+
+Resources that already exist before the simulation window opens — the estate you inherited
+rather than the one you built. This is what makes cost-*attribution* testing possible, since
+there is no creation event to attribute the baseline spend to.
+
+```yaml
+baseline:
+  resources:
+    - service: ec2
+      count: 8
+      instance_type: t3.medium
+      age_days: 120
+      tags: {team: engineering, env: prod, Name: web-server}
+
+    - service: rds
+      count: 1
+      db_instance_class: db.r5.large
+      engine: postgres
+      multi_az: true
+      age_days: 300
+
+    - service: dynamodb
+      count: 4
+      billing_mode: PROVISIONED
+      read_capacity_units: 25      # note: not `rcu`
+      write_capacity_units: 10     # note: not `wcu`
+      tags: {team: data}
+
+  waste:
+    - type: stopped_instances
+      count: 3
+      instance_type: t3.large
+      age_days: 45
+      tags: {env: dev}
+```
+
+### Only 8 of the 20 services can be baseline resources
+
+`ec2`, `ebs`, `elb`, `lambda`, `dynamodb`, `rds`, `elasticache`, `s3`. The other twelve are
+rejected with a message pointing you at `scripted_events`. Every service is fully usable via
+scripted events; only the baseline path is restricted.
+
+### Three things that will surprise you
+
+1. **`state` is largely ignored.** Only EC2 reads it, and only the literal string `stopped` does
+   anything — every other value, including a typo, yields a *running* resource. For the other
+   seven services the director forces the final state and never reads `state` at all. Some
+   shipped scenarios carry `state: in-use` or `state: available` for readability; those values do
+   nothing. Set it for humans, not for behaviour.
+
+2. **Baseline resources produce no ground-truth creation records.** They bill in CUR from hour 0
+   with a creation date backdated by `age_days`, but they appear in `ground_truth/*.jsonl` only
+   as part of the hour-0 checkpoint — there is no `state_change` record for them, by design.
+   Their cost is *not* attributed to any event, which is exactly the point: an agent should
+   conclude "this spend has no explanation in the event stream."
+
+3. **Misspelled keys under `baseline:` are a load error.** `resource:` instead of `resources:`,
+   or `wastes:` instead of `waste:`, fails with a message naming the key.
+
+Missing per-service fields get a hardcoded fallback rather than an error: an EC2 baseline with
+no `instance_type` becomes `t3.micro`; RDS with no class becomes `db.t3.medium`; S3 buckets get
+generated names. There are no per-service required fields.
+
+### Waste
+
+`baseline.waste` adds resources representing common waste patterns. Exactly four types:
+`stopped_instances`, `unattached_ebs`, `unused_alb`, `idle_rds`. (Two others were removed
+because they were accepted here but silently produced nothing.)
+
+Waste is **metadata-free**: there is no `waste.json` and no waste records anywhere. Waste
+resources are indistinguishable from ordinary ones in the output except by their tags and state
+— which is the point, since a realistic tagging mess is what you want to test against.
+
+Note `WastePattern.age_days` defaults to **30**, while `BaselineResource.age_days` defaults to 0.
+
+---
+
+## `stochastic_events`
+
+Seeded random churn, for **EC2, Lambda, EBS, DynamoDB and RDS only**. Instead of listing every
+launch, you declare a rate and let the seeded generator do it.
+
+```yaml
+stochastic_events:
+  ec2:
+    launch:
+      rate_per_day: [2, 5]
+      instance_types:
+        - {type: t3.micro, weight: 0.5}
+        - {type: t3.small,  weight: 0.3}
+        - {type: m5.large,  weight: 0.2}
+      tags: {source: stochastic}
+    terminate:
+      rate_per_day: [1, 3]
+      selector: "state=running"
+      min_lifetime_hours: 4
+  ebs:
+    create:
+      rate_per_day: [0, 1]
+      volume_types: ["gp3"]
+      size_range: [20, 100]
+    delete:
+      rate_per_day: [0, 1]
+      min_lifetime_hours: 24
+```
+
+### `rate_per_day` means what it says, and the distinction matters
+
+`rate_per_day: [2, 5]` is **not** five independent per-hour trials. For each calendar day the
+generator draws **one** integer in `[2, 5]` and emits that many events, each placed at a uniformly
+random second within that day. So `[0, 1]` gives a genuinely occasional event; `[2, 5]` gives
+between two and five every single day, with no variance in *whether* something happens.
+
+Day 0 is like any other day — there is no ramp-up, and events can fire in the first minute of
+hour 0.
+
+Everything is precomputed once when the director is constructed, from a generator seeded
+`seed + 1`, so the timeline is fully deterministic and independent of what the simulation does.
+
+### Field reference
+
+| Service | Create | Delete |
+|---|---|---|
+| EC2 | `rate_per_day`*, `instance_types`*, `region`, `tags` | `rate_per_day`*, `selector`, `min_lifetime_hours` |
+| Lambda | `rate_per_day`*, `runtimes`, `memory_range`, `tags` | `rate_per_day`*, `selector`, `min_lifetime_hours` |
+| EBS | `rate_per_day`*, `volume_types`, `size_range`, `tags` | `rate_per_day`*, `selector`, `min_lifetime_hours` |
+| DynamoDB | `rate_per_day`*, `billing_modes`, `rcu_range`, `wcu_range`, `tags` | `rate_per_day`*, `selector`, `min_lifetime_hours` |
+| RDS | `rate_per_day`*, `db_instance_classes`, `engines`, `allocated_storage_range`, `tags` | `rate_per_day`*, `selector`, `min_lifetime_hours` |
+
+`*` required. Ranges are `[min, max]` pairs with defaults: `memory_range [128, 1024]`,
+`size_range [50, 500]`, `rcu_range [5, 100]`, `wcu_range [5, 50]`,
+`allocated_storage_range [20, 100]`.
+
+Notes:
+- **Weights must sum to 1.0** (±0.01), and each weight must be strictly positive — a `0` weight
+  is rejected. Use a small epsilon if you want "almost never".
+- `min_lifetime_hours` stops the generator deleting something it just created.
+- **The `*_range` lists are not bounds-checked.** A reversed range such as `size_range: [500, 50]`
+  passes validation and then fails at runtime. Order matters: min first.
+- Write `lambda:` in YAML, not `lambda_`.
+
+---
+
+## `patterns`
+
+Recurring, calendar-driven changes. At load time every pattern is **compiled into ordinary
+`scripted_events`**, so by the time the simulation runs the two are indistinguishable.
+
+```yaml
+patterns:
+  - name: business_hours_web_scaling
+    schedule: "weekdays 08:00-20:00"
+    actions_on_start:
+      - action: launch_instances
+        count: 4
+        instance_type: t3.medium
+        tags: {team: engineering, scaling: business-hours}
+    actions_on_end:
+      - action: terminate_instances
+        count: 4
+        selector: "tag:scaling=business-hours"    # finds exactly what on_start created
+```
+
+A `PatternAction` is a `ScriptedEvent` **without the `hour`**, plus `count`, `selector`,
+`instance_type`, `desired_size` and `tags`. Anything else you write rides through to the
+compiled event.
+
+The tag-then-select handshake above is the idiom: tag what you create so the teardown can find
+exactly that and nothing else.
+
+### Schedule grammar
+
+| Form | Fires | `actions_on_end`? |
+|---|---|---|
+| `weekdays HH:MM-HH:MM` | Every Mon-Fri, within the window | yes, at each window close |
+| `daily HH:MM-HH:MM` | Every day, within the window | yes |
+| `weekends HH:MM-HH:MM` | Every Sat-Sun, within the window | yes |
+| `daily HH:MM` | Once per day, one-shot | **no** |
+| `weekdays HH:MM` | Once per weekday | **no** |
+| `weekends HH:MM` | Once per weekend day | **no** |
+| `mondays HH:MM` (any day name) | Once per that weekday | **no** |
+
+Three things that bite:
+
+- **`HH:MM` must be zero-padded.** `daily 9:00` is rejected when the scenario loads, like any
+  schedule that matches none of the forms above.
+- **Minutes are parsed and then discarded** — events snap to the hour boundary.
+- **`actions_on_end` is never emitted on the one-shot forms.** Use a range form if you need a
+  teardown.
+
+Day *N* is simulation day *N* counted from `start_date`, matched on the calendar weekday of that
+date. `start_date`'s time of day is irrelevant.
+
+Events that fall past `duration_hours` are dropped with a warning rather than rejected — unlike
+`scripted_events`, where the same situation is a hard error.
+
+Because patterns vanish into `scripted_events`, **`--dry-run` over-reports the event count** on a
+pattern scenario, and nothing in the ground truth records that an event came from a pattern.
+
+---
+
+## `anomalies`
+
+A labelled cost event, for evaluating a detector against a known answer.
+
+```yaml
+anomalies:
+  - name: forgotten_test_rds
+    day: 8
+    hour: 10
+    description: "QA created test RDS instances that were never cleaned up"
+    severity: medium          # low | medium | high | critical
+    events:
+      - action: create_rds_instances
+        count: 2
+        db_instance_class: db.r5.large
+        engine: postgres
+        tags: {team: qa, env: test}
+    expected_detection:
+      cost_delta_per_hour: 0.5063
+      explanation: "2 test RDS instances, likely forgotten after the QA sprint"
+      affected_service: rds
+      affected_team: qa
+```
+
+`day` is a **0-indexed simulation day**; the absolute hour is `day * 24 + hour`. Every entry in
+`events` lands on that one hour — an anomaly cannot span hours.
+
+Output goes to `ground_truth/anomalies.json`: a JSON array in declaration order, one object per
+anomaly, carrying `name`, `day`, `hour`, `sim_hour`, `description`, `severity` and — only if you
+declared it — `expected_detection`.
+
+### Three traps
+
+1. **An anomaly is listed in `anomalies.json` whether or not its events did anything.** A run
+   now makes a no-op loud: a selector that matches nothing is a `zero_match_events` entry, and a
+   matched resource the action refuses (wrong type, wrong state, a `PAY_PER_REQUEST` table for
+   `update_table_capacity`) is a `refused_actions` entry. Both appear in `manifest.json`, and
+   `--strict` exits 3 on either. Run your scenario with `--strict`.
+2. **`count` takes the lowest IDs among everything the selector matches.** Selection is scoped
+   to the action's target type ([reference/actions.md](reference/actions.md)), but not beyond
+   that. `update_table_capacity` with `selector: "tag:team=data"` and `count: 3` takes any three
+   DynamoDB tables carrying that tag, stochastic ones included. Narrow the selector to the
+   resources you mean, e.g. `tag:team=data,tag:env=prod,billing_mode=PROVISIONED`.
+   `mid_size_saas/dynamodb_capacity_explosion` hit stochastic tables this way.
+3. **For your own scenarios, `expected_detection` is annotation.** Nothing at run time compares
+   `cost_delta_per_hour` to the actual delta. A wrong value produces a wrong answer key, not an
+   error. For the shipped archetypes it *is* checked: `TestAnomalyCostDelta` in
+   `tests/test_anomaly_verification.py` asserts each one exactly. The `events` list is **not**
+   written to the file.
+
+An anomaly at or past `duration_hours` is a load error. It used to be skipped with a warning
+while staying in `anomalies.json`.
+
+`anomalies.json` is only produced when ground truth is enabled; there is no way to emit it on its
+own.
+
+---
+
+## `output`
+
+```yaml
+output:
+  ground_truth_enabled: true    # the only key that does anything
+```
+
+- **`ground_truth_enabled`** — set `false` to skip the ground-truth JSONL entirely, which also
+  skips the per-hour re-pricing of every resource and saves roughly 27% of runtime. CUR output
+  is unaffected. `--no-ground-truth` / `--ground-truth` override this either way.
+- **`cur.aggregation_enabled`** (default `false`) and **`cur.hourly_window_days`** (default 7):
+  when enabled, usage before the last `hourly_window_days` days of the run is rolled up to daily
+  rows. `--fidelity` overrides `aggregation_enabled` either way. Only the `scale/` scenarios turn
+  it on, because the archetype and teaching scenarios are for hour-by-hour anomaly detection.
+  The rules are in [OUTPUT_FORMAT_SPEC.md](OUTPUT_FORMAT_SPEC.md#daily-aggregation).
+- **`cur.compression`**: accepted and validated, then **never read**. `parquet_writer.py` takes
+  its own compression parameter, so setting it changes nothing.
+
+Apart from `compression`, every `output:` key now takes effect.
+
+---
+
+## Validation errors you may hit
+
+Everything below fails when the scenario **loads**, before any simulation, with a message naming
+the offending path:
+
+- unknown top-level key, unknown `action`, unknown selector key (with a did-you-mean suggestion,
+  and `service` → `resource_type` as an alias hint)
+- an unknown key under `baseline:`, an unrecognised pattern `schedule`, and an unknown `action`
+  inside a `patterns` or `anomalies` entry
+- scripted events out of chronological order, or at/past `duration_hours`
+- account id not 12 digits; payer not in the accounts list; self-payer; chained payer hierarchy
+- invalid region prefix; `duration_hours` outside 1–8760; empty accounts list
+- invalid baseline `service` or `waste.type`; invalid anomaly `severity`
+- `rate_per_day` negative or reversed; instance-type weights not summing to ~1.0
+
+Validate early and often with `--dry-run`, which loads and compiles the whole scenario without
+simulating.
+
+---
+
+## Shipped scenarios
+
+Start with `scenarios/presets/`, the ready-made companies listed in the
+[preset table](reference/presets.md). Their YAML is a good base for your own scenario. The files
+below each demonstrate one feature. `scenarios/scale/` holds internal performance benchmarks,
+not examples.
+
+| Scenario | Demonstrates |
+|----------|--------------|
+| `teaching/cost_change_detection.yaml` | 5 scripted cost changes over 3 days; the golden-dataset source |
+| `teaching/baseline_example.yaml` | Pre-existing resources with no creation event to attribute to |
+| `teaching/attribution_shift.yaml` | Traffic moving between services at constant total cost |
+| `teaching/cost_spike_scenarios.yaml` | Several spike shapes for threshold detectors |
+| `teaching/short_lived_resources.yaml` | Resources that live and die within hours |
+| `teaching/simple_lifecycle.yaml` | The simplest possible launch/terminate case |
+| `teaching/ec2_ebs_lifecycle.yaml` | EC2 and EBS together, with mid-life volume resizing |
+| `teaching/full_lifecycle_test.yaml` | Stop → change instance type → start |
+| `teaching/stochastic_ec2.yaml`, `stochastic_simple.yaml` | Seeded churn |
+| `teaching/multi_account_simple.yaml` | Several accounts in one bill |
+| `teaching/consolidated_billing.yaml` | Payer/member hierarchy, 1 payer and 3 members |
+| `teaching/multi_region.yaml` | Two regions at their different real published rates |
+| `archetypes/saas_startup.yaml` | Baseline + waste + patterns + anomalies + stochastic, all together |
+| `archetypes/mid_size_saas.yaml` | The same, wider service mix |
+| `scale/1k_resources.yaml` | Fastest non-trivial smoke test |
+| `scale/10k_resources.yaml` | Medium scale; also the `--no-ground-truth` benchmark |
+| `scale/50k_resources.yaml`, `scale/100k_resources.yaml` | Performance and enterprise scale |
+| `scale/large_multi_service.yaml` | All 20 services in one run |
+| `production_realistic_full.yaml` | Every supported service at once |
+
+`archetypes/saas_startup.yaml` is the one to read if you want to see every section in context.

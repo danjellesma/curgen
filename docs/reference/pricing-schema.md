@@ -1,0 +1,251 @@
+<!-- GENERATED FILE -- do not edit. Run `uv run python scripts/gen_docs.py`. -->
+
+# Pricing Schema Reference
+
+Generated from `pricing/aws_pricing.schema.json`, the contract for the pricing data in `pricing/aws_pricing.json`. It lists every key `PricingLoader` reads; `tests/test_pricing_schema.py` fails if the loader and the schema disagree in either direction. `scripts/import_pricing.py` validates a new pricing artifact against it before the artifact replaces the bundled one.
+
+Paths are relative to `services.<service>.<region>`. `<key>` is a map key: an instance type, engine, node type or memory size. **Required** means a complete region block must carry the key unless the artifact lists it in `provenance.omitted`; *planned* keys are requested but not read yet. Each exported service's AWS offer must be dated in `provenance.offers`.
+
+## `apigateway`
+
+AWS offer: `AmazonApiGateway`.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `REST.requests_per_million` | yes | USD per million requests, first paid tier | 0 < x < 10 |
+| `HTTP.requests_per_million` | yes | USD per million requests, first paid tier | 0 < x < 10 |
+| `WEBSOCKET.messages_per_million` | yes | USD per million messages, first paid tier | 0 < x < 10 |
+| `WEBSOCKET.connection_minutes_per_million` | yes | USD per million connection-minutes | 0 < x < 10 |
+
+## `bedrock`
+
+AWS offer: `AmazonBedrock`, `AmazonBedrockFoundationModels`, `AmazonBedrockService`.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `models.<key>.<key>.<key>.input_per_million` | no | USD per million input tokens | 0 < x < 1000 |
+| `models.<key>.<key>.<key>.output_per_million` | no | USD per million output tokens | 0 < x < 1000 |
+| `models.<key>.<key>.<key>.cache_read_per_million` | no | USD per million cache read tokens | 0 < x < 1000 |
+| `models.<key>.<key>.<key>.cache_write_per_million` | no | USD per million cache write tokens | 0 < x < 1000 |
+
+## `cloudfront`
+
+AWS offer: `AmazonCloudFront`.
+
+CloudFront is priced by edge geography, not region. Each region block carries the rates of the geography the region belongs to.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `requests_per_10000` | yes | USD per 10,000 HTTPS requests | 0 < x < 10 |
+| `data_transfer_first_10tb_per_gb` | yes | USD per GB, edge to internet, 0-10 TB/month | 0 < x < 10 |
+| `data_transfer_next_40tb_per_gb` | yes | USD per GB, 10-50 TB/month | 0 < x < 10 |
+| `data_transfer_next_100tb_per_gb` | yes | USD per GB, 50-150 TB/month | 0 < x < 10 |
+| `data_transfer_next_350tb_per_gb` | yes | USD per GB, 150-500 TB/month | 0 < x < 10 |
+| `data_transfer_next_524tb_per_gb` | yes | USD per GB, 500-1024 TB/month | 0 < x < 10 |
+| `data_transfer_over_1024tb_per_gb` | yes | USD per GB, over 1024 TB/month | 0 < x < 10 |
+
+## `cloudwatchlogs`
+
+AWS offer: `AmazonCloudWatch`.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `ingestion_per_gb` | yes | USD per GB ingested, Standard log class, first tier | 0 < x < 10 |
+| `storage_per_gb_month` | yes | USD per GB-month archived | 0 < x < 10 |
+
+## `dynamodb`
+
+AWS offer: `AmazonDynamoDB`.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `provisioned.write_capacity_unit_per_hour` | yes | USD per WCU-hour | 0 < x < 100 |
+| `provisioned.read_capacity_unit_per_hour` | yes | USD per RCU-hour | 0 < x < 100 |
+| `on_demand.write_request_per_million` | yes | USD per million write request units | 0 < x < 100 |
+| `on_demand.read_request_per_million` | yes | USD per million read request units | 0 < x < 100 |
+| `storage.gb_per_hour` | yes | USD per GB-hour (GB-month price / 730, 6 dp) | 0 < x < 100 |
+
+## `ebs`
+
+AWS offer: `AmazonEC2`.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `gp2.gb_month_price` | yes | USD per GB-month | 0 < x < 10 |
+| `st1.gb_month_price` | yes | USD per GB-month | 0 < x < 10 |
+| `sc1.gb_month_price` | yes | USD per GB-month | 0 < x < 10 |
+| `io1.gb_month_price` | yes | USD per GB-month | 0 < x < 10 |
+| `io1.iops_price_per_month` | yes | USD per provisioned IOPS-month, first tier | 0 < x < 10 |
+| `io2.gb_month_price` | yes | USD per GB-month | 0 < x < 10 |
+| `io2.iops_price_per_month` | yes | USD per provisioned IOPS-month, first tier | 0 < x < 10 |
+| `gp3.gb_month_price` | yes | USD per GB-month | 0 < x < 10 |
+| `gp3.baseline_iops` | yes | IOPS included (product constant) | 0 < x |
+| `gp3.baseline_throughput_mbps` | yes | MiB/s included (product constant) | 0 < x |
+| `gp3.iops_price_per_month` | yes | USD per provisioned IOPS-month above baseline | 0 < x < 10 |
+| `gp3.throughput_price_per_mbps_month` | yes | USD per MiB/s-month above baseline | 0 < x < 10 |
+
+## `ec2`
+
+AWS offer: `AmazonEC2`.
+
+Map of instance type to its Linux on-demand price. Every type AWS sells in the region.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `<key>.hourly_price` | yes | USD per hour | 0 < x < 1000 |
+
+## `ecs`
+
+AWS offer: `AmazonECS`.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `fargate.cpu_per_vcpu_hour` | yes | USD per vCPU-hour, Linux/x86 | 0 < x < 10 |
+| `fargate.memory_per_gb_hour` | yes | USD per GB-hour, Linux/x86 | 0 < x < 10 |
+| `fargate_spot.cpu_per_vcpu_hour` | yes | USD per vCPU-hour, Linux/x86 | 0 < x < 10 |
+| `fargate_spot.memory_per_gb_hour` | yes | USD per GB-hour, Linux/x86 | 0 < x < 10 |
+
+## `eks`
+
+AWS offer: `AmazonEKS`.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `cluster.hourly_price` | yes | USD per cluster-hour, standard support | 0 < x < 10 |
+
+## `elasticache`
+
+AWS offer: `AmazonElastiCache`.
+
+Engine -> node type -> on-demand price. Redis prices come from Redis rows only (not Valkey).
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `redis.<key>.hourly_price` | yes | USD per hour | 0 < x < 100 |
+| `memcached.<key>.hourly_price` | yes | USD per hour | 0 < x < 100 |
+
+## `elb`
+
+AWS offer: `AWSELB`.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `application.hourly_price` | yes | USD per LB-hour | 0 < x < 10 |
+| `application.lcu_hour_price` | yes | USD per LCU-hour | 0 < x < 10 |
+| `network.hourly_price` | yes | USD per LB-hour | 0 < x < 10 |
+| `network.nlcu_hour_price` | yes | USD per NLCU-hour | 0 < x < 10 |
+| `gateway.hourly_price` | yes | USD per LB-hour | 0 < x < 10 |
+| `gateway.glcu_hour_price` | yes | USD per GLCU-hour | 0 < x < 10 |
+
+## `kms`
+
+AWS offer: `awskms`.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `key_per_month` | yes | USD per customer-managed key-month | 0 < x < 10 |
+| `requests_per_10000` | yes | USD per 10,000 symmetric requests | 0 < x < 10 |
+| `asymmetric_requests_per_10000` | yes | USD per 10,000 RSA asymmetric requests | 0 < x < 10 |
+
+## `lambda`
+
+AWS offer: `AWSLambda`.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `pricing.request_price_per_request` | yes | USD per request | 0 < x < 10 |
+| `pricing.duration_price_per_gb_second` | yes | USD per GB-second, x86, first tier | 0 < x < 10 |
+| `base_hourly_rates.<key>.hourly_price` | for `128`, `256`, `512`, `1024`, `2048`, `3072`, `4096` | USD per hour of execution at this memory size | 0 < x < 10 |
+
+## `natgateway`
+
+AWS offer: `AmazonEC2`.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `hourly_price` | yes | USD per gateway-hour | 0 < x < 10 |
+| `data_processing_per_gb` | yes | USD per GB processed | 0 < x < 10 |
+
+## `opensearch`
+
+AWS offer: `AmazonES`.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `instance.<key>.hourly_price` | yes | USD per hour | 0 < x < 100 |
+| `storage.gp3_gb_month` | yes | USD per GB-month | 0 < x < 10 |
+| `storage.gp2_gb_month` | yes | USD per GB-month | 0 < x < 10 |
+
+## `rds`
+
+AWS offer: `AmazonRDS`.
+
+Engine -> DB instance class -> Single-AZ on-demand price. CURGen doubles it for Multi-AZ.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `mysql.<key>.hourly_price` | yes | USD per hour | 0 < x < 1000 |
+| `postgres.<key>.hourly_price` | yes | USD per hour | 0 < x < 1000 |
+| `mariadb.<key>.hourly_price` | yes | USD per hour | 0 < x < 1000 |
+| `oracle-ee.<key>.hourly_price` | yes | USD per hour | 0 < x < 1000 |
+| `sqlserver-ee.<key>.hourly_price` | yes | USD per hour | 0 < x < 1000 |
+| `storage.gp2_per_gb_month` | yes | USD per GB-month | 0 < x < 10 |
+| `storage.gp3_per_gb_month` | yes | USD per GB-month | 0 < x < 10 |
+| `storage.gp3_per_iops_month` | yes | USD per IOPS-month above baseline | 0 < x < 10 |
+| `storage.io1_per_gb_month` | yes | USD per GB-month | 0 < x < 10 |
+| `storage.io1_per_iops_month` | yes | USD per provisioned IOPS-month | 0 < x < 10 |
+| `storage.io2_per_gb_month` | yes | USD per GB-month | 0 < x < 10 |
+| `storage.io2_per_iops_month` | yes | USD per provisioned IOPS-month | 0 < x < 10 |
+| `storage.backup_per_gb_month` | yes | USD per GB-month of backup storage | 0 < x < 10 |
+
+## `redshift`
+
+AWS offer: `AmazonRedshift`.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `on_demand.<key>.hourly_price` | yes | USD per hour | 0 < x < 100 |
+
+## `s3`
+
+AWS offer: `AmazonS3`, `AWSDataTransfer`.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `storage.STANDARD.per_gb_month` | yes | USD per GB-month, first tier | 0 < x < 10 |
+| `storage.STANDARD_IA.per_gb_month` | yes | USD per GB-month, first tier | 0 < x < 10 |
+| `storage.ONEZONE_IA.per_gb_month` | yes | USD per GB-month, first tier | 0 < x < 10 |
+| `storage.GLACIER.per_gb_month` | yes | USD per GB-month, first tier | 0 < x < 10 |
+| `storage.GLACIER_IR.per_gb_month` | yes | USD per GB-month, first tier | 0 < x < 10 |
+| `storage.DEEP_ARCHIVE.per_gb_month` | yes | USD per GB-month, first tier | 0 < x < 10 |
+| `storage.INTELLIGENT_TIERING.per_gb_month` | yes | USD per GB-month, first tier | 0 < x < 10 |
+| `requests.put_per_1000` | yes | USD per 1,000 PUT/COPY/POST/LIST requests (S3 Standard) | 0 < x < 10 |
+| `requests.get_per_1000` | yes | USD per 1,000 GET requests (S3 Standard) | 0 < x < 10 |
+| `data_transfer.out_per_gb` | yes | USD per GB internet egress, first tier (0-10 TB) | 0 < x < 10 |
+
+## `secretsmanager`
+
+AWS offer: `AWSSecretsManager`.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `secret_per_month` | yes | USD per secret-month | 0 < x < 10 |
+| `api_calls_per_10000` | yes | USD per 10,000 API calls | 0 < x < 10 |
+
+## `sns`
+
+AWS offer: `AmazonSNS`.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `publish.standard_per_million` | yes | USD per million publish requests, first paid tier | 0 < x < 10 |
+| `publish.fifo_per_million` | yes | USD per million FIFO publish requests (excludes payload charge) | 0 < x < 10 |
+
+## `sqs`
+
+AWS offer: `AWSQueueService`.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `standard.requests_per_million` | yes | USD per million requests, first paid tier | 0 < x < 10 |
+| `fifo.requests_per_million` | yes | USD per million requests, first paid tier | 0 < x < 10 |

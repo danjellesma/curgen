@@ -1,0 +1,101 @@
+# Consolidated Billing Scenario
+#
+# Purpose: Exercise AWS Organizations consolidated billing -- a payer
+# (management) account plus member accounts that reference it via
+# `payer_account_id`.
+# Teaches: Distinguishing the CUR/FOCUS "who pays" columns
+# (bill_payer_account_id / BillingAccountId) from the "who used it" columns
+# (line_item_usage_account_id / SubAccountId) when accounts are organized
+# under a single payer.
+#
+# This scenario uses 1 payer account (bills nothing itself, just consolidates)
+# and 3 member accounts, each with distinguishable cost:
+#   - Payer      (management account; no resources of its own)
+#   - Prod       (member; larger, stable workload)
+#   - Staging    (member; smaller workload)
+#   - Sandbox    (member; smallest, churns)
+#
+# For every row produced by a member account, the CUR2/FOCUS payer-id column
+# must equal the Payer account's ID while the usage-account-id column equals
+# that member's own ID.
+
+scenario_name: "Consolidated Billing"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 48  # 2 days
+  accounts:
+    - id: "100000000000"
+      name: "Payer"
+      regions:
+        - "us-east-1"
+    - id: "200000000000"
+      name: "Prod"
+      regions:
+        - "us-east-1"
+      payer_account_id: "100000000000"
+    - id: "300000000000"
+      name: "Staging"
+      regions:
+        - "us-east-1"
+      payer_account_id: "100000000000"
+    - id: "400000000000"
+      name: "Sandbox"
+      regions:
+        - "us-east-1"
+      payer_account_id: "100000000000"
+
+# Events must be in chronological order
+scripted_events:
+  # === HOUR 0: Initial setup across all member accounts ===
+
+  # Prod: stable, largest workload
+  # Cost: $0.96/hr (10 x $0.096)
+  - hour: 0
+    action: launch_instances
+    account_id: "200000000000"
+    count: 10
+    instance_type: m5.large
+    tags:
+      Environment: "production"
+      CostCenter: "Engineering"
+      Account: "Prod"
+
+  # Staging: moderate workload
+  # Cost: $0.208/hr (5 x $0.0416)
+  - hour: 0
+    action: launch_instances
+    account_id: "300000000000"
+    count: 5
+    instance_type: t3.medium
+    tags:
+      Environment: "staging"
+      CostCenter: "Engineering"
+      Account: "Staging"
+
+  # Sandbox: smallest workload
+  # Cost: $0.0416/hr (2 x $0.0208)
+  - hour: 0
+    action: launch_instances
+    account_id: "400000000000"
+    count: 2
+    instance_type: t3.small
+    tags:
+      Environment: "sandbox"
+      CostCenter: "Innovation"
+      Account: "Sandbox"
+
+  # === HOUR 24: Staging scales up ===
+  - hour: 24
+    action: launch_instances
+    account_id: "300000000000"
+    count: 3
+    instance_type: t3.medium
+    tags:
+      Environment: "staging"
+      CostCenter: "Engineering"
+      Account: "Staging"
+      Purpose: "load-testing"

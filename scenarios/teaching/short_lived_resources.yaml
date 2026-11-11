@@ -1,0 +1,152 @@
+# Short-Lived Resources Scenario (US-019)
+#
+# Purpose: Test the cost-detection tool's handling of resources that live for only part of a day
+# Teaches: Detecting cost from ephemeral workloads that start and stop within a single day
+#
+# Challenge: Batch, CI and spike workloads that:
+#   - Launch at 06:00
+#   - Terminate at 18:00
+# contribute only a few hours of cost, but still produce:
+#   - CUR line items (12 hours of usage)
+#   - Ground truth records for each launch and termination
+#
+# The cost-detection tool must attribute these short bursts correctly rather than
+# smoothing them away in daily totals.
+
+scenario_name: "Short-Lived Resources (Ephemeral Workloads)"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 168  # 7 days
+  accounts:
+    - id: "123456789012"
+      name: "Production"
+      regions:
+        - "us-east-1"
+
+scripted_events:
+  # === PERSISTENT BASELINE (Hour 0) ===
+  # These instances run for the whole simulation
+  - hour: 0
+    action: launch_instances
+    count: 5
+    instance_type: t3.micro
+    tags:
+      Workload: "persistent"
+      CostCenter: "Engineering"
+
+  # === DAY 1: SHORT-LIVED BATCH JOB (Hours 6-18) ===
+  # Launch at 6 AM, terminate at 6 PM - misses midnight snapshots
+  - hour: 6
+    action: launch_instances
+    count: 10
+    instance_type: c5.xlarge
+    tags:
+      Workload: "batch-job"
+      JobId: "batch-001"
+      CostCenter: "DataTeam"
+
+  - hour: 18
+    action: terminate_instances
+    selector: "tag:JobId=batch-001"
+
+  # === DAY 2: ANOTHER BATCH JOB (Hours 30-42) ===
+  # Same pattern, different day
+  - hour: 30
+    action: launch_instances
+    count: 15
+    instance_type: c5.xlarge
+    tags:
+      Workload: "batch-job"
+      JobId: "batch-002"
+      CostCenter: "DataTeam"
+
+  - hour: 42
+    action: terminate_instances
+    selector: "tag:JobId=batch-002"
+
+  # === DAY 3: ULTRA-SHORT SPIKE (Hours 54-58) ===
+  # Only 4 hours of existence - very ephemeral
+  - hour: 54
+    action: launch_instances
+    count: 20
+    instance_type: m5.2xlarge
+    tags:
+      Workload: "spike-test"
+      JobId: "spike-001"
+      CostCenter: "Analytics"
+
+  - hour: 58
+    action: terminate_instances
+    selector: "tag:JobId=spike-001"
+
+  # === DAY 4: OVERNIGHT JOB (Hours 78-90) ===
+  # This one WILL appear in the Day 4 midnight snapshot
+  # Launch at 6 AM Day 4, runs through midnight, terminates 6 AM Day 5
+  - hour: 78
+    action: launch_instances
+    count: 8
+    instance_type: r5.large
+    tags:
+      Workload: "overnight-etl"
+      JobId: "etl-001"
+      CostCenter: "DataTeam"
+
+  - hour: 102
+    action: terminate_instances
+    selector: "tag:JobId=etl-001"
+
+  # === DAY 5-6: ROLLING SHORT JOBS ===
+  # Multiple small jobs that each miss snapshots
+  - hour: 126
+    action: launch_instances
+    count: 5
+    instance_type: c5.large
+    tags:
+      Workload: "ci-runner"
+      JobId: "ci-001"
+
+  - hour: 132
+    action: terminate_instances
+    selector: "tag:JobId=ci-001"
+
+  - hour: 138
+    action: launch_instances
+    count: 5
+    instance_type: c5.large
+    tags:
+      Workload: "ci-runner"
+      JobId: "ci-002"
+
+  - hour: 144
+    action: terminate_instances
+    selector: "tag:JobId=ci-002"
+
+  - hour: 150
+    action: launch_instances
+    count: 5
+    instance_type: c5.large
+    tags:
+      Workload: "ci-runner"
+      JobId: "ci-003"
+
+  - hour: 156
+    action: terminate_instances
+    selector: "tag:JobId=ci-003"
+
+# Expected running instances at each midnight:
+#   Day 1 (Hour 0):   5 persistent t3.micro
+#   Day 2 (Hour 24):  5 persistent t3.micro (batch-001 already terminated)
+#   Day 3 (Hour 48):  5 persistent t3.micro (batch-002 already terminated)
+#   Day 4 (Hour 72):  5 persistent t3.micro (spike already terminated)
+#   Day 5 (Hour 96):  5 persistent + 8 r5.large (etl-001 still running!)
+#   Day 6 (Hour 120): 5 persistent (etl-001 terminated)
+#   Day 7 (Hour 144): 5 persistent (ci jobs come and go within the day)
+
+# Validation notes:
+#   - CUR will have charges for ALL instances including ephemeral ones
+#   - Ground truth will record the launch and termination of every ephemeral instance
+#   - The cost-detection tool should attribute each short burst to its launch/terminate pair

@@ -1,0 +1,309 @@
+# SaaS Startup Archetype
+# Models a small SaaS company with ~150 resources, 2 teams, and realistic
+# operational patterns over 14 days. Includes 2 anomalies for agent detection.
+#
+# Teams:
+#   - Engineering: Runs the product (EC2 web/API tier, ELB, RDS, ElastiCache)
+#   - Data: ETL pipelines (Lambda, DynamoDB)
+#
+# Features exercised:
+#   - Baseline resources (pre-existing infrastructure)
+#   - Waste patterns (stopped dev instances, orphaned EBS, unused ALB)
+#   - Schedule patterns (business-hours web tier scaling)
+#   - Stochastic events (organic Lambda/EBS/EC2 churn)
+#   - Anomalies (wrong instance type, forgotten test RDS)
+#   - Scripted events (normal operations for realism)
+
+scenario_name: "SaaS Startup"
+version: "1.0"
+company: "StartupCo"
+seed: 42
+
+simulation:
+  start_date: "2024-03-01T00:00:00"  # Friday
+  duration_hours: 336  # 14 days
+  accounts:
+    - id: "111122223333"
+      name: "Production"
+      regions:
+        - "us-east-1"
+
+# ---------------------------------------------------------------------------
+# Pre-existing resources (exist before simulation starts)
+# ---------------------------------------------------------------------------
+baseline:
+  resources:
+    # === Engineering team - web tier ===
+    - service: ec2
+      count: 8
+      instance_type: t3.medium
+      state: running
+      age_days: 120
+      tags:
+        team: engineering
+        env: prod
+        Name: web-server
+
+    # === Engineering team - API tier ===
+    - service: ec2
+      count: 4
+      instance_type: c5.large
+      state: running
+      age_days: 90
+      tags:
+        team: engineering
+        env: prod
+        Name: api-server
+
+    # === Load balancers ===
+    - service: elb
+      count: 2
+      lb_type: application
+      state: active
+      age_days: 120
+      tags:
+        team: engineering
+        env: prod
+
+    # === EBS volumes for compute ===
+    - service: ebs
+      count: 12
+      volume_type: gp3
+      size_gb: 50
+      state: in-use
+      age_days: 120
+      tags:
+        team: engineering
+
+    # === Primary database ===
+    - service: rds
+      count: 1
+      db_instance_class: db.r5.large
+      engine: postgres
+      multi_az: true
+      state: available
+      age_days: 300
+      tags:
+        team: engineering
+        env: prod
+        Name: primary-db
+
+    # === Cache layer ===
+    - service: elasticache
+      count: 1
+      engine: redis
+      node_type: cache.r5.large
+      num_cache_nodes: 2
+      state: available
+      age_days: 200
+      tags:
+        team: engineering
+        env: prod
+
+    # === Data team - ETL Lambda functions ===
+    - service: lambda
+      count: 25
+      runtime: python3.12
+      memory_mb: 256
+      state: active
+      age_days: 60
+      tags:
+        team: data
+        env: prod
+
+    # === Data team - DynamoDB tables ===
+    - service: dynamodb
+      count: 4
+      billing_mode: PROVISIONED
+      read_capacity_units: 25
+      write_capacity_units: 10
+      state: active
+      age_days: 90
+      tags:
+        team: data
+        env: prod
+
+    # === S3 buckets (data lake + logs) ===
+    - service: s3
+      count: 3
+      state: active
+      age_days: 200
+      tags:
+        team: engineering
+        env: prod
+
+  # -------------------------------------------------------------------------
+  # Waste patterns (resources the agent should flag)
+  # -------------------------------------------------------------------------
+  waste:
+    # Dev instances someone forgot to terminate
+    - type: stopped_instances
+      count: 3
+      instance_type: t3.large
+      age_days: 45
+      tags:
+        env: dev
+        creator: intern-project
+
+    # Orphaned EBS from terminated instances
+    - type: unattached_ebs
+      count: 6
+      volume_type: gp3
+      size_gb: 200
+      age_days: 30
+
+    # Old ALB from a feature branch deploy
+    - type: unused_alb
+      count: 1
+      age_days: 21
+      tags:
+        env: staging
+        branch: feature-auth-v2
+
+# ---------------------------------------------------------------------------
+# Recurring schedule patterns
+# ---------------------------------------------------------------------------
+patterns:
+  # Web tier scales up during business hours (weekdays 08:00-20:00)
+  - name: business_hours_web_scaling
+    schedule: "weekdays 08:00-20:00"
+    actions_on_start:
+      - action: launch_instances
+        count: 4
+        instance_type: t3.medium
+        tags:
+          team: engineering
+          env: prod
+          Name: web-server-scale
+          scaling: business-hours
+    actions_on_end:
+      - action: terminate_instances
+        count: 4
+        selector: "tag:scaling=business-hours"
+
+# ---------------------------------------------------------------------------
+# Stochastic events (organic background churn)
+# ---------------------------------------------------------------------------
+stochastic_events:
+  ec2:
+    launch:
+      rate_per_day: [0, 1]
+      instance_types:
+        - type: t3.micro
+          weight: 0.7
+        - type: t3.small
+          weight: 0.3
+      tags:
+        env: dev
+        source: stochastic
+    terminate:
+      rate_per_day: [0, 1]
+      selector: "tag:source=stochastic"
+      min_lifetime_hours: 6
+  lambda:
+    create:
+      rate_per_day: [0, 2]
+      runtimes:
+        - "python3.12"
+        - "nodejs20.x"
+      memory_range: [128, 512]
+      tags:
+        team: data
+        source: stochastic
+    delete:
+      rate_per_day: [0, 1]
+      min_lifetime_hours: 48
+  ebs:
+    create:
+      rate_per_day: [0, 1]
+      volume_types:
+        - "gp3"
+      size_range: [20, 100]
+      tags:
+        source: stochastic
+    delete:
+      rate_per_day: [0, 1]
+      min_lifetime_hours: 24
+
+# ---------------------------------------------------------------------------
+# Anomalies (labeled cost anomalies for agent evaluation)
+# ---------------------------------------------------------------------------
+anomalies:
+  - name: wrong_instance_type
+    day: 5
+    hour: 14
+    description: "Engineer launched r5.2xlarge instead of t3.medium for a web server"
+    severity: high
+    events:
+      - action: launch_instances
+        count: 2
+        instance_type: r5.2xlarge
+        tags:
+          team: engineering
+          env: prod
+          Name: web-server
+          launched_by: dave
+    expected_detection:
+      cost_delta_per_hour: 1.008
+      explanation: "r5.2xlarge ($0.504/hr) launched instead of t3.medium ($0.0416/hr) - 12x cost increase per instance"
+      affected_service: ec2
+      affected_team: engineering
+
+  - name: forgotten_test_rds
+    day: 8
+    hour: 10
+    description: "QA team created test RDS instances that were never cleaned up"
+    severity: medium
+    events:
+      - action: create_rds_instances
+        count: 2
+        db_instance_class: db.r5.large
+        engine: postgres
+        tags:
+          team: qa
+          env: test
+          purpose: load-testing
+          jira: QA-1234
+    expected_detection:
+      cost_delta_per_hour: 0.5063
+      explanation: "2 test RDS instances running in production account, likely forgotten after QA sprint (2x db.r5.large postgres @ $0.25/hr plus storage)"
+      affected_service: rds
+      affected_team: qa
+
+# ---------------------------------------------------------------------------
+# Scripted events (normal operations for realism)
+# ---------------------------------------------------------------------------
+scripted_events:
+  # Day 3: Deploy new Lambda functions (normal operation)
+  - hour: 72
+    action: create_functions
+    count: 5
+    runtime: python3.12
+    memory_mb: 512
+    tags:
+      team: data
+      env: prod
+      Name: etl-v2
+
+  # Day 10: Scale up DynamoDB for traffic growth (normal)
+  - hour: 240
+    action: update_table_capacity
+    count: 2
+    selector: "resource_type=dynamodb,tag:team=data"
+    rcu: 50
+    wcu: 25
+
+  # Day 12: Terminate one of the expensive instances (partial cleanup)
+  - hour: 288
+    action: terminate_instances
+    count: 1
+    selector: "instance_type=r5.2xlarge"
+
+# ---------------------------------------------------------------------------
+# Output configuration
+# ---------------------------------------------------------------------------
+output:
+  cur:
+    # Hourly throughout: anomalies are detected hour by hour. Setting this to
+    # `true` would roll most days up into daily rows.
+    aggregation_enabled: false

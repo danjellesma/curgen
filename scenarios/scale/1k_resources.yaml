@@ -1,0 +1,68 @@
+# scenarios/scale/1k_resources.yaml
+# INTERNAL PERFORMANCE BENCHMARK, NOT AN EXAMPLE. This file stress-tests the simulator and does
+# not look like a real company. For believable data, use scenarios/presets/ (catalog.yaml).
+# Scale Test Scenario - 1K Resources
+# Purpose: Performance testing CURGen at 1K resource scale
+# Duration: 1 week (168 hours)
+
+scenario_name: "Scale Test - 1K Resources"
+version: "1.0"
+
+company:
+  name: "Scale Test Corp"
+  accounts:
+    - id: "123456789012"
+      name: "Production"
+      regions:
+        - us-east-1
+
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 168  # 1 week
+
+seed: 42
+
+output:
+  cur:
+    aggregation_enabled: true
+    hourly_window_days: 3
+
+scripted_events:
+  # Launch 500 t3.micro instances
+  - hour: 0
+    action: launch_instances
+    count: 500
+    instance_type: t3.micro
+    tags:
+      Environment: Production
+      Scale: "1K"
+
+  # Launch 300 m5.large instances
+  - hour: 0
+    action: launch_instances
+    count: 300
+    instance_type: m5.large
+    tags:
+      Environment: Production
+      Scale: "1K"
+
+  # Launch 200 r5.xlarge instances
+  - hour: 0
+    action: launch_instances
+    count: 200
+    instance_type: r5.xlarge
+    tags:
+      Environment: Production
+      Scale: "1K"
+
+  # Mid-week: Terminate 100 t3.micro instances
+  - hour: 84
+    action: terminate_instances
+    count: 100
+    selector: "instance_type=t3.micro"
+
+  # End of simulation: Terminate remaining 900 instances
+  - hour: 167
+    action: terminate_instances
+    count: 900
+    selector: "all"

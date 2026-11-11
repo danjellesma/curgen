@@ -1,0 +1,320 @@
+{
+  "totals": {
+    "rows": 693,
+    "distinct_resource_ids": 15,
+    "unblended_cost": 26.296,
+    "blended_cost": 26.296
+  },
+  "by_service_date": [
+    {
+      "service": "AmazonEC2",
+      "date": "2024-01-01",
+      "rows": 285,
+      "distinct_resource_ids": 15,
+      "unblended_cost": 7.672,
+      "blended_cost": 7.672
+    },
+    {
+      "service": "AmazonEC2",
+      "date": "2024-01-02",
+      "rows": 216,
+      "distinct_resource_ids": 10,
+      "unblended_cost": 10.464,
+      "blended_cost": 10.464
+    },
+    {
+      "service": "AmazonEC2",
+      "date": "2024-01-03",
+      "rows": 192,
+      "distinct_resource_ids": 8,
+      "unblended_cost": 8.16,
+      "blended_cost": 8.16
+    }
+  ],
+  "by_service_usage_type": [
+    {
+      "service": "AmazonEC2",
+      "usage_type": "BoxUsage:m5.large",
+      "rows": 223,
+      "distinct_resource_ids": 5,
+      "unblended_cost": 21.408,
+      "blended_cost": 21.408
+    },
+    {
+      "service": "AmazonEC2",
+      "usage_type": "BoxUsage:t3.micro",
+      "rows": 470,
+      "distinct_resource_ids": 10,
+      "unblended_cost": 4.888,
+      "blended_cost": 4.888
+    }
+  ],
+  "column_population": [
+    {
+      "column": "line_item_product_code",
+      "non_null_rows": 693
+    },
+    {
+      "column": "line_item_usage_type",
+      "non_null_rows": 693
+    },
+    {
+      "column": "line_item_usage_start_date",
+      "non_null_rows": 693
+    },
+    {
+      "column": "line_item_resource_id",
+      "non_null_rows": 693
+    },
+    {
+      "column": "line_item_unblended_cost",
+      "non_null_rows": 693
+    },
+    {
+      "column": "line_item_blended_cost",
+      "non_null_rows": 693
+    },
+    {
+      "column": "bill_bill_type",
+      "non_null_rows": 693
+    },
+    {
+      "column": "bill_billing_entity",
+      "non_null_rows": 693
+    },
+    {
+      "column": "bill_billing_period_end_date",
+      "non_null_rows": 693
+    },
+    {
+      "column": "bill_billing_period_start_date",
+      "non_null_rows": 693
+    },
+    {
+      "column": "bill_invoice_id",
+      "non_null_rows": 693
+    },
+    {
+      "column": "bill_invoicing_entity",
+      "non_null_rows": 693
+    },
+    {
+      "column": "bill_payer_account_id",
+      "non_null_rows": 693
+    },
+    {
+      "column": "bill_payer_account_name",
+      "non_null_rows": 693
+    },
+    {
+      "column": "identity_line_item_id",
+      "non_null_rows": 693
+    },
+    {
+      "column": "identity_time_interval",
+      "non_null_rows": 693
+    },
+    {
+      "column": "line_item_usage_account_name",
+      "non_null_rows": 693
+    },
+    {
+      "column": "line_item_availability_zone",
+      "non_null_rows": 693
+    },
+    {
+      "column": "line_item_blended_rate",
+      "non_null_rows": 693
+    },
+    {
+      "column": "line_item_currency_code",
+      "non_null_rows": 693
+    },
+    {
+      "column": "line_item_legal_entity",
+      "non_null_rows": 693
+    },
+    {
+      "column": "line_item_line_item_type",
+      "non_null_rows": 693
+    },
+    {
+      "column": "line_item_net_unblended_cost",
+      "non_null_rows": 693
+    },
+    {
+      "column": "line_item_net_unblended_rate",
+      "non_null_rows": 693
+    },
+    {
+      "column": "line_item_operation",
+      "non_null_rows": 693
+    },
+    {
+      "column": "line_item_unblended_rate",
+      "non_null_rows": 693
+    },
+    {
+      "column": "line_item_usage_account_id",
+      "non_null_rows": 693
+    },
+    {
+      "column": "line_item_usage_amount",
+      "non_null_rows": 693
+    },
+    {
+      "column": "line_item_usage_end_date",
+      "non_null_rows": 693
+    },
+    {
+      "column": "pricing_currency",
+      "non_null_rows": 693
+    },
+    {
+      "column": "pricing_public_on_demand_cost",
+      "non_null_rows": 693
+    },
+    {
+      "column": "pricing_public_on_demand_rate",
+      "non_null_rows": 693
+    },
+    {
+      "column": "pricing_rate_code",
+      "non_null_rows": 693
+    },
+    {
+      "column": "pricing_rate_id",
+      "non_null_rows": 693
+    },
+    {
+      "column": "pricing_term",
+      "non_null_rows": 693
+    },
+    {
+      "column": "pricing_unit",
+      "non_null_rows": 693
+    },
+    {
+      "column": "product",
+      "non_null_rows": 693
+    },
+    {
+      "column": "product_instanceSKU",
+      "non_null_rows": 693
+    },
+    {
+      "column": "product_instance_family",
+      "non_null_rows": 693
+    },
+    {
+      "column": "product_instance_type",
+      "non_null_rows": 693
+    },
+    {
+      "column": "product_location",
+      "non_null_rows": 693
+    },
+    {
+      "column": "product_location_type",
+      "non_null_rows": 693
+    },
+    {
+      "column": "product_operation",
+      "non_null_rows": 693
+    },
+    {
+      "column": "product_pricing_unit",
+      "non_null_rows": 693
+    },
+    {
+      "column": "product_product_family",
+      "non_null_rows": 693
+    },
+    {
+      "column": "product_region_code",
+      "non_null_rows": 693
+    },
+    {
+      "column": "product_sku",
+      "non_null_rows": 693
+    },
+    {
+      "column": "product_servicecode",
+      "non_null_rows": 693
+    },
+    {
+      "column": "product_usagetype",
+      "non_null_rows": 693
+    },
+    {
+      "column": "resource_tags",
+      "non_null_rows": 192
+    },
+    {
+      "column": "tags",
+      "non_null_rows": 192
+    }
+  ],
+  "tag_key_counts": [
+    {
+      "column": "resource_tags",
+      "key": "user_environment",
+      "rows": 192
+    },
+    {
+      "column": "tags",
+      "key": "resourceTags/environment",
+      "rows": 192
+    }
+  ],
+  "product_map_key_counts": [
+    {
+      "key": "instanceFamily",
+      "rows": 693
+    },
+    {
+      "key": "instanceSKU",
+      "rows": 693
+    },
+    {
+      "key": "instanceType",
+      "rows": 693
+    },
+    {
+      "key": "location",
+      "rows": 693
+    },
+    {
+      "key": "locationType",
+      "rows": 693
+    },
+    {
+      "key": "operation",
+      "rows": 693
+    },
+    {
+      "key": "pricingUnit",
+      "rows": 693
+    },
+    {
+      "key": "productFamily",
+      "rows": 693
+    },
+    {
+      "key": "regionCode",
+      "rows": 693
+    },
+    {
+      "key": "servicecode",
+      "rows": 693
+    },
+    {
+      "key": "sku",
+      "rows": 693
+    },
+    {
+      "key": "usagetype",
+      "rows": 693
+    }
+  ]
+}

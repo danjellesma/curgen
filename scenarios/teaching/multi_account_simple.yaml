@@ -1,0 +1,174 @@
+# Multi-Account Simple Scenario (US-019)
+#
+# Purpose: Test the cost-detection tool's cross-account aggregation capabilities
+# Teaches: Handling resources spread across multiple AWS accounts
+#
+# This scenario uses 3 accounts with clean, predictable data:
+#   - Production (main workloads)
+#   - Development (dev/test resources)
+#   - Sandbox (experimental, high churn)
+#
+# the cost-detection tool should be able to:
+#   1. Aggregate costs across all accounts
+#   2. Detect changes in any account
+#   3. Provide per-account breakdowns
+
+scenario_name: "Multi-Account Simple"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 72  # 3 days
+  accounts:
+    - id: "111111111111"
+      name: "Production"
+      regions:
+        - "us-east-1"
+    - id: "222222222222"
+      name: "Development"
+      regions:
+        - "us-east-1"
+    - id: "333333333333"
+      name: "Sandbox"
+      regions:
+        - "us-east-1"
+
+# Events must be in chronological order
+scripted_events:
+  # === HOUR 0: Initial setup across all accounts ===
+
+  # Production: Stable, long-running workloads
+  # Cost: $1.92/hr (20 x $0.096)
+  - hour: 0
+    action: launch_instances
+    account_id: "111111111111"
+    count: 20
+    instance_type: m5.large
+    tags:
+      Environment: "production"
+      CostCenter: "Engineering"
+      Account: "Production"
+
+  # Development: Moderate workloads
+  # Cost: $0.416/hr (10 x $0.0416)
+  - hour: 0
+    action: launch_instances
+    account_id: "222222222222"
+    count: 10
+    instance_type: t3.medium
+    tags:
+      Environment: "development"
+      CostCenter: "Engineering"
+      Account: "Development"
+
+  # Sandbox: Experimental workloads
+  # Cost: $0.104/hr (5 x $0.0208)
+  - hour: 0
+    action: launch_instances
+    account_id: "333333333333"
+    count: 5
+    instance_type: t3.small
+    tags:
+      Environment: "sandbox"
+      CostCenter: "Innovation"
+      Account: "Sandbox"
+      Experiment: "exp-001"
+
+  # === HOUR 12: Sandbox experiment turnover ===
+  # Experiment 1 ends, experiment 2 begins
+  - hour: 12
+    action: terminate_instances
+    selector: "tag:Experiment=exp-001"
+
+  - hour: 12
+    action: launch_instances
+    account_id: "333333333333"
+    count: 8
+    instance_type: t3.micro
+    tags:
+      Environment: "sandbox"
+      CostCenter: "Innovation"
+      Account: "Sandbox"
+      Experiment: "exp-002"
+    # New cost: $0.0832/hr (8 x $0.0104)
+
+  # === HOUR 24: Development scales up ===
+  # Dev team scales up for load testing
+  # Additional: +$0.208/hr
+  - hour: 24
+    action: launch_instances
+    account_id: "222222222222"
+    count: 5
+    instance_type: t3.medium
+    tags:
+      Environment: "development"
+      CostCenter: "Engineering"
+      Account: "Development"
+      Purpose: "load-testing"
+
+  # === HOUR 36: Sandbox experiment turnover ===
+  # Experiment 2 ends, experiment 3 begins (larger)
+  - hour: 36
+    action: terminate_instances
+    selector: "tag:Experiment=exp-002"
+
+  - hour: 36
+    action: launch_instances
+    account_id: "333333333333"
+    count: 15
+    instance_type: t3.large
+    tags:
+      Environment: "sandbox"
+      CostCenter: "Innovation"
+      Account: "Sandbox"
+      Experiment: "exp-003"
+    # New cost: $1.248/hr (15 x $0.0832)
+
+  # === HOUR 48: Development scales back down ===
+  # Dev team finishes load testing
+  # Reduction: -$0.208/hr
+  - hour: 48
+    action: terminate_instances
+    count: 5
+    selector: "tag:Purpose=load-testing"
+
+  # === HOUR 60: Sandbox cleanup ===
+  # Final cleanup - sandbox goes quiet
+  - hour: 60
+    action: terminate_instances
+    selector: "tag:Experiment=exp-003"
+
+# Expected cost by account over time.
+#
+# VERIFIED against generated CUR output, not hand-derived. Rows show each hour
+# where the per-account totals change, labeled with the CUR UsageStartDate hour.
+#
+# Hour | Production | Development | Sandbox  | Total    | instances (P/D/S)
+# -----|------------|-------------|----------|----------|------------------
+#   0  | $1.9200    | $0.4160     | $0.1040  | $2.4400  | 20/10/5
+#  11  | $1.9200    | $0.4160     | $0.0000  | $2.3360  | 20/10/0
+#  12  | $1.9200    | $0.4160     | $0.0832  | $2.4192  | 20/10/8
+#  24  | $1.9200    | $0.6240     | $0.0832  | $2.6272  | 20/15/8
+#  35  | $1.9200    | $0.6240     | $0.0000  | $2.5440  | 20/15/0
+#  36  | $1.9200    | $0.6240     | $1.2480  | $3.7920  | 20/15/15
+#  47  | $1.9200    | $0.4160     | $1.2480  | $3.5840  | 20/10/15
+#  59  | $1.9200    | $0.4160     | $0.0000  | $2.3360  | 20/10/0
+#
+# Known behaviors:
+# 1. terminate_instances with a selector and no explicit `count`
+#    terminates ALL matching instances (e.g. experiment turnovers at hours 12/36/60
+#    clean up all matching instances).
+#
+# 2. CUR usage hours are labeled one hour early. Observers are notified after a
+#    tick's scripted events run, but the row is written with
+#    usage_start = timestamp - 1h, so the hour-12 termination shows up against
+#    usage hour 11.
+#
+# Validation notes points:
+#   1. Can aggregate total cost across all 3 accounts
+#   2. Can detect Dev account change at hour 24 (+$0.208/hr)
+#   3. Can detect Sandbox change at hour 36 (+$1.248/hr)
+#   4. Can break down costs by account and by tag (CostCenter, Environment)
+#   5. Handles account ID correctly in all outputs (CUR, ground truth)

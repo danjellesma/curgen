@@ -1,0 +1,1846 @@
+"""Resource models for CURGen simulation.
+
+This module defines the core resource models used throughout the CURGen
+simulation engine. All models use Pydantic v2 for validation and serialization.
+"""
+
+from datetime import datetime
+from enum import Enum
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+class ResourceState(str, Enum):
+    """Valid states for AWS resources following the EC2 state machine.
+
+    Resource lifecycle modeling:
+        Pending -> Running -> Stopping -> Stopped -> Terminated
+
+    ELB states: PROVISIONING -> ACTIVE -> FAILED (or deleted)
+
+    DynamoDB states: CREATING -> ACTIVE -> UPDATING -> DELETING
+
+    EKS/ECS states: CREATING -> ACTIVE -> UPDATING -> DELETING
+    """
+
+    PENDING = "pending"
+    RUNNING = "running"
+    STOPPING = "stopping"
+    STOPPED = "stopped"
+    TERMINATED = "terminated"
+    # ELB-specific states
+    PROVISIONING = "provisioning"
+    ACTIVE = "active"
+    FAILED = "failed"
+    # DynamoDB-specific states
+    CREATING = "CREATING"
+    UPDATING = "UPDATING"
+    DELETING = "DELETING"
+
+
+class DynamoDBBillingMode(str, Enum):
+    """Billing modes for DynamoDB tables."""
+
+    PROVISIONED = "PROVISIONED"
+    PAY_PER_REQUEST = "PAY_PER_REQUEST"
+
+
+class DynamoDBTableClass(str, Enum):
+    """Table classes for DynamoDB tables."""
+
+    STANDARD = "STANDARD"
+    STANDARD_IA = "STANDARD_IA"
+
+
+class EBSState(str, Enum):
+    """Valid states for EBS volumes following the AWS EBS state machine.
+
+    Reference: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ebs-volume-states.html
+    """
+
+    CREATING = "creating"
+    AVAILABLE = "available"
+    IN_USE = "in-use"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+# Valid EBS volume types
+EBSVolumeType = Literal["gp3", "gp2", "io1", "io2", "st1", "sc1"]
+
+
+class Resource(BaseModel):
+    """Base class for all AWS resources in the simulation.
+
+    Attributes:
+        id: Unique resource identifier (e.g., i-0123456789abcdef0).
+        resource_type: The AWS service type (e.g., 'ec2', 's3', 'rds').
+        account_id: AWS account ID that owns this resource.
+        region: AWS region where the resource exists.
+        state: Current lifecycle state of the resource.
+        created_at: Timestamp when the resource was created.
+        tags: Dictionary of resource tags for cost attribution.
+    """
+
+    id: str = Field(..., description="Unique resource identifier")
+    resource_type: str = Field(..., description="AWS service type (e.g., 'ec2')")
+    account_id: str = Field(..., description="AWS account ID")
+    region: str = Field(..., description="AWS region (e.g., 'us-east-1')")
+    state: ResourceState = Field(..., description="Current resource state")
+    created_at: datetime = Field(..., description="Resource creation timestamp")
+    tags: dict[str, str] = Field(default_factory=dict, description="Resource tags")
+
+
+class StateTransition(BaseModel):
+    """Represents a single state transition for a resource.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: ResourceState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class EC2Resource(Resource):
+    """EC2 Instance resource with instance-specific attributes.
+
+    Extends the base Resource class with EC2-specific fields including
+    instance type and state transition history for accurate cost calculation.
+
+    Attributes:
+        instance_type: EC2 instance type (e.g., 't3.micro', 'm5.large').
+        launch_time: Timestamp when the instance was launched.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(default="ec2", description="Always 'ec2' for EC2 instances")
+    instance_type: str = Field(..., description="EC2 instance type (e.g., 't3.micro')")
+    launch_time: datetime = Field(..., description="Instance launch timestamp")
+    state_transitions: list[StateTransition] = Field(
+        default_factory=list,
+        description="History of state transitions",
+    )
+
+
+class DynamoDBStateTransition(BaseModel):
+    """Represents a single state transition for a DynamoDB table.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: ResourceState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class DynamoDBResource(Resource):
+    """DynamoDB Table resource with table-specific attributes.
+
+    Extends the base Resource class with DynamoDB-specific fields including
+    billing mode, capacity units, and state transition history.
+
+    Attributes:
+        table_name: The name of the DynamoDB table.
+        table_arn: The ARN of the DynamoDB table.
+        billing_mode: PROVISIONED or PAY_PER_REQUEST.
+        read_capacity_units: Provisioned RCU (for PROVISIONED mode).
+        write_capacity_units: Provisioned WCU (for PROVISIONED mode).
+        table_class: STANDARD or STANDARD_IA.
+        storage_gb: Estimated storage in GB for cost calculation.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="dynamodb", description="Always 'dynamodb' for DynamoDB tables"
+    )
+    table_name: str = Field(..., description="DynamoDB table name")
+    table_arn: str = Field(..., description="DynamoDB table ARN")
+    billing_mode: DynamoDBBillingMode = Field(
+        default=DynamoDBBillingMode.PROVISIONED,
+        description="Billing mode (PROVISIONED or PAY_PER_REQUEST)",
+    )
+    read_capacity_units: int = Field(default=5, ge=1, description="Provisioned read capacity units")
+    write_capacity_units: int = Field(
+        default=5, ge=1, description="Provisioned write capacity units"
+    )
+    table_class: DynamoDBTableClass = Field(
+        default=DynamoDBTableClass.STANDARD,
+        description="Table class (STANDARD or STANDARD_IA)",
+    )
+    storage_gb: float = Field(default=1.0, ge=0, description="Estimated storage in GB")
+    state_transitions: list[DynamoDBStateTransition] = Field(
+        default_factory=list,
+        description="History of state transitions",
+    )
+
+
+class EBSStateTransition(BaseModel):
+    """Represents a single state transition for an EBS volume.
+
+    Attributes:
+        state: The EBS state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: EBSState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class EBSResource(Resource):
+    """EBS Volume resource with volume-specific attributes.
+
+    Extends the base Resource class with EBS-specific fields including
+    volume type, size, IOPS, throughput, and attachment state.
+
+    Attributes:
+        volume_type: EBS volume type (gp3, gp2, io1, io2, st1, sc1).
+        size_gb: Volume size in gigabytes.
+        iops: Provisioned IOPS (optional, for gp3/io1/io2).
+        throughput: Provisioned throughput in MB/s (optional, for gp3).
+        attached_instance_id: ID of the attached EC2 instance (optional).
+        ebs_state: Current EBS lifecycle state.
+        state_transitions: Ordered list of EBS state transitions for audit trail.
+    """
+
+    resource_type: str = Field(default="ebs", description="Always 'ebs' for EBS volumes")
+    volume_type: EBSVolumeType = Field(..., description="EBS volume type (e.g., 'gp3')")
+    size_gb: int = Field(..., ge=1, le=16384, description="Volume size in GB")
+    iops: int | None = Field(default=None, ge=100, description="Provisioned IOPS")
+    throughput: int | None = Field(default=None, ge=125, description="Throughput in MB/s")
+    attached_instance_id: str | None = Field(
+        default=None, description="ID of attached EC2 instance"
+    )
+    ebs_state: EBSState = Field(..., description="Current EBS volume state")
+    state_transitions: list[EBSStateTransition] = Field(
+        default_factory=list,
+        description="History of EBS state transitions",
+    )
+
+    @property
+    def volume_id(self) -> str:
+        """Return the volume ID (alias for resource id)."""
+        return self.id
+
+
+class LambdaState(str, Enum):
+    """Valid states for AWS Lambda functions.
+
+    Reference: AWS Lambda function states
+    https://docs.aws.amazon.com/lambda/latest/dg/functions-states.html
+    """
+
+    PENDING = "Pending"
+    ACTIVE = "Active"
+    INACTIVE = "Inactive"
+    FAILED = "Failed"
+
+
+class LambdaStateTransition(BaseModel):
+    """Represents a single state transition for a Lambda function.
+
+    Attributes:
+        state: The Lambda state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: LambdaState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class LambdaResource(Resource):
+    """AWS Lambda function resource with function-specific attributes.
+
+    Extends the base Resource class with Lambda-specific fields including
+    runtime, memory configuration, and invocation tracking for cost calculation.
+
+    Attributes:
+        function_name: Name of the Lambda function.
+        function_arn: Full ARN of the Lambda function.
+        runtime: Runtime environment (e.g., 'python3.12', 'nodejs20.x').
+        memory_mb: Memory allocation in MB (128-10240).
+        timeout_seconds: Function timeout in seconds (1-900).
+        handler: Handler function path (e.g., 'index.handler').
+        invocation_count: Total number of invocations for cost tracking.
+        lambda_state: Current Lambda-specific state (Active, Inactive, etc.).
+        lambda_state_transitions: Ordered list of Lambda state transitions.
+    """
+
+    resource_type: str = Field(default="lambda", description="Always 'lambda' for Lambda functions")
+    function_name: str = Field(..., description="Lambda function name")
+    function_arn: str = Field(..., description="Full ARN of the Lambda function")
+    runtime: str = Field(..., description="Runtime environment (e.g., 'python3.12')")
+    memory_mb: int = Field(..., ge=128, le=10240, description="Memory allocation in MB")
+    timeout_seconds: int = Field(default=3, ge=1, le=900, description="Function timeout in seconds")
+    handler: str = Field(default="index.handler", description="Handler function path")
+    invocation_count: int = Field(default=0, ge=0, description="Total invocation count")
+    lambda_state: LambdaState = Field(
+        default=LambdaState.PENDING,
+        description="Lambda-specific state",
+    )
+    lambda_state_transitions: list[LambdaStateTransition] = Field(
+        default_factory=list,
+        description="History of Lambda state transitions",
+    )
+
+
+class ELBStateTransition(BaseModel):
+    """Represents a single state transition for an ELB resource.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: ResourceState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class ELBResource(Resource):
+    """Elastic Load Balancer resource with ELB-specific attributes.
+
+    Extends the base Resource class with ELB-specific fields including
+    load balancer type, scheme, and state transition history.
+
+    Attributes:
+        load_balancer_arn: The ARN of the load balancer.
+        load_balancer_name: The name of the load balancer.
+        lb_type: Type of load balancer (application, network, gateway).
+        scheme: Load balancer scheme (internet-facing, internal).
+        lcu_hours: Load Balancer Capacity Units consumed per hour.
+        dns_name: The DNS name of the load balancer.
+        target_groups: List of associated target group ARNs.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(default="elb", description="Always 'elb' for load balancers")
+    load_balancer_arn: str = Field(..., description="ARN of the load balancer")
+    load_balancer_name: str = Field(..., description="Name of the load balancer")
+    lb_type: str = Field(
+        ...,
+        description="Type of load balancer: application, network, or gateway",
+    )
+    scheme: str = Field(
+        ...,
+        description="Scheme: internet-facing or internal",
+    )
+    lcu_hours: float = Field(
+        default=0.0,
+        ge=0,
+        description="Load Balancer Capacity Units consumed per hour, for usage-based billing",
+    )
+    dns_name: str = Field(..., description="DNS name of the load balancer")
+    target_groups: list[str] = Field(
+        default_factory=list,
+        description="List of target group ARNs",
+    )
+    state_transitions: list[ELBStateTransition] = Field(
+        default_factory=list,
+        description="History of state transitions",
+    )
+
+
+# ========== EKS Models ==========
+
+
+class EKSClusterState(str, Enum):
+    """Valid states for EKS clusters.
+
+    Reference: AWS EKS cluster states
+    https://docs.aws.amazon.com/eks/latest/APIReference/API_Cluster.html
+    """
+
+    CREATING = "CREATING"
+    ACTIVE = "ACTIVE"
+    DELETING = "DELETING"
+    FAILED = "FAILED"
+    UPDATING = "UPDATING"
+
+
+class EKSNodeGroupState(str, Enum):
+    """Valid states for EKS node groups.
+
+    Reference: AWS EKS node group states
+    https://docs.aws.amazon.com/eks/latest/APIReference/API_Nodegroup.html
+    """
+
+    CREATING = "CREATING"
+    ACTIVE = "ACTIVE"
+    UPDATING = "UPDATING"
+    DELETING = "DELETING"
+    CREATE_FAILED = "CREATE_FAILED"
+    DELETE_FAILED = "DELETE_FAILED"
+    DEGRADED = "DEGRADED"
+
+
+class EKSClusterStateTransition(BaseModel):
+    """Represents a single state transition for an EKS cluster.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: EKSClusterState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class EKSNodeGroupStateTransition(BaseModel):
+    """Represents a single state transition for an EKS node group.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: EKSNodeGroupState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class EKSClusterResource(Resource):
+    """EKS Cluster resource with cluster-specific attributes.
+
+    Extends the base Resource class with EKS-specific fields including
+    Kubernetes version, endpoint, and state transition history.
+
+    Attributes:
+        cluster_name: Name of the EKS cluster.
+        cluster_arn: ARN of the EKS cluster.
+        kubernetes_version: Kubernetes version (e.g., '1.28', '1.29').
+        endpoint: The Kubernetes API server endpoint URL.
+        role_arn: IAM role ARN for the cluster.
+        vpc_config: VPC configuration for the cluster.
+        eks_state: Current EKS cluster state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="eks_cluster", description="Always 'eks_cluster' for EKS clusters"
+    )
+    cluster_name: str = Field(..., description="EKS cluster name")
+    cluster_arn: str = Field(..., description="ARN of the EKS cluster")
+    kubernetes_version: str = Field(default="1.29", description="Kubernetes version")
+    endpoint: str = Field(..., description="Kubernetes API server endpoint URL")
+    role_arn: str = Field(..., description="IAM role ARN for the cluster")
+    vpc_config: dict[str, list[str]] = Field(
+        default_factory=lambda: {"subnetIds": list[str](), "securityGroupIds": list[str]()},
+        description="VPC configuration",
+    )
+    eks_state: EKSClusterState = Field(
+        default=EKSClusterState.CREATING,
+        description="EKS cluster state",
+    )
+    state_transitions: list[EKSClusterStateTransition] = Field(
+        default_factory=list,
+        description="History of state transitions",
+    )
+
+
+class EKSNodeGroupResource(Resource):
+    """EKS Node Group resource with node group-specific attributes.
+
+    Extends the base Resource class with EKS node group-specific fields
+    including instance types, scaling configuration, and AMI type.
+
+    Attributes:
+        nodegroup_name: Name of the node group.
+        nodegroup_arn: ARN of the node group.
+        cluster_name: Name of the parent EKS cluster.
+        instance_types: List of EC2 instance types for nodes.
+        desired_size: Desired number of nodes.
+        min_size: Minimum number of nodes.
+        max_size: Maximum number of nodes.
+        ami_type: AMI type (AL2_x86_64, AL2_ARM_64, etc.).
+        disk_size: Node disk size in GB.
+        node_role_arn: IAM role ARN for the nodes.
+        nodegroup_state: Current node group state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="eks_nodegroup", description="Always 'eks_nodegroup' for EKS node groups"
+    )
+    nodegroup_name: str = Field(..., description="Node group name")
+    nodegroup_arn: str = Field(..., description="ARN of the node group")
+    cluster_name: str = Field(..., description="Parent EKS cluster name")
+    instance_types: list[str] = Field(
+        default_factory=lambda: ["t3.medium"], description="EC2 instance types"
+    )
+    desired_size: int = Field(default=2, ge=0, description="Desired number of nodes")
+    min_size: int = Field(default=1, ge=0, description="Minimum number of nodes")
+    max_size: int = Field(default=3, ge=1, description="Maximum number of nodes")
+    ami_type: str = Field(default="AL2_x86_64", description="AMI type")
+    disk_size: int = Field(default=20, ge=1, description="Node disk size in GB")
+    node_role_arn: str = Field(..., description="IAM role ARN for the nodes")
+    nodegroup_state: EKSNodeGroupState = Field(
+        default=EKSNodeGroupState.CREATING,
+        description="Node group state",
+    )
+    state_transitions: list[EKSNodeGroupStateTransition] = Field(
+        default_factory=list,
+        description="History of state transitions",
+    )
+
+
+# ========== ECS Models ==========
+
+
+class ECSClusterState(str, Enum):
+    """Valid states for ECS clusters."""
+
+    ACTIVE = "ACTIVE"
+    PROVISIONING = "PROVISIONING"
+    DEPROVISIONING = "DEPROVISIONING"
+    FAILED = "FAILED"
+    INACTIVE = "INACTIVE"
+
+
+class ECSServiceState(str, Enum):
+    """Valid states for ECS services."""
+
+    ACTIVE = "ACTIVE"
+    DRAINING = "DRAINING"
+    INACTIVE = "INACTIVE"
+
+
+class ECSTaskState(str, Enum):
+    """Valid states for ECS tasks."""
+
+    PROVISIONING = "PROVISIONING"
+    PENDING = "PENDING"
+    ACTIVATING = "ACTIVATING"
+    RUNNING = "RUNNING"
+    DEACTIVATING = "DEACTIVATING"
+    STOPPING = "STOPPING"
+    DEPROVISIONING = "DEPROVISIONING"
+    STOPPED = "STOPPED"
+
+
+class ECSLaunchType(str, Enum):
+    """Launch types for ECS services and tasks."""
+
+    EC2 = "EC2"
+    FARGATE = "FARGATE"
+    EXTERNAL = "EXTERNAL"
+
+
+class ECSClusterStateTransition(BaseModel):
+    """Represents a single state transition for an ECS cluster.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: ECSClusterState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class ECSServiceStateTransition(BaseModel):
+    """Represents a single state transition for an ECS service.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: ECSServiceState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class ECSTaskStateTransition(BaseModel):
+    """Represents a single state transition for an ECS task.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: ECSTaskState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+# ========== OpenSearch Models ==========
+
+
+class OpenSearchState(str, Enum):
+    """Valid states for OpenSearch domains.
+
+    Reference: AWS OpenSearch Service domain states
+    https://docs.aws.amazon.com/opensearch-service/latest/developerguide/managedomains.html
+    """
+
+    CREATING = "CREATING"
+    ACTIVE = "ACTIVE"
+    PROCESSING = "PROCESSING"
+    DELETING = "DELETING"
+    DELETED = "DELETED"
+
+
+class OpenSearchStateTransition(BaseModel):
+    """Represents a single state transition for an OpenSearch domain.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: OpenSearchState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class ECSClusterResource(Resource):
+    """ECS Cluster resource with cluster-specific attributes.
+
+    Extends the base Resource class with ECS-specific fields including
+    cluster ARN, capacity providers, and state transition history.
+
+    Attributes:
+        cluster_name: Name of the ECS cluster.
+        cluster_arn: ARN of the ECS cluster.
+        capacity_providers: List of capacity providers.
+        default_capacity_provider_strategy: Default capacity provider strategy.
+        ecs_state: Current ECS cluster state.
+        registered_container_instances_count: Number of registered container instances.
+        running_tasks_count: Number of running tasks.
+        pending_tasks_count: Number of pending tasks.
+        active_services_count: Number of active services.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="ecs_cluster", description="Always 'ecs_cluster' for ECS clusters"
+    )
+    cluster_name: str = Field(..., description="ECS cluster name")
+    cluster_arn: str = Field(..., description="ARN of the ECS cluster")
+    capacity_providers: list[str] = Field(
+        default_factory=lambda: ["FARGATE", "FARGATE_SPOT"],
+        description="Capacity providers",
+    )
+    default_capacity_provider_strategy: list[dict[str, str | int]] = Field(
+        default_factory=list,
+        description="Default capacity provider strategy",
+    )
+    ecs_state: ECSClusterState = Field(
+        default=ECSClusterState.PROVISIONING,
+        description="ECS cluster state",
+    )
+    registered_container_instances_count: int = Field(
+        default=0, ge=0, description="Registered container instances"
+    )
+    running_tasks_count: int = Field(default=0, ge=0, description="Running tasks count")
+    pending_tasks_count: int = Field(default=0, ge=0, description="Pending tasks count")
+    active_services_count: int = Field(default=0, ge=0, description="Active services count")
+    state_transitions: list[ECSClusterStateTransition] = Field(
+        default_factory=list,
+        description="History of state transitions",
+    )
+
+
+class ECSServiceResource(Resource):
+    """ECS Service resource with service-specific attributes.
+
+    Extends the base Resource class with ECS service-specific fields
+    including task definition, desired count, and load balancer configuration.
+
+    Attributes:
+        service_name: Name of the ECS service.
+        service_arn: ARN of the ECS service.
+        cluster_arn: ARN of the parent ECS cluster.
+        task_definition: Task definition ARN or family:revision.
+        desired_count: Desired number of tasks.
+        running_count: Current number of running tasks.
+        pending_count: Current number of pending tasks.
+        launch_type: Launch type (EC2, FARGATE, EXTERNAL).
+        platform_version: Platform version for Fargate tasks.
+        load_balancers: Load balancer configurations.
+        ecs_service_state: Current service state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="ecs_service", description="Always 'ecs_service' for ECS services"
+    )
+    service_name: str = Field(..., description="ECS service name")
+    service_arn: str = Field(..., description="ARN of the ECS service")
+    cluster_arn: str = Field(..., description="ARN of the parent ECS cluster")
+    task_definition: str = Field(..., description="Task definition ARN or family:revision")
+    desired_count: int = Field(default=1, ge=0, description="Desired number of tasks")
+    running_count: int = Field(default=0, ge=0, description="Running tasks count")
+    pending_count: int = Field(default=0, ge=0, description="Pending tasks count")
+    launch_type: ECSLaunchType = Field(default=ECSLaunchType.FARGATE, description="Launch type")
+    platform_version: str = Field(default="LATEST", description="Fargate platform version")
+    load_balancers: list[dict[str, str | int]] = Field(
+        default_factory=list,
+        description="Load balancer configurations",
+    )
+    ecs_service_state: ECSServiceState = Field(
+        default=ECSServiceState.ACTIVE,
+        description="ECS service state",
+    )
+    state_transitions: list[ECSServiceStateTransition] = Field(
+        default_factory=list,
+        description="History of state transitions",
+    )
+
+
+class ECSTaskResource(Resource):
+    """ECS Task resource with task-specific attributes.
+
+    Extends the base Resource class with ECS task-specific fields
+    including task definition, container information, and connectivity.
+
+    Attributes:
+        task_arn: ARN of the ECS task.
+        task_definition_arn: ARN of the task definition.
+        cluster_arn: ARN of the parent ECS cluster.
+        launch_type: Launch type (EC2, FARGATE, EXTERNAL).
+        platform_version: Platform version for Fargate tasks.
+        cpu: Task CPU units (e.g., '256', '512', '1024').
+        memory: Task memory in MB (e.g., '512', '1024', '2048').
+        containers: List of container configurations.
+        connectivity: Network connectivity (CONNECTED, DISCONNECTED).
+        ecs_task_state: Current task state.
+        started_at: When the task started.
+        stopped_at: When the task stopped (if stopped).
+        stop_code: Stop code if task was stopped.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(default="ecs_task", description="Always 'ecs_task' for ECS tasks")
+    task_arn: str = Field(..., description="ARN of the ECS task")
+    task_definition_arn: str = Field(..., description="Task definition ARN")
+    cluster_arn: str = Field(..., description="ARN of the parent ECS cluster")
+    launch_type: ECSLaunchType = Field(default=ECSLaunchType.FARGATE, description="Launch type")
+    platform_version: str = Field(default="LATEST", description="Fargate platform version")
+    cpu: str = Field(default="256", description="Task CPU units")
+    memory: str = Field(default="512", description="Task memory in MB")
+    containers: list[dict[str, str | int]] = Field(
+        default_factory=list,
+        description="Container configurations",
+    )
+    connectivity: str = Field(default="CONNECTED", description="Network connectivity")
+    ecs_task_state: ECSTaskState = Field(
+        default=ECSTaskState.PROVISIONING,
+        description="ECS task state",
+    )
+    started_at: datetime | None = Field(default=None, description="Task start time")
+    stopped_at: datetime | None = Field(default=None, description="Task stop time")
+    stop_code: str | None = Field(default=None, description="Stop code if stopped")
+    state_transitions: list[ECSTaskStateTransition] = Field(
+        default_factory=list,
+        description="History of state transitions",
+    )
+
+
+class OpenSearchResource(Resource):
+    """OpenSearch domain resource with domain-specific attributes.
+
+    Extends the base Resource class with OpenSearch-specific fields including
+    engine version, instance configuration, storage settings, and security options.
+
+    Attributes:
+        domain_name: Name of the OpenSearch domain.
+        domain_arn: ARN of the OpenSearch domain.
+        engine_version: OpenSearch engine version (e.g., 'OpenSearch_2.11').
+        instance_type: Instance type for data nodes (e.g., 'm5.large.search').
+        instance_count: Number of data node instances.
+        dedicated_master_enabled: Whether dedicated master nodes are enabled.
+        dedicated_master_type: Instance type for dedicated master nodes.
+        dedicated_master_count: Number of dedicated master nodes.
+        ebs_enabled: Whether EBS storage is enabled.
+        ebs_volume_type: EBS volume type (gp3, gp2, etc.).
+        ebs_volume_size: EBS volume size in GB per node.
+        vpc_options: VPC configuration for the domain.
+        encryption_at_rest: Whether encryption at rest is enabled.
+        node_to_node_encryption: Whether node-to-node encryption is enabled.
+        opensearch_state: Current OpenSearch domain state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="opensearch", description="Always 'opensearch' for OpenSearch domains"
+    )
+    domain_name: str = Field(..., description="OpenSearch domain name")
+    domain_arn: str = Field(..., description="ARN of the OpenSearch domain")
+    engine_version: str = Field(default="OpenSearch_2.11", description="OpenSearch engine version")
+    instance_type: str = Field(
+        default="m5.large.search", description="Instance type for data nodes"
+    )
+    instance_count: int = Field(default=2, ge=1, description="Number of data node instances")
+    dedicated_master_enabled: bool = Field(
+        default=False, description="Whether dedicated master nodes are enabled"
+    )
+    dedicated_master_type: str | None = Field(
+        default=None, description="Instance type for dedicated master nodes"
+    )
+    dedicated_master_count: int = Field(
+        default=0, ge=0, description="Number of dedicated master nodes"
+    )
+    ebs_enabled: bool = Field(default=True, description="Whether EBS storage is enabled")
+    ebs_volume_type: str = Field(default="gp3", description="EBS volume type")
+    ebs_volume_size: int = Field(default=100, ge=10, description="EBS volume size in GB per node")
+    vpc_options: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description="VPC configuration",
+    )
+    encryption_at_rest: bool = Field(
+        default=True, description="Whether encryption at rest is enabled"
+    )
+    node_to_node_encryption: bool = Field(
+        default=True, description="Whether node-to-node encryption is enabled"
+    )
+    opensearch_state: OpenSearchState = Field(
+        default=OpenSearchState.CREATING,
+        description="OpenSearch domain state",
+    )
+    state_transitions: list[OpenSearchStateTransition] = Field(
+        default_factory=list,
+        description="History of state transitions",
+    )
+
+
+# ========== ElastiCache Models ==========
+
+
+class ElastiCacheState(str, Enum):
+    """Valid states for ElastiCache clusters.
+
+    Reference: AWS ElastiCache cluster states
+    https://docs.aws.amazon.com/AmazonElastiCache/latest/red-ug/Clusters.html
+    """
+
+    CREATING = "creating"
+    AVAILABLE = "available"
+    MODIFYING = "modifying"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class ElastiCacheStateTransition(BaseModel):
+    """Represents a single state transition for an ElastiCache cluster.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: ElastiCacheState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class ElastiCacheResource(Resource):
+    """ElastiCache Cluster resource with cluster-specific attributes.
+
+    Extends the base Resource class with ElastiCache-specific fields
+    including engine type, node configuration, and state transition history.
+
+    Attributes:
+        cluster_id: Unique identifier for the cache cluster.
+        cluster_arn: ARN of the ElastiCache cluster.
+        engine: Cache engine type (redis, memcached).
+        node_type: Instance type for cache nodes (e.g., cache.t3.micro).
+        num_cache_nodes: Number of cache nodes in the cluster.
+        engine_version: Engine version (e.g., '7.0' for Redis).
+        cache_parameter_group: Name of the parameter group.
+        cache_subnet_group: Name of the subnet group.
+        security_groups: List of security group IDs.
+        elasticache_state: Current ElastiCache cluster state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="elasticache", description="Always 'elasticache' for ElastiCache clusters"
+    )
+    cluster_id: str = Field(..., description="ElastiCache cluster ID")
+    cluster_arn: str = Field(..., description="ARN of the ElastiCache cluster")
+    engine: str = Field(..., description="Cache engine type (redis, memcached)")
+    node_type: str = Field(..., description="Instance type for cache nodes")
+    num_cache_nodes: int = Field(default=1, ge=1, description="Number of cache nodes")
+    engine_version: str = Field(default="7.0", description="Engine version")
+    cache_parameter_group: str = Field(default="default.redis7", description="Parameter group name")
+    cache_subnet_group: str | None = Field(default=None, description="Subnet group name")
+    security_groups: list[str] = Field(default_factory=list, description="Security group IDs")
+    elasticache_state: ElastiCacheState = Field(
+        default=ElastiCacheState.CREATING,
+        description="ElastiCache cluster state",
+    )
+    state_transitions: list[ElastiCacheStateTransition] = Field(
+        default_factory=list,
+        description="History of state transitions",
+    )
+
+
+# ========== Redshift Models ==========
+
+
+class RedshiftState(str, Enum):
+    """Valid states for Redshift clusters.
+
+    Reference: AWS Redshift cluster states
+    https://docs.aws.amazon.com/redshift/latest/mgmt/working-with-clusters.html
+    """
+
+    CREATING = "creating"
+    AVAILABLE = "available"
+    MODIFYING = "modifying"
+    PAUSING = "pausing"
+    PAUSED = "paused"
+    RESUMING = "resuming"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class RedshiftStateTransition(BaseModel):
+    """Represents a single state transition for a Redshift cluster.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: RedshiftState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class RedshiftResource(Resource):
+    """Redshift Cluster resource with cluster-specific attributes.
+
+    Extends the base Resource class with Redshift-specific fields including
+    node type, cluster size, and state transition history for accurate cost calculation.
+
+    Attributes:
+        cluster_identifier: Unique identifier for the Redshift cluster.
+        cluster_arn: ARN of the Redshift cluster.
+        node_type: Redshift node type (e.g., 'dc2.large', 'ra3.xlplus').
+        number_of_nodes: Number of nodes in the cluster.
+        db_name: Name of the default database.
+        master_username: Master user name.
+        vpc_security_groups: List of VPC security group IDs.
+        cluster_subnet_group: Subnet group name.
+        cluster_parameter_group: Parameter group name.
+        publicly_accessible: Whether the cluster is publicly accessible.
+        encrypted: Whether the cluster is encrypted.
+        redshift_state: Current Redshift cluster state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="redshift", description="Always 'redshift' for Redshift clusters"
+    )
+    cluster_identifier: str = Field(..., description="Redshift cluster identifier")
+    cluster_arn: str = Field(..., description="ARN of the Redshift cluster")
+    node_type: str = Field(..., description="Redshift node type (e.g., 'dc2.large')")
+    number_of_nodes: int = Field(default=1, ge=1, description="Number of nodes in the cluster")
+    db_name: str = Field(default="dev", description="Default database name")
+    master_username: str = Field(default="admin", description="Master user name")
+    vpc_security_groups: list[str] = Field(
+        default_factory=list,
+        description="VPC security group IDs",
+    )
+    cluster_subnet_group: str = Field(default="default", description="Subnet group name")
+    cluster_parameter_group: str = Field(
+        default="default.redshift-1.0", description="Parameter group name"
+    )
+    publicly_accessible: bool = Field(default=False, description="Whether publicly accessible")
+    encrypted: bool = Field(default=True, description="Whether encrypted")
+    redshift_state: RedshiftState = Field(
+        default=RedshiftState.CREATING,
+        description="Redshift cluster state",
+    )
+    state_transitions: list[RedshiftStateTransition] = Field(
+        default_factory=list,
+        description="History of state transitions",
+    )
+
+
+# ========== RDS Models ==========
+
+
+class RDSState(str, Enum):
+    """Valid states for RDS instances.
+
+    Reference: AWS RDS instance states
+    https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/accessing-monitoring.html
+    """
+
+    CREATING = "creating"
+    AVAILABLE = "available"
+    BACKING_UP = "backing-up"
+    MODIFYING = "modifying"
+    MAINTENANCE = "maintenance"
+    REBOOTING = "rebooting"
+    STOPPING = "stopping"
+    STOPPED = "stopped"
+    STARTING = "starting"
+    DELETING = "deleting"
+    DELETED = "deleted"
+    FAILED = "failed"
+
+
+class RDSStateTransition(BaseModel):
+    """Represents a single state transition for an RDS instance.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: RDSState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+# Valid RDS storage types
+RDSStorageType = Literal["gp2", "gp3", "io1", "io2"]
+
+# Valid RDS engine types
+RDSEngineType = Literal["mysql", "postgres", "mariadb", "oracle-ee", "sqlserver-ee"]
+
+
+class RDSResource(Resource):
+    """RDS Database Instance resource with instance-specific attributes.
+
+    Extends the base Resource class with RDS-specific fields including
+    database engine, instance class, storage configuration, and state
+    transition history for accurate cost calculation.
+
+    Attributes:
+        db_instance_identifier: Unique identifier for the RDS instance.
+        db_instance_arn: ARN of the RDS instance.
+        db_instance_class: Instance class for the database (e.g., 'db.m5.large').
+        engine: Database engine type (mysql, postgres, mariadb, oracle-ee, sqlserver-ee).
+        engine_version: Version of the database engine.
+        allocated_storage: Storage size in GB.
+        storage_type: Storage type (gp2, gp3, io1, io2).
+        iops: Provisioned IOPS (for io1/io2 or gp3 with custom IOPS).
+        multi_az: Whether Multi-AZ deployment is enabled.
+        publicly_accessible: Whether the instance is publicly accessible.
+        storage_encrypted: Whether storage encryption is enabled.
+        rds_state: Current RDS instance state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(default="rds", description="Always 'rds' for RDS instances")
+    db_instance_identifier: str = Field(..., description="RDS instance identifier")
+    db_instance_arn: str = Field(..., description="ARN of the RDS instance")
+    db_instance_class: str = Field(..., description="Instance class (e.g., 'db.m5.large')")
+    engine: str = Field(..., description="Database engine type")
+    engine_version: str = Field(default="8.0", description="Database engine version")
+    allocated_storage: int = Field(default=20, ge=20, description="Storage size in GB")
+    storage_type: str = Field(default="gp2", description="Storage type (gp2, gp3, io1, io2)")
+    iops: int | None = Field(default=None, description="Provisioned IOPS")
+    multi_az: bool = Field(default=False, description="Whether Multi-AZ is enabled")
+    publicly_accessible: bool = Field(default=False, description="Whether publicly accessible")
+    storage_encrypted: bool = Field(default=True, description="Whether storage is encrypted")
+    rds_state: RDSState = Field(
+        default=RDSState.CREATING,
+        description="RDS instance state",
+    )
+    state_transitions: list[RDSStateTransition] = Field(
+        default_factory=list,
+        description="History of state transitions",
+    )
+
+
+# ========== S3 Models ==========
+
+
+class S3BucketState(str, Enum):
+    """Valid states for S3 buckets.
+
+    Reference: AWS S3 bucket states
+    https://docs.aws.amazon.com/AmazonS3/latest/userguide/BucketRestrictions.html
+    """
+
+    CREATING = "creating"
+    ACTIVE = "active"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class S3StorageClass(str, Enum):
+    """Storage classes for S3 objects."""
+
+    STANDARD = "STANDARD"
+    STANDARD_IA = "STANDARD_IA"
+    ONEZONE_IA = "ONEZONE_IA"
+    GLACIER = "GLACIER"
+    GLACIER_IR = "GLACIER_IR"
+    DEEP_ARCHIVE = "DEEP_ARCHIVE"
+    INTELLIGENT_TIERING = "INTELLIGENT_TIERING"
+
+
+class S3StateTransition(BaseModel):
+    """Represents a single state transition for an S3 bucket.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: S3BucketState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class S3BucketResource(Resource):
+    """S3 Bucket resource with bucket-specific attributes.
+
+    Extends the base Resource class with S3-specific fields including
+    storage class, versioning, encryption, and storage metrics.
+
+    Attributes:
+        bucket_name: Unique name of the S3 bucket.
+        bucket_arn: ARN of the S3 bucket.
+        storage_class: Default storage class for objects.
+        versioning_enabled: Whether versioning is enabled.
+        encryption_enabled: Whether server-side encryption is enabled.
+        storage_bytes: Total storage in bytes.
+        object_count: Number of objects in the bucket.
+        s3_state: Current S3 bucket state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(default="s3", description="Always 's3' for S3 buckets")
+    bucket_name: str = Field(..., description="S3 bucket name")
+    bucket_arn: str = Field(..., description="ARN of the S3 bucket")
+    storage_class: S3StorageClass = Field(
+        default=S3StorageClass.STANDARD,
+        description="Default storage class",
+    )
+    versioning_enabled: bool = Field(default=False, description="Whether versioning is enabled")
+    encryption_enabled: bool = Field(
+        default=True, description="Whether server-side encryption is enabled"
+    )
+    storage_bytes: int = Field(default=0, ge=0, description="Total storage in bytes")
+    object_count: int = Field(default=0, ge=0, description="Number of objects in the bucket")
+    s3_state: S3BucketState = Field(
+        default=S3BucketState.CREATING,
+        description="S3 bucket state",
+    )
+    state_transitions: list[S3StateTransition] = Field(
+        default_factory=list,
+        description="History of state transitions",
+    )
+
+
+# ========== SQS Models ==========
+
+
+class SQSQueueState(str, Enum):
+    """Valid states for SQS queues.
+
+    Reference: AWS SQS queue states
+    https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-queue-message-identifiers.html
+    """
+
+    CREATING = "creating"
+    ACTIVE = "active"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class SQSStateTransition(BaseModel):
+    """Represents a single state transition for an SQS queue.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: SQSQueueState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class SQSQueueResource(Resource):
+    """SQS Queue resource with queue-specific attributes.
+
+    Extends the base Resource class with SQS-specific fields including
+    queue configuration, FIFO settings, and state transition history.
+
+    Attributes:
+        queue_name: Name of the SQS queue.
+        queue_arn: ARN of the SQS queue.
+        queue_url: URL of the SQS queue.
+        fifo_queue: Whether this is a FIFO queue.
+        content_based_deduplication: Whether content-based deduplication is enabled.
+        visibility_timeout_seconds: Default visibility timeout in seconds.
+        message_retention_seconds: Message retention period in seconds.
+        delay_seconds: Default delay for messages in seconds.
+        monthly_requests: Estimated monthly API requests for cost calculation.
+        sqs_state: Current SQS queue state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(default="sqs", description="Always 'sqs' for SQS queues")
+    queue_name: str = Field(..., description="SQS queue name")
+    queue_arn: str = Field(..., description="ARN of the SQS queue")
+    queue_url: str = Field(..., description="URL of the SQS queue")
+    fifo_queue: bool = Field(default=False, description="Whether this is a FIFO queue")
+    content_based_deduplication: bool = Field(
+        default=False, description="Whether content-based deduplication is enabled"
+    )
+    visibility_timeout_seconds: int = Field(
+        default=30, ge=0, le=43200, description="Default visibility timeout in seconds"
+    )
+    message_retention_seconds: int = Field(
+        default=345600, ge=60, le=1209600, description="Message retention period in seconds"
+    )
+    delay_seconds: int = Field(
+        default=0, ge=0, le=900, description="Default delay for messages in seconds"
+    )
+    monthly_requests: int = Field(
+        default=1000000, ge=0, description="Estimated monthly API requests"
+    )
+    sqs_state: SQSQueueState = Field(
+        default=SQSQueueState.CREATING,
+        description="SQS queue state",
+    )
+    state_transitions: list[SQSStateTransition] = Field(
+        default_factory=list,
+        description="History of state transitions",
+    )
+
+
+# ========== SNS Models ==========
+
+
+class SNSTopicState(str, Enum):
+    """Valid states for SNS topics.
+
+    Reference: AWS SNS topic states
+    https://docs.aws.amazon.com/sns/latest/dg/sns-topic-attributes.html
+    """
+
+    CREATING = "creating"
+    ACTIVE = "active"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class SNSStateTransition(BaseModel):
+    """Represents a single state transition for an SNS topic.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: SNSTopicState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class SNSTopicResource(Resource):
+    """SNS Topic resource with topic-specific attributes.
+
+    Extends the base Resource class with SNS-specific fields including
+    topic name, ARN, FIFO settings, and notification tracking.
+
+    Attributes:
+        topic_name: Name of the SNS topic.
+        topic_arn: ARN of the SNS topic.
+        display_name: Display name for SMS subscriptions.
+        fifo_topic: Whether this is a FIFO topic.
+        content_based_deduplication: Whether content-based deduplication is enabled.
+        kms_master_key_id: KMS key ID for server-side encryption.
+        monthly_notifications: Estimated monthly notifications for cost calculation.
+        sns_state: Current SNS topic state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(default="sns", description="Always 'sns' for SNS topics")
+    topic_name: str = Field(..., description="SNS topic name")
+    topic_arn: str = Field(..., description="ARN of the SNS topic")
+    display_name: str = Field(default="", description="Display name for SMS subscriptions")
+    fifo_topic: bool = Field(default=False, description="Whether this is a FIFO topic")
+    content_based_deduplication: bool = Field(
+        default=False, description="Whether content-based deduplication is enabled"
+    )
+    kms_master_key_id: str | None = Field(
+        default=None, description="KMS key ID for server-side encryption"
+    )
+    monthly_notifications: int = Field(
+        default=100000, ge=0, description="Estimated monthly notifications for cost calculation"
+    )
+    sns_state: SNSTopicState = Field(
+        default=SNSTopicState.CREATING,
+        description="SNS topic state",
+    )
+    state_transitions: list[SNSStateTransition] = Field(
+        default_factory=list,
+        description="History of state transitions",
+    )
+
+
+# ========== NAT Gateway Models ==========
+
+
+class NATGatewayState(str, Enum):
+    """Valid states for NAT Gateways.
+
+    Reference: AWS NAT Gateway states
+    https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html
+    """
+
+    PENDING = "pending"
+    AVAILABLE = "available"
+    DELETING = "deleting"
+    DELETED = "deleted"
+    FAILED = "failed"
+
+
+class NATGatewayStateTransition(BaseModel):
+    """Represents a single state transition for a NAT Gateway.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: NATGatewayState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+# Connectivity type for NAT Gateway
+NATGatewayConnectivityType = Literal["public", "private"]
+
+
+# ========== CloudWatch Logs Models ==========
+
+
+class CloudWatchLogsState(str, Enum):
+    """Valid states for CloudWatch Logs log groups.
+
+    Reference: AWS CloudWatch Logs log group states
+    https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_LogGroup.html
+    """
+
+    CREATING = "creating"
+    ACTIVE = "active"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class CloudWatchLogsStateTransition(BaseModel):
+    """Represents a single state transition for a CloudWatch Logs log group.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: CloudWatchLogsState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+# Valid retention days for CloudWatch Logs
+CloudWatchLogsRetentionDays = Literal[
+    1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1827, 3653
+]
+
+
+class CloudWatchLogsResource(Resource):
+    """CloudWatch Logs Log Group resource with log group-specific attributes.
+
+    Extends the base Resource class with CloudWatch Logs-specific fields including
+    log group configuration, retention settings, and usage metrics for cost calculation.
+
+    Attributes:
+        log_group_name: Name of the CloudWatch Logs log group.
+        log_group_arn: ARN of the CloudWatch Logs log group.
+        retention_days: Log retention period in days (None means never expire).
+        kms_key_id: KMS key ID for encryption (optional).
+        stored_bytes: Total stored bytes for cost calculation.
+        ingested_bytes_per_month: Estimated monthly log ingestion in bytes.
+        logs_state: Current CloudWatch Logs log group state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="cloudwatchlogs",
+        description="Always 'cloudwatchlogs' for CloudWatch Logs log groups",
+    )
+    log_group_name: str = Field(..., description="CloudWatch Logs log group name")
+    log_group_arn: str = Field(..., description="ARN of the CloudWatch Logs log group")
+    retention_days: int | None = Field(
+        default=None,
+        description="Log retention period in days (None means never expire)",
+    )
+    kms_key_id: str | None = Field(
+        default=None,
+        description="KMS key ID for encryption",
+    )
+    stored_bytes: int = Field(
+        default=0,
+        ge=0,
+        description="Total stored bytes",
+    )
+    ingested_bytes_per_month: int = Field(
+        default=0,
+        ge=0,
+        description="Estimated monthly log ingestion in bytes",
+    )
+    logs_state: CloudWatchLogsState = Field(
+        default=CloudWatchLogsState.CREATING,
+        description="CloudWatch Logs log group state",
+    )
+    state_transitions: list[CloudWatchLogsStateTransition] = Field(
+        default_factory=list,
+        description="History of state transitions",
+    )
+
+
+class NATGatewayResource(Resource):
+    """NAT Gateway resource with NAT Gateway-specific attributes.
+
+    Extends the base Resource class with NAT Gateway-specific fields including
+    VPC and subnet configuration, connectivity type, and data processing metrics.
+
+    Attributes:
+        nat_gateway_id: Unique identifier for the NAT Gateway.
+        nat_gateway_arn: ARN of the NAT Gateway.
+        vpc_id: ID of the VPC containing the NAT Gateway.
+        subnet_id: ID of the subnet containing the NAT Gateway.
+        connectivity_type: Connectivity type (public or private).
+        elastic_ip_allocation_id: Allocation ID for the Elastic IP (public only).
+        data_processed_gb: Amount of data processed in GB for cost calculation.
+        nat_state: Current NAT Gateway state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="natgateway", description="Always 'natgateway' for NAT Gateways"
+    )
+    nat_gateway_id: str = Field(..., description="NAT Gateway ID")
+    nat_gateway_arn: str = Field(..., description="ARN of the NAT Gateway")
+    vpc_id: str = Field(..., description="ID of the VPC")
+    subnet_id: str = Field(..., description="ID of the subnet")
+    connectivity_type: NATGatewayConnectivityType = Field(
+        default="public",
+        description="Connectivity type (public or private)",
+    )
+    elastic_ip_allocation_id: str | None = Field(
+        default=None,
+        description="Allocation ID for the Elastic IP (public NAT Gateway only)",
+    )
+    data_processed_gb: float = Field(
+        default=0.0,
+        ge=0,
+        description="Amount of data processed in GB",
+    )
+    nat_state: NATGatewayState = Field(
+        default=NATGatewayState.PENDING,
+        description="NAT Gateway state",
+    )
+    state_transitions: list[NATGatewayStateTransition] = Field(
+        default_factory=list,
+        description="History of state transitions",
+    )
+
+
+# ========== KMS Models ==========
+
+
+class KMSKeyState(str, Enum):
+    """Valid states for KMS keys.
+
+    Reference: AWS KMS key states
+    https://docs.aws.amazon.com/kms/latest/developerguide/key-state.html
+    """
+
+    CREATING = "Creating"
+    ENABLED = "Enabled"
+    DISABLED = "Disabled"
+    PENDING_DELETION = "PendingDeletion"
+    DELETED = "Deleted"
+
+
+# Valid KMS key specs
+KMSKeySpec = Literal["SYMMETRIC_DEFAULT", "RSA_2048", "RSA_4096", "ECC_NIST_P256"]
+
+# Valid KMS key usage types
+KMSKeyUsage = Literal["ENCRYPT_DECRYPT", "SIGN_VERIFY"]
+
+
+class KMSStateTransition(BaseModel):
+    """Represents a single state transition for a KMS key.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: KMSKeyState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class KMSKeyResource(Resource):
+    """KMS Key resource with key-specific attributes.
+
+    Extends the base Resource class with KMS-specific fields including
+    key specification, usage type, and state transition history for
+    accurate cost calculation.
+
+    Attributes:
+        key_id: Unique identifier for the KMS key.
+        key_arn: ARN of the KMS key.
+        alias: Optional alias for the key (e.g., alias/my-key).
+        key_spec: Key specification (SYMMETRIC_DEFAULT, RSA_2048, RSA_4096, ECC_NIST_P256).
+        key_usage: Key usage type (ENCRYPT_DECRYPT, SIGN_VERIFY).
+        monthly_requests: Estimated monthly API requests for cost calculation.
+        kms_state: Current KMS key state.
+        state_transitions: Ordered list of state transitions for audit trail.
+        deletion_date: Scheduled deletion date (if in PENDING_DELETION state).
+        description: Optional description of the key.
+    """
+
+    resource_type: str = Field(default="kms", description="Always 'kms' for KMS keys")
+    key_id: str = Field(..., description="KMS key ID")
+    key_arn: str = Field(..., description="ARN of the KMS key")
+    alias: str | None = Field(default=None, description="Optional alias for the key")
+    key_spec: KMSKeySpec = Field(
+        default="SYMMETRIC_DEFAULT",
+        description="Key specification (SYMMETRIC_DEFAULT, RSA_2048, RSA_4096, ECC_NIST_P256)",
+    )
+    key_usage: KMSKeyUsage = Field(
+        default="ENCRYPT_DECRYPT",
+        description="Key usage type (ENCRYPT_DECRYPT, SIGN_VERIFY)",
+    )
+    monthly_requests: int = Field(
+        default=10000,
+        ge=0,
+        description="Estimated monthly API requests for cost calculation",
+    )
+    kms_state: KMSKeyState = Field(
+        default=KMSKeyState.CREATING,
+        description="KMS key state",
+    )
+    state_transitions: list[KMSStateTransition] = Field(
+        default_factory=list,
+        description="History of state transitions",
+    )
+    deletion_date: datetime | None = Field(
+        default=None,
+        description="Scheduled deletion date (if in PENDING_DELETION state)",
+    )
+    description: str = Field(default="", description="Optional description of the key")
+
+
+# ========== API Gateway Models ==========
+
+
+class APIGatewayState(str, Enum):
+    """Valid states for API Gateway APIs.
+
+    Reference: AWS API Gateway states
+    https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-rest-api.html
+    """
+
+    CREATING = "CREATING"
+    ACTIVE = "ACTIVE"
+    UPDATING = "UPDATING"
+    DELETING = "DELETING"
+    DELETED = "DELETED"
+
+
+class APIGatewayStateTransition(BaseModel):
+    """Represents a single state transition for an API Gateway API.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: APIGatewayState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+# API Gateway types
+APIGatewayType = Literal["REST", "HTTP", "WEBSOCKET"]
+
+# API Gateway endpoint types
+APIGatewayEndpointType = Literal["REGIONAL", "EDGE", "PRIVATE"]
+
+
+class APIGatewayResource(Resource):
+    """API Gateway resource with API-specific attributes.
+
+    Extends the base Resource class with API Gateway-specific fields including
+    API type, endpoint configuration, and request metrics for cost calculation.
+
+    Attributes:
+        api_id: Unique identifier for the API Gateway API.
+        api_arn: ARN of the API Gateway API.
+        api_name: Name of the API Gateway API.
+        api_type: Type of API (REST, HTTP, WEBSOCKET).
+        endpoint_type: Endpoint configuration type (REGIONAL, EDGE, PRIVATE).
+        monthly_requests: Estimated monthly requests for cost calculation.
+        api_state: Current API Gateway state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="apigateway", description="Always 'apigateway' for API Gateway APIs"
+    )
+    api_id: str = Field(..., description="API Gateway API ID")
+    api_arn: str = Field(..., description="ARN of the API Gateway API")
+    api_name: str = Field(..., description="Name of the API Gateway API")
+    api_type: APIGatewayType = Field(
+        default="REST",
+        description="Type of API (REST, HTTP, WEBSOCKET)",
+    )
+    endpoint_type: APIGatewayEndpointType = Field(
+        default="REGIONAL",
+        description="Endpoint configuration type (REGIONAL, EDGE, PRIVATE)",
+    )
+    monthly_requests: int = Field(
+        default=1000000, ge=0, description="Estimated monthly requests for cost calculation"
+    )
+    api_state: APIGatewayState = Field(
+        default=APIGatewayState.CREATING,
+        description="API Gateway state",
+    )
+    state_transitions: list[APIGatewayStateTransition] = Field(
+        default_factory=list,
+        description="History of state transitions",
+    )
+
+
+# ========== CloudFront Models ==========
+
+
+class CloudFrontState(str, Enum):
+    """Valid states for CloudFront distributions.
+
+    Reference: AWS CloudFront distribution states
+    https://docs.aws.amazon.com/cloudfront/latest/APIReference/API_Distribution.html
+    """
+
+    DEPLOYING = "Deploying"
+    DEPLOYED = "Deployed"
+    DISABLING = "Disabling"
+    DISABLED = "Disabled"
+    DELETING = "Deleting"
+    DELETED = "Deleted"
+
+
+class CloudFrontStateTransition(BaseModel):
+    """Represents a single state transition for a CloudFront distribution.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: CloudFrontState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+# Price class for CloudFront distributions
+CloudFrontPriceClass = Literal["PriceClass_All", "PriceClass_200", "PriceClass_100"]
+
+
+class CloudFrontDistributionResource(Resource):
+    """CloudFront Distribution resource with distribution-specific attributes.
+
+    Extends the base Resource class with CloudFront-specific fields including
+    distribution configuration, origin settings, and usage metrics for cost calculation.
+
+    Attributes:
+        distribution_id: Unique identifier for the CloudFront distribution.
+        distribution_arn: ARN of the CloudFront distribution.
+        domain_name: The CloudFront domain name (e.g., d111111abcdef8.cloudfront.net).
+        origin_domain: Domain name of the origin server.
+        price_class: Price class for the distribution (determines edge location coverage).
+        enabled: Whether the distribution is enabled.
+        http_version: HTTP version to use (http1.1, http2, http2and3, http3).
+        default_root_object: Default root object (e.g., index.html).
+        monthly_requests: Estimated monthly requests for cost calculation.
+        data_transfer_gb: Estimated monthly data transfer in GB for cost calculation.
+        cloudfront_state: Current CloudFront distribution state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="cloudfront", description="Always 'cloudfront' for CloudFront distributions"
+    )
+    distribution_id: str = Field(..., description="CloudFront distribution ID")
+    distribution_arn: str = Field(..., description="ARN of the CloudFront distribution")
+    domain_name: str = Field(..., description="CloudFront domain name")
+    origin_domain: str = Field(..., description="Domain name of the origin server")
+    price_class: CloudFrontPriceClass = Field(
+        default="PriceClass_All",
+        description="Price class (PriceClass_All, PriceClass_200, PriceClass_100)",
+    )
+    enabled: bool = Field(default=True, description="Whether the distribution is enabled")
+    http_version: str = Field(default="http2", description="HTTP version to use")
+    default_root_object: str = Field(default="index.html", description="Default root object")
+    monthly_requests: int = Field(default=1000000, ge=0, description="Estimated monthly requests")
+    data_transfer_gb: float = Field(
+        default=100.0, ge=0, description="Estimated monthly data transfer in GB"
+    )
+    cloudfront_state: CloudFrontState = Field(
+        default=CloudFrontState.DEPLOYING,
+        description="CloudFront distribution state",
+    )
+    state_transitions: list[CloudFrontStateTransition] = Field(
+        default_factory=list,
+        description="History of state transitions",
+    )
+
+
+# ========== Secrets Manager Models ==========
+
+
+class SecretsManagerState(str, Enum):
+    """Valid states for Secrets Manager secrets.
+
+    Reference: AWS Secrets Manager secret states
+    https://docs.aws.amazon.com/secretsmanager/latest/userguide/manage_retrieve-secret.html
+    """
+
+    CREATING = "creating"
+    ACTIVE = "active"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class SecretsManagerStateTransition(BaseModel):
+    """Represents a single state transition for a Secrets Manager secret.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: SecretsManagerState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class SecretsManagerResource(Resource):
+    """Secrets Manager Secret resource with secret-specific attributes.
+
+    Extends the base Resource class with Secrets Manager-specific fields
+    including secret configuration, rotation settings, and API call tracking.
+
+    Attributes:
+        secret_id: Unique identifier for the secret.
+        secret_arn: ARN of the secret.
+        secret_name: Name of the secret.
+        kms_key_id: KMS key ID for encryption (optional, uses default if not specified).
+        rotation_enabled: Whether automatic rotation is enabled.
+        monthly_api_calls: Estimated monthly API calls for cost calculation.
+        secrets_state: Current Secrets Manager secret state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="secretsmanager", description="Always 'secretsmanager' for Secrets Manager secrets"
+    )
+    secret_id: str = Field(..., description="Secrets Manager secret ID")
+    secret_arn: str = Field(..., description="ARN of the secret")
+    secret_name: str = Field(..., description="Name of the secret")
+    kms_key_id: str | None = Field(
+        default=None,
+        description="KMS key ID for encryption (uses default if not specified)",
+    )
+    rotation_enabled: bool = Field(
+        default=False,
+        description="Whether automatic rotation is enabled",
+    )
+    monthly_api_calls: int = Field(
+        default=10000,
+        ge=0,
+        description="Estimated monthly API calls for cost calculation",
+    )
+    secrets_state: SecretsManagerState = Field(
+        default=SecretsManagerState.CREATING,
+        description="Secrets Manager secret state",
+    )
+    state_transitions: list[SecretsManagerStateTransition] = Field(
+        default_factory=list,
+        description="History of state transitions",
+    )
+
+
+# ========== Amazon Bedrock Models ==========
+
+
+class BedrockState(str, Enum):
+    """Valid states for Amazon Bedrock model endpoint resources."""
+
+    CREATING = "creating"
+    ACTIVE = "active"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class BedrockStateTransition(BaseModel):
+    """Represents a single state transition for a Bedrock endpoint resource.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: BedrockState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class BedrockResource(Resource):
+    """Amazon Bedrock Model Endpoint / Application resource.
+
+    Tracks foundation model inference configuration and hourly token throughput.
+
+    Attributes:
+        endpoint_name: Name of the application endpoint.
+        endpoint_arn: ARN of the endpoint or model invocation identity.
+        provider: Foundation model provider (e.g. 'Amazon', 'Anthropic', 'Meta').
+        model_id: Model identifier (e.g. 'Nova 2.0 Lite', 'Claude 3 Haiku').
+        tier: Pricing tier ('standard', 'batch', 'global_standard', 'global_batch').
+        hourly_input_tokens: Hourly rate of prompt / input tokens.
+        hourly_output_tokens: Hourly rate of completion / output tokens.
+        hourly_cache_read_tokens: Hourly rate of prompt cache read tokens.
+        hourly_cache_write_tokens: Hourly rate of prompt cache write tokens.
+        bedrock_state: Current state of the Bedrock endpoint.
+        state_transitions: History of state transitions.
+    """
+
+    resource_type: str = Field(
+        default="bedrock", description="Always 'bedrock' for Amazon Bedrock resources"
+    )
+    endpoint_name: str = Field(..., description="Endpoint or application name")
+    endpoint_arn: str = Field(..., description="ARN of the Bedrock endpoint")
+    provider: str = Field(default="Amazon", description="Model provider")
+    model_id: str = Field(default="Nova 2.0 Lite", description="Model identifier")
+    tier: str = Field(default="standard", description="Pricing tier")
+    hourly_input_tokens: int = Field(
+        default=100000,
+        ge=0,
+        description="Hourly input / prompt tokens",
+    )
+    hourly_output_tokens: int = Field(
+        default=20000,
+        ge=0,
+        description="Hourly output / generation tokens",
+    )
+    hourly_cache_read_tokens: int = Field(
+        default=0,
+        ge=0,
+        description="Hourly prompt cache read tokens",
+    )
+    hourly_cache_write_tokens: int = Field(
+        default=0,
+        ge=0,
+        description="Hourly prompt cache write tokens",
+    )
+    bedrock_state: BedrockState = Field(
+        default=BedrockState.CREATING,
+        description="Bedrock endpoint state",
+    )
+    state_transitions: list[BedrockStateTransition] = Field(
+        default_factory=list,
+        description="History of state transitions",
+    )

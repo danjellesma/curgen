@@ -1,0 +1,103 @@
+# Checks every pull request and every push to main. `make ci` runs the same lint, typecheck
+# and test steps locally.
+name: CI
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+  schedule:
+    # Weekly scale run (Monday 06:00 UTC). The scale job runs only on this schedule or by hand.
+    - cron: "0 6 * * 1"
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  UV_FROZEN: "1"
+jobs:
+  checks:
+    name: Lint and typecheck
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+      - run: make lint
+      - run: make typecheck
+
+  test:
+    name: Tests (PYTHONHASHSEED=${{ matrix.hashseed }})
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 0 pins the order for reproducible failures; random catches anything that depends on it.
+        hashseed: ["0", "random"]
+    env:
+      PYTHONHASHSEED: ${{ matrix.hashseed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+      - run: uv run pytest tests/ -m "not slow" -n auto -q
+
+  docs:
+    name: Docs build (strict)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+      - run: uv run --only-group docs zensical build --clean --strict
+
+  packaging:
+    name: Wheel installs and runs
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - run: uv build --out-dir dist
+      - run: uvx twine check --strict dist/*
+      # Install the wheel into a clean environment and run it outside the checkout, so a run
+      # cannot fall back to the repository's own pricing, schema or scenario files.
+      - name: Smoke-test the installed wheel
+        working-directory: ${{ runner.temp }}
+        run: |
+          uv venv smoke
+          VIRTUAL_ENV="$PWD/smoke" uv pip install "$GITHUB_WORKSPACE"/dist/*.whl
+          smoke/bin/curgen --version
+          smoke/bin/curgen run --preset solo --no-progress
+          smoke/bin/curgen run --scenario scenarios/teaching/cost_change_detection.yaml --days 1 --no-progress
+
+  scale:
+    name: Scale tests
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+      - run: uv run pytest tests/test_scale.py -v -m slow

@@ -1,0 +1,68 @@
+# Multi-Region Pricing Scenario
+#
+# Purpose: prove that CURGen bills identical resources placed in different
+# AWS regions at that region's actual, differing published rate -- not a
+# flat fallback price.
+#
+# Every service carries per-region pricing for the 36 standard regions. This
+# scenario uses CloudWatch Logs because its per-region rates clearly differ
+# (KMS, for example, charges the same in every region, so it would prove
+# nothing here).
+#
+# CloudWatch Logs published pricing (pricing/aws_pricing.json):
+#   us-east-1: $0.50/GB ingested, $0.030/GB-month stored
+#   us-west-1: $0.57/GB ingested, $0.033/GB-month stored
+#
+# Region is resolved from the *account's* first configured region
+# (FluxDirector._resolve_placement -- multi-region placement within a single
+# account isn't implemented), so this scenario uses two single-region
+# accounts to place otherwise-identical log groups in two different regions.
+
+scenario_name: "Multi-Region Pricing Fidelity"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 2
+  accounts:
+    - id: "111111111111"
+      name: "USEast1"
+      regions:
+        - "us-east-1"
+    - id: "222222222222"
+      name: "USWest1"
+      regions:
+        - "us-west-1"
+
+scripted_events:
+  # Identical log group in us-east-1: 10 GB stored, 100 GB/month ingested.
+  # Expected hourly rate: (10 * 0.030 + 100 * 0.50) / 730 = $0.06890.../hr
+  - hour: 0
+    action: create_log_groups
+    account_id: "111111111111"
+    count: 1
+    log_group_name: "/curgen/multi-region/us-east-1"
+    stored_bytes: 10737418240   # 10 GiB
+    ingested_bytes_per_month: 107374182400  # 100 GiB
+    tags:
+      Region: "us-east-1"
+
+  # Same usage, us-west-1: rates are ~14% higher.
+  # Expected hourly rate: (10 * 0.033 + 100 * 0.57) / 730 = $0.07852.../hr
+  - hour: 0
+    action: create_log_groups
+    account_id: "222222222222"
+    count: 1
+    log_group_name: "/curgen/multi-region/us-west-1"
+    stored_bytes: 10737418240   # 10 GiB
+    ingested_bytes_per_month: 107374182400  # 100 GiB
+    tags:
+      Region: "us-west-1"
+
+# Exit criterion: the two log groups above have identical
+# stored/ingested bytes but different regions, so their CUR2 line-item rates
+# must differ -- and match each region's real published rate above, not the
+# $0.10/hr DEFAULT_HOURLY_PRICE fallback. Verified in
+# tests/test_multi_region_pricing.py.
