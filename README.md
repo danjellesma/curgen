@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/curgen-banner.svg" alt="CURGen — synthetic AWS cost data with an answer key" width="100%">
+</p>
+
 # CURGen
 
 CURGen generates synthetic AWS Cost and Usage Report (CUR) data, along with an answer key saying
