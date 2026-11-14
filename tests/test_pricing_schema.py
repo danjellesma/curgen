@@ -27,6 +27,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 PRICING_SOURCE = REPO_ROOT / "src" / "curgen" / "pricing.py"
 ARTIFACT = REPO_ROOT / "pricing" / "aws_pricing.json"
 
+# CI runs these only when pricing inputs change; see PRICING_PATHS in .github/workflows/ci.yml.
+pytestmark = pytest.mark.pricing_snapshot
+
 _spec = importlib.util.spec_from_file_location(
     "curgen_import_pricing", REPO_ROOT / "scripts" / "import_pricing.py"
 )

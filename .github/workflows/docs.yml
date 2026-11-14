@@ -1,26 +1,62 @@
-# Deploys the documentation site to GitHub Pages. Based on the workflow `zensical new`
-# generates, with two changes: Zensical comes from uv.lock instead of an unpinned
-# `pip install`, and the build is strict so a broken link stops the deploy.
+# Builds the documentation site on pull requests and deploys it to GitHub Pages from main.
+# Based on the workflow `zensical new` generates, with two changes: Zensical comes from uv.lock
+# instead of an unpinned `pip install`, and the build is strict so a broken link stops it.
 #
-# Pages must be set to publish from GitHub Actions in the repository settings. The job is
+# Runs only when the site's inputs change. docs/reference/ is generated from the code and
+# committed, so a code change that alters the reference docs also changes files here.
+#
+# Pages must be set to publish from GitHub Actions in the repository settings. The deploy is
 # skipped while the repository is private.
 name: Documentation
 on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "docs/**"
+      - "zensical.toml"
+      - "uv.lock"
+      - ".github/workflows/docs.yml"
   push:
     branches:
       - main
+    paths:
+      - "docs/**"
+      - "zensical.toml"
+      - "uv.lock"
+      - ".github/workflows/docs.yml"
+  workflow_dispatch:
 permissions:
   contents: read
-  pages: write
-  id-token: write
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
+  build:
+    name: Docs build (strict)
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+      - run: uv run --locked --only-group docs zensical build --clean --strict
+
   deploy:
     # GitHub Pages on the Free plan only serves public repositories.
-    if: ${{ !github.event.repository.private }}
+    if: github.event_name != 'pull_request' && !github.event.repository.private
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

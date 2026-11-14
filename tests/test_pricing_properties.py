@@ -38,6 +38,7 @@ import json
 import math
 from pathlib import Path
 
+import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -46,6 +47,9 @@ from curgen.usage_types import regional
 from tests._hypothesis_profiles import load_ci_profile
 
 load_ci_profile()
+
+# CI runs these only when pricing inputs change; see PRICING_PATHS in .github/workflows/ci.yml.
+pytestmark = pytest.mark.pricing_snapshot
 
 _PRICING_FILE = Path(__file__).parent.parent / "pricing" / "aws_pricing.json"
 _PRICING_JSON = json.loads(_PRICING_FILE.read_text())

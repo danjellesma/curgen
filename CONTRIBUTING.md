@@ -42,10 +42,20 @@ make all         # lint + typecheck + test
 make ci          # what CI runs, including a random-PYTHONHASHSEED pass
 ```
 
-GitHub Actions runs on every pull request (`.github/workflows/ci.yml`): lint and typecheck,
-the fast suite under both hash seeds, a strict docs build, and a check that the built wheel
-installs and runs outside the checkout. Scale tests run weekly. Running `make ci` first saves a
-round trip.
+GitHub Actions checks pull requests (`.github/workflows/ci.yml`): lint and typecheck, the
+fast suite under `PYTHONHASHSEED=0`, and a check that the built wheel installs and runs outside
+the checkout. A strict docs build (`.github/workflows/docs.yml`) runs when the site's sources
+change. To save Actions minutes, CI is selective:
+
+- It runs only for changes to code, tests, data, the build or the reference docs, and skips
+  draft pull requests. A change to hand-written docs runs only the docs build.
+- Tests marked `pricing_snapshot`, which check the bundled pricing data, run only when the
+  pricing inputs change (the list is in `ci.yml`).
+- Merging to `main` runs nothing. A weekly job runs the fast suite on `main` under a random
+  hash seed when `main` has changed, and the scale tests run monthly.
+
+So `make ci`, which runs both hash seeds and every marker, is the thorough check. Run it before
+you push.
 
 Or individually:
 

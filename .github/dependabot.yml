@@ -1,9 +1,13 @@
+# Version updates come quarterly, with minor and patch bumps grouped into one pull request per
+# ecosystem, so each batch costs one CI run instead of one per package. Major bumps still get
+# their own pull request, since they are the ones that break. Security updates are not affected
+# by this schedule: Dependabot opens them as soon as an advisory is published.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: monthly
+      interval: quarterly
     cooldown:
       default-days: 7
     groups:
@@ -12,9 +16,10 @@ updates:
   - package-ecosystem: uv
     directory: /
     schedule:
-      interval: monthly
+      interval: quarterly
     cooldown:
       default-days: 7
     groups:
-      dev-dependencies:
-        dependency-type: development
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]

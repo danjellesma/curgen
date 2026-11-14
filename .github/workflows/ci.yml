@@ -1,15 +1,44 @@
-# Checks every pull request and every push to main. `make ci` runs the same lint, typecheck
-# and test steps locally.
+# Checks pull requests that touch code, data or the build. `make ci` runs the same lint,
+# typecheck and test steps locally, plus the random-PYTHONHASHSEED pass that CI only runs weekly.
+#
+# Built to spend few Actions minutes (GitHub bills private repositories per job, rounded up to
+# the minute):
+# - Only changes to the paths below start it. Documentation-only changes go to docs.yml.
+# - Draft pull requests are skipped until marked ready for review.
+# - Pushes to main do not re-run it: the pull request already tested the change, and the
+#   weekly run below covers main.
+# - The random-hash-seed pass and the scale tests run on a schedule, not on every change.
+# - Pull requests skip the pricing_snapshot tests unless they touch the pricing inputs.
 name: CI
 on:
   pull_request:
-  push:
-    branches:
-      - main
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "scripts/**"
+      - "pricing/**"
+      - "schemas/**"
+      - "scenarios/**"
+      # Generated docs are checked against their sources by tests/test_generated_docs.py.
+      - "docs/reference/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "Makefile"
+      - "README.md" # the wheel's long description, checked by twine
+      - ".github/workflows/ci.yml"
   workflow_dispatch:
+    inputs:
+      scale:
+        description: Also run the scale tests
+        type: boolean
+        default: false
   schedule:
-    # Weekly scale run (Monday 06:00 UTC). The scale job runs only on this schedule or by hand.
+    # Weekly (Monday 06:00 UTC): the fast suite on main under a random hash seed. It exits
+    # after one step if main has not changed in the past week.
     - cron: "0 6 * * 1"
+    # Monthly (1st, 07:00 UTC): the scale tests.
+    - cron: "0 7 1 * *"
 permissions:
   contents: read
 concurrency:
@@ -20,8 +49,9 @@ env:
 jobs:
   checks:
     name: Lint and typecheck
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -33,42 +63,47 @@ jobs:
       - run: make typecheck
 
   test:
-    name: Tests (PYTHONHASHSEED=${{ matrix.hashseed }})
-    if: github.event_name != 'schedule'
+    name: Tests (PYTHONHASHSEED=0)
+    if: github.event_name != 'schedule' && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        # 0 pins the order for reproducible failures; random catches anything that depends on it.
-        hashseed: ["0", "random"]
+    timeout-minutes: 20
     env:
-      PYTHONHASHSEED: ${{ matrix.hashseed }}
+      PYTHONHASHSEED: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          # The pull request merge commit and its first parent (the base), to list what changed.
+          fetch-depth: 2
+      # The pricing_snapshot tests check the 5.5 MB pricing snapshot and take about 15% of the
+      # suite. They run only when a pull request changes one of these paths, and always weekly.
+      - name: Decide whether to run the pricing snapshot tests
+        id: pricing
+        env:
+          PRICING_PATHS: >-
+            pricing/ scripts/import_pricing.py src/curgen/pricing.py src/curgen/usage_types.py
+            tests/test_pricing_schema.py tests/test_pricing_properties.py
+            tests/_hypothesis_profiles.py uv.lock pyproject.toml
+        run: |
+          markers="not slow"
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] \
+            && ! git diff --name-only HEAD^1 HEAD -- $PRICING_PATHS | grep -q .; then
+            markers="not slow and not pricing_snapshot"
+            echo "No pricing inputs changed; skipping the pricing_snapshot tests."
+          fi
+          echo "markers=$markers" >> "$GITHUB_OUTPUT"
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           enable-cache: true
-      - run: uv run pytest tests/ -m "not slow" -n auto -q
-
-  docs:
-    name: Docs build (strict)
-    if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          enable-cache: true
-      - run: uv run --only-group docs zensical build --clean --strict
+      - run: uv run pytest tests/ -m "$MARKERS" -n auto -q
+        env:
+          MARKERS: ${{ steps.pricing.outputs.markers }}
 
   packaging:
     name: Wheel installs and runs
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -87,11 +122,40 @@ jobs:
           smoke/bin/curgen run --preset solo --no-progress
           smoke/bin/curgen run --scenario scenarios/teaching/cost_change_detection.yaml --days 1 --no-progress
 
+  weekly:
+    name: Tests on main (PYTHONHASHSEED=random)
+    if: github.event_name == 'schedule' && github.event.schedule == '0 6 * * 1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PYTHONHASHSEED: random
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 50
+      - name: Skip if main has not changed in the past week
+        id: changed
+        run: |
+          if [ -n "$(git log --since='8 days ago' --format=%H -1)" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No commits on main in the past week; nothing to test."
+          fi
+      - if: steps.changed.outputs.run == 'true'
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+      - if: steps.changed.outputs.run == 'true'
+        run: uv run pytest tests/ -m "not slow" -n auto -q
+
   scale:
     name: Scale tests
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '0 7 1 * *') ||
+      (github.event_name == 'workflow_dispatch' && inputs.scale)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
