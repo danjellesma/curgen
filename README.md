@@ -1,8 +1,11 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/curgen-logo-dark.svg">
-    <img src="docs/assets/curgen-logo-light.svg" alt="CURGen" width="420">
-  </picture>
+  <a href="https://github.com/AOTCLabs/curgen">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/AOTCLabs/curgen/main/docs/assets/curgen-logo-dark.svg">
+      <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/AOTCLabs/curgen/main/docs/assets/curgen-logo-light.svg">
+      <img src="https://raw.githubusercontent.com/AOTCLabs/curgen/main/docs/assets/curgen-logo-light.svg" alt="CURGen" width="420">
+    </picture>
+  </a>
 </p>
 
 # CURGen
