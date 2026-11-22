@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="docs/assets/curgen-banner.svg" alt="CURGen — synthetic AWS cost data with an answer key" width="100%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/curgen-logo-dark.svg">
+    <img src="docs/assets/curgen-logo-light.svg" alt="CURGen" width="420">
+  </picture>
 </p>
 
 # CURGen

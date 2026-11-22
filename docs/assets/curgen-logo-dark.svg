@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 406 64" width="406" height="64" role="img" aria-label="CURGen">
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke="#F1F5F9" stroke-width="7" d="M53.07 14.32A27.5 27.5 0 1 0 53.07 49.68"/>
+    <circle stroke="#F1F5F9" cx="32" cy="32" r="15.5" stroke-width="3"/>
+    <path fill="#F97316" d="M32 32V16.5A15.5 15.5 0 0 1 47.5 32ZM32 32V47.5A15.5 15.5 0 0 1 16.5 32Z"/>
+  </g>
+  <g transform="translate(88 0)"><g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="8">
+    <g stroke="#F1F5F9">
+      <path d="M46.39 16.57A24 24 0 1 0 46.39 47.43"/>
+      <path d="M62 8V36A20 20 0 0 0 102 36V8"/>
+      <path d="M118 56V8H136A12 12 0 0 1 136 32H118M134 32 150 56"/>
+    </g>
+    <g stroke="#F97316">
+      <path d="M212.39 16.57A24 24 0 1 0 218 32H200"/>
+      <path d="M234 40H266A16 16 0 1 0 262.26 50.28"/>
+      <path d="M282 56V24M282 40A16 16 0 0 1 314 40V56"/>
+    </g>
+  </g></g>
+</svg>
