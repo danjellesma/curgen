@@ -388,11 +388,10 @@ class TestCLIOptInObservers:
 
         def summarize(run_dir: Path) -> tuple[int, float]:
             files = ", ".join(f"'{path}'" for path in cur2_parquet_files(run_dir))
-            row = duckdb.sql(
+            (row,) = duckdb.execute(
                 "SELECT count(*), sum(line_item_unblended_cost) "
                 f"FROM read_parquet([{files}], hive_partitioning=false)"
-            ).fetchone()
-            assert row is not None
+            ).fetchall()
             return int(row[0]), float(row[1] or 0.0)
 
         assert summarize(with_dir) == summarize(without_dir)

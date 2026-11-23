@@ -301,9 +301,9 @@ def test_write_lazyframe_rejects_schema_mismatch(tmp_path: Path) -> None:
 
 
 def test_write_lazyframe_writes_map_shaped_columns(tmp_path: Path) -> None:
-    """Map-shaped frame columns sink and round-trip their values (layout note: Polars has
-    no MAP logical dtype, so the file stores list<struct<key, value>>; the record-batch
-    path is the one that preserves MAP logical types exactly)."""
+    """Map-shaped frame columns sink and round-trip their values. The file layout depends on
+    the Polars version (Polars 1 stores list<struct<key, value>>, Polars 2 a true MAP), so
+    compare values only; the record-batch path is the one that guarantees MAP exactly."""
     target = pa.schema([("s", pa.string()), ("m", pa.map_(pa.string(), pa.string()))])
     frame = pl.DataFrame(
         {"s": ["a", "b"], "m": [[{"key": "k", "value": "v"}], [{"key": "k2", "value": "v2"}]]}
@@ -314,10 +314,11 @@ def test_write_lazyframe_writes_map_shaped_columns(tmp_path: Path) -> None:
 
     read_back = pq.read_table(path)
     assert read_back.column("s").to_pylist() == ["a", "b"]
-    assert read_back.column("m").to_pylist() == [
-        [{"key": "k", "value": "v"}],
-        [{"key": "k2", "value": "v2"}],
+    entries = [
+        [(e["key"], e["value"]) if isinstance(e, dict) else tuple(e) for e in row]
+        for row in read_back.column("m").to_pylist()
     ]
+    assert entries == [[("k", "v")], [("k2", "v2")]]
 
 
 def test_write_parquet_dispatches_on_source_type(tmp_path: Path) -> None:
