@@ -5,13 +5,13 @@ simulation engine. All models use Pydantic v2 for validation and serialization.
 """
 
 from datetime import datetime
-from enum import Enum
+from enum import StrEnum
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 
-class ResourceState(str, Enum):
+class ResourceState(StrEnum):
     """Valid states for AWS resources following the EC2 state machine.
 
     Resource lifecycle modeling:
@@ -39,21 +39,21 @@ class ResourceState(str, Enum):
     DELETING = "DELETING"
 
 
-class DynamoDBBillingMode(str, Enum):
+class DynamoDBBillingMode(StrEnum):
     """Billing modes for DynamoDB tables."""
 
     PROVISIONED = "PROVISIONED"
     PAY_PER_REQUEST = "PAY_PER_REQUEST"
 
 
-class DynamoDBTableClass(str, Enum):
+class DynamoDBTableClass(StrEnum):
     """Table classes for DynamoDB tables."""
 
     STANDARD = "STANDARD"
     STANDARD_IA = "STANDARD_IA"
 
 
-class EBSState(str, Enum):
+class EBSState(StrEnum):
     """Valid states for EBS volumes following the AWS EBS state machine.
 
     Reference: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ebs-volume-states.html
@@ -226,7 +226,7 @@ class EBSResource(Resource):
         return self.id
 
 
-class LambdaState(str, Enum):
+class LambdaState(StrEnum):
     """Valid states for AWS Lambda functions.
 
     Reference: AWS Lambda function states
@@ -346,7 +346,7 @@ class ELBResource(Resource):
 # ========== EKS Models ==========
 
 
-class EKSClusterState(str, Enum):
+class EKSClusterState(StrEnum):
     """Valid states for EKS clusters.
 
     Reference: AWS EKS cluster states
@@ -360,7 +360,7 @@ class EKSClusterState(str, Enum):
     UPDATING = "UPDATING"
 
 
-class EKSNodeGroupState(str, Enum):
+class EKSNodeGroupState(StrEnum):
     """Valid states for EKS node groups.
 
     Reference: AWS EKS node group states
@@ -488,7 +488,7 @@ class EKSNodeGroupResource(Resource):
 # ========== ECS Models ==========
 
 
-class ECSClusterState(str, Enum):
+class ECSClusterState(StrEnum):
     """Valid states for ECS clusters."""
 
     ACTIVE = "ACTIVE"
@@ -498,7 +498,7 @@ class ECSClusterState(str, Enum):
     INACTIVE = "INACTIVE"
 
 
-class ECSServiceState(str, Enum):
+class ECSServiceState(StrEnum):
     """Valid states for ECS services."""
 
     ACTIVE = "ACTIVE"
@@ -506,7 +506,7 @@ class ECSServiceState(str, Enum):
     INACTIVE = "INACTIVE"
 
 
-class ECSTaskState(str, Enum):
+class ECSTaskState(StrEnum):
     """Valid states for ECS tasks."""
 
     PROVISIONING = "PROVISIONING"
@@ -519,7 +519,7 @@ class ECSTaskState(str, Enum):
     STOPPED = "STOPPED"
 
 
-class ECSLaunchType(str, Enum):
+class ECSLaunchType(StrEnum):
     """Launch types for ECS services and tasks."""
 
     EC2 = "EC2"
@@ -566,7 +566,7 @@ class ECSTaskStateTransition(BaseModel):
 # ========== OpenSearch Models ==========
 
 
-class OpenSearchState(str, Enum):
+class OpenSearchState(StrEnum):
     """Valid states for OpenSearch domains.
 
     Reference: AWS OpenSearch Service domain states
@@ -806,7 +806,7 @@ class OpenSearchResource(Resource):
 # ========== ElastiCache Models ==========
 
 
-class ElastiCacheState(str, Enum):
+class ElastiCacheState(StrEnum):
     """Valid states for ElastiCache clusters.
 
     Reference: AWS ElastiCache cluster states
@@ -877,7 +877,7 @@ class ElastiCacheResource(Resource):
 # ========== Redshift Models ==========
 
 
-class RedshiftState(str, Enum):
+class RedshiftState(StrEnum):
     """Valid states for Redshift clusters.
 
     Reference: AWS Redshift cluster states
@@ -960,7 +960,7 @@ class RedshiftResource(Resource):
 # ========== RDS Models ==========
 
 
-class RDSState(str, Enum):
+class RDSState(StrEnum):
     """Valid states for RDS instances.
 
     Reference: AWS RDS instance states
@@ -1048,7 +1048,7 @@ class RDSResource(Resource):
 # ========== S3 Models ==========
 
 
-class S3BucketState(str, Enum):
+class S3BucketState(StrEnum):
     """Valid states for S3 buckets.
 
     Reference: AWS S3 bucket states
@@ -1061,7 +1061,7 @@ class S3BucketState(str, Enum):
     DELETED = "deleted"
 
 
-class S3StorageClass(str, Enum):
+class S3StorageClass(StrEnum):
     """Storage classes for S3 objects."""
 
     STANDARD = "STANDARD"
@@ -1129,7 +1129,7 @@ class S3BucketResource(Resource):
 # ========== SQS Models ==========
 
 
-class SQSQueueState(str, Enum):
+class SQSQueueState(StrEnum):
     """Valid states for SQS queues.
 
     Reference: AWS SQS queue states
@@ -1207,7 +1207,7 @@ class SQSQueueResource(Resource):
 # ========== SNS Models ==========
 
 
-class SNSTopicState(str, Enum):
+class SNSTopicState(StrEnum):
     """Valid states for SNS topics.
 
     Reference: AWS SNS topic states
@@ -1277,7 +1277,7 @@ class SNSTopicResource(Resource):
 # ========== NAT Gateway Models ==========
 
 
-class NATGatewayState(str, Enum):
+class NATGatewayState(StrEnum):
     """Valid states for NAT Gateways.
 
     Reference: AWS NAT Gateway states
@@ -1310,7 +1310,7 @@ NATGatewayConnectivityType = Literal["public", "private"]
 # ========== CloudWatch Logs Models ==========
 
 
-class CloudWatchLogsState(str, Enum):
+class CloudWatchLogsState(StrEnum):
     """Valid states for CloudWatch Logs log groups.
 
     Reference: AWS CloudWatch Logs log group states
@@ -1443,7 +1443,7 @@ class NATGatewayResource(Resource):
 # ========== KMS Models ==========
 
 
-class KMSKeyState(str, Enum):
+class KMSKeyState(StrEnum):
     """Valid states for KMS keys.
 
     Reference: AWS KMS key states
@@ -1531,7 +1531,7 @@ class KMSKeyResource(Resource):
 # ========== API Gateway Models ==========
 
 
-class APIGatewayState(str, Enum):
+class APIGatewayState(StrEnum):
     """Valid states for API Gateway APIs.
 
     Reference: AWS API Gateway states
@@ -1611,7 +1611,7 @@ class APIGatewayResource(Resource):
 # ========== CloudFront Models ==========
 
 
-class CloudFrontState(str, Enum):
+class CloudFrontState(StrEnum):
     """Valid states for CloudFront distributions.
 
     Reference: AWS CloudFront distribution states
@@ -1694,7 +1694,7 @@ class CloudFrontDistributionResource(Resource):
 # ========== Secrets Manager Models ==========
 
 
-class SecretsManagerState(str, Enum):
+class SecretsManagerState(StrEnum):
     """Valid states for Secrets Manager secrets.
 
     Reference: AWS Secrets Manager secret states
@@ -1768,7 +1768,7 @@ class SecretsManagerResource(Resource):
 # ========== Amazon Bedrock Models ==========
 
 
-class BedrockState(str, Enum):
+class BedrockState(StrEnum):
     """Valid states for Amazon Bedrock model endpoint resources."""
 
     CREATING = "creating"
