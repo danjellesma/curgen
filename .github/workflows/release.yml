@@ -1,6 +1,7 @@
 # Publishes a release. Push a tag `v<version>` matching pyproject.toml to publish to PyPI and
 # create a GitHub release; versions with a, b or rc (e.g. 0.4.0rc1) are marked as pre-releases.
-# Run it by hand ("Run workflow") to publish the current main to TestPyPI as a dry run.
+# Run it by hand ("Run workflow") on main to publish to TestPyPI as a dry run. Run it by hand on
+# a tag to do the full tag release, for when the tag push did not start it.
 #
 # Publishing uses PyPI trusted publishing: no API token is stored. Each index needs a trusted
 # publisher for this repository, workflow file `release.yml`, and the environment named below.
@@ -48,7 +49,7 @@ jobs:
 
   testpypi:
     name: Publish to TestPyPI
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && github.ref_type != 'tag'
     needs: build
     runs-on: ubuntu-latest
     environment:

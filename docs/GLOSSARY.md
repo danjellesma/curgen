@@ -56,7 +56,7 @@ writing output. Detection only — no prices or behaviour change.
 
 ### Resource
 A simulated piece of infrastructure: `EC2Resource`, `RDSResource`, `S3BucketResource`, and so on for
-20 services. Each lives in `models.py` and carries its own state, attributes, account, region and tags.
+21 services. Each lives in `models.py` and carries its own state, attributes, account, region and tags.
 
 ### Resource state
 Where a resource is in its lifecycle (`PENDING`, `RUNNING`, `STOPPING`, `STOPPED`, `DELETING`, …).

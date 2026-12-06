@@ -181,9 +181,9 @@ baseline:
       tags: {env: dev}
 ```
 
-### Only 8 of the 20 services can be baseline resources
+### Only 8 of the 21 services can be baseline resources
 
-`ec2`, `ebs`, `elb`, `lambda`, `dynamodb`, `rds`, `elasticache`, `s3`. The other twelve are
+`ec2`, `ebs`, `elb`, `lambda`, `dynamodb`, `rds`, `elasticache`, `s3`. The other thirteen are
 rejected with a message pointing you at `scripted_events`. Every service is fully usable via
 scripted events; only the baseline path is restricted.
 
@@ -472,7 +472,7 @@ not examples.
 | `scale/1k_resources.yaml` | Fastest non-trivial smoke test |
 | `scale/10k_resources.yaml` | Medium scale; also the `--no-ground-truth` benchmark |
 | `scale/50k_resources.yaml`, `scale/100k_resources.yaml` | Performance and enterprise scale |
-| `scale/large_multi_service.yaml` | All 20 services in one run |
+| `scale/large_multi_service.yaml` | Every service except Bedrock in one run |
 | `production_realistic_full.yaml` | Every supported service at once |
 
 `archetypes/saas_startup.yaml` is the one to read if you want to see every section in context.

@@ -19,7 +19,7 @@ re-run for this page, and your hardware will differ. All are CUR only (`--no-gro
 |---|---|---|---|---|---|
 | `scale/1k_resources` | 1K | 1 week | 157,700 → 67,900 | 0.7 → 0.4 MB | 460 MB |
 | `scale/10k_resources` | 10K | 1 week | 1,577,000 → 679,000 | 10.1 → 4.4 MB | ~1.0 GB |
-| `scale/large_multi_service` | all 20 services | 2 weeks | 1,320,219 → 481,369 | 6.1 → 2.2 MB | ~1.0 GB |
+| `scale/large_multi_service` | 20 services (all but Bedrock) | 2 weeks | 1,320,219 → 481,369 | 6.1 → 2.2 MB | ~1.0 GB |
 
 `50k_resources` and `100k_resources` have not been re-measured since the monthly-partition and aggregation changes, so
 there are no current figures for them.
