@@ -125,8 +125,8 @@ Beyond `hour` and `action`, a `ScriptedEvent` accepts roughly 90 service-specifi
 is accepted and warned about rather than rejected, but an unrecognised *action* is a hard error
 — so a misspelled action can never silently do nothing.
 
-All 73 actions, with descriptions: [`reference/actions.md`](reference/actions.md).
-All 72 selector keys: [`reference/selectors.md`](reference/selectors.md).
+Every action, with descriptions: [`reference/actions.md`](reference/actions.md).
+Every selector key: [`reference/selectors.md`](reference/selectors.md).
 
 Two kinds of action are easy to miss, because neither creates or destroys anything:
 

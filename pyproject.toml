@@ -5,6 +5,7 @@ description = "Synthetic AWS Cost and Usage Report generator for FinOps/cost-too
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
+authors = [{ name = "AOTC Labs" }]
 requires-python = ">=3.14"
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -24,6 +25,11 @@ dependencies = [
     "polars>=1.0.0",
     "duckdb>=1.0.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/AOTCLabs/curgen"
+Repository = "https://github.com/AOTCLabs/curgen"
+Issues = "https://github.com/AOTCLabs/curgen/issues"
 
 [project.scripts]
 curgen = "curgen.cli:main"

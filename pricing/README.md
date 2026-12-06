@@ -9,18 +9,18 @@ contents, including every price and the full provenance.
 
 ## What the snapshot is
 
-- **Schema version:** `2.1.0`, exported `2026-11-01` (`last_updated`).
+- **Version and dates:** see [`docs/reference/pricing.md`](../docs/reference/pricing.md) for the
+  current schema version, the snapshot and price-effective dates, the exported services, and each
+  offer's publication date.
 - **Source:** `AWS Price List API (public on-demand offer files)`, in USD.
 - **Price type:** on-demand list prices only. No Savings Plans, Reserved, Spot (except
   where a service key explicitly models it), negotiated rates, credits or free-tier
   subtraction. The first paid tier is exported.
-- **Coverage:** all 20 services, the same 36 standard AWS regions each, GovCloud
+- **Coverage:** every exported service covers the same 36 standard AWS regions, GovCloud
   included. `preserved_services` is empty, so nothing is carried over from an earlier
   snapshot.
 - **Per-offer dates:** every AWS offer used is dated from its own offer file
-  (`provenance.offers`), rather than from a single snapshot date. The dates span
-  `2026-09-11` to `2026-10-26`; the generated reference lists each offer and its
-  publication date.
+  (`provenance.offers`), rather than from a single snapshot date.
 
 ## Deliberately omitted values
 

@@ -15,11 +15,11 @@ The AWS billing export format. CURGen emits **CUR 2.0** only. Line-item oriented
 dimension of one charge for one hour of one resource.
 
 ### CUR 2.0
-The current AWS CUR schema. 131 columns are pinned in `schemas/cur2_columns.json`, of which **81 are
-marked `in_scope`** — the subset CURGen is expected to populate correctly. Output lands at
+The current AWS CUR schema. The columns are pinned in `schemas/cur2_columns.json`; for which columns
+are `in_scope` and populated, see [`reference/schema.md`](reference/schema.md). Output lands at
 `cur2/data/BILLING_PERIOD=YYYY-MM/`, one file per calendar month (see
-[OUTPUT_FORMAT_SPEC.md](OUTPUT_FORMAT_SPEC.md#billing-periods)). Columns outside `in_scope` are present in the file but may be null; 43 of
-the 81 in-scope ones are not yet populated.
+[OUTPUT_FORMAT_SPEC.md](OUTPUT_FORMAT_SPEC.md#billing-periods)). Columns outside `in_scope` are
+present in the file but may be null, and some in-scope columns are not yet populated.
 
 ### FOCUS
 FinOps Cost and Reporting Specification — a vendor-neutral, emerging alternative to CUR. 65 columns,

@@ -54,8 +54,8 @@ change. To save Actions minutes, CI is selective:
 - Merging to `main` runs nothing. A weekly job runs the fast suite on `main` under a random
   hash seed when `main` has changed, and the scale tests run monthly.
 
-So `make ci`, which runs both hash seeds and every marker, is the thorough check. Run it before
-you push.
+So `make ci`, which runs both hash seeds and every test except the `slow` scale tests (including
+the `pricing_snapshot` tests CI may skip), is the thorough check. Run it before you push.
 
 Or individually:
 
@@ -124,7 +124,7 @@ Observers are read-only subscribers with four callbacks: `on_state_change`, `on_
 |---|---|---|
 | `CUR2Observer` | `observers/cur2.py` | `cur2/data/BILLING_PERIOD=YYYY-MM/` (one file per month) |
 | `GroundTruthObserver` | `observers/ground_truth.py` | `ground_truth/*.jsonl`, `anomalies.json` |
-| `FocusObserver` | `observers/focus.py` | `focus/curgen-focus-v1_4.parquet` — **the CLI never constructs it**, so a `curgen run` produces no `focus/` directory. Only direct `FluxDirector` use does. |
+| `FocusObserver` | `observers/focus.py` | `focus/curgen-focus-v1_4.parquet` — opt-in: written only when `--focus` or `output.focus_enabled` is set, so a default `curgen run` produces no `focus/` directory. |
 
 ### World state
 

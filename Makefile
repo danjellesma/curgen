@@ -1,4 +1,4 @@
-.PHONY: install test test-parallel test-fast lint typecheck format clean all ci help import-pricing docs docs-build
+.PHONY: install test test-parallel test-fast lint typecheck format clean all ci help import-pricing docs docs-build run-example
 
 help:
 	@echo "CURGen Development Commands"
@@ -61,7 +61,6 @@ ci: lint typecheck
 	PYTHONHASHSEED=random uv run pytest tests/ -m "not slow" -n auto -q
 
 # Development shortcuts
-.PHONY: run-example
 run-example:
 	uv run curgen run --scenario=scenarios/teaching/cost_change_detection.yaml --output=./output --dry-run
 
