@@ -16,6 +16,10 @@ env/
 *.swo
 *~
 
+# Local environment files
+.env
+.env.*
+
 # Testing
 .pytest_cache/
 .coverage
@@ -27,34 +31,16 @@ htmlcov/
 output/
 *.log
 
-# Deferred features (ignore for now)
-CHAOS_SCENARIOS_DEFERRED.md
-old/*
+# OS files
 .DS_Store
-
-# Accidentally extracted system directories (should never be in project)
-/Library/
-/bin/
-/etc
-/home
-/sbin/
-/usr/
-/var
-# Local agent tooling (not part of the project)
-.claude/
 
 # Build artifacts from `uv build`
 dist/
 build/
 *.egg-info/
 
-# Local working notes and private configuration. Planning documents, status
-# reports and the pricing-import denylist are never committed.
+# Optional local denylist for scripts/import_pricing.py (see CONTRIBUTING.md)
 .private-denylist
-docs/plans/
-docs/PRICING_*.md
-EXECUTIVE_STATUS_REPORT.md
-tasks/
 
 # Docs site build output
 site/

@@ -264,7 +264,7 @@ class DirectorCoreMixin:
         that changes a resource's customer-facing tags closes the active
         billing interval and opens a new one at ``timestamp``, so CUR/FOCUS
         rows before and after the mutation carry the tags in force at the
-        time (ISSUE-04). Internal (underscore-prefixed) tags are filtered by
+        time. Internal (underscore-prefixed) tags are filtered by
         the ledger itself and never trigger a split.
 
         Args:

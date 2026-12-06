@@ -11,7 +11,7 @@ site_dir = "site"
 
 repo_url = "https://github.com/AOTCLabs/curgen"
 repo_name = "AOTCLabs/curgen"
-# TODO: set site_url once the documentation domain is decided.
+site_url = "https://aotclabs.github.io/curgen/"
 
 nav = [
   { "Home" = "index.md" },

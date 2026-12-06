@@ -30,6 +30,7 @@ dependencies = [
 Homepage = "https://github.com/AOTCLabs/curgen"
 Repository = "https://github.com/AOTCLabs/curgen"
 Issues = "https://github.com/AOTCLabs/curgen/issues"
+Documentation = "https://aotclabs.github.io/curgen/"
 
 [project.scripts]
 curgen = "curgen.cli:main"

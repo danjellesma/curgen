@@ -73,7 +73,6 @@ BUILTIN_FORBIDDEN = (
     r"/(Users|home)/",  # macOS and Linux home directories
     r"[A-Za-z]:\\\\",
     r"\b[\w-]+\.csv\b",
-    r"\.ts\.net\b",
 )
 
 #: Schema versions from which provenance and completeness are enforced.

@@ -1,4 +1,4 @@
-"""Regression gate for ISSUE-05: ground truth ignores is_billable() sub-state rules.
+"""Regression gate: ground truth ignores is_billable() sub-state rules.
 
 ``GroundTruthObserver._calculate_total_expected_cost()``
 (``src/curgen/observers/ground_truth.py``) sums the hourly cost of every
@@ -19,7 +19,7 @@ simulation. ``is_billable()`` correctly excludes it from that point on;
 ``_calculate_total_expected_cost()`` does not, so ground truth keeps
 reporting the distribution's hourly cost forever after it stops billing.
 
-Two other candidates from the ISSUE-05 report were checked and do **not**
+Two other candidates from the original report were checked and do **not**
 reproduce -- see the module-level notes on each test below.
 """
 
@@ -58,7 +58,7 @@ def make_scenario() -> ScenarioConfig:
     the moment CUR and ground truth start disagreeing.
     """
     return ScenarioConfig(
-        scenario_name="ISSUE-05 billability divergence",
+        scenario_name="ground truth billability divergence",
         version="1.0",
         company="Test Corp",
         seed=42,
@@ -195,7 +195,7 @@ def test_calculate_total_expected_cost_excludes_disabled_cloudfront(tmp_path: Pa
     only looks at the base state, so it should contribute 0.0 and currently
     contributes its full hourly price instead.
 
-    Note: the ISSUE-05 report also suggested an ECS cluster as the "cheap,
+    Note: the original report also suggested an ECS cluster as the "cheap,
     direct" example. That does NOT reproduce here: `_get_hourly_cost()` in
     ground_truth.py has no branch for `ECSClusterResource` at all (nor does
     `pricing.py` define a price for one), so an ECS cluster contributes

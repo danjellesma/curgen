@@ -233,11 +233,13 @@ def test_import_rejects_unaccounted_service(tmp_path: Path) -> None:
     assert any("unaccounted ['kms']" in e for e in _validate(tmp_path, data))
 
 
-# The tailnet hostname is concatenated so this file never matches the repository's own
-# private-content scan.
 @pytest.mark.parametrize(
     "notes",
-    ["built from instance_pricing.csv", "cached at /home/someone/cache", "host x.ts" + ".net"],
+    [
+        "built from instance_pricing.csv",
+        "cached at /home/someone/cache",
+        r"saved to C:\\Users\\someone",
+    ],
 )
 def test_import_rejects_builtin_forbidden_content(tmp_path: Path, notes: str) -> None:
     data = _strict_artifact()
