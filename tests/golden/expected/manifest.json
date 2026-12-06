@@ -1,7 +1,7 @@
 {
   "scenario_path": "scenarios/teaching/cost_change_detection.yaml",
   "seed": 42,
-  "version": "0.4.0rc1",
+  "version": "0.4.0",
   "start_time": "2024-01-01T00:00:00",
   "end_time": "2024-01-04T00:00:00",
   "duration_hours": 72,

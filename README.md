@@ -19,10 +19,10 @@ follows from that. Runs are deterministic and work offline.
 
 ## Quick start
 
-CURGen needs Python 3.14 or newer. It is in pre-release, so pip needs `--pre`:
+CURGen needs Python 3.14 or newer:
 
 ```bash
-pip install --pre curgen
+pip install curgen
 curgen run --preset startup
 ```
 

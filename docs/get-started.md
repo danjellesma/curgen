@@ -7,11 +7,8 @@ This takes you from nothing to querying a generated bill.
 CURGen needs Python 3.14 or newer. Install it from PyPI:
 
 ```bash
-pip install --pre curgen
+pip install curgen
 ```
-
-`--pre` is needed while CURGen is in pre-release (versions like `0.4.0rc1`); pip skips
-pre-releases without it.
 
 With [uv](https://docs.astral.sh/uv/), `uv tool install curgen` installs it as a command, and
 `uvx curgen ...` runs it without installing.
