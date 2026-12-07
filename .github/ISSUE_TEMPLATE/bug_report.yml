@@ -1,0 +1,70 @@
+name: Bug report
+description: Report unexpected behaviour in generated output or the CLI
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for reproducible bugs, not security issues. Security issues go through
+        [private vulnerability reporting](https://github.com/AOTCLabs/curgen/security/advisories/new),
+        never a public issue.
+
+        Please attach the smallest scenario YAML or preset name, plus the seed, that reproduces the
+        problem.
+  - type: input
+    id: curgen-version
+    attributes:
+      label: curgen version
+      description: Output of `curgen --version`.
+      placeholder: e.g. 0.4.0
+    validations:
+      required: true
+  - type: input
+    id: python-version
+    attributes:
+      label: Python version
+      description: Output of `python --version`. Requires Python 3.14+.
+      placeholder: e.g. 3.14.0
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: e.g. Ubuntu 24.04, macOS 15.1, Windows 11
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command run / scenario or preset
+      description: The exact command, plus the scenario path or preset name, seed and any overrides (--days, --start, --seed, --fidelity, --focus).
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Include the generated output you looked at (CUR columns, FOCUS columns, ground_truth rows) rather than the whole run directory.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Output with `-v` or `-vv`, and the exit code. Paste text, not screenshots, where possible.
+      render: shell
+    validations:
+      required: false
+  - type: markdown
+    attributes:
+      value: |
+        A silently degraded run exits 0 unless `--strict` is passed, so including the `--strict`
+        result helps.

@@ -1,0 +1,135 @@
+# Changelog
+
+All notable changes to CURGen are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+## [0.4.0] - 2026-12-06
+
+### Breaking
+
+- **CUR 2.0 is partitioned by calendar-month billing period**, in the AWS export layout. `cur2/curgen-cur2.parquet` is replaced by `cur2/data/BILLING_PERIOD=YYYY-MM/` files, with a per-month manifest under `cur2/metadata/`. A row belongs to the month its usage starts in, billing period dates are calendar-month bounds, and invoice IDs are per month (`curgen-<seed>-<YYYYMM>`).
+  - Read the files listed in the manifests (or every `cur2/data/**/*.parquet`).
+  - Turn off Hive partitioning (for example `hive_partitioning=false` in DuckDB, or `partitioning=None` in pyarrow) to keep the 131-column schema. Otherwise a `BILLING_PERIOD` column is added. `curgen query` handles both layouts.
+- **CloudTrail and inventory output are removed.** The `--with-cloudtrail` and `--with-inventory` flags and the `output.cloudtrail` and `output.inventory` scenario keys are gone. Scenarios that still set them fail validation.
+- **`manifest.json` no longer includes a placeholder `expected_delta`.** Each `expected_cost_changes[]` entry carries `hour`, `action` and `expected_delta_source: "ground_truth/*.jsonl"`. Per-event costs are read from the ground-truth stream.
+- **Python API:** `CUR2Observer.invoice_id` and `FocusObserver.invoice_id` are now methods that take the billing period start.
+
+### Added
+
+- **Presets.** `curgen presets` lists ready-made companies and workloads, from `solo` to `enterprise`, plus `serverless`, `kubernetes`, `data-platform`, `cost-spike` and `ai-app`. `curgen run --preset NAME` runs one.
+- **Amazon Bedrock simulation.** Bedrock endpoints can be created, updated and deleted as scripted events, with Bedrock line items in CUR 2.0 and FOCUS and ground-truth costing. The bundled pricing data includes Bedrock. The `ai-app` preset models a generative AI application on Bedrock alongside EC2, S3, RDS, DynamoDB, OpenSearch and Lambda.
+- **`--days` and `--start`** override a scenario's duration and start date. Events past a shortened end are dropped and counted.
+- **Live status line and a run summary.** Terminals show one in-place status line; `--no-progress` turns it off. The end-of-run summary reports phase timings, row count, size on disk, spend and top services.
+- **`-q`** prints only the output path.
+- **FOCUS v1.4 output** with `curgen run --focus` (or `--no-focus`, or `output.focus_enabled` in a scenario). It is off by default, is written to `focus/`, and is rendered from the same ledger as CUR 2.0, so CUR output does not change. `curgen query` exposes it as the `focus` view.
+- **Ground truth can be turned off** with `--no-ground-truth` or `output.ground_truth_enabled: false`. The run then skips the answer key and omits `ground_truth/`. CUR output is byte-identical either way.
+- **Run diagnostics.** Logging goes to stderr, controlled by `-v` and `-q`. Scripted events that match no resources, and pricing lookups that fall back to a default, are warned about once and recorded in a `diagnostics` block in `manifest.json`. `--strict` exits with code 3 if any are present; output is still written.
+- **`diagnostics.refused_actions`** in `manifest.json` records selected resources that an action declined to change, such as a capacity update on a `PAY_PER_REQUEST` table. The run summary shows them, and `--strict` treats them as a failure.
+- **ELB usage billing.** Load balancers are billed by LCU-hours as well as the fixed hourly rate. The `update_load_balancers` action changes capacity mid-lifecycle.
+- **More lifecycle actions.** RDS gains `stop_rds_instances` and `start_rds_instances`. SNS, SQS, NAT Gateway and Secrets Manager gain `update_*` actions that change their usage volume mid-lifecycle.
+- **Consolidated billing.** An account can name a `payer_account_id`. CUR 2.0 and FOCUS then report the payer separately from the member account. Standalone accounts are unchanged.
+- **Teaching scenarios** `multi_region.yaml` (the same workload priced in two regions) and `consolidated_billing.yaml` (one payer and three members).
+- **Generated reference documentation** under `docs/reference/` covers CLI flags, actions, selectors, pricing and output columns, generated from the source. The pricing schema is published at `pricing/aws_pricing.schema.json`.
+- **Documentation site** built with Zensical, with a GitHub Pages workflow. The README is now a short quick start.
+- **Contributor and security docs:** `CONTRIBUTING.md`, `SECURITY.md` and `CODE_OF_CONDUCT.md`.
+
+### Changed
+
+- **Bundled pricing covers every exported service in 36 regions.** Previously most services were priced only in `us-east-1` and fell back to a flat `$0.10/hr` default elsewhere. Prices are on-demand list prices. Savings Plans, Reserved, Spot, negotiated rates and credits are not modeled. Each offer carries its publication date in the `provenance` block, and deliberate gaps are listed under `provenance.omitted`.
+- **CUR 2.0 and FOCUS emit real line items.** Each resource-hour is now one row per line item (for example RDS instance, storage, IOPS and backup; DynamoDB RCU, WCU and storage), with real usage amount, pricing unit and operation fields. Totals per resource-hour are unchanged, but row counts go up.
+- **FOCUS `BillingPeriodStart`, `BillingPeriodEnd` and `InvoiceId`** follow the CUR row's calendar month and per-month invoice.
+- **CUR rendering uses about half the peak memory** on large scenarios (for example 1856 MB to 1003 MB on `scale/10k_resources`). The output Parquet is byte-identical.
+- **`--fidelity aggregated` works.** Usage older than `output.cur.hourly_window_days` is rolled up to one row per day, and daily totals equal hourly totals. `--fidelity` now defaults to unset, which defers to the scenario, and `output.cur.aggregation_enabled` defaults to `false`. Output changes only for scenarios that opt in.
+- **Selectors are scoped to the action's resource type** before `count` applies. For example, an ECS action no longer takes non-ECS resources. A selector that matches only other types is a zero-match event. Output changes for `scale/large_multi_service` and `production_realistic_full`, and three scenario authoring errors that this exposed are fixed.
+- **Stricter scenario validation.** Unknown selector keys fail at load time with a did-you-mean suggestion. Scripted events and anomalies at or past `duration_hours` are rejected at load time. They previously loaded and then never fired. Patterned events past the end are skipped with a warning.
+- **CLI completion summary** reports real scheduled, executed and matched-nothing event counts. The header and `--dry-run` no longer print settings that nothing reads.
+
+### Fixed
+
+- **FOCUS billed the partial hour in which a resource launched**, producing one extra row per launch. FOCUS now uses the same hourly anchor as CUR 2.0 and ground truth.
+- **In-place updates keep billing.** DynamoDB capacity updates, EKS node-group scaling, ElastiCache and OpenSearch modifications, and API Gateway updates previously dropped a whole hour of CUR cost. Those resources now bill through the update, so CUR cost rises for scenarios that use these actions.
+- **Ground-truth `cost_delta` records reconcile with the hourly checkpoints.** Fixed cases include `modify_volumes` recording zero where cost rose, a spurious negative cost during EKS, OpenSearch and ElastiCache scaling, and ECS billability changes that were never recorded.
+- **`mid_size_saas/dynamodb_capacity_explosion`** now selects the provisioned production tables it describes. Scenario annotations for it and for `saas_startup/forgotten_test_rds` are corrected.
+- **Installed package failed on first run.** A wheel installed outside a checkout could not find its bundled pricing and schemas. Data is now resolved from the `CURGEN_DATA_DIR` environment variable, then the packaged data, then the repository root.
+- **`curgen query` runs in UTC.** Timestamps and `date_trunc` buckets no longer shift with the host's timezone.
+- **Baseline resources** no longer log spurious `unexpected state` warnings. Stochastic draws with no eligible target are counted in the summary instead.
+- **Published SQL examples** used columns that do not exist. They are corrected.
+- **Documentation errors** corrected, including the output layout (`output/<scenario>_<UTC timestamp>/`), the CLI options table (`--strict`, `-v`, `-q`), `--fidelity` (previously described as a working feature), and the ground-truth `resource_type` value (`ec2`, not `ec2_instance`).
+
+### Removed
+
+- **CloudTrail and inventory observers** and their CLI flags and scenario keys. See Breaking above.
+- **`run_validation.sh`**, superseded by `make all` and `make ci`.
+- **`--parallel`.** Observers are pure Python sharing the GIL, so it measured no faster than a serial run.
+- **Twelve baseline services** from `BaselineResource`. They remain fully usable through `scripted_events`. The `old_snapshots` and `untagged_resources` baseline types are removed. They previously validated but silently produced nothing, and now raise an error.
+
+## [0.3.0] - 2026-02-17
+
+### Added
+
+- EC2 instance type modification (stop, change type, start).
+- A full-lifecycle test scenario that exercises all nine resource types (EC2, EBS, ELB, Lambda, DynamoDB, EKS, ECS, ElastiCache and OpenSearch).
+- A production-realistic, seven-day multi-service scenario, plus 1K and large multi-service scale scenarios.
+- CLI `--seed` and `--cur-format` flags.
+- ElastiCache create, delete and modify actions in scenario validation.
+
+### Changed
+
+- All output goes to a single `output/` directory.
+- Scripted events are indexed by hour for faster lookup.
+
+### Fixed
+
+- Thread safety of ground truth in parallel mode.
+- A race condition and memory leak in parallel observer futures.
+- A determinism bug in indexed world state initialization.
+
+## [0.2.0] - 2026-02-04
+
+### Added
+
+- Enterprise scale documentation.
+- Output format specification v2.0, covering the Parquet schema.
+
+### Changed
+
+- Output files are gzip-compressed.
+- The README covers CLI options, scale characteristics and Makefile usage.
+
+### Fixed
+
+- Type-checking issues in the test suite.
+- `--parallel` is wired through to the director.
+
+## [0.1.1] - 2026-02-03
+
+### Added
+
+- Indexed world state, with O(1) lookups by state and by type.
+- Parquet CUR output with zstd compression.
+- Time-based aggregation: hourly detail for recent data, daily summaries for older data.
+- Parallel observer execution.
+- 10K, 50K and 100K resource scale scenarios.
+- CLI `--fidelity`, `--parallel` and `--dry-run` flags.
+- Services: CloudFront, CloudWatch Logs, KMS, API Gateway REST APIs and Secrets Manager.
+
+### Fixed
+
+- Deterministic CloudTrail IDs.
+
+## [0.1.0] - 2026-02-02
+
+### Added
+
+- Initial release.
+- A SimPy-based discrete-event simulation with a director-observer design.
+- Services: EC2, EBS, ELB, Lambda, DynamoDB, EKS, ECS, ElastiCache, Redshift, OpenSearch, RDS, S3, SNS, SQS and NAT Gateways.
+- Outputs: CUR (CSV), ground-truth JSONL with expected cost deltas, and a run manifest.
+- Teaching, attribution and scale scenarios.
+- Offline operation with bundled pricing data.
+
+[Unreleased]: https://github.com/AOTCLabs/curgen/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/AOTCLabs/curgen/releases/tag/v0.4.0

@@ -8,14 +8,26 @@
   </a>
 </p>
 
+<p align="center">
+  <a href="https://pypi.org/project/curgen/"><img src="https://img.shields.io/pypi/v/curgen" alt="PyPI version"></a>
+  <a href="https://pypi.org/project/curgen/"><img src="https://img.shields.io/pypi/pyversions/curgen" alt="Python versions"></a>
+  <a href="https://github.com/AOTCLabs/curgen/actions/workflows/ci.yml"><img src="https://github.com/AOTCLabs/curgen/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://aotclabs.github.io/curgen/"><img src="https://img.shields.io/badge/docs-aotclabs.github.io-blue" alt="Docs"></a>
+  <a href="https://github.com/AOTCLabs/curgen/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
+</p>
+
 # CURGen
 
-CURGen generates synthetic AWS Cost and Usage Report (CUR) data, along with an answer key saying
-exactly what caused every cost change. Use it to build and test FinOps, DevOps and cost-monitoring
-tools without an AWS account or weeks of real billing data.
+Enterprise-grade AWS billing data for people who build FinOps tools. CURGen is an open-source
+generator for synthetic AWS Cost and Usage Report (CUR 2.0) and optional FOCUS data across
+multiple services. Production CUR exports are private and realistic billing fixtures are hard to
+build by hand, so CURGen gives independent FinOps builders and DevOps teams adding cost features
+enterprise-scale data to build and test against without an AWS account.
 
-It simulates infrastructure over time: resources are created, scaled and torn down, and cost
-follows from that. Runs are deterministic and work offline.
+It simulates infrastructure over time: resources are created, scaled and torn down, and usage and
+cost follow from that. Each run also writes a ground-truth answer key recording what caused every
+cost change, for testing cost attribution and anomaly detection. Runs are deterministic and work
+offline.
 
 ## Quick start
 

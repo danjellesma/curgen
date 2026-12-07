@@ -1,0 +1,53 @@
+name: Feature request
+description: Suggest new behaviour or coverage
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the FinOps tooling or test scenario that is hard to build today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behaviour
+      description: What curgen should do, and which command or scenario YAML would exercise it.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which area does this concern?
+      description: Optional. Pick the closest one, or leave it.
+      options:
+        - AWS service coverage
+        - CUR 2.0 column
+        - FOCUS column
+        - CLI / flags
+        - Scenario schema / actions
+        - Pricing data
+        - Documentation
+        - Not sure
+    validations:
+      required: false
+  - type: input
+    id: specifics
+    attributes:
+      label: Specific service, CUR column or FOCUS column
+      description: Optional. e.g. `Amazon EKS`, `line_item_net_unblended_cost`, `EffectiveCost`.
+    validations:
+      required: false
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Workarounds, or other tools that do this.
+    validations:
+      required: false
+  - type: markdown
+    attributes:
+      value: |
+        New service or column support usually starts from a scenario YAML. Contributor guidance is
+        in CONTRIBUTING.md.
