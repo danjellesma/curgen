@@ -650,3 +650,226 @@ class TestLambdaDecomposition:
             avg_duration_ms=150,
         )
         assert abs(sum_line_items(items) - wrapper_price) < 1e-9
+
+
+class TestLambdaInvocationDrivenBilling:
+    """End-to-end tests that Lambda spend tracks invocation rate and duration."""
+
+    def test_invoke_functions_changes_cur2_focus_and_ground_truth(self, tmp_path: Path) -> None:
+        """invoke_functions splits intervals and updates CUR 2.0, FOCUS, and ground truth."""
+        import json
+
+        from curgen.focus_files import read_focus_table
+        from curgen.observers.focus import FocusObserver
+        from tests.test_ground_truth_reconciliation import _reconciliation_errors
+
+        scenario = ScenarioConfig.model_validate(
+            {
+                "seed": 42,
+                "company": "test-company",
+                "simulation": {
+                    "start_date": "2024-01-15T00:00:00Z",
+                    "duration_hours": 10,
+                    "accounts": [
+                        {"id": "123456789012", "name": "test-account", "regions": ["us-east-1"]}
+                    ],
+                },
+                "scripted_events": [
+                    {
+                        "hour": 0,
+                        "action": "create_functions",
+                        "count": 1,
+                        "runtime": "python3.12",
+                        "memory_mb": 1024,
+                        "invocations_per_hour": 1000,
+                        "avg_duration_ms": 100,
+                        "tags": {"service": "api"},
+                    },
+                    {
+                        "hour": 3,
+                        "action": "invoke_functions",
+                        "selector": "tag:service=api",
+                        "invocation_count": 10000,
+                        "avg_duration_ms": 250,
+                    },
+                    {
+                        "hour": 6,
+                        "action": "invoke_functions",
+                        "selector": "tag:service=api",
+                        "invocations_per_hour": 2000,
+                        "avg_duration_ms": 100,
+                    },
+                    {
+                        "hour": 8,
+                        "action": "invoke_functions",
+                        "selector": "tag:service=api",
+                        "invocations_per_hour": 0,
+                    },
+                ],
+            }
+        )
+
+        director = FluxDirector(scenario=scenario, output_dir=tmp_path)
+        director.add_observer(
+            CUR2Observer(
+                output_dir=tmp_path,
+                world_state=director.world,
+                pricing_loader=director.pricing_loader,
+                interval_ledger=director.interval_ledger,
+                scenario=scenario,
+            )
+        )
+        director.add_observer(
+            FocusObserver(
+                output_dir=tmp_path,
+                world_state=director.world,
+                pricing_loader=director.pricing_loader,
+                interval_ledger=director.interval_ledger,
+                scenario=scenario,
+            )
+        )
+        director.add_observer(
+            GroundTruthObserver(
+                output_dir=tmp_path,
+                world_state=director.world,
+                pricing_loader=director.pricing_loader,
+            )
+        )
+        director.run()
+
+        loader = director.pricing_loader
+        rate_initial = loader.get_lambda_hourly_price(1024, "us-east-1", 1000, 100)
+        rate_surge = loader.get_lambda_hourly_price(1024, "us-east-1", 10000, 250)
+        rate_scaled_down = loader.get_lambda_hourly_price(1024, "us-east-1", 2000, 100)
+        rate_idle = loader.get_lambda_hourly_price(1024, "us-east-1", 0, 100)
+        assert rate_surge > rate_scaled_down > rate_initial > rate_idle == 0.0
+
+        # CUR 2.0: per-hour cost and usage quantities must follow each invoke_functions change
+        cur2_rows = read_cur2_table(tmp_path).to_pylist()
+        cur_by_hour: dict[int, float] = {}
+        req_qty_by_hour: dict[int, float] = {}
+        for row in cur2_rows:
+            hour = row["line_item_usage_start_date"].hour
+            cur_by_hour[hour] = cur_by_hour.get(hour, 0.0) + float(row["line_item_unblended_cost"])
+            if row["line_item_usage_type"] == "Request":
+                req_qty_by_hour[hour] = float(row["line_item_usage_amount"])
+
+        # Function is created at hour 0 (transitions to ACTIVE seconds later -> bills from hour 1)
+        assert cur_by_hour[1] == pytest.approx(rate_initial, rel=1e-6)
+        assert cur_by_hour[2] == pytest.approx(rate_initial, rel=1e-6)
+        assert cur_by_hour[3] == pytest.approx(rate_surge, rel=1e-6)
+        assert cur_by_hour[5] == pytest.approx(rate_surge, rel=1e-6)
+        assert cur_by_hour[6] == pytest.approx(rate_scaled_down, rel=1e-6)
+        assert cur_by_hour[7] == pytest.approx(rate_scaled_down, rel=1e-6)
+        assert cur_by_hour[8] == pytest.approx(0.0, abs=1e-9)
+        assert cur_by_hour[9] == pytest.approx(0.0, abs=1e-9)
+
+        assert req_qty_by_hour[1] == pytest.approx(1000.0)
+        assert req_qty_by_hour[3] == pytest.approx(10000.0)
+        assert req_qty_by_hour[6] == pytest.approx(2000.0)
+        assert req_qty_by_hour[8] == pytest.approx(0.0)
+
+        # FOCUS: hourly costs must match CUR 2.0
+        focus_by_hour: dict[int, float] = {}
+        for row in read_focus_table(tmp_path).to_pylist():
+            hour = row["ChargePeriodStart"].hour
+            focus_by_hour[hour] = focus_by_hour.get(hour, 0.0) + float(row["EffectiveCost"])
+        assert set(focus_by_hour) == set(cur_by_hour)
+        for hour, cur_cost in cur_by_hour.items():
+            assert focus_by_hour[hour] == pytest.approx(cur_cost, abs=1e-9)
+
+        # Ground truth: state_change deltas reconcile with hourly_checkpoint totals at every hour
+        gt_records: list[dict[str, object]] = []
+        for path in sorted((tmp_path / "ground_truth").glob("*.jsonl")):
+            for line in path.read_text().splitlines():
+                if line.strip():
+                    gt_records.append(json.loads(line))
+        assert _reconciliation_errors(gt_records) == []
+
+        checkpoints = {
+            r["hour"]: float(r["total_expected_cost"])  # type: ignore[arg-type]
+            for r in gt_records
+            if r.get("event_type") == "hourly_checkpoint"
+        }
+        assert checkpoints[1] == pytest.approx(rate_initial, rel=1e-6)
+        assert checkpoints[3] == pytest.approx(rate_surge, rel=1e-6)
+        assert checkpoints[6] == pytest.approx(rate_scaled_down, rel=1e-6)
+        assert checkpoints[8] == pytest.approx(0.0, abs=1e-9)
+
+    def test_baseline_lambda_custom_rate_and_duration(self, tmp_path: Path) -> None:
+        """Baseline lambda entries honour invocations_per_hour and avg_duration_ms."""
+        scenario = ScenarioConfig.model_validate(
+            {
+                "seed": 42,
+                "company": "test-company",
+                "simulation": {
+                    "start_date": "2024-01-15T00:00:00Z",
+                    "duration_hours": 3,
+                    "accounts": [
+                        {"id": "123456789012", "name": "test-account", "regions": ["us-east-1"]}
+                    ],
+                },
+                "baseline": {
+                    "resources": [
+                        {
+                            "service": "lambda",
+                            "count": 1,
+                            "runtime": "python3.12",
+                            "memory_mb": 512,
+                            "invocations_per_hour": 15000,
+                            "avg_duration_ms": 300,
+                        }
+                    ]
+                },
+            }
+        )
+        director = FluxDirector(scenario=scenario, output_dir=tmp_path)
+        director.add_observer(
+            CUR2Observer(
+                output_dir=tmp_path,
+                world_state=director.world,
+                pricing_loader=director.pricing_loader,
+                interval_ledger=director.interval_ledger,
+                scenario=scenario,
+            )
+        )
+        director.run()
+
+        expected_hourly = director.pricing_loader.get_lambda_hourly_price(
+            memory_mb=512,
+            region="us-east-1",
+            estimated_invocations_per_hour=15000,
+            avg_duration_ms=300,
+        )
+        total = sum(read_cur2_table(tmp_path).column("line_item_unblended_cost").to_pylist())
+        assert total == pytest.approx(expected_hourly * 3, rel=1e-6)
+
+    def test_invoke_function_duration_only_and_validation(self, director: FluxDirector) -> None:
+        """Updating avg_duration_ms alone preserves invocations_per_hour; invalid calls fail."""
+        fn_id = director.create_function(
+            function_name="duration-test",
+            runtime="python3.12",
+            memory_mb=512,
+            timeout_seconds=30,
+            account_id="123456789012",
+            region="us-east-1",
+            invocations_per_hour=4000,
+            avg_duration_ms=100,
+        )
+        director.env.run(until=60)
+
+        assert director.invoke_function(fn_id, count=None, avg_duration_ms=500) is True
+        resource = director.world.get_resource(fn_id)
+        assert isinstance(resource, LambdaResource)
+        assert resource.invocations_per_hour == 4000
+        assert resource.avg_duration_ms == 500
+
+        # Invalid count or duration rejected without mutating state
+        assert director.invoke_function(fn_id, count=-1) is False
+        assert director.invoke_function(fn_id, count=1000, avg_duration_ms=0) is False
+        assert resource.invocations_per_hour == 4000
+        assert resource.avg_duration_ms == 500
+
+        # Deleted function cannot be invoked
+        assert director.delete_function(fn_id) is True
+        assert director.invoke_function(fn_id, count=5000) is False

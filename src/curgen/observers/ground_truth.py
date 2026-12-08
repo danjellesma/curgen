@@ -254,6 +254,8 @@ class GroundTruthObserver(Observer):
                 self.pricing_loader.price_lambda(
                     memory_mb=resource.memory_mb,
                     region=resource.region,
+                    estimated_invocations_per_hour=resource.invocations_per_hour,
+                    avg_duration_ms=resource.avg_duration_ms,
                 )
             )
         if isinstance(resource, DynamoDBResource):
@@ -724,6 +726,8 @@ class GroundTruthObserver(Observer):
             record["function_name"] = resource.function_name
             record["runtime"] = resource.runtime
             record["memory_mb"] = resource.memory_mb
+            record["invocations_per_hour"] = resource.invocations_per_hour
+            record["avg_duration_ms"] = resource.avg_duration_ms
 
         # Add DynamoDB-specific fields
         if isinstance(resource, DynamoDBResource):

@@ -232,7 +232,17 @@ class ScriptedEvent(BaseModel):
     memory_mb: int | None = Field(default=None, ge=128, le=10240, description="Lambda memory in MB")
     timeout_seconds: int | None = Field(default=None, ge=1, le=900, description="Lambda timeout")
     handler: str | None = Field(default=None, description="Lambda handler")
-    invocation_count: int | None = Field(default=None, ge=1, description="Number of invocations")
+    invocation_count: int | None = Field(
+        default=None,
+        ge=0,
+        description="Lambda invocations per hour (alias for invocations_per_hour)",
+    )
+    invocations_per_hour: int | None = Field(
+        default=None, ge=0, description="Lambda invocations per hour"
+    )
+    avg_duration_ms: int | None = Field(
+        default=None, ge=1, description="Average Lambda invocation duration in milliseconds"
+    )
 
     # EKS-specific fields
     cluster_name: str | None = Field(default=None, description="EKS/ECS cluster name")
@@ -1435,6 +1445,12 @@ class BaselineResource(BaseModel):
     memory_mb: int | None = Field(default=None, ge=128, le=10240, description="Lambda memory in MB")
     timeout_seconds: int | None = Field(default=None, ge=1, le=900, description="Lambda timeout")
     handler: str | None = Field(default=None, description="Lambda handler")
+    invocations_per_hour: int | None = Field(
+        default=None, ge=0, description="Lambda invocations per hour"
+    )
+    avg_duration_ms: int | None = Field(
+        default=None, ge=1, description="Average Lambda invocation duration in milliseconds"
+    )
     # DynamoDB-specific
     billing_mode: str | None = Field(default=None, description="DynamoDB billing mode")
     read_capacity_units: int | None = Field(default=None, ge=1, description="Read capacity units")

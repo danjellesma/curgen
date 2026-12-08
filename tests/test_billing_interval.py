@@ -930,6 +930,8 @@ class TestBillingKeyExtractionAcrossAllResources:
             function_arn="arn:fn-1",
             runtime="python3.12",
             memory_mb=1024,
+            invocations_per_hour=5000,
+            avg_duration_ms=250,
             lambda_state=LambdaState.ACTIVE,
         )
         assert extract_billing_key(lam) == (
@@ -938,6 +940,8 @@ class TestBillingKeyExtractionAcrossAllResources:
             "111",
             "us-east-1",
             1024,
+            5000,
+            250,
         )
 
     def test_elb_key(self) -> None:

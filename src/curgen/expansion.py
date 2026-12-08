@@ -263,14 +263,19 @@ def get_interval_cur_metadata(
 
     if svc == "lambda":
         memory_mb = int(key[4]) if len(key) > 4 else 128
+        invocations_per_hour = int(key[5]) if len(key) > 5 else 1000
+        avg_duration_ms = int(key[6]) if len(key) > 6 else 100
         rate = pricing_loader.get_lambda_hourly_price(
             memory_mb=memory_mb,
             region=interval.region,
+            estimated_invocations_per_hour=invocations_per_hour,
+            avg_duration_ms=avg_duration_ms,
         )
         unit_rate = pricing_loader.get_lambda_hourly_price(
             memory_mb=memory_mb,
             region=interval.region,
             estimated_invocations_per_hour=1,
+            avg_duration_ms=avg_duration_ms,
         )
         return _IntervalCURMetadata(
             product_code="AWSLambda",
@@ -811,7 +816,14 @@ def get_interval_line_items(
 
     if svc == "lambda":
         memory_mb = int(key[4]) if len(key) > 4 else 128
-        return pricing_loader.price_lambda(memory_mb=memory_mb, region=interval.region)
+        invocations_per_hour = int(key[5]) if len(key) > 5 else 1000
+        avg_duration_ms = int(key[6]) if len(key) > 6 else 100
+        return pricing_loader.price_lambda(
+            memory_mb=memory_mb,
+            region=interval.region,
+            estimated_invocations_per_hour=invocations_per_hour,
+            avg_duration_ms=avg_duration_ms,
+        )
 
     if svc == "dynamodb":
         billing_mode = str(key[3]) if len(key) > 3 else "PROVISIONED"
@@ -1142,10 +1154,12 @@ def _evaluate_varying_cost_expr(
 
     if svc == "lambda":
         memory_mb = int(interval.key[4]) if len(interval.key) > 4 else 128
+        avg_duration_ms = int(interval.key[6]) if len(interval.key) > 6 else 100
         unit_rate = pricing_loader.get_lambda_hourly_price(
             memory_mb=memory_mb,
             region=interval.region,
             estimated_invocations_per_hour=1,
+            avg_duration_ms=avg_duration_ms,
         )
         cost_expr = qty_expr * pl.lit(float(unit_rate))
         return cost_expr, cost_expr

@@ -35,6 +35,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **The project moved to [danjellesma/curgen](https://github.com/danjellesma/curgen).** The docs are now at <https://danjellesma.github.io/curgen/>, and the package metadata, links and docs point there. The old `AOTCLabs/curgen` repository is archived.
 - The Output Format Spec moves to **3.9**.
 
+### Fixed
+
+- **Lambda is billed from each function's invocation rate and average duration, not a flat
+  rate.** `LambdaResource` gains `invocations_per_hour` (default `1000`) and `avg_duration_ms`
+  (default `100`), both part of the billing-interval key in
+  `curgen.billing_interval.extract_billing_key` and threaded through `curgen.expansion` and
+  `GroundTruthObserver` into `PricingLoader.price_lambda`, so CUR 2.0, FOCUS and ground truth
+  agree hour by hour. `invoke_functions` updates those attributes, splits the billing interval
+  via `_record_billing_change` and notifies ground truth instead of being a silent no-op;
+  `create_functions` and baseline `lambda` resources accept `invocations_per_hour` (or
+  `invocation_count`) and `avg_duration_ms`. The `serverless` preset varies invocation rates and
+  durations across weekday business hours, and its monthly spend rises from `$15,000` to
+  `$18,000`.
+
 ## [0.4.0] - 2026-12-06
 
 ### Breaking

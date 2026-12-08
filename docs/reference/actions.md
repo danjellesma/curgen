@@ -138,7 +138,7 @@ Which resources an action applies to is chosen by its `selector`; see [selectors
 |---|---|---|
 | `create_functions` | creates | Create a new Lambda function. |
 | `delete_functions` | Lambda | Delete a Lambda function. |
-| `invoke_functions` | Lambda | Simulate invocations of a Lambda function. |
+| `invoke_functions` | Lambda | Set a Lambda function's hourly invocation rate and optional average duration. |
 
 ## NAT Gateway
 

@@ -836,6 +836,12 @@ class FluxDirector(
             memory_mb = getattr(event, "memory_mb", None) or 128
             timeout_seconds = getattr(event, "timeout_seconds", None) or 3
             handler = getattr(event, "handler", None) or "index.handler"
+            invocations_per_hour = getattr(event, "invocations_per_hour", None)
+            if invocations_per_hour is None:
+                invocations_per_hour = 1000
+            avg_duration_ms = getattr(event, "avg_duration_ms", None)
+            if avg_duration_ms is None:
+                avg_duration_ms = 100
             tags = event.tags or {}
 
             for _ in range(count):
@@ -848,6 +854,8 @@ class FluxDirector(
                     region=region,
                     tags=tags,
                     handler=handler,
+                    invocations_per_hour=invocations_per_hour,
+                    avg_duration_ms=avg_duration_ms,
                 )
 
         elif event.action == "delete_functions":
@@ -858,10 +866,19 @@ class FluxDirector(
                 self._record_refusal(event, resource, applied)
 
         elif event.action == "invoke_functions":
-            count = getattr(event, "invocation_count", None) or 1000
+            invocations = getattr(event, "invocations_per_hour", None)
+            if invocations is None:
+                invocations = getattr(event, "invocation_count", None)
+            avg_duration_ms = getattr(event, "avg_duration_ms", None)
+            if invocations is None and avg_duration_ms is None:
+                invocations = 1000
             selected = self._select_for_event(event, event.count or 1)
             for resource in selected:
-                applied = self.invoke_function(resource.id, count)
+                applied = self.invoke_function(
+                    resource.id,
+                    count=invocations,
+                    avg_duration_ms=avg_duration_ms,
+                )
                 self._record_refusal(event, resource, applied)
 
         elif event.action == "create_tables":
@@ -2118,6 +2135,10 @@ class FluxDirector(
                 self.world.update_resource_state(resource_id, ResourceState.ACTIVE, created_at)
 
         elif service == "lambda":
+            invocations_per_hour = (
+                config.invocations_per_hour if config.invocations_per_hour is not None else 1000
+            )
+            avg_duration_ms = config.avg_duration_ms if config.avg_duration_ms is not None else 100
             resource_id = self.create_function(
                 function_name=f"baseline-fn-{self.world.random.randint(100000, 999999)}",
                 runtime=config.runtime or "python3.12",
@@ -2127,6 +2148,8 @@ class FluxDirector(
                 region=region,
                 tags=tags,
                 handler=config.handler or "index.handler",
+                invocations_per_hour=invocations_per_hour,
+                avg_duration_ms=avg_duration_ms,
             )
             resource = self.world.get_resource(resource_id)
             if resource is not None and isinstance(resource, LambdaResource):

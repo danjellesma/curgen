@@ -59,7 +59,7 @@ presets:
     team: "~15 people"
     summary: "No servers: API Gateway, DynamoDB, CloudFront, SQS, SNS, Lambda and S3 carry the bill."
     duration_days: 30
-    monthly_spend_usd: 15000
+    monthly_spend_usd: 18000
     resources: 432
   - name: kubernetes
     file: kubernetes.yaml
