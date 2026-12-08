@@ -1,0 +1,25 @@
+# gitleaks config: the default rules, minus the Secrets Manager false positives this
+# repository generates on purpose. CURGen simulates AWS bills, so tests and the pricing
+# tables carry secret ARNs, secret IDs and "_per_month" price keys — identifiers, not
+# credentials. Keep every allowlist below scoped to that one rule and to those shapes.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Secrets Manager ARNs and secret_id attributes in simulated data."
+targetRules = ["generic-api-key"]
+regexTarget = "line"
+condition = "AND"
+paths = ['''^tests/''', '''^src/curgen/''', '''^docs/reference/''']
+regexes = [
+  '''arn:aws:secretsmanager:[a-z0-9-]+:\d+:secret:''',
+  '''secret_id\s*==?\s*"''',
+]
+
+[[allowlists]]
+description = "Pricing lookup keys that end in _per_month."
+targetRules = ["generic-api-key"]
+regexTarget = "line"
+condition = "AND"
+paths = ['''^src/curgen/pricing\.py$''', '''^docs/reference/''']
+regexes = ['''(key|secret)_per_month''']

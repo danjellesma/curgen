@@ -1,0 +1,8 @@
+# Secret scanning before commit, complementing GitHub secret scanning with push protection.
+# Install the hook with `uvx pre-commit install`; scan everything with
+# `uvx pre-commit run gitleaks --all-files`.
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks

@@ -11,8 +11,15 @@ CURGen uses Python 3.12+ and [uv](https://docs.astral.sh/uv/).
 uv sync
 make test-fast    # skip the slow scale tests
 make all          # lint, typecheck and test
-make ci           # what CI runs; do this before you push
+make ci           # mirrors the pull-request checks; do this before you push
 ```
+
+GitHub Actions is the merge gate: a pull request merges only once the `CI OK` check passes, and
+Actions minutes are free for this public repository. The workflows live in `.github/workflows/`.
+
+Install the secret-scanning hook before your first commit (`uvx pre-commit install`); it runs
+gitleaks on staged changes and stops the commit on a hit. GitHub secret scanning with push
+protection is enabled as well. `CONTRIBUTING.md` at the repository root covers the hook.
 
 ## What helps most
 
