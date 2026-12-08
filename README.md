@@ -61,15 +61,16 @@ as `serverless`, `kubernetes` and `cost-spike`.
 | `cur2/` | CUR 2.0 Parquet in the AWS export layout, one file per calendar month |
 | `ground_truth/` | The answer key: every cost change, plus labelled anomalies when the scenario defines them |
 | `manifest.json` | Run metadata and diagnostics |
-| `focus/` | FOCUS v1.4 Parquet in monthly partitions, **experimental** — only with `--focus` |
+| `focus/` | FOCUS v1.4 Parquet in monthly partitions — only with `--focus` |
 
 ## Limitations
 
 EC2, RDS, ElastiCache, OpenSearch and Redshift Reserved Instances and Compute/EC2-Instance Savings Plans
 are modelled; EDP/private discounts, convertible RI exchanges, EC2 Spot, credits, refunds and tax are
-not. Prices are a dated snapshot, not live. FOCUS output is **experimental**: it populates 55 of its
-65 columns and is written in monthly partitions with a streaming renderer, so scale is no longer the
-limiting factor — the unmodelled feature-gated columns are. CUR 2.0 is the supported format.
+not. Prices are a dated snapshot, not live. FOCUS v1.4 output is opt-in and leaves null the
+columns for features CURGen does not model (split cost allocation, capacity reservations,
+contracts, corrections); see its
+[known gaps](https://github.com/danjellesma/curgen/blob/main/docs/OUTPUT_FORMAT_SPEC.md#known-gaps).
 See [Limitations](https://github.com/danjellesma/curgen/blob/main/docs/limitations.md)
 for the full list and the 21 services covered.
 

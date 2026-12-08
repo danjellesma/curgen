@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.8
+**Version:** 3.9
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.9 | 2026-12-07 | FOCUS v1.4 is no longer experimental. It stays opt-in (`--focus`), and its contract now covers the populated columns, the four commitment charge shapes and reconciliation with CUR 2.0. What it does not model is listed in [Known gaps](#known-gaps). No output change. |
 | 3.8 | 2026-12-07 | Reserved Instances and Savings Plans are simulated end to end. CUR 2.0 now populates 101 of 131 pinned columns (all `reservation_*`, `savings_plan_*` and `pricing_*` columns) and emits the commitment line-item types; FOCUS v1.4 now populates 55 of 65, with the four commitment charge shapes; Ground Truth adds eight cost/coverage fields to `hourly_checkpoint` and the `commitment_purchase` / `commitment_expiration` record types. |
 | 3.7 | 2026-12-06 | FOCUS v1.4 is now streamed and partitioned by calendar month like CUR 2.0 (`focus/data/BILLING_PERIOD=...` + per-month manifest); the single-file layout is retired; `curgen query` globs all partitions into the `focus` view; FOCUS remains hourly. |
 | 3.6 | 2026-12-06 | FOCUS v1.4 now populates 48 of 65 columns: SKU identity (`SkuId`, `SkuMeter`, `SkuPriceId`, `SkuPriceDetails`), billing/sub-account names and types, host provider, invoice detail IDs, pricing category and unit prices, region display names, availability zones, resource names, charge descriptions and FOCUS unit spellings. `ChargeClass` remains null (no corrections); the 16 commitment/capacity-allocation/contract columns remain null. |
@@ -284,7 +285,7 @@ df = table.to_pandas()
 
 ## 1b. FOCUS v1.4 (opt-in: `--focus`)
 
-CURGen also renders FOCUS v1.4 through `FocusObserver` (`src/curgen/observers/focus.py`). **FOCUS output is experimental:** it is a preview, not the supported format, and currently populates 55 of the 65 pinned columns (`schemas/focus_v1_4_columns.json`; the other 10 are present-but-null: `ChargeClass`, `AllocatedMethodId`, `AllocatedMethodDetails`, `AllocatedResourceId`, `AllocatedResourceName`, `AllocatedTags`, `CapacityReservationId`, `CapacityReservationStatus`, `CommitmentProgramEligibilityDetails` and `ContractApplied`). The [schema reference](reference/schema.md) lists every column and whether it is populated. It is built by `curgen.schemas.focus_v1_4_schema()`. Like `CUR2Observer`, it is ledger-driven: rendering happens once, in `finalize()`, one calendar month at a time. Within a month it expands one window of hours at a time and streams Arrow chunks to that month's file, so no step holds the whole run's rows in memory.
+CURGen also renders FOCUS v1.4 through `FocusObserver` (`src/curgen/observers/focus.py`). It is a supported, opt-in output: every column of the pinned schema (`schemas/focus_v1_4_columns.json`) is present, and the columns for features CURGen does not model are present-but-null. The [schema reference](reference/schema.md#focus-v14-65-columns) lists every column and whether it is populated; [Known gaps](#known-gaps) explains why each null column is null. It is built by `curgen.schemas.focus_v1_4_schema()`. Like `CUR2Observer`, it is ledger-driven: rendering happens once, in `finalize()`, one calendar month at a time. Within a month it expands one window of hours at a time and streams Arrow chunks to that month's file, so no step holds the whole run's rows in memory.
 
 It is **off by default**. Turn it on with `curgen run --focus` or with `output.focus_enabled: true` in the scenario; `--no-focus` forces it off. It renders from the same interval ledger as CUR 2.0, so:
 
@@ -310,6 +311,28 @@ A commitment-aware run renders up to four row shapes from the same ledger CUR us
 `CommitmentDiscountCategory` is `Usage` for a Reserved Instance and `Spend` for a Savings Plan, so the covered and unused rows stay distinguishable. `CommitmentDiscountUnit` is `Normalized Units` or `USD`. `CommitmentDiscountType` is `Reserved Instance`, `Compute Savings Plan` or `EC2 Instance Savings Plan`.
 
 The three cost bases reconcile over a billing period: `SUM(BilledCost)` is the invoiced cash, `SUM(EffectiveCost)` the amortized cost, and `SUM(ListCost)` the public On-Demand cost — each equal to the corresponding CUR 2.0 total.
+
+### Known gaps
+
+FOCUS output is complete for what CURGen simulates. Everything below follows from a feature CURGen does not simulate.
+
+**Present-but-null columns.** Each one is null because the feature it describes is not modelled. For the `Conditional` columns, null is what FOCUS v1.4 requires when a charge does not involve that feature.
+
+| Columns | Null because |
+|---|---|
+| `ChargeClass` | CURGen emits no corrections to a closed billing period. FOCUS requires `ChargeClass` to be null on every row that is not a correction, so this column is conformant, not missing. |
+| `AllocatedMethodId`, `AllocatedMethodDetails`, `AllocatedResourceId`, `AllocatedResourceName`, `AllocatedTags` | Split cost allocation (for example, shared EKS/ECS cluster cost split across workloads) is not modelled. |
+| `CapacityReservationId`, `CapacityReservationStatus` | Capacity reservations are not modelled. |
+| `ContractApplied` | Contract commitments (EDP and private pricing) are not modelled. |
+| `CommitmentProgramEligibilityDetails` | Not populated. CURGen does not publish which commitment programs each usage row is eligible for, even though the Reserved Instances and Savings Plans it does model are applied correctly. |
+
+**Charge categories.** Rows are `Usage` or `Purchase` (see [Commitment charges](#commitment-charges)). `Tax`, `Credit` and `Adjustment` rows are not generated, and neither are refunds.
+
+**Service identity.** `ServiceName`, `ServiceCategory` and `ServiceSubcategory` describe the service a user would recognize, keyed by resource type. EBS volumes are `Amazon Elastic Block Store`, NAT Gateways are `Amazon Virtual Private Cloud`, and EKS node groups are `Amazon Elastic Kubernetes Service`, even though AWS bills all three under the `AmazonEC2` product code, as CURGen's CUR 2.0 output does. Join on `SkuId` or `ResourceId` to match CUR 2.0 rows, not on the service name.
+
+**Validation.** The upstream `focus-validator` (run by `make focus-validate`) passes except for two rules in its 1.4 rule set that ask for `PublisherName` and `ProviderName`. Neither is part of the 65-column FOCUS v1.4 Cost and Usage dataset. The validator pins older DuckDB and Polars versions than CURGen uses, so it runs in an isolated `uvx` environment.
+
+**Spec version.** The output targets FOCUS v1.4. Migrating to v1.5 or later is a separate spec upgrade.
 
 ### Path pattern
 

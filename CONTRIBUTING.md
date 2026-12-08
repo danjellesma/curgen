@@ -137,7 +137,7 @@ Observers are read-only subscribers with four callbacks: `on_state_change`, `on_
 |---|---|---|
 | `CUR2Observer` | `observers/cur2.py` | `cur2/data/BILLING_PERIOD=YYYY-MM/` (one file per month) |
 | `GroundTruthObserver` | `observers/ground_truth.py` | `ground_truth/*.jsonl`, `anomalies.json` |
-| `FocusObserver` | `observers/focus.py` | `focus/curgen-focus-v1_4.parquet` — opt-in: written only when `--focus` or `output.focus_enabled` is set, so a default `curgen run` produces no `focus/` directory. |
+| `FocusObserver` | `observers/focus.py` | `focus/data/BILLING_PERIOD=YYYY-MM/` (one file per month) — opt-in: written only when `--focus` or `output.focus_enabled` is set, so a default `curgen run` produces no `focus/` directory. |
 
 ### World state
 
@@ -279,6 +279,11 @@ checks; don't use it to replace the bundled file.
   `cur2/cur2_summary.json`, a text sidecar of per-service/per-date row counts, cost and
   distinct resource IDs; the Parquet diff is binary and unreadable, so the sidecar diff *is*
   the review, and the commit message should quote it. Construct `FluxDirector` directly in Python.
+- **`tests/test_golden_focus.py`** does the same for FOCUS against `tests/golden/focus/`, a run
+  of `scenarios/teaching/reserved_instances.yaml` that covers every charge shape. Regenerate it
+  with `uv run pytest tests/test_golden_focus.py --regen-golden-focus`, and quote the
+  `focus_summary.json` diff in the commit message. `make focus-check` runs it together with the
+  FOCUS conformance and reconciliation suites.
 - **`tests/test_scenario_determinism.py`** re-runs scenarios and diffs the output.
 - **`tests/test_generated_docs.py`** fails if anything under `docs/reference/` is stale.
 - **`tests/test_service_lifecycles.py`** drives every service's lifecycle through the director.

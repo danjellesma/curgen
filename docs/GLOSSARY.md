@@ -23,7 +23,8 @@ present in the file but may be null, and some in-scope columns are not yet popul
 
 ### FOCUS
 FinOps Cost and Reporting Specification — a vendor-neutral, emerging alternative to CUR. CURGen's
-FOCUS output is **experimental**: it populates 55 of its 65 pinned columns. `FocusObserver` renders
+FOCUS output is opt-in; the [schema reference](reference/schema.md#focus-v14-65-columns) shows which
+columns it populates. `FocusObserver` renders
 it when you pass `curgen run --focus` (or set `output.focus_enabled`), into monthly partitions under
 `focus/`. `curgen query` then exposes a `focus` view.
 

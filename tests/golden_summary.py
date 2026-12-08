@@ -198,7 +198,21 @@ def render_summary(summary: dict[str, Any]) -> str:
     return json.dumps(summary, indent=2, sort_keys=False) + "\n"
 
 
-def diff_summaries(expected: dict[str, Any], actual: dict[str, Any]) -> list[str]:
+#: Keyed sections of the CUR 2.0 sidecar, in diff order, with their key columns.
+CUR2_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("by_service_date", ("service", "date")),
+    ("by_service_usage_type", ("service", "usage_type")),
+    ("column_population", ("column",)),
+    ("tag_key_counts", ("column", "key")),
+    ("product_map_key_counts", ("key",)),
+)
+
+
+def diff_summaries(
+    expected: dict[str, Any],
+    actual: dict[str, Any],
+    sections: tuple[tuple[str, tuple[str, ...]], ...] = CUR2_SECTIONS,
+) -> list[str]:
     """Describe how ``actual`` differs from ``expected``, bucket by bucket.
 
     This is the payoff of the sidecar: a regeneration that moves 693 rows by a
@@ -208,6 +222,8 @@ def diff_summaries(expected: dict[str, Any], actual: dict[str, Any]) -> list[str
     Args:
         expected: The committed summary.
         actual: The summary recomputed from a fresh run.
+        sections: The keyed sections to compare, with their key columns.
+            ``totals`` is always compared first.
 
     Returns:
         Human-readable difference lines. Empty if the two agree.
@@ -215,13 +231,7 @@ def diff_summaries(expected: dict[str, Any], actual: dict[str, Any]) -> list[str
     lines: list[str] = []
     lines.extend(_diff_section("totals", (), expected, actual))
 
-    for section, key_names in (
-        ("by_service_date", ("service", "date")),
-        ("by_service_usage_type", ("service", "usage_type")),
-        ("column_population", ("column",)),
-        ("tag_key_counts", ("column", "key")),
-        ("product_map_key_counts", ("key",)),
-    ):
+    for section, key_names in sections:
         lines.extend(_diff_section(section, key_names, expected, actual))
     return lines
 

@@ -1,4 +1,4 @@
-.PHONY: install test test-parallel test-fast test-lowest package-check lint typecheck format clean all ci help import-pricing import-commitments-pricing docs docs-build run-example focus-validate
+.PHONY: install test test-parallel test-fast test-lowest package-check lint typecheck format clean all ci help import-pricing import-commitments-pricing docs docs-build run-example focus-check focus-validate
 
 help:
 	@echo "CURGen Development Commands"
@@ -19,6 +19,7 @@ help:
 	@echo "  make import-commitments-pricing SRC=dir - Validate a commitments pricing handoff and import it"
 	@echo "  make docs         - Serve the documentation site locally"
 	@echo "  make docs-build   - Build the documentation site into site/ (strict)"
+	@echo "  make focus-check  - Run the FOCUS conformance, reconciliation and golden-fixture tests"
 	@echo "  make focus-validate - Run the opt-in external FOCUS 1.4 validator (slow, downloads rules)"
 	@echo ""
 
@@ -94,6 +95,15 @@ ci: lint typecheck
 # Development shortcuts
 run-example:
 	uv run curgen run --scenario=scenarios/teaching/cost_change_detection.yaml --output=./output --dry-run
+
+# Every FOCUS test that runs in `make test`/`ci`: column coverage and conformance,
+# CUR 2.0 reconciliation (including commitment rows), partitions, and the golden
+# FOCUS fixture. A fast gate for FOCUS work; CI already runs all of it.
+FOCUS_TESTS = tests/test_golden_focus.py tests/test_commitments_focus.py tests/test_cli_focus.py \
+	$(wildcard tests/test_focus_*.py)
+
+focus-check:
+	uv run pytest $(FOCUS_TESTS) -m "not slow" -n auto -q
 
 # Opt-in: validates a full-lifecycle run and a commitment-heavy run with the
 # upstream focus-validator, which downloads the FOCUS 1.4 rule set on first use.

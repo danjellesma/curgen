@@ -23,11 +23,6 @@ monthly. FOCUS renders the same commitments.
 
 ## FOCUS
 
-> **Status: experimental.** FOCUS v1.4 output is a preview, not the supported format. CUR 2.0 is
-> what CURGen is built for. It currently populates 55 of its 65 pinned columns, models on-demand
-> `Usage`, committed-usage and `Purchase` charges, and writes monthly partitions (see
-> [FOCUS limits](#focus-limits)). Expect its shape to change.
-
 [FOCUS](https://focus.finops.org/) is a vendor-neutral billing format. CURGen can write v1.4
 alongside CUR 2.0:
 
@@ -62,8 +57,11 @@ changes a CUR byte.
   `ChargeCategory` is `Usage`. A run with commitments carries `Usage` and `Purchase` charges,
   `Standard` and `Committed` pricing categories, `Used` and `Unused` commitment statuses, and its
   three cost bases reconcile to the CUR 2.0 totals. EDP, credits, refunds, tax, capacity
-  reservations and split cost allocation remain out of scope. Each run writes a `focus/README.md`
-  that repeats this.
+  reservations and split cost allocation remain out of scope; their columns are present but null.
+  Each run writes a `focus/README.md` that repeats this, and
+  [Known gaps](../OUTPUT_FORMAT_SPEC.md#known-gaps) has the full list.
+- **It is off by default.** FOCUS adds CPU time and output size to every run, and most CURGen
+  users only need CUR 2.0, so it stays opt-in.
 
 See [the FOCUS section](../OUTPUT_FORMAT_SPEC.md#1b-focus-v14-opt-in-focus) of the output spec for
 details.

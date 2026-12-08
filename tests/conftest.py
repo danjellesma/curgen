@@ -42,7 +42,7 @@ CUR2_SCENARIO_PATH = (
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
-    """Register the golden-sidecar regeneration flag.
+    """Register the golden-fixture regeneration flags.
 
     Rewrites ``tests/golden/expected/cur2/cur2_summary.json`` from a fresh
     director run. Invoked as part of the documented regeneration procedure in
@@ -54,6 +54,15 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         action="store_true",
         default=False,
         help="Rewrite the golden CUR 2.0 text sidecar from a fresh run.",
+    )
+    parser.addoption(
+        "--regen-golden-focus",
+        action="store_true",
+        default=False,
+        help=(
+            "Rewrite the golden FOCUS fixture and its text sidecar from a fresh run "
+            "(see tests/test_golden_focus.py)."
+        ),
     )
 
 

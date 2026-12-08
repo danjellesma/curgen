@@ -1,0 +1,403 @@
+{
+  "totals": {
+    "rows": 1048,
+    "distinct_resource_ids": 13,
+    "BilledCost": "548.9629452110",
+    "EffectiveCost": "83.2820246606",
+    "ListCost": "118.2129452110",
+    "ContractedCost": "118.2129452110"
+  },
+  "by_service_date": [
+    {
+      "service": "Amazon Elastic Compute Cloud",
+      "date": "2024-01-01",
+      "rows": 119,
+      "distinct_resource_ids": 6,
+      "BilledCost": "15.5712000000",
+      "EffectiveCost": "7.5840000000"
+    },
+    {
+      "service": "Amazon Elastic Compute Cloud",
+      "date": "2024-01-02",
+      "rows": 121,
+      "distinct_resource_ids": 5,
+      "BilledCost": "488.9088000000",
+      "EffectiveCost": "7.1961600000"
+    },
+    {
+      "service": "Amazon Elastic Compute Cloud",
+      "date": "2024-01-03",
+      "rows": 131,
+      "distinct_resource_ids": 6,
+      "BilledCost": "2.1120000000",
+      "EffectiveCost": "8.8243200000"
+    },
+    {
+      "service": "Amazon Elastic Compute Cloud",
+      "date": "2024-01-04",
+      "rows": 155,
+      "distinct_resource_ids": 7,
+      "BilledCost": "9.6230000000",
+      "EffectiveCost": "13.7241200000"
+    },
+    {
+      "service": "Amazon Relational Database Service",
+      "date": "2024-01-01",
+      "rows": 94,
+      "distinct_resource_ids": 2,
+      "BilledCost": "13.5623287681",
+      "EffectiveCost": "6.9636986305"
+    },
+    {
+      "service": "Amazon Relational Database Service",
+      "date": "2024-01-02",
+      "rows": 96,
+      "distinct_resource_ids": 1,
+      "BilledCost": "0.3780821928",
+      "EffectiveCost": "6.9794520552"
+    },
+    {
+      "service": "Amazon Relational Database Service",
+      "date": "2024-01-03",
+      "rows": 140,
+      "distinct_resource_ids": 2,
+      "BilledCost": "6.0513698645",
+      "EffectiveCost": "12.6527397269"
+    },
+    {
+      "service": "Amazon Relational Database Service",
+      "date": "2024-01-04",
+      "rows": 192,
+      "distinct_resource_ids": 2,
+      "BilledCost": "12.7561643856",
+      "EffectiveCost": "19.3575342480"
+    }
+  ],
+  "by_charge_shape": [
+    {
+      "category": "Purchase",
+      "frequency": "One-Time",
+      "commitment_status": "(none)",
+      "rows": 1,
+      "distinct_resource_ids": 1,
+      "BilledCost": "487.7568000000",
+      "EffectiveCost": "0E-10"
+    },
+    {
+      "category": "Purchase",
+      "frequency": "Recurring",
+      "commitment_status": "(none)",
+      "rows": 3,
+      "distinct_resource_ids": 3,
+      "BilledCost": "26.5632000000",
+      "EffectiveCost": "0E-10"
+    },
+    {
+      "category": "Usage",
+      "frequency": "Usage-Based",
+      "commitment_status": "(none)",
+      "rows": 554,
+      "distinct_resource_ids": 6,
+      "BilledCost": "34.6429452110",
+      "EffectiveCost": "34.6429452110"
+    },
+    {
+      "category": "Usage",
+      "frequency": "Usage-Based",
+      "commitment_status": "Unused",
+      "rows": 3,
+      "distinct_resource_ids": 3,
+      "BilledCost": "0E-10",
+      "EffectiveCost": "0.4990570776"
+    },
+    {
+      "category": "Usage",
+      "frequency": "Usage-Based",
+      "commitment_status": "Used",
+      "rows": 487,
+      "distinct_resource_ids": 8,
+      "BilledCost": "0E-10",
+      "EffectiveCost": "48.1400223720"
+    }
+  ],
+  "column_population": [
+    {
+      "column": "AllocatedMethodDetails",
+      "non_null_rows": 0
+    },
+    {
+      "column": "AllocatedMethodId",
+      "non_null_rows": 0
+    },
+    {
+      "column": "AllocatedResourceId",
+      "non_null_rows": 0
+    },
+    {
+      "column": "AllocatedResourceName",
+      "non_null_rows": 0
+    },
+    {
+      "column": "AllocatedTags",
+      "non_null_rows": 0
+    },
+    {
+      "column": "AvailabilityZone",
+      "non_null_rows": 1043
+    },
+    {
+      "column": "BilledCost",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "BillingAccountId",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "BillingAccountName",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "BillingAccountType",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "BillingCurrency",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "BillingPeriodEnd",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "BillingPeriodStart",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "CapacityReservationId",
+      "non_null_rows": 0
+    },
+    {
+      "column": "CapacityReservationStatus",
+      "non_null_rows": 0
+    },
+    {
+      "column": "ChargeCategory",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "ChargeClass",
+      "non_null_rows": 0
+    },
+    {
+      "column": "ChargeDescription",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "ChargeFrequency",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "ChargePeriodEnd",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "ChargePeriodStart",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "CommitmentDiscountCategory",
+      "non_null_rows": 494
+    },
+    {
+      "column": "CommitmentDiscountId",
+      "non_null_rows": 494
+    },
+    {
+      "column": "CommitmentDiscountName",
+      "non_null_rows": 494
+    },
+    {
+      "column": "CommitmentDiscountQuantity",
+      "non_null_rows": 494
+    },
+    {
+      "column": "CommitmentDiscountStatus",
+      "non_null_rows": 490
+    },
+    {
+      "column": "CommitmentDiscountType",
+      "non_null_rows": 494
+    },
+    {
+      "column": "CommitmentDiscountUnit",
+      "non_null_rows": 494
+    },
+    {
+      "column": "CommitmentProgramEligibilityDetails",
+      "non_null_rows": 0
+    },
+    {
+      "column": "ConsumedQuantity",
+      "non_null_rows": 1041
+    },
+    {
+      "column": "ConsumedUnit",
+      "non_null_rows": 1041
+    },
+    {
+      "column": "ContractApplied",
+      "non_null_rows": 0
+    },
+    {
+      "column": "ContractedCost",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "ContractedUnitPrice",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "EffectiveCost",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "HostProviderName",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "InvoiceDetailId",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "InvoiceId",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "InvoiceIssuerName",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "ListCost",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "ListUnitPrice",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "PricingCategory",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "PricingCurrency",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "PricingCurrencyContractedUnitPrice",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "PricingCurrencyEffectiveCost",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "PricingCurrencyListUnitPrice",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "PricingQuantity",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "PricingUnit",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "RegionId",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "RegionName",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "ResourceId",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "ResourceName",
+      "non_null_rows": 527
+    },
+    {
+      "column": "ResourceType",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "ServiceCategory",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "ServiceName",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "ServiceProviderName",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "ServiceSubcategory",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "SkuId",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "SkuMeter",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "SkuPriceDetails",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "SkuPriceId",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "SubAccountId",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "SubAccountName",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "SubAccountType",
+      "non_null_rows": 1048
+    },
+    {
+      "column": "Tags",
+      "non_null_rows": 1048
+    }
+  ],
+  "tag_key_counts": [
+    {
+      "key": "Commitment",
+      "rows": 7
+    },
+    {
+      "key": "CommitmentFamily",
+      "rows": 521
+    },
+    {
+      "key": "Environment",
+      "rows": 1041
+    },
+    {
+      "key": "Workload",
+      "rows": 1041
+    }
+  ]
+}

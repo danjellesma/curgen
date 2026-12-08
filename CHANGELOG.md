@@ -13,9 +13,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **FOCUS v1.4 now populates 55 of its 65 pinned columns.** Commitment-aware runs carry `Usage` and `Purchase` charge categories, `Standard` and `Committed` pricing categories, and `Used` and `Unused` commitment statuses; Billed, Effective and List cost reconcile to the CUR 2.0 totals. Vendor-neutral SKU identity, billing and sub-account names, host provider, invoice detail IDs, contracted and list unit prices, region display names, availability zones, resource names and charge descriptions are populated too. `ChargeClass` remains null because CURGen models no corrections.
 - **Ground truth records commitment lifecycles.** Purchases and expirations appear as their own events, and `hourly_checkpoint` gains eight commitment fields: `total_on_demand_cost`, `total_amortized_cost`, `total_billed_cost`, `commitment_savings`, `ri_utilization_pct`, `sp_utilization_pct`, `ri_coverage_pct` and `sp_coverage_pct`.
 - **Four teaching scenarios** — `teaching/reserved_instances.yaml`, `teaching/savings_plans.yaml`, `teaching/consolidated_commitments.yaml` and `teaching/commitment_anomalies.yaml` — demonstrate RI and SP accounting, payer sharing, and three labelled commitment anomalies.
-- **FOCUS output streams into monthly partitions like CUR 2.0.** Output is written one calendar month at a time to `focus/data/BILLING_PERIOD=YYYY-MM/` with a per-month manifest under `focus/metadata/...`; `curgen query` registers every partition as one `focus` view. The renderer uses the shared windowed hourly expansion and Arrow chunk builder, so peak memory no longer scales with the whole run. Measured on `scale/10k_resources` (full hourly, no ground truth): CUR-only 25.2 s and 1.37 GB peak RSS (13.8 MB, 1,577,000 rows); CUR + FOCUS 57.0 s and 1.37 GB peak RSS (FOCUS 10.4 MB, 1,577,000 rows in one `BILLING_PERIOD=2024-01` partition). Rendering FOCUS costs CPU, not memory; the old 4.55 GB figure is retired. FOCUS remains experimental and always hourly.
+- **FOCUS output streams into monthly partitions like CUR 2.0.** Output is written one calendar month at a time to `focus/data/BILLING_PERIOD=YYYY-MM/` with a per-month manifest under `focus/metadata/...`; `curgen query` registers every partition as one `focus` view. The renderer uses the shared windowed hourly expansion and Arrow chunk builder, so peak memory no longer scales with the whole run. Measured on `scale/10k_resources` (full hourly, no ground truth): CUR-only 25.2 s and 1.37 GB peak RSS (13.8 MB, 1,577,000 rows); CUR + FOCUS 57.0 s and 1.37 GB peak RSS (FOCUS 10.4 MB, 1,577,000 rows in one `BILLING_PERIOD=2024-01` partition). Rendering FOCUS costs CPU, not memory; the old 4.55 GB figure is retired. FOCUS remains always hourly.
+- **A golden FOCUS regression fixture.** `tests/golden/focus/` holds a run of
+  `teaching/reserved_instances.yaml` that covers every FOCUS charge shape, with a reviewable
+  `focus_summary.json` sidecar. `make focus-check` runs it alongside the FOCUS conformance,
+  reconciliation and partition suites.
 
 ### Changed
+
+- **FOCUS v1.4 output is no longer experimental.** It stays opt-in (`--focus`). The Output
+  Format Spec gains a [Known gaps](docs/OUTPUT_FORMAT_SPEC.md#known-gaps) section listing what it
+  does not model and why each unpopulated column is null.
 
 - **Minimum Python is now 3.12, down from 3.14.** `requires-python` is `>=3.12`, with 3.12 and
   3.13 classifiers added. The one piece of 3.14-only syntax, an unparenthesised multi-type
@@ -25,7 +33,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   3.12, 3.13 and 3.14. Python 3.11 remains unsupported: the committed golden files encode 3.12's
   compensated `sum()` (gh-100425), which 3.11 does not reproduce.
 - **The project moved to [danjellesma/curgen](https://github.com/danjellesma/curgen).** The docs are now at <https://danjellesma.github.io/curgen/>, and the package metadata, links and docs point there. The old `AOTCLabs/curgen` repository is archived.
-- The Output Format Spec moves to **3.8**.
+- The Output Format Spec moves to **3.9**.
 
 ## [0.4.0] - 2026-12-06
 

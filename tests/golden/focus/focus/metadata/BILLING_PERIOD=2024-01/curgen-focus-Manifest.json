@@ -1,0 +1,273 @@
+{
+  "exportName": "curgen-focus",
+  "billingPeriod": {
+    "start": "2024-01-01T00:00:00Z",
+    "end": "2024-02-01T00:00:00Z"
+  },
+  "dataFiles": [
+    "data/BILLING_PERIOD=2024-01/curgen-focus-v1_4.parquet"
+  ],
+  "rowCount": 1048,
+  "columns": [
+    {
+      "name": "AllocatedMethodDetails",
+      "type": "string"
+    },
+    {
+      "name": "AllocatedMethodId",
+      "type": "string"
+    },
+    {
+      "name": "AllocatedResourceId",
+      "type": "string"
+    },
+    {
+      "name": "AllocatedResourceName",
+      "type": "string"
+    },
+    {
+      "name": "AllocatedTags",
+      "type": "string"
+    },
+    {
+      "name": "AvailabilityZone",
+      "type": "string"
+    },
+    {
+      "name": "BilledCost",
+      "type": "decimal128(20, 10)"
+    },
+    {
+      "name": "BillingAccountId",
+      "type": "string"
+    },
+    {
+      "name": "BillingAccountName",
+      "type": "string"
+    },
+    {
+      "name": "BillingAccountType",
+      "type": "string"
+    },
+    {
+      "name": "BillingCurrency",
+      "type": "string"
+    },
+    {
+      "name": "BillingPeriodEnd",
+      "type": "timestamp[us, tz=UTC]"
+    },
+    {
+      "name": "BillingPeriodStart",
+      "type": "timestamp[us, tz=UTC]"
+    },
+    {
+      "name": "CapacityReservationId",
+      "type": "string"
+    },
+    {
+      "name": "CapacityReservationStatus",
+      "type": "string"
+    },
+    {
+      "name": "ChargeCategory",
+      "type": "string"
+    },
+    {
+      "name": "ChargeClass",
+      "type": "string"
+    },
+    {
+      "name": "ChargeDescription",
+      "type": "string"
+    },
+    {
+      "name": "ChargeFrequency",
+      "type": "string"
+    },
+    {
+      "name": "ChargePeriodEnd",
+      "type": "timestamp[us, tz=UTC]"
+    },
+    {
+      "name": "ChargePeriodStart",
+      "type": "timestamp[us, tz=UTC]"
+    },
+    {
+      "name": "CommitmentDiscountCategory",
+      "type": "string"
+    },
+    {
+      "name": "CommitmentDiscountId",
+      "type": "string"
+    },
+    {
+      "name": "CommitmentDiscountName",
+      "type": "string"
+    },
+    {
+      "name": "CommitmentDiscountQuantity",
+      "type": "decimal128(20, 10)"
+    },
+    {
+      "name": "CommitmentDiscountStatus",
+      "type": "string"
+    },
+    {
+      "name": "CommitmentDiscountType",
+      "type": "string"
+    },
+    {
+      "name": "CommitmentDiscountUnit",
+      "type": "string"
+    },
+    {
+      "name": "CommitmentProgramEligibilityDetails",
+      "type": "string"
+    },
+    {
+      "name": "ConsumedQuantity",
+      "type": "decimal128(20, 10)"
+    },
+    {
+      "name": "ConsumedUnit",
+      "type": "string"
+    },
+    {
+      "name": "ContractApplied",
+      "type": "string"
+    },
+    {
+      "name": "ContractedCost",
+      "type": "decimal128(20, 10)"
+    },
+    {
+      "name": "ContractedUnitPrice",
+      "type": "decimal128(20, 10)"
+    },
+    {
+      "name": "EffectiveCost",
+      "type": "decimal128(20, 10)"
+    },
+    {
+      "name": "HostProviderName",
+      "type": "string"
+    },
+    {
+      "name": "InvoiceDetailId",
+      "type": "string"
+    },
+    {
+      "name": "InvoiceId",
+      "type": "string"
+    },
+    {
+      "name": "InvoiceIssuerName",
+      "type": "string"
+    },
+    {
+      "name": "ListCost",
+      "type": "decimal128(20, 10)"
+    },
+    {
+      "name": "ListUnitPrice",
+      "type": "decimal128(20, 10)"
+    },
+    {
+      "name": "PricingCategory",
+      "type": "string"
+    },
+    {
+      "name": "PricingCurrency",
+      "type": "string"
+    },
+    {
+      "name": "PricingCurrencyContractedUnitPrice",
+      "type": "decimal128(20, 10)"
+    },
+    {
+      "name": "PricingCurrencyEffectiveCost",
+      "type": "decimal128(20, 10)"
+    },
+    {
+      "name": "PricingCurrencyListUnitPrice",
+      "type": "decimal128(20, 10)"
+    },
+    {
+      "name": "PricingQuantity",
+      "type": "decimal128(20, 10)"
+    },
+    {
+      "name": "PricingUnit",
+      "type": "string"
+    },
+    {
+      "name": "RegionId",
+      "type": "string"
+    },
+    {
+      "name": "RegionName",
+      "type": "string"
+    },
+    {
+      "name": "ResourceId",
+      "type": "string"
+    },
+    {
+      "name": "ResourceName",
+      "type": "string"
+    },
+    {
+      "name": "ResourceType",
+      "type": "string"
+    },
+    {
+      "name": "ServiceCategory",
+      "type": "string"
+    },
+    {
+      "name": "ServiceName",
+      "type": "string"
+    },
+    {
+      "name": "ServiceProviderName",
+      "type": "string"
+    },
+    {
+      "name": "ServiceSubcategory",
+      "type": "string"
+    },
+    {
+      "name": "SkuId",
+      "type": "string"
+    },
+    {
+      "name": "SkuMeter",
+      "type": "string"
+    },
+    {
+      "name": "SkuPriceDetails",
+      "type": "string"
+    },
+    {
+      "name": "SkuPriceId",
+      "type": "string"
+    },
+    {
+      "name": "SubAccountId",
+      "type": "string"
+    },
+    {
+      "name": "SubAccountName",
+      "type": "string"
+    },
+    {
+      "name": "SubAccountType",
+      "type": "string"
+    },
+    {
+      "name": "Tags",
+      "type": "string"
+    }
+  ]
+}
