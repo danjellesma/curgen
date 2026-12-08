@@ -79,8 +79,12 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
 
 - **Aggregated output mixes daily and hourly rows in one file.** AWS exports use one granularity.
   See [Daily aggregation](OUTPUT_FORMAT_SPEC.md#daily-aggregation).
-- **FOCUS has scale limits.** It is opt-in, always hourly, one file per run, and uses far more
-  memory than CUR. See [FOCUS limits](guides/output-options.md#focus-limits).
+- **FOCUS is experimental.** It is a preview, not the supported format (CUR 2.0 is). It
+  populates 48 of 65 pinned columns, models only `Usage` charges, and is opt-in and always
+  hourly. Output is partitioned by calendar month like CUR 2.0
+  (`focus/data/BILLING_PERIOD=...` plus a per-month manifest), and the renderer streams, so
+  scale is no longer the limiting factor — the feature-gated commitment, capacity-allocation
+  and contract columns are. See [FOCUS limits](guides/output-options.md#focus-limits).
 - **There is no CSV output.** CUR 2.0 is Parquet only. CloudTrail and inventory outputs were
   removed to keep CURGen focused on billing data. The tag `pre-cloudtrail-inventory-removal` marks
   the last commit that had them.

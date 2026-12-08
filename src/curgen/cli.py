@@ -33,6 +33,7 @@ from curgen.console import (
 )
 from curgen.cur2_files import CUR2_DIRNAME, cur2_parquet_files
 from curgen.director import FluxDirector
+from curgen.focus_files import focus_parquet_files
 from curgen.observers.cur2 import CUR2Observer
 from curgen.observers.focus import FocusObserver
 from curgen.observers.ground_truth import GroundTruthObserver
@@ -575,9 +576,6 @@ def run_simulation(
     return 0
 
 
-_FOCUS_RELATIVE_PATH = Path("focus") / "curgen-focus-v1_4.parquet"
-
-
 def run_query(
     run_output_dir: str,
     sql: str | None,
@@ -586,10 +584,11 @@ def run_query(
     """Run an ad-hoc SQL query over a run's CUR 2.0 (and FOCUS, if present) output.
 
     Registers every CUR 2.0 Parquet file under ``<run_output_dir>/cur2/`` as one
-    DuckDB view named ``cur2``, and the FOCUS Parquet at
-    ``<run_output_dir>/focus/curgen-focus-v1_4.parquet`` as ``focus`` when present,
-    so queries can be written as plain SQL (``SELECT ... FROM cur2 GROUP BY ...``)
-    without knowing the underlying file layout.
+    DuckDB view named ``cur2``, and every FOCUS Parquet file under
+    ``<run_output_dir>/focus/`` (one per calendar-month partition) as ``focus``
+    when present, so queries can be written as plain SQL
+    (``SELECT ... FROM cur2 GROUP BY ...``) without knowing the underlying file
+    layout.
 
     Args:
         run_output_dir: Path to a single run's output directory (the directory
@@ -643,10 +642,14 @@ def run_query(
         f"CREATE VIEW cur2 AS SELECT * FROM read_parquet([{cur2_list}], hive_partitioning=false)"
     )
 
-    focus_path = run_dir / _FOCUS_RELATIVE_PATH
-    if focus_path.exists():
+    focus_files = focus_parquet_files(run_dir)
+    if focus_files:
+        # Same partition-discovery rule as ``cur2``: ``BILLING_PERIOD=...``
+        # must not leak into the view as a column.
+        focus_list = ", ".join(f"'{_quote_path(path)}'" for path in focus_files)
         conn.execute(
-            f"CREATE VIEW focus AS SELECT * FROM read_parquet('{_quote_path(focus_path)}')"
+            f"CREATE VIEW focus AS SELECT * FROM read_parquet([{focus_list}], "
+            f"hive_partitioning=false)"
         )
 
     try:

@@ -19,6 +19,11 @@ To make a scenario CUR-only by default, set `output.ground_truth_enabled: false`
 
 ## FOCUS
 
+> **Status: experimental.** FOCUS v1.4 output is a preview, not the supported format. CUR 2.0 is
+> what CURGen is built for. It currently populates 48 of its 65 pinned columns, models only
+> `Usage` charges, and writes monthly partitions (see [FOCUS limits](#focus-limits)). Expect its
+> shape to change.
+
 [FOCUS](https://focus.finops.org/) is a vendor-neutral billing format. CURGen can write v1.4
 alongside CUR 2.0:
 
@@ -41,11 +46,13 @@ changes a CUR byte.
 
 ### FOCUS limits
 
-- **It doesn't scale like CUR.** It uses far more memory, so avoid it on the largest runs.
-  [Benchmarks](../benchmarks.md#focus-cost) has a measurement. If you need FOCUS, start at a small
-  size and move up.
+- **It is partitioned by month and streams like CUR.** Output is written one calendar month at a
+  time to `focus/data/BILLING_PERIOD=YYYY-MM/curgen-focus-v1_4.parquet`, with a per-month
+  manifest under `focus/metadata/`, and `curgen query` exposes every partition as one `focus`
+  view. The renderer expands a window of hours at a time, so peak memory no longer scales with
+  the whole run; [Benchmarks](../benchmarks.md#focus-cost) has a measurement. The remaining cost
+  is CPU and output size, not memory.
 - **It is always hourly**, and it ignores `--fidelity aggregated`.
-- **It is one file per run**, not split by month.
 - **A passing FOCUS validator only proves the structure is right.** CURGen models no commitments
   or discounts, so `EffectiveCost`, `BilledCost`, `ContractedCost` and `ListCost` are equal on
   every row, and every `ChargeCategory` is `Usage`. Each run writes a `focus/README.md` that

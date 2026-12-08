@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -512,6 +513,83 @@ def resolve_payer_account_ids(accounts: list[AccountConfig]) -> dict[str, str]:
     behavior, preserved unchanged).
     """
     return {account.id: (account.payer_account_id or account.id) for account in accounts}
+
+
+#: Readable account types emitted by :func:`resolve_accounts`. FOCUS leaves
+#: ``BillingAccountType``/``SubAccountType`` as free display strings, so these
+#: are display labels rather than an enum the simulator enforces elsewhere.
+ACCOUNT_TYPE_STANDALONE = "Standalone"
+ACCOUNT_TYPE_MANAGEMENT = "Management Account"
+ACCOUNT_TYPE_MEMBER = "Member Account"
+
+
+@dataclass(frozen=True)
+class ResolvedAccount:
+    """A scenario account with its effective payer and readable account type.
+
+    Attributes:
+        id: The account's own 12-digit AWS account ID.
+        name: The account's display name (``AccountConfig.name``).
+        payer_id: The effective payer account ID -- the account's
+            ``payer_account_id`` when set, otherwise its own id.
+        payer_name: Display name of the effective payer account.
+        account_type: Readable role in the hierarchy: ``"Standalone"`` when the
+            account neither has a payer nor is referenced as one,
+            ``"Management Account"`` when another account names it as payer,
+            and ``"Member Account"`` when it carries a ``payer_account_id``.
+    """
+
+    id: str
+    name: str
+    payer_id: str
+    payer_name: str
+    account_type: str
+
+
+def resolve_accounts(accounts: list[AccountConfig]) -> dict[str, ResolvedAccount]:
+    """Resolve every scenario account's identity and place in the payer hierarchy.
+
+    Mirrors :func:`resolve_payer_account_ids` for the effective payer ID (the
+    account's own id when it pays for itself) and adds the display names and
+    account type that FOCUS ``BillingAccount*``/``SubAccount*`` columns need.
+
+    The hierarchy is the single-level one enforced by
+    :meth:`SimulationConfig.validate_payer_account_hierarchy`: an account that
+    another account references as payer is a management account, an account
+    with a ``payer_account_id`` is a member, and everything else is standalone.
+
+    Args:
+        accounts: The scenario's declared accounts.
+
+    Returns:
+        ``ResolvedAccount`` keyed by account ID, in the input order.
+    """
+    payer_ids = resolve_payer_account_ids(accounts)
+    by_id = {account.id: account for account in accounts}
+    referenced_as_payer = {
+        account.payer_account_id for account in accounts if account.payer_account_id is not None
+    }
+
+    resolved: dict[str, ResolvedAccount] = {}
+    for account in accounts:
+        payer_id = payer_ids[account.id]
+        if account.payer_account_id is not None:
+            account_type = ACCOUNT_TYPE_MEMBER
+        elif account.id in referenced_as_payer:
+            account_type = ACCOUNT_TYPE_MANAGEMENT
+        else:
+            account_type = ACCOUNT_TYPE_STANDALONE
+        # Scenarios are validated, so the payer is always a declared account.
+        # Fall back to the account itself so a hand-built list still resolves.
+        payer = by_id.get(payer_id, account)
+        resolved[account.id] = ResolvedAccount(
+            id=account.id,
+            name=account.name,
+            payer_id=payer_id,
+            payer_name=payer.name,
+            account_type=account_type,
+        )
+    return resolved
 
 
 class GrowthCurve(BaseModel):

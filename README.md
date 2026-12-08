@@ -60,13 +60,15 @@ as `serverless`, `kubernetes` and `cost-spike`.
 | `cur2/` | CUR 2.0 Parquet in the AWS export layout, one file per calendar month |
 | `ground_truth/` | The answer key: every cost change, plus labelled anomalies when the scenario defines them |
 | `manifest.json` | Run metadata and diagnostics |
-| `focus/` | FOCUS v1.4 Parquet, only with `--focus` |
+| `focus/` | FOCUS v1.4 Parquet in monthly partitions, **experimental** — only with `--focus` |
 
 ## Limitations
 
 Every row is on-demand usage: there are no Savings Plans, Reserved Instances, credits or tax.
-Prices are a dated snapshot, not live. FOCUS output uses much more memory than CUR, so it has
-scale limits. See [Limitations](https://github.com/danjellesma/curgen/blob/main/docs/limitations.md)
+Prices are a dated snapshot, not live. FOCUS output is **experimental**: it populates 48 of its
+65 columns and is written in monthly partitions with a streaming renderer, so scale is no longer
+the limiting factor — the unmodelled feature-gated columns are. CUR 2.0 is the supported format.
+See [Limitations](https://github.com/danjellesma/curgen/blob/main/docs/limitations.md)
 for the full list and the 21 services covered.
 
 ## Documentation
