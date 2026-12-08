@@ -1,0 +1,516 @@
+"""Commitment models for CURGen.
+
+This module defines the two AWS commitment kinds a scenario can purchase --
+Reserved Instances and Savings Plans -- along with the enums that describe
+them, deterministic identifier helpers, and the ledger that tracks active
+commitments over simulated time.
+
+All models are frozen Pydantic v2 models: a commitment is immutable once
+purchased, and lifecycle changes go through :class:`CommitmentLedger` so the
+purchase order is preserved.
+"""
+
+from __future__ import annotations
+
+import random
+from datetime import UTC, datetime
+from decimal import Decimal
+from enum import StrEnum
+from typing import Any, Self
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from curgen.commitments.normalization import parse_instance_family_and_size
+
+#: Services that can be covered by a Reserved Instance.
+RI_SERVICES: frozenset[str] = frozenset({"ec2", "rds", "elasticache", "opensearch", "redshift"})
+
+#: RDS deployment options AWS publishes.
+RDS_DEPLOYMENT_OPTIONS: frozenset[str] = frozenset({"Single-AZ", "Multi-AZ"})
+
+
+class CommitmentFamily(StrEnum):
+    """The two kinds of commitment CURGen models."""
+
+    RESERVED_INSTANCE = "reserved_instance"
+    SAVINGS_PLAN = "savings_plan"
+
+
+class CommitmentTerm(StrEnum):
+    """Commitment lease lengths, as AWS names them."""
+
+    ONE_YEAR = "1yr"
+    THREE_YEAR = "3yr"
+
+    @property
+    def hours(self) -> int:
+        """Number of hours in the term (8760 for 1yr, 26280 for 3yr)."""
+        if self is CommitmentTerm.ONE_YEAR:
+            return 8760
+        return 26280
+
+
+class PaymentOption(StrEnum):
+    """AWS payment options for a commitment."""
+
+    ALL_UPFRONT = "All Upfront"
+    PARTIAL_UPFRONT = "Partial Upfront"
+    NO_UPFRONT = "No Upfront"
+
+
+class RIOfferingClass(StrEnum):
+    """Reserved Instance offering classes."""
+
+    STANDARD = "standard"
+    CONVERTIBLE = "convertible"
+
+
+class RIScope(StrEnum):
+    """Whether a Reserved Instance applies regionally or to one Availability Zone."""
+
+    REGION = "Region"
+    AVAILABILITY_ZONE = "Availability Zone"
+
+
+class SavingsPlanOfferingType(StrEnum):
+    """Savings Plan offering types, as AWS names them."""
+
+    COMPUTE = "ComputeSavingsPlans"
+    EC2_INSTANCE = "EC2InstanceSavingsPlans"
+
+
+def _to_utc(value: datetime) -> datetime:
+    """Return ``value`` as an aware UTC datetime."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _normalize_timestamp(value: Any) -> Any:
+    """Normalize datetime input to UTC, leaving other values for Pydantic."""
+    if isinstance(value, datetime):
+        return _to_utc(value)
+    return value
+
+
+class _CommitmentBase(BaseModel):
+    """Fields and validation shared by both commitment kinds."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    start_time: datetime
+    end_time: datetime
+    sharing_enabled: bool = True
+    is_baseline: bool = False
+    discount_rate: Decimal | None = None
+    effective_rate: Decimal | None = None
+    tags: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("start_time", "end_time", mode="before")
+    @classmethod
+    def _normalize_datetimes(cls, value: Any) -> Any:
+        return _normalize_timestamp(value)
+
+    @field_validator("discount_rate")
+    @classmethod
+    def _validate_discount_rate(cls, value: Decimal | None) -> Decimal | None:
+        if value is not None and not Decimal("0") < value < Decimal("1"):
+            raise ValueError("discount_rate must satisfy 0 < discount_rate < 1")
+        return value
+
+    @field_validator("effective_rate")
+    @classmethod
+    def _validate_effective_rate(cls, value: Decimal | None) -> Decimal | None:
+        if value is not None and value <= 0:
+            raise ValueError("effective_rate must be strictly positive")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_common(self) -> Self:
+        start = _to_utc(self.start_time)
+        end = _to_utc(self.end_time)
+        if end <= start:
+            raise ValueError("end_time must be after start_time")
+        if self.discount_rate is not None and self.effective_rate is not None:
+            raise ValueError("discount_rate and effective_rate are mutually exclusive")
+        if start != self.start_time or end != self.end_time:
+            return self.model_copy(update={"start_time": start, "end_time": end})
+        return self
+
+
+class ReservedInstanceCommitment(_CommitmentBase):
+    """A purchased AWS Reserved Instance.
+
+    Attributes:
+        commitment_id: CURGen's identifier for the commitment.
+        arn: The AWS ARN for the reserved-instances reservation.
+        subscription_id: The ten-digit AWS subscription identifier.
+        name: Optional human-readable name.
+        owner_account_id: The account that owns and pays for the commitment.
+        service: The covered AWS service.
+        region: The region the commitment applies to.
+        scope: Regional or single Availability Zone.
+        availability_zone: The Availability Zone for zonal commitments.
+        instance_type: The exact instance type or database class.
+        instance_family: The family prefix derived from ``instance_type``.
+        operating_system: EC2 operating system; None for other services.
+        tenancy: EC2 tenancy; None for other services.
+        engine: Database or cache engine, where applicable.
+        deployment_option: RDS ``Single-AZ`` or ``Multi-AZ``.
+        offering_class: Standard or convertible.
+        term: The lease length.
+        payment_option: The payment schedule.
+        count: Number of reservations held.
+    """
+
+    commitment_id: str
+    arn: str
+    subscription_id: str
+    name: str | None = None
+    owner_account_id: str
+    service: str
+    region: str
+    scope: RIScope = RIScope.REGION
+    availability_zone: str | None = None
+    instance_type: str
+    instance_family: str = ""
+    operating_system: str | None = None
+    tenancy: str | None = None
+    engine: str | None = None
+    deployment_option: str | None = None
+    offering_class: RIOfferingClass = RIOfferingClass.STANDARD
+    term: CommitmentTerm = CommitmentTerm.ONE_YEAR
+    payment_option: PaymentOption = PaymentOption.NO_UPFRONT
+    count: int = Field(ge=1)
+
+    @field_validator("service")
+    @classmethod
+    def _validate_service(cls, value: str) -> str:
+        if value not in RI_SERVICES:
+            raise ValueError(
+                f"service {value!r} cannot carry Reserved Instances; "
+                f"expected one of {sorted(RI_SERVICES)}"
+            )
+        return value
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fill_derived_fields(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        values = dict(data)
+
+        instance_type = values.get("instance_type")
+        if isinstance(instance_type, str) and instance_type.strip():
+            family, _ = parse_instance_family_and_size(instance_type)
+            provided = values.get("instance_family")
+            if provided is None or (isinstance(provided, str) and not provided.strip()):
+                values["instance_family"] = family
+            elif provided != family:
+                raise ValueError(
+                    f"instance_family {provided!r} does not match "
+                    f"instance_type {instance_type!r} (expected {family!r})"
+                )
+
+        if values.get("service") == "ec2":
+            if values.get("operating_system") is None:
+                values["operating_system"] = "Linux"
+            if values.get("tenancy") is None:
+                values["tenancy"] = "Shared"
+
+        return values
+
+    @model_validator(mode="after")
+    def _validate_scope(self) -> Self:
+        if self.scope is RIScope.AVAILABILITY_ZONE and not (self.availability_zone or "").strip():
+            raise ValueError("availability_zone is required for Availability Zone scope")
+        if self.scope is RIScope.REGION and self.availability_zone is not None:
+            raise ValueError("availability_zone is only valid for Availability Zone scope")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_platform_fields(self) -> Self:
+        if self.service == "ec2":
+            if not (self.operating_system or "").strip():
+                raise ValueError("operating_system is required for ec2 commitments")
+            if not (self.tenancy or "").strip():
+                raise ValueError("tenancy is required for ec2 commitments")
+        elif self.operating_system is not None or self.tenancy is not None:
+            raise ValueError("operating_system and tenancy are only valid for ec2 commitments")
+
+        if self.deployment_option is not None:
+            if self.service != "rds":
+                raise ValueError("deployment_option is only valid for rds commitments")
+            if self.deployment_option not in RDS_DEPLOYMENT_OPTIONS:
+                raise ValueError(
+                    f"deployment_option must be one of {sorted(RDS_DEPLOYMENT_OPTIONS)}, "
+                    f"got {self.deployment_option!r}"
+                )
+        if self.service == "ec2" and self.engine is not None:
+            raise ValueError("engine is not valid for ec2 commitments")
+        return self
+
+
+class SavingsPlanCommitment(_CommitmentBase):
+    """A purchased AWS Savings Plan.
+
+    Attributes:
+        commitment_id: CURGen's identifier for the commitment.
+        arn: The AWS ARN for the savings plan.
+        name: Optional human-readable name.
+        owner_account_id: The account that owns and pays for the commitment.
+        offering_type: Compute or EC2 Instance Savings Plan.
+        hourly_commitment: The hourly spend the plan commits to, in USD.
+        term: The lease length.
+        payment_option: The payment schedule.
+        region: The covered region for an EC2 Instance Savings Plan.
+        instance_type_family: The covered family for an EC2 Instance Savings Plan.
+    """
+
+    commitment_id: str
+    arn: str
+    name: str | None = None
+    owner_account_id: str
+    offering_type: SavingsPlanOfferingType
+    hourly_commitment: Decimal = Field(gt=0)
+    term: CommitmentTerm = CommitmentTerm.ONE_YEAR
+    payment_option: PaymentOption = PaymentOption.NO_UPFRONT
+    region: str | None = None
+    instance_type_family: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_scope(self) -> Self:
+        if self.offering_type is SavingsPlanOfferingType.EC2_INSTANCE:
+            if not (self.region or "").strip():
+                raise ValueError("region is required for an EC2 Instance Savings Plan")
+            if not (self.instance_type_family or "").strip():
+                raise ValueError(
+                    "instance_type_family is required for an EC2 Instance Savings Plan"
+                )
+        else:
+            if self.region is not None:
+                raise ValueError("region is not valid for a Compute Savings Plan")
+            if self.instance_type_family is not None:
+                raise ValueError("instance_type_family is not valid for a Compute Savings Plan")
+        return self
+
+
+type Commitment = ReservedInstanceCommitment | SavingsPlanCommitment
+
+
+def generate_ri_id(rng: random.Random) -> str:
+    """Generate a deterministic Reserved Instance identifier.
+
+    Args:
+        rng: The seeded random source owned by the caller.
+
+    Returns:
+        An identifier shaped like ``ri-<16 hex digits>``.
+    """
+    return f"ri-{rng.getrandbits(64):016x}"
+
+
+def generate_subscription_id(rng: random.Random) -> str:
+    """Generate a deterministic ten-digit subscription identifier.
+
+    Args:
+        rng: The seeded random source owned by the caller.
+
+    Returns:
+        A ten-digit numeric string.
+    """
+    return f"{rng.randrange(1_000_000_000, 10_000_000_000)}"
+
+
+def generate_sp_id(rng: random.Random) -> str:
+    """Generate a deterministic Savings Plan identifier.
+
+    Args:
+        rng: The seeded random source owned by the caller.
+
+    Returns:
+        A lowercase hexadecimal identifier in 8-4-4-4-12 form.
+    """
+    raw = f"{rng.getrandbits(128):032x}"
+    return "-".join([raw[:8], raw[8:12], raw[12:16], raw[16:20], raw[20:]])
+
+
+def build_ri_arn(service: str, region: str, account_id: str, commitment_id: str) -> str:
+    """Build the AWS ARN for a Reserved Instance reservation.
+
+    Args:
+        service: The covered AWS service, e.g. ``ec2``.
+        region: The region the reservation applies to.
+        account_id: The owning account id.
+        commitment_id: The reservation identifier.
+
+    Returns:
+        The reservation ARN.
+    """
+    return f"arn:aws:{service}:{region}:{account_id}:reserved-instances/{commitment_id}"
+
+
+def build_sp_arn(account_id: str, commitment_id: str) -> str:
+    """Build the AWS ARN for a Savings Plan.
+
+    Args:
+        account_id: The owning account id.
+        commitment_id: The savings plan identifier.
+
+    Returns:
+        The savings plan ARN.
+    """
+    return f"arn:aws:savingsplans::{account_id}:savingsplan/{commitment_id}"
+
+
+class CommitmentLedger:
+    """Insertion-ordered collection of commitments active over simulated time.
+
+    Commitments are keyed by ``commitment_id`` so that purchase order is
+    preserved for deterministic output. Every time-based query normalizes its
+    timestamp to UTC and sorts results by ``(start_time, commitment_id)``.
+    """
+
+    def __init__(self) -> None:
+        """Create an empty ledger."""
+        self._commitments: dict[str, Commitment] = {}
+
+    @property
+    def is_empty(self) -> bool:
+        """Whether the ledger holds no commitments."""
+        return not self._commitments
+
+    @property
+    def commitments(self) -> tuple[Commitment, ...]:
+        """Every commitment, in insertion (purchase) order."""
+        return tuple(self._commitments.values())
+
+    def add(self, commitment: Commitment) -> None:
+        """Add a commitment to the ledger.
+
+        Args:
+            commitment: The commitment to add.
+
+        Raises:
+            ValueError: If a commitment with the same ``commitment_id`` exists.
+        """
+        if commitment.commitment_id in self._commitments:
+            raise ValueError(f"duplicate commitment_id {commitment.commitment_id!r}")
+        self._commitments[commitment.commitment_id] = commitment
+
+    def find(self, identifier: str) -> Commitment | None:
+        """Find a commitment by identifier, then by name.
+
+        Args:
+            identifier: A ``commitment_id`` or a commitment name.
+
+        Returns:
+            The matching commitment, or None.
+        """
+        match = self._commitments.get(identifier)
+        if match is not None:
+            return match
+        for commitment in self._commitments.values():
+            if commitment.name == identifier:
+                return commitment
+        return None
+
+    def expire(self, identifier: str, timestamp: datetime) -> Commitment | None:
+        """End a commitment early at ``timestamp``.
+
+        Args:
+            identifier: A ``commitment_id`` or a commitment name.
+            timestamp: When the commitment ends. Normalized to UTC.
+
+        Returns:
+            The shortened commitment, or None if it was not found or the
+            timestamp falls outside the commitment's open interval.
+        """
+        ts = _to_utc(timestamp)
+        commitment = self.find(identifier)
+        if commitment is None or ts <= commitment.start_time or ts >= commitment.end_time:
+            return None
+        replacement = commitment.model_copy(update={"end_time": ts})
+        self._commitments[commitment.commitment_id] = replacement
+        return replacement
+
+    def active_at(self, timestamp: datetime) -> list[Commitment]:
+        """List commitments active at an instant.
+
+        Args:
+            timestamp: The instant to query. Normalized to UTC.
+
+        Returns:
+            Active commitments sorted by ``(start_time, commitment_id)``.
+        """
+        ts = _to_utc(timestamp)
+        active = [c for c in self._commitments.values() if c.start_time <= ts < c.end_time]
+        return sorted(active, key=lambda c: (c.start_time, c.commitment_id))
+
+    def active_ris_at(self, timestamp: datetime) -> list[ReservedInstanceCommitment]:
+        """List active Reserved Instances at an instant.
+
+        Args:
+            timestamp: The instant to query. Normalized to UTC.
+
+        Returns:
+            Active Reserved Instances sorted by ``(start_time, commitment_id)``.
+        """
+        active: list[ReservedInstanceCommitment] = []
+        for commitment in self.active_at(timestamp):
+            if isinstance(commitment, ReservedInstanceCommitment):
+                active.append(commitment)
+        return active
+
+    def active_sps_at(self, timestamp: datetime) -> list[SavingsPlanCommitment]:
+        """List active Savings Plans at an instant.
+
+        Args:
+            timestamp: The instant to query. Normalized to UTC.
+
+        Returns:
+            Active Savings Plans sorted by ``(start_time, commitment_id)``.
+        """
+        active: list[SavingsPlanCommitment] = []
+        for commitment in self.active_at(timestamp):
+            if isinstance(commitment, SavingsPlanCommitment):
+                active.append(commitment)
+        return active
+
+    def overlapping(self, start: datetime, end: datetime) -> list[Commitment]:
+        """List commitments whose interval overlaps ``[start, end)``.
+
+        Args:
+            start: Start of the query window. Normalized to UTC.
+            end: End of the query window. Normalized to UTC.
+
+        Returns:
+            Overlapping commitments sorted by ``(start_time, commitment_id)``.
+        """
+        window_start = _to_utc(start)
+        window_end = _to_utc(end)
+        hits = [
+            c
+            for c in self._commitments.values()
+            if c.start_time < window_end and c.end_time > window_start
+        ]
+        return sorted(hits, key=lambda c: (c.start_time, c.commitment_id))
+
+    def purchased_in(self, start: datetime, end: datetime) -> list[Commitment]:
+        """List non-baseline commitments purchased in ``[start, end)``.
+
+        Args:
+            start: Start of the query window. Normalized to UTC.
+            end: End of the query window. Normalized to UTC.
+
+        Returns:
+            Matching commitments sorted by ``(start_time, commitment_id)``.
+        """
+        window_start = _to_utc(start)
+        window_end = _to_utc(end)
+        hits = [
+            c
+            for c in self._commitments.values()
+            if not c.is_baseline and window_start <= c.start_time < window_end
+        ]
+        return sorted(hits, key=lambda c: (c.start_time, c.commitment_id))

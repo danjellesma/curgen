@@ -1,0 +1,254 @@
+# Reserved Instances (RI) Teaching Scenario
+#
+# Purpose: show how EC2 and RDS Reserved Instances land in CUR 2.0 -- the
+# `DiscountedUsage` usage rows, the one-time `Fee` row for an upfront purchase,
+# the monthly `RIFee` row, and how coverage moves when a reservation expires.
+#
+# What this scenario teaches:
+#   1. Regional, size-flexible RIs are accounted for in normalized units, not
+#      in "number of instances". One m5.large reservation carries 4 normalized
+#      units, so two of them (8 units) cover the whole 4-unit m5.large plus half
+#      of the 8-unit m5.xlarge. That is why the run shows a fractional
+#      `DiscountedUsage` row (quantity 0.5) next to a `Usage` remainder instead
+#      of a 1:1 instance match. (Covering the xlarge whole would consume all
+#      eight units and leave the large entirely on-demand; the deterministic
+#      allocation covers the lower instance ID first.)
+#   2. Zonal RIs only cover the exact instance type in the exact Availability
+#      Zone. The simulated EC2 rows are emitted in `<region>a`, so the zonal
+#      c5.large reservation in us-east-1a covers only c5 instances.
+#   3. An All Upfront purchase made mid-run emits a single one-time `Fee` row in
+#      the purchase hour; the recurring/amortized money is carried by `RIFee`.
+#   4. Expiring a reservation mid-run drops coverage and raises the on-demand
+#      cash for the instances that keep running afterwards.
+#   5. Multi-AZ RDS reservations are also sized in normalized units, but a
+#      Multi-AZ deployment doubles the multiplier: a Multi-AZ db.r5.large is 8
+#      units while a Single-AZ one is 4. One Multi-AZ reservation therefore
+#      covers exactly one Multi-AZ instance -- launch a second identical one and
+#      only one stays covered.
+#
+# Pricing: the EC2 reservations below keep explicit `discount_rate` overrides
+# (fraction off on-demand) so the annotated EC2 cost story stays exact. The RDS
+# Multi-AZ reservation has no override: it prices from the imported
+# `pricing/aws_commitments.parquet` list rates, so this scenario runs with zero
+# commitment-pricing fallbacks under `--strict`. Usage prices resolve from
+# `pricing/aws_pricing.json`.
+#
+# On-demand references for us-east-1:
+#   m5.large  = $0.096/hr (4 normalized units)
+#   m5.xlarge = $0.192/hr (8 normalized units)
+#   c5.large  = $0.085/hr (4 normalized units)
+#   db.r5.large postgres Multi-AZ = $0.50/hr (8 normalized units)
+#
+# Expected cost behavior:
+#   Hours  0-59: the RDS Multi-AZ RI covers the one db.r5.large Multi-AZ
+#                instance ($0.50/hr on-demand equivalent); its gp3 storage,
+#                provisioned IOPS and backups bill as RDS `Usage`.
+#   Hour  60+:   a second identical Multi-AZ db.r5.large launches. Demand is 16
+#                normalized units against 8 reserved, so one instance stays
+#                covered and the other bills on-demand -- RDS coverage halves.
+#   Hours  0-35: zonal c5 RI covers 2x c5.large; regional m5 RI covers 8 of the
+#                12 normalized m5 units (the m5.large whole plus half of the
+#                m5.xlarge, whose other half bills as `Usage`).
+#   Hour  36:    All Upfront m5.large RI purchased -> one-time `Fee` row and m5
+#                capacity rises to 12 units (the whole m5 estate is covered).
+#   Hour  60:    Two more m5.large launch -> m5 demand (20 units) exceeds
+#                capacity (12), so coverage falls back to partial again.
+#   Hour  72:    Zonal c5 RI expires while the c5 instances stay up -> their
+#                line items flip from `DiscountedUsage` to `Usage`, and hourly
+#                coverage drops noticeably.
+#   Hour  84:    One more c5.large launches with no reservation -> more `Usage`.
+
+scenario_name: "Reserved Instances"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 96  # 4 days
+  accounts:
+    - id: "200000000000"
+      name: "Prod"
+      regions:
+        - "us-east-1"
+
+commitments:
+  # Regional, size-flexible RI: 2 x m5.large = 8 normalized units.
+  # Partial Upfront so learners see both an hourly recurring component and an
+  # amortized upfront component on `RIFee`.
+  - type: reserved_instance
+    name: "ri-regional-m5"
+    region: "us-east-1"
+    instance_type: "m5.large"
+    count: 2
+    scope: "Region"
+    payment_option: "Partial Upfront"
+    term: "1yr"
+    owner_account_id: "200000000000"
+    sharing_enabled: true
+    discount_rate: "0.40"
+    tags:
+      Commitment: "regional-ri"
+
+  # Zonal RI: 2 x c5.large in us-east-1a, No Upfront.
+  # The simulated EC2 rows carry <region>a, so this covers both c5.large
+  # instances until it is expired at hour 72.
+  - type: reserved_instance
+    name: "ri-zonal-c5"
+    region: "us-east-1"
+    instance_type: "c5.large"
+    count: 2
+    scope: "Availability Zone"
+    availability_zone: "us-east-1a"
+    payment_option: "No Upfront"
+    term: "1yr"
+    owner_account_id: "200000000000"
+    sharing_enabled: true
+    discount_rate: "0.36"
+    tags:
+      Commitment: "zonal-ri"
+
+  # RDS Multi-AZ RI, priced from the imported AWS commitment artifact with NO
+  # discount_rate override: 1 x db.r5.large PostgreSQL, Multi-AZ, Partial
+  # Upfront. A Multi-AZ db.r5.large is 8 normalized units (4 x the 2x Multi-AZ
+  # multiplier), so this single reservation covers exactly one Multi-AZ
+  # db.r5.large instance-hour.
+  - type: reserved_instance
+    name: "ri-rds-multiaz"
+    service: "rds"
+    region: "us-east-1"
+    instance_type: "db.r5.large"
+    engine: "postgres"
+    deployment_option: "Multi-AZ"
+    count: 1
+    payment_option: "Partial Upfront"
+    term: "1yr"
+    owner_account_id: "200000000000"
+    sharing_enabled: true
+    tags:
+      Commitment: "rds-multiaz-ri"
+
+# Events must be in chronological order.
+scripted_events:
+  # === HOUR 0: covered estate for the EC2 and RDS reservations ===
+
+  # m5.xlarge = 8 normalized units; together with the m5.large below this is
+  # 12 units of m5 demand, while the baseline regional RI holds only 8.
+  # Cost: $0.192/hr on-demand before RI allocation.
+  - hour: 0
+    action: launch_instances
+    count: 1
+    instance_type: m5.xlarge
+    tags:
+      Environment: "production"
+      Workload: "api"
+      CommitmentFamily: "m5"
+
+  # m5.large = 4 normalized units. It competes with the xlarge for the same
+  # 8-unit regional pool, so exactly one of the two is on-demand at first.
+  # Cost: $0.096/hr on-demand before RI allocation.
+  - hour: 0
+    action: launch_instances
+    count: 1
+    instance_type: m5.large
+    tags:
+      Environment: "production"
+      Workload: "worker"
+      CommitmentFamily: "m5"
+
+  # 2 x c5.large in us-east-1a; fully covered by the zonal RI until hour 72.
+  # Cost: $0.170/hr on-demand before RI allocation.
+  - hour: 0
+    action: launch_instances
+    count: 2
+    instance_type: c5.large
+    tags:
+      Environment: "production"
+      Workload: "batch"
+      CommitmentFamily: "c5"
+
+  # One Multi-AZ db.r5.large = 8 normalized units, exactly the baseline RDS RI
+  # capacity, so the instance-hour is fully covered. gp3 storage, IOPS and
+  # backups are not instance hours and keep billing as `Usage`.
+  # Cost: $0.50/hr on-demand equivalent before RI allocation.
+  - hour: 0
+    action: create_rds_instances
+    count: 1
+    engine: postgres
+    db_instance_class: db.r5.large
+    allocated_storage: 100
+    storage_type: gp3
+    multi_az: true
+    tags:
+      Environment: "production"
+      Workload: "database"
+
+  # === HOUR 36: mid-run All Upfront purchase ===
+
+  # One more m5.large reservation bought mid-run with All Upfront payment.
+  # The purchase hour gets a one-time `Fee` row (the whole upfront value); the
+  # ongoing amortization shows up on `RIFee`. Capacity becomes 12 units, so the
+  # m5 estate is fully covered for a while.
+  - hour: 36
+    action: purchase_reserved_instance
+    instance_type: "m5.large"
+    count: 1
+    payment_option: "All Upfront"
+    term: "1yr"
+    discount_rate: "0.42"
+    name: "ri-upfront-mid"
+    region: "us-east-1"
+    tags:
+      Commitment: "mid-run-upfront"
+
+  # === HOUR 60: m5 demand grows past the reservation pool ===
+
+  # Two more m5.large = 8 more normalized units. Demand is now 20 units against
+  # 12 units reserved, so coverage becomes partial again.
+  # Cost: +$0.192/hr on-demand before RI allocation.
+  - hour: 60
+    action: launch_instances
+    count: 2
+    instance_type: m5.large
+    tags:
+      Environment: "production"
+      Workload: "worker"
+      CommitmentFamily: "m5"
+
+  # A second identical Multi-AZ db.r5.large: RDS demand is now 16 normalized
+  # units against the 8 reserved, so one instance stays covered and the other
+  # bills on-demand. This is the RDS analogue of the m5 shortfall above.
+  # Cost: +$0.50/hr on-demand before RI allocation.
+  - hour: 60
+    action: create_rds_instances
+    count: 1
+    engine: postgres
+    db_instance_class: db.r5.large
+    allocated_storage: 100
+    storage_type: gp3
+    multi_az: true
+    tags:
+      Environment: "production"
+      Workload: "database"
+
+  # === HOUR 72: zonal RI expires, c5 instances keep running ===
+
+  # Expire the zonal c5 reservation. The two (and later three) c5.large
+  # instances stay up, so their rows become on-demand `Usage` and hourly
+  # coverage drops. This is the visible "cost jump" in the run.
+  - hour: 72
+    action: expire_commitment
+    name: "ri-zonal-c5"
+
+  # === HOUR 84: more uncovered c5 capacity ===
+
+  # Another c5.large launched after the reservation is gone: pure on-demand.
+  # Cost: +$0.085/hr.
+  - hour: 84
+    action: launch_instances
+    count: 1
+    instance_type: c5.large
+    tags:
+      Environment: "production"
+      Workload: "batch"
+      CommitmentFamily: "c5"

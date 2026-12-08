@@ -43,6 +43,9 @@ class TestWheelShipsBundledData:
         include = _force_include(pyproject)
         for source in (
             "pricing/aws_pricing.json",
+            "pricing/aws_commitments.parquet",
+            "pricing/aws_commitments_provenance.json",
+            "pricing/aws_commitments.schema.json",
             "schemas/cur2_columns.json",
             "schemas/focus_v1_4_columns.json",
         ):
@@ -70,6 +73,27 @@ class TestWheelShipsBundledData:
         sdist = pyproject["tool"]["hatch"]["build"]["targets"]["sdist"]  # type: ignore[index]
         for needed in ("/pricing", "/schemas", "/scenarios", "/src"):
             assert needed in sdist["include"], f"sdist include is missing {needed}"  # type: ignore[index]
+
+
+class TestCommitmentPricingPaths:
+    """The commitments table, provenance, and schema ship together in the wheel."""
+
+    def test_commitment_artifacts_are_declared_and_packaged(
+        self, pyproject: dict[str, object]
+    ) -> None:
+        """Parquet table, provenance sidecar, and schema all exist and are force-included."""
+        include = _force_include(pyproject)
+        for path, source in (
+            (data.COMMITMENTS_PRICING_PARQUET, "pricing/aws_commitments.parquet"),
+            (data.COMMITMENTS_PROVENANCE_JSON, "pricing/aws_commitments_provenance.json"),
+            (data.COMMITMENTS_SCHEMA_JSON, "pricing/aws_commitments.schema.json"),
+        ):
+            assert path.is_file(), f"{source} is missing on disk."
+            expected_dest = f"curgen/_data/{source}"
+            assert include.get(source) == expected_dest, (
+                f"{source} must land at {expected_dest!r}, not {include.get(source)!r}."
+            )
+            assert path not in data.missing_data(), f"{source} reported missing by missing_data()."
 
 
 class TestDataResolution:

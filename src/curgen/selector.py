@@ -45,6 +45,8 @@ from curgen.world import WorldState
 VALID_SELECTOR_KEYS: frozenset[str] = frozenset(
     {
         "instance_type",
+        "operating_system",
+        "tenancy",
         "state",
         "resource_type",
         # ELB
@@ -232,6 +234,16 @@ def _matches_selector(resource: Resource, selector_key: str, selector_value: str
     if selector_key == "instance_type":
         if isinstance(resource, EC2Resource):
             return resource.instance_type == selector_value
+        return False
+
+    if selector_key == "operating_system":
+        if isinstance(resource, EC2Resource):
+            return resource.operating_system == selector_value
+        return False
+
+    if selector_key == "tenancy":
+        if isinstance(resource, EC2Resource):
+            return resource.tenancy == selector_value
         return False
 
     if selector_key == "state":

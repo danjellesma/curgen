@@ -1,0 +1,254 @@
+# Commitment Anomaly Benchmark Teaching Scenario
+#
+# Purpose: a labeled, deterministic benchmark where a change in commitment
+# coverage -- not a change in the raw resource count -- is the anomaly. Every
+# cost step below is annotated with the hourly delta a detector should report,
+# so the ground-truth checkpoints and the CUR 2.0 rows can be cross-checked
+# against the same answer key.
+#
+# What this scenario teaches:
+#   1. A commitment is scoped. An EC2 Instance Savings Plan covers one region
+#      and one instance family. When an engineer drifts from m5 to r5, the plan
+#      that was absorbing the m5 hours cannot follow, and those hours bill at
+#      the public On-Demand rate even though the plan is still running.
+#   2. An expiring reservation silently raises cost. The instances do not
+#      change; only the `DiscountedUsage` rows turn back into `Usage`, so the
+#      hourly bill climbs by the discount that was lost. On-Demand coverage
+#      (`ri_coverage_pct`) falls even though nothing new was launched.
+#   3. A reservation keeps billing after the instances it covered are gone.
+#      Terminating right-sized capacity does not cancel the reservation: the
+#      `RIFee` row still carries the unused recurring fee and
+#      `ri_utilization_pct` falls, so the hourly saving is smaller than the
+#      instances' list cost.
+#
+# How the three anomalies are arranged:
+#   - `instance_family_drift_misses_sp` (sim hour 24, day 1 hour 0): two
+#     r5.large launch while the EC2 Instance plan is scoped to m5. The new
+#     hours are outside the plan's family, so they land as on-demand `Usage`.
+#   - `ri_expiration_spike` (sim hour 48, day 2 hour 0): the m5.large
+#     reservation expires while the m5 estate keeps running. The 8 normalized
+#     units it covered revert to the public on-demand rate. (Which instance
+#     fills those units is decided by deterministic resource-id order, not by
+#     size, but all m5 sizes bill at the same $0.024 per normalized unit-hour,
+#     so the delta is the same either way.)
+#   - `underutilized_ri_after_rightsizing` (sim hour 72, day 3 hour 0): three
+#     of the four c5.xlarge are terminated, but the c5 reservation is not
+#     resized. One covered instance keeps running and the reservation still
+#     bills its unused share, so only the uncovered instances' list cost is
+#     actually saved.
+#
+# Why the Savings Plan is expired at hour 40:
+#   The m5 reservation expires at hour 48. If the m5 EC2 Instance plan were
+#   still active, it would immediately absorb the m5 hours the reservation
+#   used to cover, and the visible cost step would be the plan's discount
+#   rather than the reservation's. Expiring the plan at hour 40 is ordinary
+#   commitment management (the plan reaches the end of its useful life), not
+#   an anomaly: it just leaves no plan behind to mask the reservation expiry,
+#   so anomaly 2 has a clean counterfactual.
+#
+# Pricing: `pricing/aws_commitments.parquet` is not imported yet, so every
+# commitment below sets an explicit `discount_rate` (fraction off on-demand).
+# That keeps this scenario free of commitment-pricing fallbacks under
+# `--strict`; usage prices still resolve from `pricing/aws_pricing.json`.
+#
+# On-demand references for us-east-1:
+#   m5.large  = $0.096/hr (4 normalized units)
+#   m5.xlarge = $0.192/hr (8 normalized units)
+#   c5.xlarge = $0.170/hr (8 normalized units)
+#   r5.large  = $0.126/hr (4 normalized units)
+#
+# Expected cost behavior:
+#   Hours  0-23: the 2 x m5.large reservation holds 8 of the 16 m5
+#                normalized units; the EC2 Instance plan covers the remaining
+#                m5 units. 2 of the 4 c5.xlarge are reserved, 2 bill
+#                on-demand.
+#   Hour  24:    two r5.large launch. They are outside the m5 plan's family,
+#                so they bill on-demand: +$0.252/hr (2 x $0.126).
+#   Hour  40:    the m5 EC2 Instance plan expires (normal management), so the
+#                previously covered 8 m5 units start billing on-demand.
+#   Hour  48:    the m5.large reservation expires while m5 capacity keeps
+#                running: the 8 normalized units it covered lose the 40%
+#                discount, +$0.0768/hr (8 units x $0.024 x 0.40) and
+#                `ri_coverage_pct` drops.
+#   Hour  72:    three of the four c5.xlarge are terminated without resizing
+#                the c5 reservation: -$0.34/hr (the two uncovered instances),
+#                while the reservation's unused fee still bills and
+#                `ri_utilization_pct` falls from 100% to 50%.
+
+scenario_name: "Commitment Anomalies"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 96  # 4 days
+  accounts:
+    - id: "200000000000"
+      name: "Prod"
+      regions:
+        - "us-east-1"
+
+commitments:
+  # Regional, size-flexible m5.large reservation: 2 x 4 = 8 normalized units.
+  # It covers half of the 16 units of m5 demand until it is expired at hour 48.
+  # No Upfront so the cost step is a pure discount loss, not a cash flow.
+  - type: reserved_instance
+    name: "ri-m5-expiring"
+    region: "us-east-1"
+    instance_type: "m5.large"
+    count: 2
+    scope: "Region"
+    payment_option: "No Upfront"
+    term: "1yr"
+    owner_account_id: "200000000000"
+    sharing_enabled: true
+    discount_rate: "0.40"
+    tags:
+      Commitment: "expiring-ri"
+
+  # Regional, size-flexible c5.xlarge reservation: 2 x 8 = 16 normalized
+  # units, exactly covering 2 of the 4 c5.xlarge. It is never resized, which
+  # is what makes the hour-72 termination leave an unused-fee tail.
+  - type: reserved_instance
+    name: "ri-c5-rightsized"
+    region: "us-east-1"
+    instance_type: "c5.xlarge"
+    count: 2
+    scope: "Region"
+    payment_option: "No Upfront"
+    term: "1yr"
+    owner_account_id: "200000000000"
+    sharing_enabled: true
+    discount_rate: "0.36"
+    tags:
+      Commitment: "rightsized-ri"
+
+  # EC2 Instance Savings Plan scoped to the m5 family in us-east-1. It absorbs
+  # the m5 hours the reservation does not cover, but it cannot cover r5 -- the
+  # lesson of anomaly 1. Expired at hour 40 so it cannot mask anomaly 2.
+  - type: savings_plan
+    name: "sp-m5-ec2"
+    offering_type: "EC2InstanceSavingsPlans"
+    region: "us-east-1"
+    instance_type_family: "m5"
+    hourly_commitment: "0.20"
+    payment_option: "No Upfront"
+    term: "1yr"
+    owner_account_id: "200000000000"
+    sharing_enabled: true
+    discount_rate: "0.38"
+    tags:
+      Commitment: "m5-instance-sp"
+
+# Events must be in chronological order. The anomaly events are compiled from
+# the `anomalies:` block below and merged into this list (and re-sorted) at
+# scenario load, so they are not repeated here.
+scripted_events:
+  # === HOUR 0: baseline estate, partially covered ===
+
+  # 2 x m5.large = 8 normalized units. The reservation is size-flexible, so
+  # its 8 normalized units attach to whichever m5 usage sorts first; in this
+  # run that is the m5.xlarge. The expiry delta is identical either way
+  # because every m5 size costs $0.024 per normalized unit-hour.
+  # Cost: 2 x $0.096 = $0.192/hr on-demand before allocation.
+  - hour: 0
+    action: launch_instances
+    count: 2
+    instance_type: m5.large
+    tags:
+      Environment: "production"
+      Workload: "worker"
+      CommitmentFamily: "m5"
+
+  # 1 x m5.xlarge = 8 more normalized units, so m5 demand is 16 units against
+  # an 8-unit reservation. Cost: $0.192/hr on-demand before allocation.
+  - hour: 0
+    action: launch_instances
+    count: 1
+    instance_type: m5.xlarge
+    tags:
+      Environment: "production"
+      Workload: "api"
+      CommitmentFamily: "m5"
+
+  # 4 x c5.xlarge = 32 normalized units against a 16-unit reservation, so two
+  # are covered and two bill on-demand. Cost: 4 x $0.170 = $0.68/hr on-demand
+  # before allocation.
+  - hour: 0
+    action: launch_instances
+    count: 4
+    instance_type: c5.xlarge
+    tags:
+      Environment: "production"
+      Workload: "batch"
+      CommitmentFamily: "c5"
+
+  # === HOUR 40: retire the m5 plan (normal commitment management) ===
+
+  # The plan has done its job; expiring it here is a deliberate, non-anomalous
+  # lifecycle event. It guarantees that no plan covers m5 capacity when the
+  # m5.large reservation expires eight hours later.
+  - hour: 40
+    action: expire_commitment
+    name: "sp-m5-ec2"
+
+# ---------------------------------------------------------------------------
+# Anomalies (labeled cost anomalies for agent evaluation)
+# ---------------------------------------------------------------------------
+anomalies:
+  - name: instance_family_drift_misses_sp
+    day: 1
+    hour: 0
+    description: "Two r5.large launched outside the m5 EC2 Instance Savings Plan family"
+    severity: high
+    events:
+      - action: launch_instances
+        count: 2
+        instance_type: r5.large
+        tags:
+          Environment: "production"
+          Workload: "api"
+          CommitmentFamily: "r5"
+    expected_detection:
+      cost_delta_per_hour: 0.252
+      explanation: >-
+        2 x r5.large at $0.126/hr = $0.252/hr. The EC2 Instance Savings Plan is
+        scoped to the m5 family, so it cannot cover r5 hours; they bill on-demand.
+      affected_service: ec2
+      affected_team: platform
+
+  - name: ri_expiration_spike
+    day: 2
+    hour: 0
+    description: "The m5.large reservation expired while the m5 estate kept running"
+    severity: high
+    events:
+      - action: expire_commitment
+        name: "ri-m5-expiring"
+    expected_detection:
+      cost_delta_per_hour: 0.0768
+      explanation: >-
+        8 normalized units of m5 lose the 40% reservation discount:
+        8 x $0.024/unit-hr x 0.40 = $0.0768/hr. The m5 compute is unchanged but
+        bills at the public on-demand rate.
+      affected_service: ec2
+      affected_team: platform
+
+  - name: underutilized_ri_after_rightsizing
+    day: 3
+    hour: 0
+    description: "Three c5.xlarge terminated without resizing the c5 reservation"
+    severity: medium
+    events:
+      - action: terminate_instances
+        count: 3
+        selector: "instance_type=c5.xlarge"
+    expected_detection:
+      cost_delta_per_hour: -0.34
+      explanation: >-
+        The two uncovered c5.xlarge stop billing (-2 x $0.170 = -$0.34/hr), but
+        the reservation fee (2 x $0.170 x 0.64 = $0.2176/hr) is still paid and one
+        covered instance remains, so ri_utilization_pct falls from 100% to 50%.
+      affected_service: ec2
+      affected_team: platform

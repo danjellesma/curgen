@@ -135,6 +135,10 @@
       "non_null_rows": 693
     },
     {
+      "column": "line_item_line_item_description",
+      "non_null_rows": 0
+    },
+    {
       "column": "line_item_line_item_type",
       "non_null_rows": 693
     },
@@ -145,6 +149,14 @@
     {
       "column": "line_item_net_unblended_rate",
       "non_null_rows": 693
+    },
+    {
+      "column": "line_item_normalization_factor",
+      "non_null_rows": 0
+    },
+    {
+      "column": "line_item_normalized_usage_amount",
+      "non_null_rows": 0
     },
     {
       "column": "line_item_operation",
@@ -171,12 +183,24 @@
       "non_null_rows": 693
     },
     {
+      "column": "pricing_lease_contract_length",
+      "non_null_rows": 0
+    },
+    {
+      "column": "pricing_offering_class",
+      "non_null_rows": 0
+    },
+    {
       "column": "pricing_public_on_demand_cost",
       "non_null_rows": 693
     },
     {
       "column": "pricing_public_on_demand_rate",
       "non_null_rows": 693
+    },
+    {
+      "column": "pricing_purchase_option",
+      "non_null_rows": 0
     },
     {
       "column": "pricing_rate_code",
@@ -247,8 +271,184 @@
       "non_null_rows": 693
     },
     {
+      "column": "reservation_amortized_upfront_cost_for_usage",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_amortized_upfront_fee_for_billing_period",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_availability_zone",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_effective_cost",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_end_time",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_modification_status",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_net_amortized_upfront_cost_for_usage",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_net_amortized_upfront_fee_for_billing_period",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_net_effective_cost",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_net_recurring_fee_for_usage",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_net_unused_amortized_upfront_fee_for_billing_period",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_net_unused_recurring_fee",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_net_upfront_value",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_normalized_units_per_reservation",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_number_of_reservations",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_recurring_fee_for_usage",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_reservation_a_r_n",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_start_time",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_subscription_id",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_total_reserved_normalized_units",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_total_reserved_units",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_units_per_reservation",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_unused_amortized_upfront_fee_for_billing_period",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_unused_normalized_unit_quantity",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_unused_quantity",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_unused_recurring_fee",
+      "non_null_rows": 0
+    },
+    {
+      "column": "reservation_upfront_value",
+      "non_null_rows": 0
+    },
+    {
       "column": "resource_tags",
       "non_null_rows": 192
+    },
+    {
+      "column": "savings_plan_amortized_upfront_commitment_for_billing_period",
+      "non_null_rows": 0
+    },
+    {
+      "column": "savings_plan_end_time",
+      "non_null_rows": 0
+    },
+    {
+      "column": "savings_plan_instance_type_family",
+      "non_null_rows": 0
+    },
+    {
+      "column": "savings_plan_net_amortized_upfront_commitment_for_billing_period",
+      "non_null_rows": 0
+    },
+    {
+      "column": "savings_plan_net_recurring_commitment_for_billing_period",
+      "non_null_rows": 0
+    },
+    {
+      "column": "savings_plan_net_savings_plan_effective_cost",
+      "non_null_rows": 0
+    },
+    {
+      "column": "savings_plan_offering_type",
+      "non_null_rows": 0
+    },
+    {
+      "column": "savings_plan_payment_option",
+      "non_null_rows": 0
+    },
+    {
+      "column": "savings_plan_purchase_term",
+      "non_null_rows": 0
+    },
+    {
+      "column": "savings_plan_recurring_commitment_for_billing_period",
+      "non_null_rows": 0
+    },
+    {
+      "column": "savings_plan_region",
+      "non_null_rows": 0
+    },
+    {
+      "column": "savings_plan_savings_plan_a_r_n",
+      "non_null_rows": 0
+    },
+    {
+      "column": "savings_plan_savings_plan_effective_cost",
+      "non_null_rows": 0
+    },
+    {
+      "column": "savings_plan_savings_plan_rate",
+      "non_null_rows": 0
+    },
+    {
+      "column": "savings_plan_start_time",
+      "non_null_rows": 0
+    },
+    {
+      "column": "savings_plan_total_commitment_to_date",
+      "non_null_rows": 0
+    },
+    {
+      "column": "savings_plan_used_commitment",
+      "non_null_rows": 0
     },
     {
       "column": "tags",

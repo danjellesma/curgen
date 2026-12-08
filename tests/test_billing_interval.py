@@ -131,7 +131,14 @@ class TestBillingIntervalLedgerBasics:
         assert closed.end_time == t500
         assert closed.duration_hours == 500.0
         assert closed.is_billable is True
-        assert closed.key == (ResourceState.RUNNING, "111122223333", "us-east-1", "m5.xlarge")
+        assert closed.key == (
+            ResourceState.RUNNING,
+            "111122223333",
+            "us-east-1",
+            "m5.xlarge",
+            "Linux",
+            "Shared",
+        )
 
         # Verify ledger state
         intervals = ledger.get_intervals("i-steady123")
@@ -584,6 +591,30 @@ class TestBillingKeyExtractionAcrossAllResources:
             "111",
             "us-east-1",
             "c5.large",
+            "Linux",
+            "Shared",
+        )
+
+    def test_ec2_key_carries_custom_platform(self) -> None:
+        ec2 = EC2Resource(
+            id="i-1",
+            resource_type="ec2",
+            account_id="111",
+            region="us-east-1",
+            state=ResourceState.RUNNING,
+            created_at=datetime(2026, 1, 1),
+            instance_type="c5.large",
+            operating_system="Windows",
+            tenancy="Dedicated",
+            launch_time=datetime(2026, 1, 1),
+        )
+        assert extract_billing_key(ec2) == (
+            ResourceState.RUNNING,
+            "111",
+            "us-east-1",
+            "c5.large",
+            "Windows",
+            "Dedicated",
         )
 
     def test_ebs_key(self) -> None:

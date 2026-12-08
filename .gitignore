@@ -42,6 +42,9 @@ build/
 # Optional local denylist for scripts/import_pricing.py (see CONTRIBUTING.md)
 .private-denylist
 
+# Internal cross-project handoff specs, never published
+docs/PRICING_EXPORT_*.md
+
 # Docs site build output
 site/
 .cache/

@@ -10,14 +10,21 @@ from the cutoff on stays hourly.
 from __future__ import annotations
 
 import hashlib
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from curgen.billing_interval import IntervalLedger
+from curgen.billing_interval import BillingInterval, IntervalLedger
 from curgen.cli import run_simulation
+from curgen.commitments.models import (
+    CommitmentLedger,
+    SavingsPlanCommitment,
+    SavingsPlanOfferingType,
+)
 from curgen.cur2_files import cur2_parquet_files, read_cur2_table
 from curgen.director import FluxDirector
 from curgen.models import EC2Resource, ResourceState
@@ -33,7 +40,23 @@ from curgen.world import WorldState
 
 SCENARIOS = Path(__file__).parent.parent / "scenarios"
 ACCOUNT_ID = "123456789012"
+REGION = "us-east-1"
 T0 = datetime(2024, 1, 1)
+
+#: Line-item types the aggregated commitment path rolls up to one row per day
+#: (see ``curgen.observers.cur2._DAILY_COMMITMENT_ROLLUP_TYPES``).
+_ROLLUP_TYPES = frozenset(
+    {
+        "Usage",
+        "DiscountedUsage",
+        "SavingsPlanCoveredUsage",
+        "SavingsPlanNegation",
+        "SavingsPlanRecurringFee",
+    }
+)
+
+#: One-off purchase rows must never be merged into a day: they are point events.
+_ONE_TIME_FEE_TYPES = frozenset({"Fee", "SavingsPlanUpfrontFee"})
 
 
 def _scenario(hours: int, *, start: datetime = T0, window_days: int = 1) -> ScenarioConfig:
@@ -69,18 +92,37 @@ def _render(tmp_path: Path, scenario: ScenarioConfig, ledger: IntervalLedger) ->
     return read_cur2_table(tmp_path).to_pylist()
 
 
-def _run_scenario(relpath: str, out: Path, *, aggregated: bool, window_days: int) -> Path:
-    scenario = load_scenario(str(SCENARIOS / relpath))
+def _run_config(out: Path, scenario: ScenarioConfig, *, aggregated: bool, window_days: int) -> Path:
+    """Run a programmatically built scenario with a CUR 2.0 observer attached.
+
+    Applies the fidelity settings the caller asked for, then runs a real
+    :class:`~curgen.director.FluxDirector` so the output is the one a CLI run
+    would write (including commitment allocation, when the scenario has any).
+    """
     scenario.output.cur.aggregation_enabled = aggregated
     scenario.output.cur.hourly_window_days = window_days
     director = FluxDirector(scenario=scenario, output_dir=out)
     director.add_observer(
         CUR2Observer(
-            out, director.world, director.pricing_loader, director.interval_ledger, scenario
+            out,
+            director.world,
+            director.pricing_loader,
+            director.interval_ledger,
+            scenario,
+            commitment_ledger=director.commitment_ledger,
         )
     )
     director.run()
     return out
+
+
+def _run_scenario(relpath: str, out: Path, *, aggregated: bool, window_days: int) -> Path:
+    return _run_config(
+        out,
+        load_scenario(str(SCENARIOS / relpath)),
+        aggregated=aggregated,
+        window_days=window_days,
+    )
 
 
 def _totals_by_day(run_dir: Path) -> dict[tuple[str, str, str], tuple[float, float]]:
@@ -226,6 +268,488 @@ class TestAggregatedMatchesFull:
         assert [p.read_bytes() for p in cur2_parquet_files(a)] == [
             p.read_bytes() for p in cur2_parquet_files(b)
         ]
+
+
+# ---------------------------------------------------------------------------
+# Aggregated commitments: RI/SP rows roll up, fees pass through untouched
+# ---------------------------------------------------------------------------
+
+_SIM_START = datetime(2024, 1, 1, tzinfo=UTC)
+_SIM_END = _SIM_START + timedelta(hours=72)
+#: Midnight of the last simulated day: usage starting at or after it is hourly.
+_CUTOFF = hourly_cutoff(_SIM_END, 1)
+
+
+def _aggregation_scenario() -> ScenarioConfig:
+    """A 72-hour, one-account scenario exercising every commitment shape.
+
+    Baseline: a regional Partial Upfront m5 RI (2 reservations), an EC2
+    Instance m5 plan and a Compute plan. Mid-run: an All Upfront RI purchase
+    (hour 24, expiring at hour 40) and a Partial Upfront Compute plan (hour 30).
+    Together they produce ``DiscountedUsage``,
+    ``SavingsPlanCoveredUsage``/``Negation``, ``SavingsPlanRecurringFee``,
+    ``Fee``, ``SavingsPlanUpfrontFee`` and ``RIFee`` rows, with commitment
+    changes that straddle days. (Every instance-hour is covered by the RI or one
+    of the plans, so this mix has no plain ``Usage`` rows.)
+
+    ``discount_rate`` is set on every commitment so the run never needs the
+    published commitment pricing artifact.
+    """
+    return ScenarioConfig.model_validate(
+        {
+            "scenario_name": "aggregated-commitments",
+            "company": "Test Corp",
+            "seed": 42,
+            "simulation": {
+                "start_date": "2024-01-01T00:00:00",
+                "duration_hours": 72,
+                "accounts": [{"id": ACCOUNT_ID, "name": "Production", "regions": [REGION]}],
+            },
+            "commitments": [
+                {
+                    "type": "reserved_instance",
+                    "name": "ri-baseline",
+                    "region": REGION,
+                    "instance_type": "m5.large",
+                    "count": 2,
+                    "payment_option": "Partial Upfront",
+                    "term": "1yr",
+                    "discount_rate": "0.40",
+                },
+                {
+                    "type": "savings_plan",
+                    "name": "isp-m5",
+                    "offering_type": "EC2InstanceSavingsPlans",
+                    "region": REGION,
+                    "instance_type_family": "m5",
+                    "hourly_commitment": "0.20",
+                    "discount_rate": "0.38",
+                },
+                {
+                    "type": "savings_plan",
+                    "name": "csp",
+                    "offering_type": "ComputeSavingsPlans",
+                    "hourly_commitment": "1.00",
+                    "discount_rate": "0.28",
+                },
+            ],
+            "scripted_events": [
+                {"hour": 0, "action": "launch_instances", "count": 3, "instance_type": "m5.large"},
+                {"hour": 0, "action": "launch_instances", "count": 2, "instance_type": "t3.medium"},
+                {
+                    "hour": 24,
+                    "action": "purchase_reserved_instance",
+                    "instance_type": "m5.large",
+                    "count": 1,
+                    "payment_option": "All Upfront",
+                    "term": "1yr",
+                    "discount_rate": "0.42",
+                    "name": "mid-run-ri",
+                    "region": REGION,
+                },
+                {
+                    "hour": 30,
+                    "action": "purchase_savings_plan",
+                    "hourly_commitment": "0.10",
+                    "offering_type": "ComputeSavingsPlans",
+                    "payment_option": "Partial Upfront",
+                    "term": "1yr",
+                    "discount_rate": "0.28",
+                    "name": "mid-run-sp",
+                },
+                {"hour": 40, "action": "expire_commitment", "name": "mid-run-ri"},
+            ],
+        }
+    )
+
+
+def _rollup_key(row: dict[str, Any]) -> tuple[Any, ...]:
+    """The per-day identity a rolled-up commitment row must be unique on."""
+    return (
+        row["line_item_line_item_type"],
+        row["line_item_resource_id"],
+        row["line_item_usage_type"],
+        row["line_item_usage_start_date"].date(),
+        row["reservation_reservation_a_r_n"],
+        row["savings_plan_savings_plan_a_r_n"],
+    )
+
+
+def _cash_cost(rows: list[dict[str, Any]]) -> float:
+    return sum(row["line_item_unblended_cost"] for row in rows)
+
+
+def _amortized_cost(rows: list[dict[str, Any]]) -> float:
+    """Amortized spend: usage-effective cost plus unused commitment.
+
+    This is the identity AWS itself publishes (the same one
+    ``tests/test_commitments_cur2.py`` checks with DuckDB), evaluated in
+    Python so it can be compared across fidelities.
+    """
+    total = 0.0
+    for row in rows:
+        line_item_type = row["line_item_line_item_type"]
+        if line_item_type == "DiscountedUsage":
+            total += row["reservation_effective_cost"] or 0.0
+        elif line_item_type == "SavingsPlanCoveredUsage":
+            total += row["savings_plan_savings_plan_effective_cost"] or 0.0
+        elif line_item_type == "Usage":
+            total += row["line_item_unblended_cost"] or 0.0
+        elif line_item_type == "SavingsPlanRecurringFee":
+            total += (row["savings_plan_total_commitment_to_date"] or 0.0) - (
+                row["savings_plan_used_commitment"] or 0.0
+            )
+        elif line_item_type == "RIFee":
+            total += (row["reservation_unused_recurring_fee"] or 0.0) + (
+                row["reservation_unused_amortized_upfront_fee_for_billing_period"] or 0.0
+            )
+    return total
+
+
+def _accrued_upfront(rows: list[dict[str, Any]]) -> float:
+    """Upfront money accrued hour by hour during the run (not the one-off fees)."""
+    return sum(
+        (row["reservation_amortized_upfront_fee_for_billing_period"] or 0.0)
+        for row in rows
+        if row["line_item_line_item_type"] == "RIFee"
+    ) + sum(
+        (row["savings_plan_amortized_upfront_commitment_for_billing_period"] or 0.0)
+        for row in rows
+        if row["line_item_line_item_type"] == "SavingsPlanRecurringFee"
+    )
+
+
+def _public_on_demand_cost(rows: list[dict[str, Any]], *line_item_types: str) -> float:
+    """Public on-demand cost, optionally restricted to some line-item types."""
+    return sum(
+        row["pricing_public_on_demand_cost"]
+        for row in rows
+        if not line_item_types or row["line_item_line_item_type"] in line_item_types
+    )
+
+
+def _total_quantity(rows: list[dict[str, Any]]) -> float:
+    return sum(row["line_item_usage_amount"] for row in rows)
+
+
+def _ri_coverage(rows: list[dict[str, Any]]) -> float:
+    covered = _public_on_demand_cost(rows, "DiscountedUsage")
+    base = _public_on_demand_cost(rows, "Usage") + covered
+    return covered / base * 100
+
+
+def _sp_coverage(rows: list[dict[str, Any]]) -> float:
+    covered = _public_on_demand_cost(rows, "SavingsPlanCoveredUsage")
+    base = _public_on_demand_cost(rows, "Usage", "DiscountedUsage") + covered
+    return covered / base * 100
+
+
+def _sp_utilization(rows: list[dict[str, Any]]) -> float:
+    used = sum(
+        (row["savings_plan_used_commitment"] or 0.0)
+        for row in rows
+        if row["line_item_line_item_type"] == "SavingsPlanRecurringFee"
+    )
+    committed = sum(
+        (row["savings_plan_total_commitment_to_date"] or 0.0)
+        for row in rows
+        if row["line_item_line_item_type"] == "SavingsPlanRecurringFee"
+    )
+    return used / committed * 100
+
+
+def _per_day_totals(
+    rows: list[dict[str, Any]],
+) -> dict[tuple[Any, ...], tuple[float, float, float]]:
+    """Cash cost, public on-demand cost and quantity summed per day and group."""
+    totals: dict[tuple[Any, ...], list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0])
+    for row in rows:
+        key = (
+            row["line_item_line_item_type"],
+            row["line_item_resource_id"],
+            row["reservation_reservation_a_r_n"],
+            row["savings_plan_savings_plan_a_r_n"],
+            row["line_item_usage_start_date"].date(),
+        )
+        totals[key][0] += row["line_item_unblended_cost"]
+        totals[key][1] += row["pricing_public_on_demand_cost"]
+        totals[key][2] += row["line_item_usage_amount"]
+    return {key: (values[0], values[1], values[2]) for key, values in totals.items()}
+
+
+@pytest.mark.slow
+class TestAggregatedCommitments:
+    """Commitment allocation is identical at both fidelities; only rendering differs."""
+
+    @pytest.fixture(scope="class")
+    def runs(self, tmp_path_factory: pytest.TempPathFactory) -> tuple[list[dict], list[dict]]:
+        """Run the scenario once per fidelity, shared by every test in the class."""
+        base = tmp_path_factory.mktemp("aggregated-commitments")
+        full = _run_config(base / "full", _aggregation_scenario(), aggregated=False, window_days=1)
+        aggregated = _run_config(
+            base / "agg", _aggregation_scenario(), aggregated=True, window_days=1
+        )
+        return read_cur2_table(full).to_pylist(), read_cur2_table(aggregated).to_pylist()
+
+    def test_rows_roll_up_per_day_and_fees_pass_through(
+        self, runs: tuple[list[dict], list[dict]]
+    ) -> None:
+        full_rows, agg_rows = runs
+        assert len(agg_rows) < len(full_rows)
+
+        pre_cutoff = [
+            row
+            for row in agg_rows
+            if row["line_item_line_item_type"] in _ROLLUP_TYPES
+            and row["line_item_usage_start_date"] < _CUTOFF
+        ]
+        assert pre_cutoff, "expected committed usage before the hourly cutoff"
+        counts = Counter(_rollup_key(row) for row in pre_cutoff)
+        duplicates = {key: count for key, count in counts.items() if count != 1}
+        assert not duplicates, f"a group key got more than one daily row: {duplicates}"
+
+        # One-off and monthly fee rows pass through: same rows, same count.
+        # Each RI contributes one RIFee; only the All Upfront mid-run purchase
+        # contributes a Fee, and only the Partial Upfront plan an upfront SP fee.
+        expected_fees = {"Fee": 1, "SavingsPlanUpfrontFee": 1, "RIFee": 2}
+        for line_item_type, expected in expected_fees.items():
+            full_count = sum(
+                1 for row in full_rows if row["line_item_line_item_type"] == line_item_type
+            )
+            agg_count = sum(
+                1 for row in agg_rows if row["line_item_line_item_type"] == line_item_type
+            )
+            assert agg_count == full_count == expected, line_item_type
+
+        post_cutoff = [
+            row
+            for row in agg_rows
+            if row["line_item_line_item_type"] in _ROLLUP_TYPES
+            and row["line_item_usage_start_date"] >= _CUTOFF
+        ]
+        assert post_cutoff
+        for row in post_cutoff:
+            assert row["line_item_usage_end_date"] - row["line_item_usage_start_date"] == timedelta(
+                hours=1
+            ), row["identity_time_interval"]
+
+        spans = [
+            row["line_item_usage_end_date"] - row["line_item_usage_start_date"]
+            for row in pre_cutoff
+        ]
+        assert any(span > timedelta(hours=1) for span in spans), "rollup did not happen"
+        assert timedelta(days=1) in spans, "expected at least one whole-day row"
+
+    def test_costs_quantities_and_utilization_match_full_fidelity(
+        self, runs: tuple[list[dict], list[dict]]
+    ) -> None:
+        full_rows, agg_rows = runs
+
+        assert _cash_cost(agg_rows) == pytest.approx(_cash_cost(full_rows), rel=1e-9, abs=1e-9)
+        assert _amortized_cost(agg_rows) == pytest.approx(
+            _amortized_cost(full_rows), rel=1e-9, abs=1e-9
+        )
+        assert _public_on_demand_cost(agg_rows) == pytest.approx(
+            _public_on_demand_cost(full_rows), rel=1e-9, abs=1e-9
+        )
+        assert _public_on_demand_cost(full_rows) > 0
+        assert _total_quantity(agg_rows) == pytest.approx(
+            _total_quantity(full_rows), rel=1e-9, abs=1e-9
+        )
+        assert _ri_coverage(agg_rows) == pytest.approx(_ri_coverage(full_rows), rel=1e-9, abs=1e-9)
+        assert _sp_coverage(agg_rows) == pytest.approx(_sp_coverage(full_rows), rel=1e-9, abs=1e-9)
+        assert _sp_utilization(agg_rows) == pytest.approx(
+            _sp_utilization(full_rows), rel=1e-9, abs=1e-9
+        )
+        # The parity above must not be vacuous: the run really does contain both
+        # kinds of committed usage. (RI coverage reads 100% here because every
+        # non-RI instance-hour is covered by one of the two Savings Plans, so
+        # the RI-only denominator is itself fully covered.)
+        assert 0.0 < _ri_coverage(full_rows) <= 100.0
+        assert 0.0 < _sp_coverage(full_rows) <= 100.0
+        assert any(row["line_item_line_item_type"] == "DiscountedUsage" for row in full_rows)
+        assert any(
+            row["line_item_line_item_type"] == "SavingsPlanCoveredUsage" for row in full_rows
+        )
+
+        # Cash and amortized are not equal for *this* mix: the mid-run All
+        # Upfront RI and Partial Upfront plan put the whole term's upfront money
+        # on one-off Fee rows, while the amortized definition accrues it hour by
+        # hour over the simulated window. The bridge is exact, and it collapses
+        # to amortized == cash when nothing was prepaid. Both sides move between
+        # fidelities only through the rows the rollup touches, so asserting the
+        # bridge at both fidelities is what proves the rollup preserved money.
+        for rows in (full_rows, agg_rows):
+            one_time_fees = sum(
+                row["line_item_unblended_cost"]
+                for row in rows
+                if row["line_item_line_item_type"] in _ONE_TIME_FEE_TYPES
+            )
+            assert one_time_fees > 0
+            assert _amortized_cost(rows) == pytest.approx(
+                _cash_cost(rows) - one_time_fees + _accrued_upfront(rows),
+                rel=1e-9,
+                abs=1e-9,
+            )
+
+        expected = _per_day_totals(full_rows)
+        actual = _per_day_totals(agg_rows)
+        assert expected.keys() == actual.keys()
+        for key, (cash, public_od, quantity) in expected.items():
+            agg_cash, agg_public_od, agg_quantity = actual[key]
+            assert agg_cash == pytest.approx(cash, rel=1e-9, abs=1e-9), key
+            assert agg_public_od == pytest.approx(public_od, rel=1e-9, abs=1e-9), key
+            assert agg_quantity == pytest.approx(quantity, rel=1e-9, abs=1e-9), key
+
+    def test_savings_plan_and_ri_identities_hold_after_rollup(
+        self, runs: tuple[list[dict], list[dict]]
+    ) -> None:
+        _, agg_rows = runs
+
+        # Covered usage and its negation still cancel exactly after rolling up.
+        assert (
+            abs(
+                sum(
+                    row["line_item_unblended_cost"]
+                    for row in agg_rows
+                    if row["line_item_line_item_type"]
+                    in ("SavingsPlanCoveredUsage", "SavingsPlanNegation")
+                )
+            )
+            < 1e-9
+        )
+
+        # Every dollar the plans spent is exactly the effective cost of the
+        # usage they covered. ``savings_plan_used_commitment`` lives on the
+        # recurring-fee rows (it is null on covered rows), exactly as the AWS
+        # identity and tests/test_commitments_cur2.py read it.
+        covered = [
+            row for row in agg_rows if row["line_item_line_item_type"] == "SavingsPlanCoveredUsage"
+        ]
+        recurring_fees = [
+            row for row in agg_rows if row["line_item_line_item_type"] == "SavingsPlanRecurringFee"
+        ]
+        assert covered and recurring_fees
+        assert (
+            abs(
+                sum(row["savings_plan_savings_plan_effective_cost"] for row in covered)
+                - sum(row["savings_plan_used_commitment"] for row in recurring_fees)
+            )
+            < 1e-9
+        )
+
+        # ``tests/test_commitments_cur2.py::_RI_CONSERVATION``, in Python.
+        ri_residual = abs(
+            sum(
+                row["reservation_effective_cost"]
+                for row in agg_rows
+                if row["line_item_line_item_type"] == "DiscountedUsage"
+            )
+            + sum(
+                (row["reservation_unused_recurring_fee"] or 0.0)
+                + (row["reservation_unused_amortized_upfront_fee_for_billing_period"] or 0.0)
+                for row in agg_rows
+                if row["line_item_line_item_type"] == "RIFee"
+            )
+            - sum(
+                row["line_item_unblended_cost"]
+                + (row["reservation_amortized_upfront_fee_for_billing_period"] or 0.0)
+                for row in agg_rows
+                if row["line_item_line_item_type"] == "RIFee"
+            )
+        )
+        assert ri_residual < 1e-6
+
+
+class TestSpotIneligibilityUnderRollup:
+    """Spot rows stay ``Usage`` and roll up like any other day of usage."""
+
+    def test_fargate_spot_is_never_covered_and_still_rolls_up(self, tmp_path: Path) -> None:
+        scenario = ScenarioConfig.model_validate(
+            {
+                "scenario_name": "spot-rollup",
+                "company": "Test Corp",
+                "seed": 42,
+                "simulation": {
+                    "start_date": "2024-01-01T00:00:00",
+                    "duration_hours": 48,
+                    "accounts": [{"id": ACCOUNT_ID, "name": "Production", "regions": [REGION]}],
+                },
+            }
+        )
+        scenario.output.cur.aggregation_enabled = True
+        scenario.output.cur.hourly_window_days = 1
+
+        interval_ledger = IntervalLedger()
+        interval_ledger._closed_intervals.append(  # noqa: SLF001 - inject a synthetic spot interval
+            BillingInterval(
+                resource_id="ecs-fargate-spot",
+                resource_type="ecs_service",
+                account_id=ACCOUNT_ID,
+                region=REGION,
+                start_time=T0.replace(tzinfo=UTC),
+                end_time=T0.replace(tzinfo=UTC) + timedelta(hours=48),
+                key=("running", "active", ACCOUNT_ID, REGION, "FARGATE_SPOT", 1, "256", "512"),
+                is_billable=True,
+            )
+        )
+        commitment_ledger = CommitmentLedger()
+        commitment_ledger.add(
+            SavingsPlanCommitment(
+                commitment_id="sp-compute",
+                arn="arn:aws:savingsplans::123456789012:savingsplan/compute",
+                owner_account_id=ACCOUNT_ID,
+                offering_type=SavingsPlanOfferingType.COMPUTE,
+                hourly_commitment=Decimal("1"),
+                discount_rate=Decimal("0.2"),
+                start_time=T0.replace(tzinfo=UTC) - timedelta(days=30),
+                end_time=T0.replace(tzinfo=UTC) + timedelta(days=300),
+            )
+        )
+        CUR2Observer(
+            tmp_path,
+            WorldState(seed=1),
+            PricingLoader(),
+            interval_ledger,
+            scenario,
+            commitment_ledger=commitment_ledger,
+        ).finalize()
+
+        rows = read_cur2_table(tmp_path).to_pylist()
+        ecs_rows = [row for row in rows if row["line_item_product_code"] == "AmazonECS"]
+        assert ecs_rows
+        # Fargate Spot bills the same usage type as on-demand Fargate; the spot
+        # flag is the only discriminator, and it must survive the rollup.
+        assert {row["line_item_line_item_type"] for row in ecs_rows} == {"Usage"}
+        assert not any(row["line_item_line_item_type"] == "SavingsPlanCoveredUsage" for row in rows)
+
+        # Day one (before the hourly cutoff) is one row per Fargate line item,
+        # each spanning the whole day. Both Fargate components are priced per
+        # hour (vCPU and GB), so the daily quantity is 24x the hourly one.
+        day_one = [row for row in ecs_rows if row["line_item_usage_start_date"].date() == T0.date()]
+        hourly = [
+            row
+            for row in ecs_rows
+            if row["line_item_usage_start_date"].date() == (T0 + timedelta(days=1)).date()
+        ]
+        per_hour = {row["line_item_usage_type"]: row["line_item_usage_amount"] for row in hourly}
+        usage_types = {row["line_item_usage_type"] for row in day_one}
+        assert len(usage_types) == 2
+        assert len(day_one) == len(usage_types)
+        for row in day_one:
+            assert row["line_item_usage_end_date"] - row["line_item_usage_start_date"] == timedelta(
+                days=1
+            )
+            assert row["line_item_usage_amount"] == pytest.approx(
+                24.0 * per_hour[row["line_item_usage_type"]]
+            )
+
+        used = sum(
+            (row["savings_plan_used_commitment"] or 0.0)
+            for row in rows
+            if row["line_item_line_item_type"] == "SavingsPlanRecurringFee"
+        )
+        assert used == 0.0
 
 
 class TestFidelityPrecedence:

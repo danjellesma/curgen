@@ -64,10 +64,11 @@ as `serverless`, `kubernetes` and `cost-spike`.
 
 ## Limitations
 
-Every row is on-demand usage: there are no Savings Plans, Reserved Instances, credits or tax.
-Prices are a dated snapshot, not live. FOCUS output is **experimental**: it populates 48 of its
-65 columns and is written in monthly partitions with a streaming renderer, so scale is no longer
-the limiting factor — the unmodelled feature-gated columns are. CUR 2.0 is the supported format.
+EC2, RDS, ElastiCache, OpenSearch and Redshift Reserved Instances and Compute/EC2-Instance Savings Plans
+are modelled; EDP/private discounts, convertible RI exchanges, EC2 Spot, credits, refunds and tax are
+not. Prices are a dated snapshot, not live. FOCUS output is **experimental**: it populates 55 of its
+65 columns and is written in monthly partitions with a streaming renderer, so scale is no longer the
+limiting factor — the unmodelled feature-gated columns are. CUR 2.0 is the supported format.
 See [Limitations](https://github.com/danjellesma/curgen/blob/main/docs/limitations.md)
 for the full list and the 21 services covered.
 

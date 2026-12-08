@@ -83,6 +83,8 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             resource.account_id,
             resource.region,
             resource.instance_type,
+            resource.operating_system,
+            resource.tenancy,
         )
 
     if isinstance(resource, EBSResource):
@@ -747,8 +749,9 @@ def is_billable(
             return substate == SNSTopicState.ACTIVE
 
         # No recognized sub-state Enum at key[1]: this key belongs to either
-        # a service with no sub-state gate at all -- EC2 (len 4), ELB
-        # (len 5, since lcu_hours was added), DynamoDB (len 7), or the
+        # a service with no sub-state gate at all -- EC2 (len 6, since
+        # operating_system and tenancy were added), ELB (len 5, since
+        # lcu_hours was added), DynamoDB (len 7), or the
         # generic fallback (len 3), all already fully answered by the
         # top-level state check above -- or to EBS / S3, whose
         # resource-based billability additionally requires ebs_state /

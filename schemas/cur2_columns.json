@@ -171,7 +171,7 @@
     "column_name": "line_item_line_item_description",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "line_item",
     "description": "The description of the line item type. For example, the description of a usage line item summarizes the type of usage incurred during a specific time period. For size-flexible RIs, the description corresponds to the RI the benefit was applied to. For example, if a line item corresponds to a `t2.micro` and a `t2.small` RI was applied to the usage, the **line\\_item\\_line\\_item\\_description** displays `t2.small`. The description for a usage line item with an RI discount contains the pricing plan covered by the line item."
   },
@@ -181,7 +181,7 @@
     "nullable": true,
     "in_scope": true,
     "group": "line_item",
-    "description": "The type of charge covered by this line item. The possible types are as follows:+ **BundledDiscount**: A usage-based discount that provides free or discounted usage of a service or feature based on the usage of another service or feature. + **Credit**: Any credits that AWS applied to your bill. See the **Description** column for details. AWS might update reports after they've been finalized, if AWS applies a credit to your account for the month after finalizing your bill. + **Discount**: Any discounts that AWS applied to your usage. This specific line item name may vary and require parsing based on the discount. For more information, refer to the **lineItem/LineItemDescription** column. + **DiscountedUsage**: The rate of any instances for which you had Reserved Instance (RI) benefits. + **Fee**: Any upfront annual fee that you paid for subscriptions. For example, the upfront fee that you paid for an **All Upfront RI** or a **Partial Upfront RI**. + **Refund**: The negative charges that AWS refunded money for. Review the **Description** column for details. AWS might update reports after they've been finalized, if AWS applies a refund to your account for the month after finalizing your bill. + **RIFee**: The monthly recurring fee for subscriptions. For example, the recurring fee for **Partial Upfront RIs**, **No Upfront RIs**, and **All Upfronts** that you pay every month. Although the RIFee might be $0 for all upfront reservations, this line is still populated for those reservation types to provide other columns such as **reservation/AmortizedUpfrontFeeForBillingPeriod** and **reservation/ReservationARN**. + **Tax**: Any taxes that AWS applied to your bill. For example, VAT or US sales tax. + **Usage**: Any usage that is charged at On-Demand Instance rates. + **SavingsPlanUpfrontFee**: Any one-time upfront fee from your purchase of an All Upfront or Partial Upfront Savings Plan. + **SavingsPlanRecurringFee**: Any recurring hourly charges that correspond with your No Upfront or Partial Upfront Savings Plan. The Savings Plan recurring fee is initially added to your bill on the day that you purchase a No Upfront or Partial Upfront Savings Plan. After the initial purchase, AWS adds the recurring fee to the first day of each billing period thereafter. + **SavingsPlanCoveredUsage**: Any On-Demand cost that is covered by your Savings Plan. Savings Plan covered usage line items are offset by the corresponding Savings Plan negation items. + **SavingsPlanNegation** \u2013 Any offset cost through your Savings Plan benefit that\u2019s associated with the corresponding Savings Plan covered usage item. + **FlateRateSubscription** - Any hourly subscription fee AWS applied to your bill for services with subscription fee. For example, Kiro Enterprise."
+    "description": "The type of charge covered by this line item. The possible types are as follows:+ **BundledDiscount**: A usage-based discount that provides free or discounted usage of a service or feature based on the usage of another service or feature. + **Credit**: Any credits that AWS applied to your bill. See the **Description** column for details. AWS might update reports after they've been finalized, if AWS applies a credit to your account for the month after finalizing your bill. + **Discount**: Any discounts that AWS applied to your usage. This specific line item name may vary and require parsing based on the discount. For more information, refer to the **lineItem/LineItemDescription** column. + **DiscountedUsage**: The rate of any instances for which you had Reserved Instance (RI) benefits. + **Fee**: Any upfront annual fee that you paid for subscriptions. For example, the upfront fee that you paid for an **All Upfront RI** or a **Partial Upfront RI**. + **Refund**: The negative charges that AWS refunded money for. Review the **Description** column for details. AWS might update reports after they've been finalized, if AWS applies a refund to your account for the month after finalizing your bill. + **RIFee**: The monthly recurring fee for subscriptions. For example, the recurring fee for **Partial Upfront RIs**, **No Upfront RIs**, and **All Upfronts** that you pay every month. Although the RIFee might be $0 for all upfront reservations, this line is still populated for those reservation types to provide other columns such as **reservation/AmortizedUpfrontFeeForBillingPeriod** and **reservation/ReservationARN**. + **Tax**: Any taxes that AWS applied to your bill. For example, VAT or US sales tax. + **Usage**: Any usage that is charged at On-Demand Instance rates. + **SavingsPlanUpfrontFee**: Any one-time upfront fee from your purchase of an All Upfront or Partial Upfront Savings Plan. + **SavingsPlanRecurringFee**: Any recurring hourly charges that correspond with your No Upfront or Partial Upfront Savings Plan. The Savings Plan recurring fee is initially added to your bill on the day that you purchase a No Upfront or Partial Upfront Savings Plan. After the initial purchase, AWS adds the recurring fee to the first day of each billing period thereafter. + **SavingsPlanCoveredUsage**: Any On-Demand cost that is covered by your Savings Plan. Savings Plan covered usage line items are offset by the corresponding Savings Plan negation items. + **SavingsPlanNegation** – Any offset cost through your Savings Plan benefit that’s associated with the corresponding Savings Plan covered usage item. + **FlateRateSubscription** - Any hourly subscription fee AWS applied to your bill for services with subscription fee. For example, Kiro Enterprise."
   },
   {
     "column_name": "line_item_net_unblended_cost",
@@ -203,7 +203,7 @@
     "column_name": "line_item_normalization_factor",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "line_item",
     "description": "As long as the instance has shared tenancy, AWS can apply all Regional Linux or Unix Amazon EC2 and Amazon RDS RI discounts to all instance sizes in an instance family and AWS Region. This also applies to RI discounts for member accounts in an organization. All new and existing Amazon EC2 and Amazon RDS size-flexible RIs are sized according to a normalization factor, based on the instance size."
   },
@@ -211,7 +211,7 @@
     "column_name": "line_item_normalized_usage_amount",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "line_item",
     "description": "The amount of usage that you incurred, in normalized units, for size-flexible RIs. The **NormalizedUsageAmount** is equal to **UsageAmount** multiplied by **NormalizationFactor**."
   },
@@ -323,7 +323,7 @@
     "column_name": "pricing_lease_contract_length",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "pricing",
     "description": "The length of time that your RI is reserved for."
   },
@@ -331,7 +331,7 @@
     "column_name": "pricing_offering_class",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "pricing",
     "description": "The offering class of the Reserved Instance."
   },
@@ -355,7 +355,7 @@
     "column_name": "pricing_purchase_option",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "pricing",
     "description": "How you chose to pay for this line item. Valid values are All Upfront, Partial Upfront, and No Upfront."
   },
@@ -571,7 +571,7 @@
     "column_name": "reservation_amortized_upfront_cost_for_usage",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "The initial upfront payment for all upfront RIs and partial upfront RIs amortized for usage time. The value is equal to: RIAmortizedUpfrontFeeForBillingPeriod \\* The normalized usage amount for DiscountedUsage line items / The normalized usage amount for the RIFee. Because there are no upfront payments for no upfront RIs, the value for a no upfront RI is 0. We don't provide this value for Dedicated Host reservations at this time. The change will be made in a future update."
   },
@@ -579,7 +579,7 @@
     "column_name": "reservation_amortized_upfront_fee_for_billing_period",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "Describes how much of the upfront fee for this reservation is costing you for the billing period. The initial upfront payment for all upfront RIs and partial upfront RIs, amortized over this month. Because there are no upfront fees for no upfront RIs, the value for no upfront RIs is `0`. We don't provide this value for Dedicated Host reservations at this time. The change will be made in a future update."
   },
@@ -587,7 +587,7 @@
     "column_name": "reservation_availability_zone",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "The Availability Zone of the resource that is associated with this line item."
   },
@@ -595,7 +595,7 @@
     "column_name": "reservation_effective_cost",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "The sum of both the upfront and hourly rate of your RI, averaged into an effective hourly rate. EffectiveCost is calculated by taking the amortizedUpfrontCostForUsage and adding it to the recurringFeeForUsage."
   },
@@ -603,7 +603,7 @@
     "column_name": "reservation_end_time",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "The end date of the associated RI lease term."
   },
@@ -611,7 +611,7 @@
     "column_name": "reservation_modification_status",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "Shows whether the RI lease was modified or if it is unaltered. **Original:** The purchased RI was never modified. **System:** The purchased RI was modified using the console or API. **Manual:** The purchased RI was modified using AWS Support assistance. **ManualWithData:** The purchased RI was modified using AWS Support assistance, and AWS calculated estimates for the RI."
   },
@@ -619,7 +619,7 @@
     "column_name": "reservation_net_amortized_upfront_cost_for_usage",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "The initial upfront payment for All Upfront RIs and Partial Upfront RIs amortized for usage time, if applicable. This column is included in your report only when your account has a discount in the applicable billing period."
   },
@@ -627,7 +627,7 @@
     "column_name": "reservation_net_amortized_upfront_fee_for_billing_period",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "The cost of the reservation's upfront fee for the billing period. This column is included in your report only when your account has a discount in the applicable billing period."
   },
@@ -635,7 +635,7 @@
     "column_name": "reservation_net_effective_cost",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "The sum of both the upfront fee and the hourly rate of your RI, averaged into an effective hourly rate. This column is included in your report only when your account has a discount in the applicable billing period."
   },
@@ -643,7 +643,7 @@
     "column_name": "reservation_net_recurring_fee_for_usage",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "The after-discount cost of the recurring usage fee. This column is included in your report only when your account has a discount in the applicable billing period."
   },
@@ -651,7 +651,7 @@
     "column_name": "reservation_net_unused_amortized_upfront_fee_for_billing_period",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "The net unused amortized upfront fee for the billing period. This column is included in your report only when your account has a discount in the applicable billing period."
   },
@@ -659,7 +659,7 @@
     "column_name": "reservation_net_unused_recurring_fee",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "The recurring fees associated with unused reservation hours for Partial Upfront and No Upfront RIs after discounts. This column is included in your report only when your account has a discount in the applicable billing period."
   },
@@ -667,7 +667,7 @@
     "column_name": "reservation_net_upfront_value",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "The upfront value of the RI with discounts applied. This column is included in your report only when your account has a discount in the applicable billing period."
   },
@@ -675,7 +675,7 @@
     "column_name": "reservation_normalized_units_per_reservation",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "The number of normalized units for each instance of a reservation subscription."
   },
@@ -683,7 +683,7 @@
     "column_name": "reservation_number_of_reservations",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "The number of reservations that are covered by this subscription. For example, one RI subscription might have four associated RI reservations."
   },
@@ -691,7 +691,7 @@
     "column_name": "reservation_recurring_fee_for_usage",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "The recurring fee amortized for usage time, for partial upfront RIs and no upfront RIs. The value is equal to: The unblended cost of the RIFee \\* The sum of the normalized usage amount of Usage line items / The normalized usage amount of the RIFee for size flexible Reserved Instances. Because all upfront RIs don't have recurring fee payments greater than 0, the value for all upfront RIs is 0."
   },
@@ -699,7 +699,7 @@
     "column_name": "reservation_reservation_a_r_n",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "The Amazon Resource Name (ARN) of the RI that this line item benefited from. This is also called the \"RI Lease ID\". This is a unique identifier of this particular AWS Reserved Instance. The value string also contains the AWS service name and the Region where the RI was purchased."
   },
@@ -707,7 +707,7 @@
     "column_name": "reservation_start_time",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "The start date of the term of the associated Reserved Instance."
   },
@@ -715,7 +715,7 @@
     "column_name": "reservation_subscription_id",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "A unique identifier that maps a line item with the associated offer. We recommend you use the RI ARN as your identifier of an AWS Reserved Instance, but both can be used."
   },
@@ -723,7 +723,7 @@
     "column_name": "reservation_total_reserved_normalized_units",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "The total number of reserved normalized units for all instances for a reservation subscription. AWS computes total normalized units by multiplying the reservation/NormalizedUnitsPerReservation with reservation/NumberOfReservations."
   },
@@ -731,7 +731,7 @@
     "column_name": "reservation_total_reserved_units",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "TotalReservedUnits populates for both Fee and RIFee line items with distinct values."
   },
@@ -739,7 +739,7 @@
     "column_name": "reservation_units_per_reservation",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "UnitsPerReservation populates for both Fee and RIFee line items with distinct values."
   },
@@ -747,7 +747,7 @@
     "column_name": "reservation_unused_amortized_upfront_fee_for_billing_period",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "The amortized-upfront-fee-for-billing-period-column amortized portion of the initial upfront fee for all upfront RIs and partial upfront RIs. Because there are no upfront payments for no upfront RIs, the value for no upfront RIs is `0`. We don't provide this value for Dedicated Host reservations at this time. The change will be made in a future update."
   },
@@ -755,7 +755,7 @@
     "column_name": "reservation_unused_normalized_unit_quantity",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "The number of unused normalized units for a size-flexible Regional RI that you didn't use during this billing period."
   },
@@ -763,7 +763,7 @@
     "column_name": "reservation_unused_quantity",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "The number of RI hours that you didn't use during this billing period."
   },
@@ -771,7 +771,7 @@
     "column_name": "reservation_unused_recurring_fee",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "The recurring fees associated with your unused reservation hours for partial upfront and no upfront RIs. Because all upfront RIs don't have recurring fees greater than `0`, the value for All Upfront RIs is `0`."
   },
@@ -779,7 +779,7 @@
     "column_name": "reservation_upfront_value",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "reservation",
     "description": "The upfront price paid for your AWS Reserved Instance. For no upfront RIs, this value is `0`."
   },
@@ -795,7 +795,7 @@
     "column_name": "savings_plan_amortized_upfront_commitment_for_billing_period",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "savings_plan",
     "description": "The amount of upfront fee a Savings Plan subscription is costing you for the billing period. The initial upfront payment for **All Upfront Savings Plan** and **Partial Upfront Savings Plan** amortized over the current month. For **No Upfront Savings Plan**, the value is `0`."
   },
@@ -803,7 +803,7 @@
     "column_name": "savings_plan_end_time",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "savings_plan",
     "description": "The expiration date for the Savings Plan agreement."
   },
@@ -811,7 +811,7 @@
     "column_name": "savings_plan_instance_type_family",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "savings_plan",
     "description": "The instance family that is associated with the specified usage."
   },
@@ -819,7 +819,7 @@
     "column_name": "savings_plan_net_amortized_upfront_commitment_for_billing_period",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "savings_plan",
     "description": "The cost of a Savings Plan subscription upfront fee for the billing period. This column is included in your report only when your account has a discount in the applicable billing period."
   },
@@ -827,7 +827,7 @@
     "column_name": "savings_plan_net_recurring_commitment_for_billing_period",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "savings_plan",
     "description": "The net unblended cost of the Savings Plan fee. This column is included in your report only when your account has a discount in the applicable billing period."
   },
@@ -835,7 +835,7 @@
     "column_name": "savings_plan_net_savings_plan_effective_cost",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "savings_plan",
     "description": "The effective cost for Savings Plans, which is your usage divided by the fees. This column is included in your report only when your account has a discount in the applicable billing period."
   },
@@ -843,7 +843,7 @@
     "column_name": "savings_plan_offering_type",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "savings_plan",
     "description": "Describes the type of Savings Plan purchased."
   },
@@ -851,7 +851,7 @@
     "column_name": "savings_plan_payment_option",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "savings_plan",
     "description": "The payment options available for your Savings Plan."
   },
@@ -859,7 +859,7 @@
     "column_name": "savings_plan_purchase_term",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "savings_plan",
     "description": "Describes the duration, or term, of the Savings Plan."
   },
@@ -867,7 +867,7 @@
     "column_name": "savings_plan_recurring_commitment_for_billing_period",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "savings_plan",
     "description": "The monthly recurring fee for your Savings Plan subscriptions. For example, the recurring monthly fee for a **Partial Upfront Savings Plan** or **No Upfront Savings Plan**."
   },
@@ -875,7 +875,7 @@
     "column_name": "savings_plan_region",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "savings_plan",
     "description": "The AWS Region (geographic area) that hosts your AWS services. You can use this field to analyze spend across a particular AWS Region."
   },
@@ -883,7 +883,7 @@
     "column_name": "savings_plan_savings_plan_a_r_n",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "savings_plan",
     "description": "The unique Savings Plan identifier."
   },
@@ -891,7 +891,7 @@
     "column_name": "savings_plan_savings_plan_effective_cost",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "savings_plan",
     "description": "The proportion of the Savings Plan monthly commitment amount (upfront and recurring) that is allocated to each usage line."
   },
@@ -899,7 +899,7 @@
     "column_name": "savings_plan_savings_plan_rate",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "savings_plan",
     "description": "The Savings Plan rate for the usage."
   },
@@ -907,7 +907,7 @@
     "column_name": "savings_plan_start_time",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "savings_plan",
     "description": "The start date of the Savings Plan agreement."
   },
@@ -915,7 +915,7 @@
     "column_name": "savings_plan_total_commitment_to_date",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "savings_plan",
     "description": "The total amortized upfront commitment and recurring commitment to date, for that hour."
   },
@@ -923,7 +923,7 @@
     "column_name": "savings_plan_used_commitment",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "savings_plan",
     "description": "The total dollar amount of the Savings Plan commitment used. (SavingsPlanRate multiplied by usage)"
   },

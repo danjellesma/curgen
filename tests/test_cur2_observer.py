@@ -21,7 +21,17 @@ import pytest
 from curgen.billing_interval import IntervalLedger
 from curgen.cur2_files import cur2_parquet_files, read_cur2_table
 from curgen.models import EC2Resource, ResourceState
-from curgen.observers.cur2 import CUR2Observer, _with_derived_product_columns, customer_tags
+from curgen.observers.cur2 import (
+    CUR2Observer,
+    _anchored_intervals,
+    _build_cur2_table,
+    _daily_rows,
+    _IntervalUsage,
+    _iter_hourly_windows,
+    _tags_per_interval_array,
+    _with_derived_product_columns,
+    customer_tags,
+)
 from curgen.pricing import PricingLoader
 from curgen.scenario import (
     AccountConfig,
@@ -116,6 +126,79 @@ def ec2_hourly_rate(instance_type: str = INSTANCE_TYPE) -> float:
     )
 
 
+def make_usage(
+    *,
+    interval_idx: int = 0,
+    resource_id: str = "i-usage",
+    usage_type: str = f"BoxUsage:{INSTANCE_TYPE}",
+    rate: float = 0.096,
+    hourly_cost: float = 0.096,
+    public_on_demand_cost: float | None = None,
+    public_on_demand_rate: float | None = None,
+    line_item_type: str = "Usage",
+    pricing_term: str = "On-Demand",
+    start: datetime = T0,
+    end: datetime = T0 + timedelta(hours=2),
+) -> _IntervalUsage:
+    """Build one resolved interval usage record, overriding only what a test needs.
+
+    ``public_on_demand_cost`` / ``public_on_demand_rate`` default to the
+    charged cost / rate, i.e. plain on-demand usage; pass them explicitly to
+    model a committed (discounted) row.
+    """
+    return _IntervalUsage(
+        resource_id=resource_id,
+        account_id=ACCOUNT_ID,
+        region=REGION,
+        start_time=start.replace(tzinfo=UTC),
+        end_time=end.replace(tzinfo=UTC),
+        product_code="AmazonEC2",
+        usage_type=usage_type,
+        operation="RunInstances",
+        quantity=1.0,
+        rate=rate,
+        pricing_unit="Hrs",
+        hourly_cost=hourly_cost,
+        instance_type=INSTANCE_TYPE,
+        volume_type="",
+        memory_size="",
+        billing_mode="",
+        lb_type="",
+        interval_idx=interval_idx,
+        line_item_type=line_item_type,
+        pricing_term=pricing_term,
+        public_on_demand_cost=hourly_cost
+        if public_on_demand_cost is None
+        else public_on_demand_cost,
+        public_on_demand_rate=rate if public_on_demand_rate is None else public_on_demand_rate,
+    )
+
+
+def expand_hourly(usage: list[_IntervalUsage]) -> pl.DataFrame:
+    """Expand resolved usage into the hourly rows ``_build_cur2_table`` renders."""
+    anchored = _anchored_intervals(usage)
+    return pl.concat(
+        _iter_hourly_windows(anchored, T0_UTC, T0_UTC + timedelta(days=2), timedelta(hours=24))
+    )
+
+
+def render_hourly(
+    hourly: pl.DataFrame,
+    tags_by_interval: dict[int, tuple[tuple[str, str], ...]] | None = None,
+) -> pa.Table:
+    """Render an hourly frame straight through ``_build_cur2_table``."""
+    tags = tags_by_interval or {}
+    return _build_cur2_table(
+        hourly,
+        tags_per_interval=_tags_per_interval_array(tags, prefix="user_"),
+        all_tags_per_interval=_tags_per_interval_array(tags, prefix="resourceTags/"),
+        account_names={ACCOUNT_ID: ACCOUNT_NAME},
+        payer_account_ids={ACCOUNT_ID: ACCOUNT_ID},
+        billing_period=(T0_UTC, datetime(2026, 2, 1, tzinfo=UTC)),
+        invoice_id="curgen-42-202601",
+    )
+
+
 class TestEmittedSchemaConformance:
     """The emitted Parquet file must match the pinned CUR 2.0 schema."""
 
@@ -160,7 +243,7 @@ class TestEmittedSchemaConformance:
         assert out_of_scope
         for name in out_of_scope:
             assert table.column(name).null_count == table.num_rows, name
-        for prefix in ("reservation_", "savings_plan_", "discount", "capacity_reservation_"):
+        for prefix in ("discount", "capacity_reservation_", "split_line_item_"):
             assert any(name.startswith(prefix) for name in out_of_scope), prefix
 
     def test_derived_product_columns_are_populated(self, tmp_path: Path) -> None:
@@ -533,3 +616,196 @@ class TestTagAllocationAggregation:
         ).fetchone()
         assert grand_total is not None
         assert grand_total[0] == pytest.approx(6 * rate)
+
+
+class TestPerRowLineItemTypes:
+    """Line-item type, pricing term and public on-demand figures are per row.
+
+    Commitment line items need to render rows whose ``line_item_type`` /
+    ``pricing_term`` and public on-demand cost/rate differ from the charged
+    ones (WP-01 prepares the renderer for that; nothing is committed yet).
+    """
+
+    def test_heterogeneous_line_item_types_and_pricing_terms_render(self) -> None:
+        """A usage row and a committed row keep their own classification."""
+        hourly = expand_hourly(
+            [
+                make_usage(
+                    interval_idx=0,
+                    resource_id="i-committed",
+                    usage_type="DiscountedUsage:m5.large",
+                    rate=0.0,
+                    hourly_cost=0.0,
+                    public_on_demand_cost=0.096,
+                    public_on_demand_rate=0.096,
+                    line_item_type="DiscountedUsage",
+                    pricing_term="Reserved",
+                    end=T0 + timedelta(hours=1),
+                ),
+                make_usage(
+                    interval_idx=1,
+                    resource_id="i-usage",
+                    line_item_type="Usage",
+                    pricing_term="On-Demand",
+                    end=T0 + timedelta(hours=1),
+                ),
+            ]
+        )
+
+        table = render_hourly(hourly, {0: (("team", "a"),), 1: (("team", "a"),)})
+
+        # Sorted by (usage_start, resource_id): the committed row comes first.
+        assert pylist(table, "line_item_line_item_type") == ["DiscountedUsage", "Usage"]
+        assert pylist(table, "pricing_term") == ["Reserved", "On-Demand"]
+        assert pylist(table, "line_item_unblended_cost") == [0.0, pytest.approx(0.096)]
+        assert pylist(table, "pricing_public_on_demand_cost") == [
+            pytest.approx(0.096),
+            pytest.approx(0.096),
+        ]
+        assert pylist(table, "line_item_unblended_rate") == ["0.0000000000", "0.0960000000"]
+        assert pylist(table, "pricing_public_on_demand_rate") == [
+            "0.0960000000",
+            "0.0960000000",
+        ]
+
+    def test_divergent_costs_and_rates_render_independently(self) -> None:
+        """Charged cost/rate never leak into the public on-demand columns."""
+        hourly = expand_hourly(
+            [
+                make_usage(
+                    rate=0.0,
+                    hourly_cost=0.0,
+                    public_on_demand_cost=0.5,
+                    public_on_demand_rate=0.25,
+                    line_item_type="DiscountedUsage",
+                    pricing_term="Reserved",
+                    end=T0 + timedelta(hours=1),
+                )
+            ]
+        )
+
+        table = render_hourly(hourly, {0: (("team", "a"),)})
+
+        assert pylist(table, "line_item_unblended_cost") == [0.0]
+        assert pylist(table, "line_item_net_unblended_cost") == [0.0]
+        assert pylist(table, "line_item_blended_cost") == [0.0]
+        assert pylist(table, "pricing_public_on_demand_cost") == [pytest.approx(0.5)]
+        assert pylist(table, "line_item_unblended_rate") == ["0.0000000000"]
+        assert pylist(table, "line_item_net_unblended_rate") == ["0.0000000000"]
+        assert pylist(table, "pricing_public_on_demand_rate") == ["0.2500000000"]
+
+    def test_empty_frame_renders_zero_rows(self) -> None:
+        """A 0-row chunk still builds the full pinned schema (no dtype errors)."""
+        table = render_hourly(expand_hourly([make_usage()]).head(0), {0: (("team", "a"),)})
+
+        assert table.num_rows == 0
+        assert table.schema.equals(cur2_schema(), check_metadata=False)
+
+
+class TestSentinelIntervalIdx:
+    """``interval_idx == -1`` marks rows that belong to no billing interval."""
+
+    def test_sentinel_renders_empty_tag_maps_alongside_tagged_rows(self) -> None:
+        """A sentinel row gets empty maps; tagged resource rows keep their tags."""
+        hourly = expand_hourly(
+            [
+                make_usage(
+                    interval_idx=-1,
+                    resource_id="a-fee",
+                    usage_type="Fee",
+                    end=T0 + timedelta(hours=1),
+                ),
+                make_usage(interval_idx=0, resource_id="i-tagged", end=T0 + timedelta(hours=1)),
+            ]
+        )
+
+        table = render_hourly(hourly, {0: (("team", "attribution-a"),)})
+
+        # Sorted by resource id: the fee row (no interval) comes first.
+        resource_tags = pylist(table, "resource_tags")
+        tags = pylist(table, "tags")
+        assert resource_tags[0] is not None
+        assert dict(resource_tags[0]) == {}
+        assert dict(resource_tags[1]) == {"user_team": "attribution-a"}
+        assert tags[0] is not None
+        assert dict(tags[0]) == {}
+        assert dict(tags[1]) == {"resourceTags/team": "attribution-a"}
+
+    def test_sentinel_renders_when_no_intervals_have_tags(self) -> None:
+        """An empty ``tags_by_interval`` still gathers every sentinel row."""
+        hourly = expand_hourly(
+            [
+                make_usage(
+                    interval_idx=-1,
+                    resource_id="a-fee",
+                    usage_type="Fee",
+                    end=T0 + timedelta(hours=1),
+                ),
+                make_usage(
+                    interval_idx=-1,
+                    resource_id="b-fee",
+                    usage_type="RIFee",
+                    end=T0 + timedelta(hours=1),
+                ),
+            ]
+        )
+
+        table = render_hourly(hourly, {})
+
+        assert table.num_rows == 2
+        for column in ("resource_tags", "tags"):
+            values = pylist(table, column)
+            assert all(value is not None for value in values)
+            assert [dict(value) for value in values] == [{}, {}]
+
+
+class TestDailyRowsPerLineItemType:
+    """Daily rollups keep line-item types apart and total public cost separately."""
+
+    def test_daily_rows_separate_types_and_sum_public_cost_independently(self) -> None:
+        """Usage and committed rows stay distinct; public cost is its own total."""
+        usage = [
+            make_usage(
+                interval_idx=0,
+                resource_id="i-1",
+                usage_type="BoxUsage:m5.large",
+                rate=0.1,
+                hourly_cost=0.1,
+                public_on_demand_cost=0.1,
+                public_on_demand_rate=0.1,
+                end=T0 + timedelta(hours=3),
+            ),
+            make_usage(
+                interval_idx=1,
+                resource_id="i-1",
+                usage_type="DiscountedUsage:m5.large",
+                rate=0.0,
+                hourly_cost=0.0,
+                public_on_demand_cost=0.1,
+                public_on_demand_rate=0.1,
+                line_item_type="DiscountedUsage",
+                pricing_term="Reserved",
+                end=T0 + timedelta(hours=3),
+            ),
+        ]
+        anchored = _anchored_intervals(usage).with_columns(tag_set=pl.lit(0, dtype=pl.Int64))
+
+        daily = _daily_rows(anchored, T0_UTC, T0_UTC + timedelta(days=1)).to_dicts()
+
+        assert len(daily) == 2, "different line_item_type rows must never merge"
+        rows = {row["line_item_type"]: row for row in daily}
+        assert set(rows) == {"Usage", "DiscountedUsage"}
+
+        on_demand = rows["Usage"]
+        committed = rows["DiscountedUsage"]
+        assert on_demand["pricing_term"] == "On-Demand"
+        assert committed["pricing_term"] == "Reserved"
+        assert on_demand["quantity"] == pytest.approx(3.0)
+        assert on_demand["hourly_cost"] == pytest.approx(0.3)
+        assert on_demand["public_on_demand_cost"] == pytest.approx(0.3)
+        assert committed["quantity"] == pytest.approx(3.0)
+        assert committed["hourly_cost"] == pytest.approx(0.0)
+        assert committed["public_on_demand_cost"] == pytest.approx(0.3)
+        # Public on-demand cost totals the whole day, not just the charged spend.
+        assert sum(row["hourly_cost"] for row in daily) == pytest.approx(0.3)
+        assert sum(row["public_on_demand_cost"] for row in daily) == pytest.approx(0.6)

@@ -1,4 +1,4 @@
-.PHONY: install test test-parallel test-fast lint typecheck format clean all ci help import-pricing docs docs-build run-example focus-validate
+.PHONY: install test test-parallel test-fast lint typecheck format clean all ci help import-pricing import-commitments-pricing docs docs-build run-example focus-validate
 
 help:
 	@echo "CURGen Development Commands"
@@ -14,6 +14,7 @@ help:
 	@echo "  make all          - Run lint, typecheck, and test"
 	@echo "  make ci           - What CI runs on every pull request (lint, typecheck, both hash seeds)"
 	@echo "  make import-pricing SRC=dir - Validate a pricing artifact and import it into pricing/"
+	@echo "  make import-commitments-pricing SRC=dir - Validate a commitments pricing handoff and import it"
 	@echo "  make docs         - Serve the documentation site locally"
 	@echo "  make docs-build   - Build the documentation site into site/ (strict)"
 	@echo "  make focus-validate - Run the opt-in external FOCUS 1.4 validator (slow, downloads rules)"
@@ -65,14 +66,24 @@ ci: lint typecheck
 run-example:
 	uv run curgen run --scenario=scenarios/teaching/cost_change_detection.yaml --output=./output --dry-run
 
-# Opt-in: validates a full-lifecycle run with the upstream focus-validator, which
-# downloads the FOCUS 1.4 rule set on first use. Excluded from `make test`/`ci`.
+# Opt-in: validates a full-lifecycle run and a commitment-heavy run with the
+# upstream focus-validator, which downloads the FOCUS 1.4 rule set on first use.
+# Excluded from `make test`/`ci`.
 focus-validate:
-	CURGEN_RUN_FOCUS_VALIDATOR=1 uv run pytest tests/test_focus_validator.py -v
+	CURGEN_RUN_FOCUS_VALIDATOR=1 uv run pytest tests/test_focus_validator.py tests/test_commitments_focus.py -v
 
 # Validate an externally produced pricing artifact and copy it into pricing/.
-# SRC is the handoff directory (aws_pricing.json + manifest.json) or the file itself.
-SRC ?= $(CURGEN_PRICING_HANDOFF)
+# SRC selects the handoff directory (or artifact file) for the target being run; each target
+# defaults to the variable that names its own handoff.
+import-pricing: SRC = $(CURGEN_PRICING_HANDOFF)
+import-commitments-pricing: SRC = $(CURGEN_COMMITMENTS_HANDOFF)
+
 import-pricing:
 	@test -n "$(SRC)" || (echo "usage: make import-pricing SRC=<handoff dir> (or set CURGEN_PRICING_HANDOFF)" && exit 2)
 	uv run python scripts/import_pricing.py "$(SRC)"
+
+# The commitments handoff is aws_commitments.parquet + aws_commitments_provenance.json,
+# with an optional private manifest.json. Only the first two are copied into pricing/.
+import-commitments-pricing:
+	@test -n "$(SRC)" || (echo "usage: make import-commitments-pricing SRC=<handoff dir> (or set CURGEN_COMMITMENTS_HANDOFF)" && exit 2)
+	uv run python scripts/import_commitments_pricing.py "$(SRC)"

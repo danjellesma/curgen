@@ -9,12 +9,27 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Sequence
-from datetime import datetime
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
-from typing import TextIO
+from typing import TYPE_CHECKING, TextIO
 
-from curgen.billing_interval import is_billable
+if TYPE_CHECKING:
+    from curgen.commitments.engine import HourCommitmentSummary
+    from curgen.commitments.models import Commitment
+
+from curgen.billing_interval import BillingInterval, extract_billing_key, is_billable
+from curgen.commitments.adapter import (
+    instance_type_from_usage_type,
+    resolve_ri_on_demand_rates,
+    ri_scope_attributes,
+)
+from curgen.commitments.engine import allocate_hour
+from curgen.commitments.models import CommitmentLedger, ReservedInstanceCommitment
+from curgen.commitments.pricing import CommitmentPricingProvider
+from curgen.commitments.records import HourlyUsageRow
+from curgen.expansion import get_interval_cur_metadata, get_interval_line_items
 from curgen.models import (
     APIGatewayResource,
     BedrockResource,
@@ -46,6 +61,29 @@ from curgen.observers.base import Observer
 from curgen.pricing import PricingLoader, sum_line_items
 from curgen.world import WorldState
 
+#: AWS product codes whose usage is zonal; their hourly rows carry an
+#: Availability Zone. Mirrors the set CUR 2.0 uses, so ground truth's
+#: commitment allocation sees exactly the rows the bill does.
+_ZONAL_PRODUCT_CODES = frozenset(
+    {"AmazonEC2", "AmazonEBS", "AmazonRDS", "AmazonElastiCache", "AmazonES", "AmazonRedshift"}
+)
+
+
+def _optional_float(value: Decimal | None) -> float | None:
+    """Return ``value`` as a float, preserving ``None``.
+
+    Summary percentages are ``None`` when the hour had no reservation, plan or
+    on-demand cost to divide by; the checkpoint keeps that distinction rather
+    than reporting a misleading zero.
+
+    Args:
+        value: The percentage to convert, or ``None``.
+
+    Returns:
+        The value as a float, or ``None``.
+    """
+    return None if value is None else float(value)
+
 
 class GroundTruthObserver(Observer):
     """Observer that records ground truth data for cost validation.
@@ -62,6 +100,13 @@ class GroundTruthObserver(Observer):
         changes_this_hour: Count of state changes since last hour boundary.
         current_file_date: Date of the currently open output file.
         current_file: Handle to the currently open JSONL file.
+        commitment_ledger: The director's Reserved Instances and Savings Plans.
+        payer_account_ids: Account-to-payer map used for commitment sharing.
+
+    With an empty commitment ledger a checkpoint reports the plain on-demand
+    total. With commitments it reports the engine's accounting summary --
+    on-demand, amortized and billed totals plus utilization and coverage --
+    for the hour it closes.
     """
 
     def __init__(
@@ -69,6 +114,10 @@ class GroundTruthObserver(Observer):
         output_dir: Path,
         world_state: WorldState,
         pricing_loader: PricingLoader,
+        commitment_ledger: CommitmentLedger | None = None,
+        *,
+        payer_account_ids: Mapping[str, str] | None = None,
+        commitment_pricing: CommitmentPricingProvider | None = None,
     ) -> None:
         """Initialize the GroundTruthObserver.
 
@@ -76,15 +125,37 @@ class GroundTruthObserver(Observer):
             output_dir: Directory where output files will be written.
             world_state: Reference to the shared WorldState container.
             pricing_loader: Pricing data loader for cost calculations.
+            commitment_ledger: The director's commitment ledger. Defaults to an
+                empty ledger so callers that only track on-demand usage are
+                unaffected.
+            payer_account_ids: Map from account id to payer account id, used
+                for cross-account commitment sharing. Defaults to no mapping,
+                which means every account pays for itself.
+            commitment_pricing: Optional provider of published commitment
+                rates. Built lazily on first use only when the ledger is
+                non-empty, so a scenario without commitments never touches
+                the commitment pricing artifact.
         """
         super().__init__(output_dir, world_state)
         self.pricing_loader = pricing_loader
+        self.commitment_ledger = commitment_ledger or CommitmentLedger()
         self.previous_hour_cost: float = 0.0
         self.changes_this_hour: int = 0
         self.current_file_date: str | None = None
         self.current_file: TextIO | None = None
         self._file_lock = threading.Lock()
         self._anomaly_definitions: Sequence[object] = []
+        self._payer_account_ids = dict(payer_account_ids or {})
+        self._commitment_pricing = commitment_pricing
+        # commitment_id -> public on-demand rate of the reserved instance, so
+        # RI allocation can compare against the same rate CUR 2.0 uses.
+        self._ri_od_rates: dict[str, Decimal] = {}
+        #: The rates above are resolved in one pass; this guards the one-time
+        #: delegation to :func:`resolve_ri_on_demand_rates`.
+        self._ri_od_rates_resolved = False
+        # commitment_id -> already reported an expiration event, so a scripted
+        # expiry and the boundary scan cannot emit the same event twice.
+        self._emitted_expirations: set[str] = set()
         # resource_id -> the hourly cost this resource was last known to bill.
         # This is ground truth's own running model of the bill, kept
         # independently of the interval ledger CUR 2.0 renders from. See
@@ -422,6 +493,158 @@ class GroundTruthObserver(Observer):
                 self._get_hourly_cost(resource) if is_billable(resource=resource) else 0.0
             )
 
+    def prime_previous_hour_cost(self, timestamp: datetime) -> None:
+        """Seed ``previous_hour_cost`` from the commitment-aware hour-0 summary.
+
+        Only used when the ledger holds at least one commitment: the
+        checkpoints that follow report amortized commitment cost, so the hour-0
+        baseline must come from the same accounting model or the first delta
+        would compare two different notions of "cost". The window is the one
+        the first checkpoint will summarize -- ``[timestamp, timestamp + 1h)``
+        -- matching CUR 2.0's interval-driven billing of that hour.
+
+        Args:
+            timestamp: The simulation start time (possibly naive; normalized
+                to UTC here).
+        """
+        hour_start = self._ensure_utc(timestamp)
+        summary = self._commitment_aware_summary(hour_start, hour_start + timedelta(hours=1))
+        self.previous_hour_cost = float(summary.total_amortized_cost)
+
+    def _commitment_aware_summary(
+        self, hour_start: datetime, hour_end: datetime
+    ) -> HourCommitmentSummary:
+        """Allocate one UTC hour of usage through the commitment ledger.
+
+        Args:
+            hour_start: Start of the hour (UTC).
+            hour_end: End of the hour (UTC), normally ``hour_start + 1h``.
+
+        Returns:
+            The engine's :class:`~curgen.commitments.engine.HourCommitmentSummary`
+            for the hour.
+        """
+        rows = self._hourly_usage_rows(hour_start, hour_end)
+        if self._commitment_pricing is None:
+            self._commitment_pricing = CommitmentPricingProvider()
+        result = allocate_hour(
+            rows,
+            self.commitment_ledger,
+            hour_start=hour_start,
+            hour_end=hour_end,
+            payer_account_ids=self._payer_account_ids,
+            pricing_provider=self._commitment_pricing,
+            ri_od_rates=self._ri_on_demand_rates(),
+        )
+        return result.summary
+
+    def _ri_on_demand_rates(self) -> dict[str, Decimal]:
+        """Return the per-RI public on-demand rates used for RI allocation.
+
+        Every RI service the allocator matches needs the on-demand rate of the
+        reserved shape -- not just EC2 -- so this delegates to the shared
+        resolver the CUR 2.0 renderer uses, and caches the result for the rest
+        of the run.
+
+        Returns:
+            A map from ``commitment_id`` to the RI's hourly on-demand rate.
+        """
+        if not self._ri_od_rates_resolved:
+            self._ri_od_rates = resolve_ri_on_demand_rates(
+                self.commitment_ledger, self.pricing_loader
+            )
+            self._ri_od_rates_resolved = True
+        return self._ri_od_rates
+
+    def _hourly_usage_rows(self, hour_start: datetime, hour_end: datetime) -> list[HourlyUsageRow]:
+        """Build one commitment-allocation row per billable line item of an hour.
+
+        This mirrors CUR 2.0's interval expansion: billability is delegated to
+        the interval ledger's predicate, and each interval's descriptive
+        metadata and priced line items are resolved by the shared expansion
+        helpers, so ground truth allocates commitments over the same usage the
+        bill contains rather than a parallel approximation of it.
+
+        Args:
+            hour_start: Start of the hour (UTC).
+            hour_end: End of the hour (UTC), normally ``hour_start + 1h``.
+
+        Returns:
+            The hour's uncovered usage rows.
+        """
+        rows: list[HourlyUsageRow] = []
+        for resource in self.world_state.get_all_resources():
+            if not is_billable(resource=resource):
+                continue
+            interval = BillingInterval(
+                resource_id=resource.id,
+                resource_type=resource.resource_type,
+                account_id=resource.account_id,
+                region=resource.region,
+                start_time=hour_start,
+                end_time=hour_end,
+                key=extract_billing_key(resource),
+                is_billable=True,
+            )
+            meta = get_interval_cur_metadata(interval, self.pricing_loader)
+            region = interval.region
+            availability_zone = (
+                f"{region}a" if meta.product_code in _ZONAL_PRODUCT_CODES and region else None
+            )
+            # EC2 billing keys carry the platform at slots 4 and 5 (WP-16); every
+            # other service keeps the neutral defaults the allocator ignores.
+            is_ec2 = interval.resource_type == "ec2"
+            operating_system = str(interval.key[4]) if is_ec2 and len(interval.key) > 4 else "Linux"
+            tenancy = str(interval.key[5]) if is_ec2 and len(interval.key) > 5 else "Shared"
+            engine, multi_az = ri_scope_attributes(interval)
+            for item in get_interval_line_items(interval, self.pricing_loader):
+                rows.append(
+                    HourlyUsageRow(
+                        usage_start=hour_start,
+                        usage_end=hour_end,
+                        resource_id=interval.resource_id,
+                        account_id=interval.account_id,
+                        region=region,
+                        availability_zone=availability_zone,
+                        service=interval.resource_type,
+                        product_code=meta.product_code,
+                        usage_type=item.usage_type,
+                        operation=item.operation,
+                        quantity=Decimal(str(item.quantity)),
+                        od_rate=Decimal(str(item.rate)),
+                        pricing_unit=item.unit,
+                        instance_type=instance_type_from_usage_type(
+                            interval.resource_type, item.usage_type, meta.instance_type
+                        ),
+                        operating_system=operating_system,
+                        tenancy=tenancy,
+                        engine=engine,
+                        multi_az=multi_az,
+                        is_spot=(item.product_attributes.get("spot") == "True")
+                        or ("Spot" in item.usage_type),
+                        interval_idx=-1,
+                    )
+                )
+        return rows
+
+    @staticmethod
+    def _ensure_utc(timestamp: datetime) -> datetime:
+        """Return ``timestamp`` as an aware UTC datetime.
+
+        Commitment start/end times are always aware UTC, while the director's
+        simulation clock may be naive; every comparison between the two has to
+        normalize first.
+
+        Args:
+            timestamp: The timestamp to normalize. Naive values are read as UTC.
+
+        Returns:
+            An equivalent timezone-aware UTC datetime.
+        """
+        if timestamp.tzinfo is None:
+            return timestamp.replace(tzinfo=UTC)
+        return timestamp.astimezone(UTC)
+
     def _calculate_total_expected_cost(self) -> float:
         """Calculate the total expected hourly cost for all billable resources.
 
@@ -528,17 +751,59 @@ class GroundTruthObserver(Observer):
 
         Records an hourly checkpoint with aggregate cost metrics.
 
+        With no commitments the checkpoint is the plain on-demand total, as it
+        has always been. With commitments it reports the commitment-aware
+        accounting summary for the hour the checkpoint closes -- the same
+        window CUR 2.0 bills from its interval ledger -- and first emits any
+        commitment whose term ran out inside that hour.
+
         Args:
             hour: The hour of day (0-23) that just completed.
             timestamp: The simulation time at the hour boundary.
         """
         self._ensure_file_for_date(timestamp)
 
-        total_expected_cost = self._calculate_total_expected_cost()
+        if self.commitment_ledger.is_empty:
+            total_expected_cost = self._calculate_total_expected_cost()
+            cost_delta_from_previous = total_expected_cost - self.previous_hour_cost
+            active_resources = len(self.world_state.get_active_resources())
+
+            record: dict[str, object] = {
+                "timestamp": timestamp.isoformat(),
+                "event_type": "hourly_checkpoint",
+                "hour": hour,
+                "active_resources": active_resources,
+                "total_expected_cost": total_expected_cost,
+                "cost_delta_from_previous_hour": cost_delta_from_previous,
+                "changes_this_hour": self.changes_this_hour,
+            }
+
+            self._write_record(record)
+
+            # Update tracking for next hour
+            self.previous_hour_cost = total_expected_cost
+            self.changes_this_hour = 0
+            return
+
+        hour_start = self._ensure_utc(timestamp)
+        hour_end = hour_start + timedelta(hours=1)
+
+        # A commitment whose term ended inside the hour just closed expires
+        # naturally. Report it once, before the checkpoint that already bills
+        # the hour without it; scripted expiries are deduped by commitment id.
+        for commitment in self.commitment_ledger.commitments:
+            if commitment.commitment_id in self._emitted_expirations:
+                continue
+            end_time = self._ensure_utc(commitment.end_time)
+            if hour_start - timedelta(hours=1) < end_time <= hour_start:
+                self.on_commitment_event("commitment_expiration", commitment, timestamp)
+
+        summary = self._commitment_aware_summary(hour_start, hour_end)
+        total_expected_cost = float(summary.total_amortized_cost)
         cost_delta_from_previous = total_expected_cost - self.previous_hour_cost
         active_resources = len(self.world_state.get_active_resources())
 
-        record: dict[str, object] = {
+        record = {
             "timestamp": timestamp.isoformat(),
             "event_type": "hourly_checkpoint",
             "hour": hour,
@@ -546,6 +811,14 @@ class GroundTruthObserver(Observer):
             "total_expected_cost": total_expected_cost,
             "cost_delta_from_previous_hour": cost_delta_from_previous,
             "changes_this_hour": self.changes_this_hour,
+            "total_on_demand_cost": float(summary.total_on_demand_cost),
+            "total_amortized_cost": total_expected_cost,
+            "total_billed_cost": float(summary.total_billed_cost),
+            "commitment_savings": float(summary.commitment_savings),
+            "ri_utilization_pct": _optional_float(summary.ri_utilization_pct),
+            "sp_utilization_pct": _optional_float(summary.sp_utilization_pct),
+            "ri_coverage_pct": _optional_float(summary.ri_coverage_pct),
+            "sp_coverage_pct": _optional_float(summary.sp_coverage_pct),
         }
 
         self._write_record(record)
@@ -553,6 +826,81 @@ class GroundTruthObserver(Observer):
         # Update tracking for next hour
         self.previous_hour_cost = total_expected_cost
         self.changes_this_hour = 0
+
+    def on_commitment_event(
+        self,
+        event_type: str,
+        commitment: Commitment,
+        timestamp: datetime,
+    ) -> None:
+        """Handle a commitment lifecycle event.
+
+        Records purchases and expirations as their own JSONL events, so the
+        answer key explains a step in the hourly cost series rather than only
+        showing the resulting total. Expirations are deduplicated by
+        commitment id: a scripted ``expire_commitment`` and the boundary scan
+        that notices the same shortened ``end_time`` report one event, not two.
+
+        Args:
+            event_type: ``"commitment_purchase"`` or ``"commitment_expiration"``.
+            commitment: The commitment that changed.
+            timestamp: The simulation time when the event occurred.
+        """
+        if event_type == "commitment_expiration":
+            if commitment.commitment_id in self._emitted_expirations:
+                return
+            self._emitted_expirations.add(commitment.commitment_id)
+
+        self._ensure_file_for_date(timestamp)
+
+        record = self._commitment_event_record(event_type, commitment, timestamp)
+        self._write_record(record)
+        self.changes_this_hour += 1
+
+    @staticmethod
+    def _commitment_event_record(
+        event_type: str, commitment: Commitment, timestamp: datetime
+    ) -> dict[str, object]:
+        """Build the JSONL record for one commitment lifecycle event.
+
+        Args:
+            event_type: ``"commitment_purchase"`` or ``"commitment_expiration"``.
+            commitment: The commitment that changed.
+            timestamp: The simulation time when the event occurred.
+
+        Returns:
+            The record to write, with kind-specific fields for RIs and plans.
+        """
+        is_ri = isinstance(commitment, ReservedInstanceCommitment)
+        record: dict[str, object] = {
+            "timestamp": timestamp.isoformat(),
+            "event_type": event_type,
+            "commitment_id": commitment.commitment_id,
+            "commitment_arn": commitment.arn,
+            "commitment_family": "reserved_instance" if is_ri else "savings_plan",
+            "commitment_name": commitment.name,
+            "owner_account_id": commitment.owner_account_id,
+            "term": commitment.term.value,
+            "payment_option": commitment.payment_option.value,
+            "start_time": commitment.start_time.isoformat(),
+            "end_time": commitment.end_time.isoformat(),
+            "cause": "scripted_event",
+        }
+
+        if isinstance(commitment, ReservedInstanceCommitment):
+            record["service"] = commitment.service
+            record["region"] = commitment.region
+            record["instance_type"] = commitment.instance_type
+            record["count"] = commitment.count
+            record["scope"] = commitment.scope.value
+            record["offering_class"] = commitment.offering_class.value
+        else:
+            record["offering_type"] = commitment.offering_type.value
+            record["hourly_commitment"] = str(commitment.hourly_commitment)
+            record["region"] = commitment.region
+            record["instance_type_family"] = commitment.instance_type_family
+
+        return record
 
     def on_tag_change(
         self,

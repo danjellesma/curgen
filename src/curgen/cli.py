@@ -38,7 +38,7 @@ from curgen.observers.cur2 import CUR2Observer
 from curgen.observers.focus import FocusObserver
 from curgen.observers.ground_truth import GroundTruthObserver
 from curgen.presets import PresetError, list_presets, resolve_preset
-from curgen.scenario import ScenarioValidationError, load_scenario
+from curgen.scenario import ScenarioValidationError, load_scenario, resolve_payer_account_ids
 
 if TYPE_CHECKING:
     from curgen.scenario import ScenarioConfig
@@ -493,6 +493,7 @@ def run_simulation(
         pricing_loader=director.pricing_loader,
         interval_ledger=director.interval_ledger,
         scenario=scenario,
+        commitment_ledger=director.commitment_ledger,
     )
     director.add_observer(cur_observer)
 
@@ -504,6 +505,7 @@ def run_simulation(
                 pricing_loader=director.pricing_loader,
                 interval_ledger=director.interval_ledger,
                 scenario=scenario,
+                commitment_ledger=director.commitment_ledger,
             )
         )
 
@@ -512,6 +514,8 @@ def run_simulation(
             output_dir=output_path,
             world_state=director.world,
             pricing_loader=director.pricing_loader,
+            commitment_ledger=director.commitment_ledger,
+            payer_account_ids=resolve_payer_account_ids(scenario.simulation.accounts),
         )
         if scenario.anomalies:
             ground_truth_observer.set_anomaly_definitions(scenario.anomalies)
