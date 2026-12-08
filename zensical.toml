@@ -9,9 +9,9 @@ site_description = "Synthetic AWS Cost and Usage Report data with a built-in ans
 docs_dir = "docs"
 site_dir = "site"
 
-repo_url = "https://github.com/AOTCLabs/curgen"
-repo_name = "AOTCLabs/curgen"
-site_url = "https://aotclabs.github.io/curgen/"
+repo_url = "https://github.com/danjellesma/curgen"
+repo_name = "danjellesma/curgen"
+site_url = "https://danjellesma.github.io/curgen/"
 
 nav = [
   { "Home" = "index.md" },

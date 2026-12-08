@@ -1,9 +1,9 @@
 <p align="center">
-  <a href="https://github.com/AOTCLabs/curgen">
+  <a href="https://github.com/danjellesma/curgen">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://github.com/AOTCLabs/curgen/raw/main/docs/assets/curgen-logo-dark.svg">
-      <source media="(prefers-color-scheme: light)" srcset="https://github.com/AOTCLabs/curgen/raw/main/docs/assets/curgen-logo-light.svg">
-      <img src="https://github.com/AOTCLabs/curgen/raw/main/docs/assets/curgen-logo-light.svg" alt="CURGen" width="420">
+      <source media="(prefers-color-scheme: dark)" srcset="https://github.com/danjellesma/curgen/raw/main/docs/assets/curgen-logo-dark.svg">
+      <source media="(prefers-color-scheme: light)" srcset="https://github.com/danjellesma/curgen/raw/main/docs/assets/curgen-logo-light.svg">
+      <img src="https://github.com/danjellesma/curgen/raw/main/docs/assets/curgen-logo-light.svg" alt="CURGen" width="420">
     </picture>
   </a>
 </p>
@@ -11,9 +11,9 @@
 <p align="center">
   <a href="https://pypi.org/project/curgen/"><img src="https://img.shields.io/pypi/v/curgen" alt="PyPI version"></a>
   <a href="https://pypi.org/project/curgen/"><img src="https://img.shields.io/pypi/pyversions/curgen" alt="Python versions"></a>
-  <a href="https://github.com/AOTCLabs/curgen/actions/workflows/ci.yml"><img src="https://github.com/AOTCLabs/curgen/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://aotclabs.github.io/curgen/"><img src="https://img.shields.io/badge/docs-aotclabs.github.io-blue" alt="Docs"></a>
-  <a href="https://github.com/AOTCLabs/curgen/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
+  <a href="https://github.com/danjellesma/curgen/actions/workflows/ci.yml"><img src="https://github.com/danjellesma/curgen/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://danjellesma.github.io/curgen/"><img src="https://img.shields.io/badge/docs-danjellesma.github.io-blue" alt="Docs"></a>
+  <a href="https://github.com/danjellesma/curgen/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
 </p>
 
 # CURGen
@@ -66,35 +66,35 @@ as `serverless`, `kubernetes` and `cost-spike`.
 
 Every row is on-demand usage: there are no Savings Plans, Reserved Instances, credits or tax.
 Prices are a dated snapshot, not live. FOCUS output uses much more memory than CUR, so it has
-scale limits. See [Limitations](https://github.com/AOTCLabs/curgen/blob/main/docs/limitations.md)
+scale limits. See [Limitations](https://github.com/danjellesma/curgen/blob/main/docs/limitations.md)
 for the full list and the 21 services covered.
 
 ## Documentation
 
 | Page | For |
 |---|---|
-| [Get started](https://github.com/AOTCLabs/curgen/blob/main/docs/get-started.md) | Install, first run, look at the output, query it |
-| [Presets](https://github.com/AOTCLabs/curgen/blob/main/docs/presets.md) | Choosing a size or workload |
-| [Use the data with your tool](https://github.com/AOTCLabs/curgen/blob/main/docs/guides/using-the-data.md) | DuckDB, Polars, pyarrow and Athena-style flows |
-| [Test anomaly detection](https://github.com/AOTCLabs/curgen/blob/main/docs/guides/anomaly-detection.md) | Scoring a detector against ground truth |
-| [CUR-only and FOCUS output](https://github.com/AOTCLabs/curgen/blob/main/docs/guides/output-options.md) | Output options and their costs |
-| [Simulate a longer period](https://github.com/AOTCLabs/curgen/blob/main/docs/guides/longer-periods.md) | `--days`, `--start` and row counts |
-| [Write your own scenarios](https://github.com/AOTCLabs/curgen/blob/main/docs/scenarios.md) | Scenario YAML and the shipped scenarios |
-| [Output format spec](https://github.com/AOTCLabs/curgen/blob/main/docs/OUTPUT_FORMAT_SPEC.md) | The output contract |
-| [Architecture](https://github.com/AOTCLabs/curgen/blob/main/docs/architecture.md) | How a run works |
-| [CLI reference](https://github.com/AOTCLabs/curgen/blob/main/docs/reference/cli.md) | Every flag, default and exit code |
-| [Generated reference](https://github.com/AOTCLabs/curgen/blob/main/docs/reference/schema.md) | Schema, actions, selectors and pricing |
+| [Get started](https://github.com/danjellesma/curgen/blob/main/docs/get-started.md) | Install, first run, look at the output, query it |
+| [Presets](https://github.com/danjellesma/curgen/blob/main/docs/presets.md) | Choosing a size or workload |
+| [Use the data with your tool](https://github.com/danjellesma/curgen/blob/main/docs/guides/using-the-data.md) | DuckDB, Polars, pyarrow and Athena-style flows |
+| [Test anomaly detection](https://github.com/danjellesma/curgen/blob/main/docs/guides/anomaly-detection.md) | Scoring a detector against ground truth |
+| [CUR-only and FOCUS output](https://github.com/danjellesma/curgen/blob/main/docs/guides/output-options.md) | Output options and their costs |
+| [Simulate a longer period](https://github.com/danjellesma/curgen/blob/main/docs/guides/longer-periods.md) | `--days`, `--start` and row counts |
+| [Write your own scenarios](https://github.com/danjellesma/curgen/blob/main/docs/scenarios.md) | Scenario YAML and the shipped scenarios |
+| [Output format spec](https://github.com/danjellesma/curgen/blob/main/docs/OUTPUT_FORMAT_SPEC.md) | The output contract |
+| [Architecture](https://github.com/danjellesma/curgen/blob/main/docs/architecture.md) | How a run works |
+| [CLI reference](https://github.com/danjellesma/curgen/blob/main/docs/reference/cli.md) | Every flag, default and exit code |
+| [Generated reference](https://github.com/danjellesma/curgen/blob/main/docs/reference/schema.md) | Schema, actions, selectors and pricing |
 
 ## Contributing
 
-See [CONTRIBUTING.md](https://github.com/AOTCLabs/curgen/blob/main/CONTRIBUTING.md), the
-[roadmap](https://github.com/AOTCLabs/curgen/blob/main/docs/roadmap.md),
-[SECURITY.md](https://github.com/AOTCLabs/curgen/blob/main/SECURITY.md) and the
-[Code of Conduct](https://github.com/AOTCLabs/curgen/blob/main/CODE_OF_CONDUCT.md).
+See [CONTRIBUTING.md](https://github.com/danjellesma/curgen/blob/main/CONTRIBUTING.md), the
+[roadmap](https://github.com/danjellesma/curgen/blob/main/docs/roadmap.md),
+[SECURITY.md](https://github.com/danjellesma/curgen/blob/main/SECURITY.md) and the
+[Code of Conduct](https://github.com/danjellesma/curgen/blob/main/CODE_OF_CONDUCT.md).
 
 ## License and trademarks
 
-Apache-2.0. See [LICENSE](https://github.com/AOTCLabs/curgen/blob/main/LICENSE).
+Apache-2.0. See [LICENSE](https://github.com/danjellesma/curgen/blob/main/LICENSE).
 
 CURGen is an independent project and is not affiliated with, endorsed by or sponsored by Amazon
 Web Services. AWS and the AWS service names used here are trademarks of Amazon.com, Inc. or its

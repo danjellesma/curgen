@@ -1,11 +1,11 @@
 blank_issues_enabled: false
 contact_links:
   - name: Report a security vulnerability
-    url: https://github.com/AOTCLabs/curgen/security/advisories/new
+    url: https://github.com/danjellesma/curgen/security/advisories/new
     about: Security issues should be reported privately, never as a public issue
   - name: Questions and ideas
-    url: https://github.com/AOTCLabs/curgen/discussions
+    url: https://github.com/danjellesma/curgen/discussions
     about: Usage questions and open-ended ideas
   - name: Documentation
-    url: https://aotclabs.github.io/curgen/
+    url: https://danjellesma.github.io/curgen/
     about: CLI, actions, selectors, schema and presets references

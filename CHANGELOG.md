@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **The project moved to [danjellesma/curgen](https://github.com/danjellesma/curgen).** The docs are now at <https://danjellesma.github.io/curgen/>, and the package metadata, links and docs point there. The old `AOTCLabs/curgen` repository is archived.
+
 ## [0.4.0] - 2026-12-06
 
 ### Breaking
@@ -131,5 +135,5 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Teaching, attribution and scale scenarios.
 - Offline operation with bundled pricing data.
 
-[Unreleased]: https://github.com/AOTCLabs/curgen/compare/v0.4.0...HEAD
-[0.4.0]: https://github.com/AOTCLabs/curgen/releases/tag/v0.4.0
+[Unreleased]: https://github.com/danjellesma/curgen/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/danjellesma/curgen/releases/tag/v0.4.0
