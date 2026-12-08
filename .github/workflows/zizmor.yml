@@ -33,4 +33,7 @@ jobs:
       - name: Run zizmor
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
-          advanced-security: true
+          # Fork pull requests get a read-only token, so the SARIF upload would fail with 403.
+          # They report findings as annotations instead.
+          advanced-security: ${{ !github.event.pull_request.head.repo.fork }}
+          annotations: ${{ github.event.pull_request.head.repo.fork == true }}

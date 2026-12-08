@@ -32,6 +32,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          # No dependency cache on publish/deploy jobs: a poisoned cache entry would reach them.
+          enable-cache: false
       - name: Read the version, and check it matches the tag
         id: version
         env:
