@@ -31,7 +31,7 @@ offline.
 
 ## Quick start
 
-CURGen needs Python 3.14 or newer:
+CURGen needs Python 3.12 or newer:
 
 ```bash
 pip install curgen

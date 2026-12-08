@@ -17,7 +17,7 @@ No AWS account is needed, and it runs offline.
 
 ## 30-second example
 
-With Python 3.14 or newer:
+With Python 3.12 or newer:
 
 ```bash
 pip install --pre curgen

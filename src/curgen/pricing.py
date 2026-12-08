@@ -588,7 +588,7 @@ class PricingLoader:
             service_data = services.get(service, {})
             region_data = service_data.get(region, {})
             return list(region_data.keys())
-        except KeyError, TypeError, AttributeError:
+        except (KeyError, TypeError, AttributeError):
             return []
 
     def price_lambda(

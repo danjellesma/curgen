@@ -4,7 +4,7 @@ This takes you from nothing to querying a generated bill.
 
 ## Install
 
-CURGen needs Python 3.14 or newer. Install it from PyPI:
+CURGen needs Python 3.12 or newer. Install it from PyPI:
 
 ```bash
 pip install curgen

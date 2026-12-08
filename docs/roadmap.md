@@ -15,6 +15,8 @@ Recently finished:
   Plan upfront/recurring fee rows are rendered.
 - **EC2 platform depth.** Operating system and tenancy attributes flow into pricing and CUR 2.0
   billing codes.
+- **Python 3.12 support.** The minimum Python is now 3.12, down from 3.14. Python 3.11 stays
+  unsupported because the golden files encode 3.12's compensated `sum()`.
 
 Roughly in order:
 

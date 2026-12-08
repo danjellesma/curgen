@@ -5,7 +5,7 @@ invariants, and how to add a service. This page is the short version.
 
 ## Setup
 
-CURGen uses Python 3.14+ and [uv](https://docs.astral.sh/uv/).
+CURGen uses Python 3.12+ and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 uv sync
