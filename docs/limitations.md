@@ -49,10 +49,6 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   a consumer that groups by `line_item_line_item_description` sees one bucket for ordinary usage
   (the column is populated only on commitment rows).
 
-- **Lambda spend is flat.** Every function bills a fixed 1,000 invocations an hour at 100 ms, and
-  `invoke_functions` does not change the bill. Do not use the `serverless` preset to test tooling
-  that depends on Lambda usage changing.
-
 ## Pricing
 
 - **Prices are a dated snapshot, not a live price list.** They come from the AWS Price List and go

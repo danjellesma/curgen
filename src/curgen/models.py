@@ -276,7 +276,9 @@ class LambdaResource(Resource):
         memory_mb: Memory allocation in MB (128-10240).
         timeout_seconds: Function timeout in seconds (1-900).
         handler: Handler function path (e.g., 'index.handler').
-        invocation_count: Total number of invocations for cost tracking.
+        invocation_count: Total number of invocations recorded across the simulation.
+        invocations_per_hour: Current hourly invocation rate used for billing.
+        avg_duration_ms: Average execution duration per invocation in milliseconds.
         lambda_state: Current Lambda-specific state (Active, Inactive, etc.).
         lambda_state_transitions: Ordered list of Lambda state transitions.
     """
@@ -289,6 +291,12 @@ class LambdaResource(Resource):
     timeout_seconds: int = Field(default=3, ge=1, le=900, description="Function timeout in seconds")
     handler: str = Field(default="index.handler", description="Handler function path")
     invocation_count: int = Field(default=0, ge=0, description="Total invocation count")
+    invocations_per_hour: int = Field(
+        default=1000, ge=0, description="Current hourly invocation rate for billing"
+    )
+    avg_duration_ms: int = Field(
+        default=100, ge=1, description="Average invocation duration in milliseconds"
+    )
     lambda_state: LambdaState = Field(
         default=LambdaState.PENDING,
         description="Lambda-specific state",

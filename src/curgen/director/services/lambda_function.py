@@ -73,6 +73,8 @@ class LambdaDirectorMixin(DirectorCoreMixin):
         region: str,
         tags: dict[str, str] | None = None,
         handler: str = "index.handler",
+        invocations_per_hour: int = 1000,
+        avg_duration_ms: int = 100,
     ) -> str:
         """Create a new Lambda function.
 
@@ -88,6 +90,8 @@ class LambdaDirectorMixin(DirectorCoreMixin):
             region: AWS region for the function.
             tags: Optional tags to apply to the function.
             handler: Handler function path (default: 'index.handler').
+            invocations_per_hour: Initial hourly invocation rate for billing (default: 1000).
+            avg_duration_ms: Initial average execution duration in ms (default: 100).
 
         Returns:
             The resource ID of the newly created function.
@@ -113,6 +117,8 @@ class LambdaDirectorMixin(DirectorCoreMixin):
             timeout_seconds=timeout_seconds,
             handler=handler,
             invocation_count=0,
+            invocations_per_hour=invocations_per_hour,
+            avg_duration_ms=avg_duration_ms,
             lambda_state=LambdaState.PENDING,
         )
 
@@ -182,15 +188,28 @@ class LambdaDirectorMixin(DirectorCoreMixin):
 
         return True
 
-    def invoke_function(self, resource_id: str, count: int = 1) -> bool:
-        """Simulate invocations of a Lambda function.
+    def invoke_function(
+        self,
+        resource_id: str,
+        count: int | None = 1,
+        avg_duration_ms: int | None = None,
+    ) -> bool:
+        """Set a Lambda function's hourly invocation rate and optional average duration.
+
+        Updates the function's priced usage attributes synchronously, records a
+        billing-interval change so CUR/FOCUS bill the new rate from this point
+        forward, and notifies observers so ground truth records the cost delta.
 
         Args:
             resource_id: The ID (ARN) of the function to invoke.
-            count: Number of invocations to simulate.
+            count: Hourly invocation rate to bill from this point forward (also
+                accumulated into ``invocation_count``). Pass ``None`` to keep
+                the existing rate when only updating ``avg_duration_ms``.
+            avg_duration_ms: Optional new average invocation duration in
+                milliseconds.
 
         Returns:
-            True if invocations were recorded, False otherwise.
+            True if the invocation rate was updated, False otherwise.
         """
         resource = self.world.get_resource(resource_id)
         if resource is None or not isinstance(resource, LambdaResource):
@@ -199,21 +218,47 @@ class LambdaDirectorMixin(DirectorCoreMixin):
             )
             return False
 
-        if resource.lambda_state != LambdaState.ACTIVE:
+        if (
+            resource.state == ResourceState.TERMINATED
+            or resource.lambda_state != LambdaState.ACTIVE
+        ):
             logger.warning(
-                "invoke_function: resource %s in state %s, expected ACTIVE",
+                "invoke_function: resource %s in state %s/%s, expected ACTIVE",
                 resource_id,
+                resource.state,
                 resource.lambda_state,
             )
             return False
 
-        resource.invocation_count += count
+        if count is not None and count < 0:
+            logger.warning(
+                "invoke_function: invalid count %d for resource %s (must be >= 0)",
+                count,
+                resource_id,
+            )
+            return False
+
+        if avg_duration_ms is not None and avg_duration_ms < 1:
+            logger.warning(
+                "invoke_function: invalid avg_duration_ms %d for resource %s (must be >= 1)",
+                avg_duration_ms,
+                resource_id,
+            )
+            return False
+
+        if count is not None:
+            resource.invocation_count += count
+            resource.invocations_per_hour = count
+        if avg_duration_ms is not None:
+            resource.avg_duration_ms = avg_duration_ms
 
         current_time = self._get_simulation_time()
-        old_tags = dict(resource.tags)
-        new_tags = {**old_tags, "_last_invocation_count": str(count)}
-        resource.tags = new_tags
-        self._notify_tag_change(resource, old_tags, new_tags, current_time)
-        resource.tags = old_tags
+        self._record_billing_change(resource, current_time)
+
+        # Same-state notification so GroundTruthObserver records the cost delta
+        # (mirrors update_sqs_queue / update_nat_gateway / update_load_balancer).
+        self._notify_state_change(
+            resource, ResourceState.ACTIVE, ResourceState.ACTIVE, current_time
+        )
 
         return True

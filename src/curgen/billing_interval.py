@@ -250,6 +250,8 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             resource.account_id,
             resource.region,
             resource.memory_mb,
+            resource.invocations_per_hour,
+            resource.avg_duration_ms,
         )
 
     if isinstance(resource, ELBResource):
@@ -712,7 +714,7 @@ def is_billable(
         if isinstance(substate, RedshiftState):
             return substate == RedshiftState.AVAILABLE
 
-        # Lambda: (state, lambda_state, account_id, region, memory_mb)
+        # Lambda: (state, lambda_state, account_id, region, memory_mb, invocations_per_hour, avg_duration_ms)
         if isinstance(substate, LambdaState):
             return substate == LambdaState.ACTIVE
 

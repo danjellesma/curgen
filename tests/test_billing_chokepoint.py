@@ -28,6 +28,7 @@ from curgen.models import (
     ECSServiceResource,
     EKSNodeGroupResource,
     ElastiCacheResource,
+    LambdaResource,
     OpenSearchResource,
     Resource,
     ResourceState,
@@ -409,3 +410,30 @@ class TestAuditedMutationSites:
         assert ok is True
 
         assert recorded_for(ledger_spy, dist_arn) >= 1
+
+    def test_lambda_invoke_function(
+        self, director: FluxDirector, ledger_spy: list[tuple[str, datetime]]
+    ) -> None:
+        """Test invoke_function mutates invocations_per_hour/avg_duration_ms and records change."""
+        fn_arn = director.create_function(
+            function_name="billing-fn",
+            runtime="python3.12",
+            memory_mb=512,
+            timeout_seconds=30,
+            account_id="123456789012",
+            region="us-east-1",
+        )
+        director.env.run(until=60)
+
+        before_calls = recorded_for(ledger_spy, fn_arn)
+        ok = director.invoke_function(fn_arn, count=25000, avg_duration_ms=250)
+        assert ok is True
+
+        assert recorded_for(ledger_spy, fn_arn) > before_calls
+
+        resource = director.world.get_resource(fn_arn)
+        assert isinstance(resource, LambdaResource)
+        assert resource.invocations_per_hour == 25000
+        assert resource.avg_duration_ms == 250
+        active = director.interval_ledger.active_intervals[fn_arn]
+        assert active.key == extract_billing_key(resource)
