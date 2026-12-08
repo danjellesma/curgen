@@ -627,9 +627,16 @@ def gen_schema() -> Path:
         "files rather than hand-deriving them in code.",
         "",
         "Every pinned column is written to the Parquet output, in this order. Columns CURGen does "
-        "not populate are still present and correctly typed, but always `null` — a CUR 2.0 "
-        "consumer expects the full data dictionary, not a subset. `in_scope: false` marks a "
-        "column CURGen makes no attempt to populate.",
+        "not populate today are still present and correctly typed, but always `null` — a CUR 2.0 "
+        "consumer expects the full data dictionary, not a subset. `in_scope: false` means "
+        "**not populated today**, not unsupported: the column ships in the schema and a later "
+        "change may start filling it.",
+        "",
+        "FOCUS v1.4 columns also carry the specification's requirement level — `Mandatory`, "
+        "`Conditional`, `Recommended` or `Optional` — as `level` metadata in "
+        "`schemas/focus_v1_4_columns.json`. It is spec metadata only: it does not change the "
+        "Parquet schema, which is identical whether or not a record declares a level. CUR 2.0 has "
+        "no equivalent notion, so its table has no Level column.",
         "",
     ]
 
@@ -637,6 +644,7 @@ def gen_schema() -> Path:
         columns: list[dict[str, Any]] = json.loads(path.read_text())
         in_scope = [c for c in columns if c.get("in_scope")]
         out_scope = [c for c in columns if not c.get("in_scope")]
+        has_levels = any(c.get("level") for c in columns)
         sections += [
             f"## {label} — {len(columns)} columns",
             "",
@@ -661,24 +669,33 @@ def gen_schema() -> Path:
                     ),
                 ]
             )
+        detail_headers = ["Column", "Type"]
+        if has_levels:
+            detail_headers.append("Level")
+        detail_headers += ["In scope", "Description"]
+        detail_rows = []
+        for c in columns:
+            row = [f"`{c['column_name']}`", f"`{c['type']}`"]
+            if has_levels:
+                row.append(str(c.get("level") or "—"))
+            row += [
+                "yes" if c.get("in_scope") else "no",
+                (c.get("description") or "").replace("\n", " ").replace("|", "\\|"),
+            ]
+            detail_rows.append(row)
         sections += [
             _table(["Group", "In scope / total", "Columns"], rows),
             "",
             "<details>",
-            "<summary>All columns, with type, scope and description</summary>",
+            "<summary>"
+            + (
+                "All columns, with type, requirement level, scope and description"
+                if has_levels
+                else "All columns, with type, scope and description"
+            )
+            + "</summary>",
             "",
-            _table(
-                ["Column", "Type", "In scope", "Description"],
-                [
-                    [
-                        f"`{c['column_name']}`",
-                        f"`{c['type']}`",
-                        "yes" if c.get("in_scope") else "no",
-                        (c.get("description") or "").replace("\n", " ").replace("|", "\\|"),
-                    ]
-                    for c in columns
-                ],
-            ),
+            _table(detail_headers, detail_rows),
             "",
             "</details>",
             "",

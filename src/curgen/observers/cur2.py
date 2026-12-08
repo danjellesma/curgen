@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -48,11 +48,19 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from curgen.billing_interval import BillingInterval, IntervalLedger, filter_customer_tags
+from curgen.billing_periods import (
+    ISO_FORMAT,
+    billing_period_partition,
+    calendar_billing_periods,
+    invoice_id_for,
+)
 from curgen.cur2_files import CUR2_DIRNAME
-from curgen.expansion import (
-    get_interval_cur_metadata,
-    get_interval_line_items,
-    hourly_expansion_anchor_expr,
+from curgen.expansion import get_interval_cur_metadata, get_interval_line_items
+from curgen.hourly import (
+    anchored_intervals,
+    iter_hourly_windows,
+    rechunk,
+    window_width,
 )
 from curgen.observers.base import Observer
 from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, write_batches
@@ -290,8 +298,6 @@ def _interval_usage_items(
     ]
 
 
-_HOUR = timedelta(hours=1)
-
 #: Rows rendered into one pyarrow table at a time. Rendering builds every
 #: column of the 131-column schema, so it costs far more per row than the
 #: hourly frame it reads; a quarter of a row group keeps that transient small
@@ -310,112 +316,26 @@ _ROW_COLUMNS = [
 
 
 def _anchored_intervals(usage: Sequence[_IntervalUsage]) -> pl.DataFrame:
-    """Tabulate resolved intervals with their first billed hour.
-
-    ``start_hour`` is the first hour boundary at or after ``start_time``. A
-    mid-hour ``start_time`` (e.g. a resource going ``pending`` -> ``running``
-    seconds after the hour tick) never bills the hour it lands in -- ground
-    truth's hourly checkpoint takes a state snapshot at the boundary itself,
-    before the transition, so that partial hour is dropped rather than
-    prorated. Boundary-exact starts are unaffected. ``n_hours`` is the number
-    of hourly rows the interval expands to; intervals that bill no hour at all
-    (including one that starts and ends inside the same partial hour) are
-    dropped here.
-
-    Args:
-        usage: Resolved interval usage records.
-
-    Returns:
-        One row per interval line item that bills at least one hour.
-    """
-    billable = [u for u in usage if u.start_time < u.end_time]
-    df = pl.DataFrame([asdict(u) for u in billable], schema=_INTERVAL_USAGE_DTYPE)
-    return (
-        df.with_columns(start_hour=hourly_expansion_anchor_expr())
-        .filter(pl.col("start_hour") < pl.col("end_time"))
-        .with_columns(
-            # Hour starts h with start_hour <= h < end_time: ceil((end - start_hour) / 1h).
-            n_hours=(
-                (pl.col("end_time") - pl.col("start_hour")).dt.total_microseconds()
-                + (3_600_000_000 - 1)
-            )
-            // 3_600_000_000
-        )
-    )
+    """CUR 2.0's column set over :func:`curgen.hourly.anchored_intervals`."""
+    return anchored_intervals(usage, _INTERVAL_USAGE_DTYPE)
 
 
-def _window_width(intervals: pl.DataFrame, target_rows: int = DEFAULT_ROW_GROUP_SIZE) -> timedelta:
-    """Width of an expansion window holding about ``target_rows`` rows at average density.
-
-    Args:
-        intervals: Anchored intervals from :func:`_anchored_intervals`.
-        target_rows: Approximate rows per window.
-
-    Returns:
-        A whole number of hours, at least one.
-    """
-    if intervals.height == 0:
-        return _HOUR
-    first = cast("datetime", intervals["start_hour"].min())
-    last = cast("datetime", intervals["end_time"].max())
-    total_rows = cast("int", intervals["n_hours"].sum())
-    span_hours = -(-(last - first) // _HOUR)
-    return timedelta(hours=max(1, (target_rows * span_hours) // total_rows))
+#: CUR 2.0's window sizing is the shared one (see :func:`curgen.hourly.window_width`).
+_window_width = window_width
 
 
 def _iter_hourly_windows(
     intervals: pl.DataFrame, start: datetime, end: datetime, width: timedelta
 ) -> Iterator[pl.DataFrame]:
-    """Expand anchored intervals into the hourly rows of ``[start, end)``, one window at a time.
-
-    Each interval bills the hours ``[start_hour, end_time)`` (see
-    :func:`_anchored_intervals`). Rows are ordered by ``usage_start`` first,
-    so splitting the timeline into consecutive windows and sorting each one
-    gives exactly the rows, in exactly the order, of expanding and sorting
-    everything at once -- without ever holding more than one window.
-    Expanding the whole ledger in one go peaked at roughly six times the size
-    of its own result (1.4 GB for 1.58M rows on ``scale/10k_resources``),
-    which made it the run's memory ceiling. ``[start, end)`` is a billing
-    period: windows never cross its edges, so each period's rows can be
-    written to their own file.
-
-    Args:
-        intervals: Anchored intervals from :func:`_anchored_intervals`.
-        start: First hour to emit (on the hour).
-        end: Exclusive end of the hours to emit (on the hour).
-        width: Window width, from :func:`_window_width`.
-
-    Yields:
-        Hourly rows for consecutive windows, each sorted by
-        ``(usage_start, resource_id, usage_type, product_code)``. Empty
-        windows are skipped.
-    """
-    window_start = start
-    while window_start < end:
-        window_end = min(window_start + width, end)
-        lo = pl.lit(window_start, dtype=pl.Datetime("us", "UTC"))
-        hi = pl.lit(window_end, dtype=pl.Datetime("us", "UTC"))
-        rows = (
-            intervals.lazy()
-            .filter((pl.col("start_hour") < hi) & (pl.col("end_time") > lo))
-            .with_columns(
-                usage_start=pl.datetime_ranges(
-                    pl.max_horizontal("start_hour", lo),
-                    pl.min_horizontal("end_time", hi),
-                    interval="1h",
-                    closed="left",
-                )
-            )
-            .explode("usage_start", empty_as_null=False)
-            .drop_nulls("usage_start")
-            .with_columns(usage_end=pl.col("usage_start") + pl.duration(hours=1))
-            .select(_ROW_COLUMNS)
-            .sort(_HOURLY_SORT_KEY)
-            .collect()
-        )
-        if rows.height:
-            yield rows
-        window_start = window_end
+    """CUR 2.0's row columns and sort key over :func:`curgen.hourly.iter_hourly_windows`."""
+    return iter_hourly_windows(
+        intervals,
+        start,
+        end,
+        width,
+        row_columns=_ROW_COLUMNS,
+        sort_key=_HOURLY_SORT_KEY,
+    )
 
 
 _DAY = timedelta(days=1)
@@ -526,54 +446,11 @@ def hourly_cutoff(sim_end: datetime, hourly_window_days: int) -> datetime:
     )
 
 
-def calendar_billing_periods(start: datetime, end: datetime) -> list[tuple[datetime, datetime]]:
-    """Calendar months overlapping the simulation window ``[start, end)``.
-
-    AWS bills by calendar month, and CUR 2.0 partitions its export by that
-    billing period. A run ending exactly at a month boundary does not touch
-    the next month.
-
-    Args:
-        start: Simulation start.
-        end: Exclusive simulation end.
-
-    Returns:
-        ``(month_start, next_month_start)`` pairs in order, full calendar
-        months even when the run covers only part of one. At least one pair.
-    """
-    month = _ensure_utc(start).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    end = _ensure_utc(end)
-    periods: list[tuple[datetime, datetime]] = []
-    while True:
-        following = month.replace(year=month.year + month.month // 12, month=month.month % 12 + 1)
-        periods.append((month, following))
-        if following >= end:
-            return periods
-        month = following
-
-
-def invoice_id_for(seed: int, period_start: datetime) -> str:
-    """Deterministic invoice ID for one billing period: AWS invoices monthly.
-
-    Shared by the CUR 2.0 and FOCUS renderers so the same month carries the
-    same invoice in both.
-
-    Args:
-        seed: The scenario seed.
-        period_start: Start of the billing period (first of the month).
-
-    Returns:
-        ``curgen-<seed>-<YYYYMM>``.
-    """
-    return f"curgen-{seed}-{period_start:%Y%m}"
-
-
-def billing_period_partition(period_start: datetime) -> str:
-    """The CUR 2.0 partition directory name for a billing period, e.g. ``BILLING_PERIOD=2024-01``."""
-    return f"BILLING_PERIOD={period_start:%Y-%m}"
-
-
-_ISO_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+# ``calendar_billing_periods``, ``invoice_id_for`` and
+# ``billing_period_partition`` are imported from :mod:`curgen.billing_periods`
+# and re-exported here, so existing ``from curgen.observers.cur2 import ...``
+# callers keep working.
+_ISO_FORMAT = ISO_FORMAT
 
 # The physical layout of a CUR 2.0 ``mapmap<string, string>`` column: pyarrow
 # has no direct list<struct> -> map cast (raises ArrowNotImplementedError).
@@ -1104,31 +981,8 @@ def _build_cur2_table(
     return pa.Table.from_pydict(data, schema=schema)
 
 
-def _rechunk(frames: Iterable[pl.DataFrame], size: int) -> Iterator[pl.DataFrame]:
-    """Re-cut a stream of frames into frames of exactly ``size`` rows (the last may be short).
-
-    The Parquet writer flushes a row group once it holds ``row_group_size``
-    rows, writing everything it has buffered. Feeding it equal pieces that
-    divide the row-group size makes every row group exactly that size, so the
-    file's layout depends on the total row count alone -- not on where the
-    expansion windows happened to fall.
-
-    Args:
-        frames: Frames to re-cut, in order.
-        size: Rows per output frame.
-
-    Yields:
-        Frames of ``size`` rows, then one shorter frame with whatever is left.
-    """
-    pending: pl.DataFrame | None = None
-    for frame in frames:
-        pending = frame if pending is None else pl.concat([pending, frame], rechunk=False)
-        whole = (pending.height // size) * size
-        for start in range(0, whole, size):
-            yield pending.slice(start, size)
-        pending = pending.slice(whole)
-    if pending is not None and pending.height:
-        yield pending
+#: CUR 2.0's chunking is the shared one (see :func:`curgen.hourly.rechunk`).
+_rechunk = rechunk
 
 
 def _iter_cur2_tables(

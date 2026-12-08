@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **FOCUS v1.4 now populates 48 of its 65 pinned columns.** Added vendor-neutral SKU identity (`SkuId`, `SkuMeter`, `SkuPriceId`, `SkuPriceDetails`), billing/sub-account names and types, host provider, invoice detail IDs, `PricingCategory`, contracted/list unit prices, region display names, availability zones, resource names, charge descriptions and FOCUS Unit Format spellings. `ChargeClass` remains null because CURGen models no corrections; the 16 commitment, capacity-reservation, split-allocation and contract columns remain null because those simulator features are not modelled. The generated schema reference now reports 48 in scope / 17 present-but-null.
+- **FOCUS output streams into monthly partitions like CUR 2.0.** Output is written one calendar month at a time to `focus/data/BILLING_PERIOD=YYYY-MM/` with a per-month manifest under `focus/metadata/...`; `curgen query` registers every partition as one `focus` view. The renderer uses the shared windowed hourly expansion and Arrow chunk builder, so peak memory no longer scales with the whole run. Measured on `scale/10k_resources` (full hourly, no ground truth): CUR-only 25.2 s and 1.37 GB peak RSS (13.8 MB, 1,577,000 rows); CUR + FOCUS 57.0 s and 1.37 GB peak RSS (FOCUS 10.4 MB, 1,577,000 rows in one `BILLING_PERIOD=2024-01` partition). Rendering FOCUS costs CPU, not memory; the old 4.55 GB figure is retired. FOCUS remains experimental and always hourly.
+
 ### Changed
 
 - **The project moved to [danjellesma/curgen](https://github.com/danjellesma/curgen).** The docs are now at <https://danjellesma.github.io/curgen/>, and the package metadata, links and docs point there. The old `AOTCLabs/curgen` repository is archived.

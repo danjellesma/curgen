@@ -1,0 +1,201 @@
+"""Shared windowed hourly expansion for the ledger-driven renderers.
+
+Both CUR 2.0 (:mod:`curgen.observers.cur2`) and FOCUS
+(:mod:`curgen.observers.focus`) render the same interval ledger by splitting
+every billable interval into hourly rows over ``[usage_start, usage_end)``,
+with the first hour anchored at the first hour boundary at or after
+``start_time`` (see :func:`curgen.expansion.hourly_expansion_anchor_expr`).
+This module holds the format-neutral parts of that machinery so the two
+renderers cannot drift apart:
+
+1. :func:`anchored_intervals` tabulates resolved per-interval usage records and
+   adds the anchor and the number of billed hours.
+2. :func:`window_width` chooses how many hours of the timeline fit in roughly
+   one row group at the ledger's average density.
+3. :func:`iter_hourly_windows` expands the timeline a window of hours at a
+   time, returning rows sorted by the caller's sort key.
+4. :func:`rechunk` re-cuts a stream of frames into equal-size chunks so the
+   Parquet file layout depends on the row count alone.
+
+Why splitting by window is exact: ``usage_start`` is the leading sort key, so
+the timeline can be partitioned into consecutive hour ranges without
+interleaving. Expanding and sorting each window separately, then concatenating
+the windows in order, produces exactly the rows, in exactly the order, of
+expanding and sorting everything at once -- without ever holding the whole
+hourly result in memory. Each renderer supplies its own row columns and sort
+key, so the same window boundaries serve CUR 2.0's columns and FOCUS's.
+
+A window range ``[start, end)`` is a billing period: callers pass calendar
+months, so windows never cross a month boundary and each period's rows can be
+written to their own partitioned file.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any, cast
+
+import polars as pl
+
+from curgen.expansion import hourly_expansion_anchor_expr
+from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator, Mapping, Sequence
+
+__all__ = [
+    "anchored_intervals",
+    "iter_hourly_windows",
+    "rechunk",
+    "window_width",
+]
+
+_HOUR = timedelta(hours=1)
+_HOUR_MICROSECONDS = 3_600_000_000
+
+
+def anchored_intervals(usage: Sequence[Any], dtype: Mapping[str, Any]) -> pl.DataFrame:
+    """Tabulate resolved intervals with their first billed hour.
+
+    ``start_hour`` is the first hour boundary at or after ``start_time``. A
+    mid-hour ``start_time`` (e.g. a resource going ``pending`` -> ``running``
+    seconds after the hour tick) never bills the hour it lands in -- ground
+    truth's hourly checkpoint takes a state snapshot at the boundary itself,
+    before the transition, so that partial hour is dropped rather than
+    prorated. Boundary-exact starts are unaffected. ``n_hours`` is the number
+    of hourly rows the interval expands to; intervals that bill no hour at all
+    (including one that starts and ends inside the same partial hour) are
+    dropped here.
+
+    Args:
+        usage: Resolved interval usage records: dataclass instances exposing
+            ``start_time`` and ``end_time`` (CUR 2.0's and FOCUS's
+            ``_IntervalUsage`` both qualify).
+        dtype: Polars schema for the records' fields, normally the renderer's
+            ``_INTERVAL_USAGE_DTYPE``.
+
+    Returns:
+        One row per interval line item that bills at least one hour.
+    """
+    billable = [u for u in usage if u.start_time < u.end_time]
+    df = pl.DataFrame([asdict(u) for u in billable], schema=dtype)
+    return (
+        df.with_columns(start_hour=hourly_expansion_anchor_expr())
+        .filter(pl.col("start_hour") < pl.col("end_time"))
+        .with_columns(
+            # Hour starts h with start_hour <= h < end_time: ceil((end - start_hour) / 1h).
+            n_hours=(
+                (pl.col("end_time") - pl.col("start_hour")).dt.total_microseconds()
+                + (_HOUR_MICROSECONDS - 1)
+            )
+            // _HOUR_MICROSECONDS
+        )
+    )
+
+
+def window_width(intervals: pl.DataFrame, target_rows: int = DEFAULT_ROW_GROUP_SIZE) -> timedelta:
+    """Width of an expansion window holding about ``target_rows`` rows at average density.
+
+    Args:
+        intervals: Anchored intervals from :func:`anchored_intervals`.
+        target_rows: Approximate rows per window.
+
+    Returns:
+        A whole number of hours, at least one.
+    """
+    if intervals.height == 0:
+        return _HOUR
+    first = cast("datetime", intervals["start_hour"].min())
+    last = cast("datetime", intervals["end_time"].max())
+    total_rows = cast("int", intervals["n_hours"].sum())
+    span_hours = -(-(last - first) // _HOUR)
+    return timedelta(hours=max(1, (target_rows * span_hours) // total_rows))
+
+
+def iter_hourly_windows(
+    intervals: pl.DataFrame,
+    start: datetime,
+    end: datetime,
+    width: timedelta,
+    *,
+    row_columns: Sequence[str],
+    sort_key: Sequence[str],
+) -> Iterator[pl.DataFrame]:
+    """Expand anchored intervals into the hourly rows of ``[start, end)``, one window at a time.
+
+    Each interval bills the hours ``[start_hour, end_time)`` (see
+    :func:`anchored_intervals`). Rows are ordered by the caller's ``sort_key``
+    first column (``usage_start`` in both renderers), so splitting the
+    timeline into consecutive windows and sorting each one gives exactly the
+    rows, in exactly the order, of expanding and sorting everything at once --
+    without ever holding more than one window. ``[start, end)`` is a billing
+    period: windows never cross its edges, so each period's rows can be
+    written to their own file.
+
+    Args:
+        intervals: Anchored intervals from :func:`anchored_intervals`.
+        start: First hour to emit (on the hour).
+        end: Exclusive end of the hours to emit (on the hour).
+        width: Window width, from :func:`window_width`.
+        row_columns: Columns each output row carries, in output order.
+        sort_key: Sort key within a window; its first column must be
+            ``usage_start`` for the concatenation to be globally sorted.
+
+    Yields:
+        Hourly rows for consecutive windows, each sorted by ``sort_key``.
+        Empty windows are skipped.
+    """
+    window_start = start
+    while window_start < end:
+        window_end = min(window_start + width, end)
+        lo = pl.lit(window_start, dtype=pl.Datetime("us", "UTC"))
+        hi = pl.lit(window_end, dtype=pl.Datetime("us", "UTC"))
+        rows = (
+            intervals.lazy()
+            .filter((pl.col("start_hour") < hi) & (pl.col("end_time") > lo))
+            .with_columns(
+                usage_start=pl.datetime_ranges(
+                    pl.max_horizontal("start_hour", lo),
+                    pl.min_horizontal("end_time", hi),
+                    interval="1h",
+                    closed="left",
+                )
+            )
+            .explode("usage_start", empty_as_null=False)
+            .drop_nulls("usage_start")
+            .with_columns(usage_end=pl.col("usage_start") + pl.duration(hours=1))
+            .select(list(row_columns))
+            .sort(list(sort_key))
+            .collect()
+        )
+        if rows.height:
+            yield rows
+        window_start = window_end
+
+
+def rechunk(frames: Iterable[pl.DataFrame], size: int) -> Iterator[pl.DataFrame]:
+    """Re-cut a stream of frames into frames of exactly ``size`` rows (the last may be short).
+
+    The Parquet writer flushes a row group once it holds ``row_group_size``
+    rows, writing everything it has buffered. Feeding it equal pieces that
+    divide the row-group size makes every row group exactly that size, so the
+    file's layout depends on the total row count alone -- not on where the
+    expansion windows happened to fall.
+
+    Args:
+        frames: Frames to re-cut, in order.
+        size: Rows per output frame.
+
+    Yields:
+        Frames of ``size`` rows, then one shorter frame with whatever is left.
+    """
+    pending: pl.DataFrame | None = None
+    for frame in frames:
+        pending = frame if pending is None else pl.concat([pending, frame], rechunk=False)
+        whole = (pending.height // size) * size
+        for start in range(0, whole, size):
+            yield pending.slice(start, size)
+        pending = pending.slice(whole)
+    if pending is not None and pending.height:
+        yield pending

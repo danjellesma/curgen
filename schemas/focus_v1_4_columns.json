@@ -3,7 +3,8 @@
     "column_name": "AllocatedMethodDetails",
     "type": "JSON",
     "nullable": true,
-    "in_scope": true,
+    "in_scope": false,
+    "level": "Recommended",
     "group": "Dimension / Metric",
     "description": "A set of properties describing how resources are allocated in data generator-defined split cost allocation."
   },
@@ -11,7 +12,8 @@
     "column_name": "AllocatedMethodId",
     "type": "String",
     "nullable": true,
-    "in_scope": true,
+    "in_scope": false,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "A unique identifier defining the method of data generator-calculated split cost allocation."
   },
@@ -19,7 +21,8 @@
     "column_name": "AllocatedResourceId",
     "type": "String",
     "nullable": true,
-    "in_scope": true,
+    "in_scope": false,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "The identifier of the object to which cost is allocated in data generator-calculated split cost allocation."
   },
@@ -27,7 +30,8 @@
     "column_name": "AllocatedResourceName",
     "type": "String",
     "nullable": true,
-    "in_scope": true,
+    "in_scope": false,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "The display name of the object to which cost is allocated in data generator-calculated split cost allocation."
   },
@@ -35,7 +39,8 @@
     "column_name": "AllocatedTags",
     "type": "JSON",
     "nullable": true,
-    "in_scope": true,
+    "in_scope": false,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "A set of tags assigned to tag sources that are applicable to allocated charges in data generator-calculated split cost allocation."
   },
@@ -44,6 +49,7 @@
     "type": "String",
     "nullable": true,
     "in_scope": true,
+    "level": "Recommended",
     "group": "Dimension",
     "description": "A host-provider-assigned identifier for a physically separated and isolated area within a Region that provides high availability and fault tolerance."
   },
@@ -52,6 +58,7 @@
     "type": "Decimal",
     "nullable": false,
     "in_scope": true,
+    "level": "Mandatory",
     "group": "Metric",
     "description": "Cost of a charge as invoiced by the invoice issuer in a given billing period."
   },
@@ -60,6 +67,7 @@
     "type": "String",
     "nullable": false,
     "in_scope": true,
+    "level": "Mandatory",
     "group": "Dimension",
     "description": "The identifier assigned to a billing account by the invoice issuer."
   },
@@ -68,6 +76,7 @@
     "type": "String",
     "nullable": true,
     "in_scope": true,
+    "level": "Mandatory",
     "group": "Dimension",
     "description": "The display name assigned to a billing account."
   },
@@ -76,6 +85,7 @@
     "type": "String",
     "nullable": false,
     "in_scope": true,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "An invoice-issuer-assigned name to identify the type of billing account."
   },
@@ -84,6 +94,7 @@
     "type": "String",
     "nullable": false,
     "in_scope": true,
+    "level": "Mandatory",
     "group": "Dimension",
     "description": "Represents the currency that a charge was billed in."
   },
@@ -92,6 +103,7 @@
     "type": "Date/Time",
     "nullable": false,
     "in_scope": true,
+    "level": "Mandatory",
     "group": "Dimension",
     "description": "The exclusive end bound of a billing period."
   },
@@ -100,6 +112,7 @@
     "type": "Date/Time",
     "nullable": false,
     "in_scope": true,
+    "level": "Mandatory",
     "group": "Dimension",
     "description": "The inclusive start bound of a billing period."
   },
@@ -107,7 +120,8 @@
     "column_name": "CapacityReservationId",
     "type": "String",
     "nullable": true,
-    "in_scope": true,
+    "in_scope": false,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "The identifier assigned to a capacity reservation by the service provider."
   },
@@ -115,7 +129,8 @@
     "column_name": "CapacityReservationStatus",
     "type": "String",
     "nullable": true,
-    "in_scope": true,
+    "in_scope": false,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "Indicates whether the charge represents either the consumption of a capacity reservation or when a capacity reservation is unused."
   },
@@ -124,6 +139,7 @@
     "type": "String",
     "nullable": false,
     "in_scope": true,
+    "level": "Mandatory",
     "group": "Dimension",
     "description": "Represents the highest-level classification of a charge based on the nature of how it is billed."
   },
@@ -131,7 +147,8 @@
     "column_name": "ChargeClass",
     "type": "String",
     "nullable": true,
-    "in_scope": true,
+    "in_scope": false,
+    "level": "Mandatory",
     "group": "Dimension",
     "description": "Indicates whether a charge represents a correction to a previously closed billing period."
   },
@@ -140,6 +157,7 @@
     "type": "String",
     "nullable": true,
     "in_scope": true,
+    "level": "Mandatory",
     "group": "Dimension",
     "description": "Self-contained summary of the charge's purpose and price."
   },
@@ -148,6 +166,7 @@
     "type": "String",
     "nullable": false,
     "in_scope": true,
+    "level": "Recommended",
     "group": "Dimension",
     "description": "Indicates how often a charge will occur."
   },
@@ -156,6 +175,7 @@
     "type": "Date/Time",
     "nullable": false,
     "in_scope": true,
+    "level": "Mandatory",
     "group": "Dimension",
     "description": "The exclusive end bound of a charge period."
   },
@@ -164,6 +184,7 @@
     "type": "Date/Time",
     "nullable": false,
     "in_scope": true,
+    "level": "Mandatory",
     "group": "Dimension",
     "description": "The inclusive start bound of a charge period."
   },
@@ -171,7 +192,8 @@
     "column_name": "CommitmentDiscountCategory",
     "type": "String",
     "nullable": true,
-    "in_scope": true,
+    "in_scope": false,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "Indicates whether the commitment discount identified in the CommitmentDiscountId column is based on usage quantity or cost (aka \"spend\")."
   },
@@ -179,7 +201,8 @@
     "column_name": "CommitmentDiscountId",
     "type": "String",
     "nullable": true,
-    "in_scope": true,
+    "in_scope": false,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "The identifier assigned to a commitment discount by the service provider."
   },
@@ -187,7 +210,8 @@
     "column_name": "CommitmentDiscountName",
     "type": "String",
     "nullable": true,
-    "in_scope": true,
+    "in_scope": false,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "The display name assigned to a commitment discount."
   },
@@ -195,7 +219,8 @@
     "column_name": "CommitmentDiscountQuantity",
     "type": "Decimal",
     "nullable": true,
-    "in_scope": true,
+    "in_scope": false,
+    "level": "Conditional",
     "group": "Metric",
     "description": "The amount of a commitment discount purchased or accounted for in commitment discount related rows that is denominated in Commitment Discount Units."
   },
@@ -203,7 +228,8 @@
     "column_name": "CommitmentDiscountStatus",
     "type": "String",
     "nullable": true,
-    "in_scope": true,
+    "in_scope": false,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "Indicates whether the charge corresponds with the consumption of a commitment discount or the unused portion of the committed amount."
   },
@@ -211,7 +237,8 @@
     "column_name": "CommitmentDiscountType",
     "type": "String",
     "nullable": true,
-    "in_scope": true,
+    "in_scope": false,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "A service-provider-assigned identifier for the type of commitment discount applied to the row."
   },
@@ -219,7 +246,8 @@
     "column_name": "CommitmentDiscountUnit",
     "type": "String",
     "nullable": true,
-    "in_scope": true,
+    "in_scope": false,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "The service-provider-specified measurement unit indicating how a service provider measures the Commitment Discount Quantity of a commitment discount."
   },
@@ -227,7 +255,8 @@
     "column_name": "CommitmentProgramEligibilityDetails",
     "type": "JSON",
     "nullable": true,
-    "in_scope": true,
+    "in_scope": false,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "The types of commitment programs available for a specific usage row."
   },
@@ -236,6 +265,7 @@
     "type": "Decimal",
     "nullable": true,
     "in_scope": true,
+    "level": "Conditional",
     "group": "Metric",
     "description": "The volume of a metered SKU associated with a resource or service used, based on the Consumed Unit."
   },
@@ -244,6 +274,7 @@
     "type": "String",
     "nullable": true,
     "in_scope": true,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "Service-provider-specified measurement unit indicating how a service provider measures usage of a metered SKU associated with a resource or service."
   },
@@ -251,7 +282,8 @@
     "column_name": "ContractApplied",
     "type": "JSON",
     "nullable": true,
-    "in_scope": true,
+    "in_scope": false,
+    "level": "Conditional",
     "group": "Dimension / Metric",
     "description": "A set of properties that associate a charge with one or more contract commitments."
   },
@@ -260,6 +292,7 @@
     "type": "Decimal",
     "nullable": false,
     "in_scope": true,
+    "level": "Mandatory",
     "group": "Metric",
     "description": "Cost calculated by multiplying contracted unit price and the corresponding Pricing Quantity."
   },
@@ -268,6 +301,7 @@
     "type": "Decimal",
     "nullable": true,
     "in_scope": true,
+    "level": "Conditional",
     "group": "Metric",
     "description": "The agreed-upon unit price for a single Pricing Unit of the associated SKU, inclusive of negotiated discounts, if present, while excluding negotiated commitment discounts or any other discounts."
   },
@@ -276,6 +310,7 @@
     "type": "Decimal",
     "nullable": false,
     "in_scope": true,
+    "level": "Mandatory",
     "group": "Metric",
     "description": "Cost of a charge based on the resources used, services used, or contract commitments recognized in a given charge period."
   },
@@ -284,6 +319,7 @@
     "type": "String",
     "nullable": true,
     "in_scope": true,
+    "level": "Mandatory",
     "group": "Dimension",
     "description": "The name of the entity whose resources are used by the Service Provider to make their resources or services available."
   },
@@ -292,6 +328,7 @@
     "type": "String",
     "nullable": true,
     "in_scope": true,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "The invoice-issuer-assigned identifier for an Invoice Detail record encapsulating charges in the corresponding billing period for a given billing account."
   },
@@ -300,6 +337,7 @@
     "type": "String",
     "nullable": true,
     "in_scope": true,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "The invoice-issuer-assigned identifier for an invoice encapsulating charges in the corresponding billing period for a given billing account."
   },
@@ -308,6 +346,7 @@
     "type": "String",
     "nullable": false,
     "in_scope": true,
+    "level": "Mandatory",
     "group": "Dimension",
     "description": "The name of the entity responsible for invoicing for the resources or services consumed."
   },
@@ -316,6 +355,7 @@
     "type": "Decimal",
     "nullable": false,
     "in_scope": true,
+    "level": "Mandatory",
     "group": "Metric",
     "description": "Cost calculated by multiplying List Unit Price and the corresponding Pricing Quantity."
   },
@@ -324,6 +364,7 @@
     "type": "Decimal",
     "nullable": true,
     "in_scope": true,
+    "level": "Conditional",
     "group": "Metric",
     "description": "The suggested service-provider-published unit price for a single Pricing Unit of the associated SKU, exclusive of any discounts."
   },
@@ -332,6 +373,7 @@
     "type": "String",
     "nullable": true,
     "in_scope": true,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "Describes the pricing model used for a charge at the time of use or purchase."
   },
@@ -340,6 +382,7 @@
     "type": "String",
     "nullable": false,
     "in_scope": true,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "The national or virtual currency denomination that a resource or service was priced in."
   },
@@ -348,6 +391,7 @@
     "type": "Decimal",
     "nullable": true,
     "in_scope": true,
+    "level": "Conditional",
     "group": "Metric",
     "description": "The agreed-upon unit price for a single Pricing Unit of the associated SKU, inclusive of negotiated discounts, if present, while excluding negotiated commitment discounts or any other discounts, and expressed in Pricing Currency."
   },
@@ -356,6 +400,7 @@
     "type": "Decimal",
     "nullable": false,
     "in_scope": true,
+    "level": "Conditional",
     "group": "Metric",
     "description": "The PricingCurrency-denominated equivalent of Effective Cost, representing the cost of a charge based on the resources used, services used, or contract commitments recognized in a given charge period."
   },
@@ -364,6 +409,7 @@
     "type": "Decimal",
     "nullable": true,
     "in_scope": true,
+    "level": "Conditional",
     "group": "Metric",
     "description": "The suggested service-provider-published unit price for a single Pricing Unit of the associated SKU, exclusive of any discounts and expressed in Pricing Currency."
   },
@@ -372,6 +418,7 @@
     "type": "Decimal",
     "nullable": true,
     "in_scope": true,
+    "level": "Mandatory",
     "group": "Metric",
     "description": "The volume of a given SKU associated with a resource or service used or purchased, based on the Pricing Unit."
   },
@@ -380,6 +427,7 @@
     "type": "String",
     "nullable": true,
     "in_scope": true,
+    "level": "Mandatory",
     "group": "Dimension",
     "description": "Service-provider-specified measurement unit for determining unit prices, indicating how the service provider rates measured usage and purchase quantities after applying pricing rules like block pricing."
   },
@@ -388,6 +436,7 @@
     "type": "String",
     "nullable": true,
     "in_scope": true,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "Host-provider-assigned identifier for an isolated geographic area where a resource is provisioned or a service is provided."
   },
@@ -396,6 +445,7 @@
     "type": "String",
     "nullable": true,
     "in_scope": true,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "The name of an isolated geographic area where a resource is provisioned or a service is provided."
   },
@@ -404,6 +454,7 @@
     "type": "String",
     "nullable": true,
     "in_scope": true,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "Identifier assigned to a resource by the service provider."
   },
@@ -412,6 +463,7 @@
     "type": "String",
     "nullable": true,
     "in_scope": true,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "Display name assigned to a resource."
   },
@@ -420,6 +472,7 @@
     "type": "String",
     "nullable": true,
     "in_scope": true,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "The kind of resource the charge applies to."
   },
@@ -428,6 +481,7 @@
     "type": "String",
     "nullable": false,
     "in_scope": true,
+    "level": "Mandatory",
     "group": "Dimension",
     "description": "Highest-level classification of a service based on the core function of the service."
   },
@@ -436,6 +490,7 @@
     "type": "String",
     "nullable": false,
     "in_scope": true,
+    "level": "Mandatory",
     "group": "Dimension",
     "description": "An offering that can be purchased from a service provider (e.g., cloud virtual machine, SaaS database, professional services from a systems integrator)."
   },
@@ -444,6 +499,7 @@
     "type": "String",
     "nullable": false,
     "in_scope": true,
+    "level": "Mandatory",
     "group": "Dimension",
     "description": "The name of the entity that made the resources or services available for purchase or consumption."
   },
@@ -452,6 +508,7 @@
     "type": "String",
     "nullable": false,
     "in_scope": true,
+    "level": "Recommended",
     "group": "Dimension",
     "description": "Secondary classification of the Service Category for a service based on its core function."
   },
@@ -460,6 +517,7 @@
     "type": "String",
     "nullable": true,
     "in_scope": true,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "Service-provider-specified unique identifier that represents a specific SKU (e.g., a quantifiable good or service offering)."
   },
@@ -468,6 +526,7 @@
     "type": "String",
     "nullable": true,
     "in_scope": true,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "Describes the functionality being metered or measured by a particular SKU in a charge."
   },
@@ -476,6 +535,7 @@
     "type": "JSON",
     "nullable": true,
     "in_scope": true,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "A set of properties of a SKU Price ID which are meaningful and common to all instances of that SKU Price ID."
   },
@@ -484,6 +544,7 @@
     "type": "String",
     "nullable": true,
     "in_scope": true,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "A service-provider-specified unique identifier that represents a specific SKU Price associated with a resource or service used or purchased."
   },
@@ -492,6 +553,7 @@
     "type": "String",
     "nullable": true,
     "in_scope": true,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "An ID assigned to a grouping of resources or services, often used to manage access and/or cost."
   },
@@ -500,6 +562,7 @@
     "type": "String",
     "nullable": true,
     "in_scope": true,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "A name assigned to a grouping of resources or services, often used to manage access and/or cost."
   },
@@ -508,6 +571,7 @@
     "type": "String",
     "nullable": true,
     "in_scope": true,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "A service-provider-assigned name to identify the type of sub account."
   },
@@ -516,6 +580,7 @@
     "type": "JSON",
     "nullable": true,
     "in_scope": true,
+    "level": "Conditional",
     "group": "Dimension",
     "description": "The set of tags assigned to tag sources that account for potential provider-defined or user-defined tag evaluations."
   }

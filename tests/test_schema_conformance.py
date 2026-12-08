@@ -9,6 +9,7 @@ in either direction.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -21,9 +22,11 @@ from curgen.schemas import (
     CUR2_COLUMNS_JSON,
     FOCUS_V1_4_COLUMNS_JSON,
     UnknownColumnTypeError,
+    column_levels,
     cur2_in_scope_columns,
     cur2_schema,
     focus_v1_4_in_scope_columns,
+    focus_v1_4_levels,
     focus_v1_4_schema,
     in_scope_columns,
     schema_from_pinned_json,
@@ -145,3 +148,48 @@ def test_cur2_schema_parquet_round_trip_preserves_map_types(tmp_path: Path) -> N
         if pa.types.is_map(field.type):
             assert read_back.schema.field(index).type == field.type
             assert read_back.column(index).to_pylist() == table.column(index).to_pylist()
+
+
+FOCUS_LEVEL_COUNTS = {"Mandatory": 21, "Conditional": 40, "Recommended": 4, "Optional": 0}
+
+
+def test_focus_levels_cover_every_column_with_expected_counts() -> None:
+    """Every FOCUS record declares a valid level, in the pinned v1.4 proportions."""
+    pinned = _read_pinned(FOCUS_V1_4_COLUMNS_JSON)
+    counts = dict.fromkeys(FOCUS_LEVEL_COUNTS, 0)
+    for column in pinned:
+        level = column.get("level")
+        assert level in FOCUS_LEVEL_COUNTS, f"{column['column_name']!r} has invalid level {level!r}"
+        counts[str(level)] += 1
+    assert counts == FOCUS_LEVEL_COUNTS
+
+
+def test_focus_v1_4_levels_helper_matches_pinned_json() -> None:
+    """``focus_v1_4_levels()`` returns exactly the pinned mapping, in pinned order."""
+    pinned = _read_pinned(FOCUS_V1_4_COLUMNS_JSON)
+    expected = {column["column_name"]: column["level"] for column in pinned}
+    levels = focus_v1_4_levels()
+    assert levels == expected
+    assert list(levels) == [column["column_name"] for column in pinned]
+    # The helper hands back a copy, so a caller cannot corrupt the cache.
+    levels["BilledCost"] = "Optional"
+    assert focus_v1_4_levels() == expected
+
+
+def test_cur2_records_have_no_level() -> None:
+    """The optional ``level`` field did not leak into CUR 2.0 pinned data."""
+    pinned = _read_pinned(CUR2_COLUMNS_JSON)
+    assert all("level" not in column for column in pinned)
+    assert column_levels(CUR2_COLUMNS_JSON) == {}
+    assert focus_v1_4_levels()
+
+
+def test_invalid_level_raises_clear_error(tmp_path: Path) -> None:
+    """An unrecognised level fails loudly, naming the column and the bad value."""
+    pinned = _read_pinned(FOCUS_V1_4_COLUMNS_JSON)
+    column_name = pinned[0]["column_name"]
+    pinned[0]["level"] = "Bogus"
+    mutated = tmp_path / FOCUS_V1_4_COLUMNS_JSON.name
+    mutated.write_text(json.dumps(pinned), encoding="utf-8")
+    with pytest.raises(ValueError, match=rf"{re.escape(column_name)}.*invalid level 'Bogus'"):
+        schema_from_pinned_json(mutated)

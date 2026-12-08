@@ -17,18 +17,19 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import pyarrow.parquet as pq
 import pytest
 from pydantic import ValidationError
 
 from curgen.cur2_files import read_cur2_table
 from curgen.director import FluxDirector
+from curgen.focus_files import read_focus_table
 from curgen.observers.cur2 import CUR2Observer
 from curgen.observers.focus import FocusObserver
 from curgen.scenario import (
     AccountConfig,
     SimulationConfig,
     load_scenario,
+    resolve_accounts,
     resolve_payer_account_ids,
 )
 
@@ -84,8 +85,7 @@ def read_cur_rows(output_dir: Path) -> list[dict[str, object]]:
 
 
 def read_focus_rows(output_dir: Path) -> list[dict[str, object]]:
-    path = output_dir / "focus" / "curgen-focus-v1_4.parquet"
-    return pq.read_table(path).to_pylist()
+    return read_focus_table(output_dir).to_pylist()
 
 
 @pytest.fixture
@@ -186,6 +186,42 @@ class TestResolvePayerAccountIds:
             AccountConfig(id=PROD, name="Prod", regions=["us-east-1"], payer_account_id=PAYER),
         ]
         assert resolve_payer_account_ids(accounts) == {PAYER: PAYER, PROD: PAYER}
+
+
+class TestResolveAccounts:
+    """Unit tests for the richer account resolver used by FOCUS identity columns."""
+
+    def test_standalone_account_is_self_payer(self) -> None:
+        accounts = [AccountConfig(id=PROD, name="Prod", regions=["us-east-1"])]
+        resolved = resolve_accounts(accounts)
+        assert set(resolved) == {PROD}
+        account = resolved[PROD]
+        assert account.id == PROD
+        assert account.name == "Prod"
+        assert account.payer_id == PROD
+        assert account.payer_name == "Prod"
+        assert account.account_type == "Standalone"
+
+    def test_payer_and_member_types_reflect_the_hierarchy(self) -> None:
+        accounts = [
+            AccountConfig(id=PAYER, name="Payer", regions=["us-east-1"]),
+            AccountConfig(id=PROD, name="Prod", regions=["us-east-1"], payer_account_id=PAYER),
+            AccountConfig(
+                id=STAGING, name="Staging", regions=["us-east-1"], payer_account_id=PAYER
+            ),
+        ]
+        resolved = resolve_accounts(accounts)
+
+        assert resolved[PAYER].account_type == "Management Account"
+        assert resolved[PAYER].payer_id == PAYER
+        assert resolved[PAYER].payer_name == "Payer"
+
+        for member_id, member_name in ((PROD, "Prod"), (STAGING, "Staging")):
+            member = resolved[member_id]
+            assert member.account_type == "Member Account"
+            assert member.name == member_name
+            assert member.payer_id == PAYER
+            assert member.payer_name == "Payer"
 
 
 class TestPayerHierarchyValidation:

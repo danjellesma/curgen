@@ -8,6 +8,12 @@ column name appears as a literal in this module. Renderers query the built
 populate; out-of-scope columns remain in the schema (CUR 2.0 consumers expect
 the full data dictionary) but may be left null.
 
+FOCUS v1.4 records additionally carry the specification's requirement level
+(``Mandatory``, ``Conditional``, ``Recommended`` or ``Optional``) in an optional
+``level`` key. It is metadata only — it does not affect the built schema — and it
+is optional so that ``schemas/cur2_columns.json``, which has no such notion, stays
+valid without it.
+
 Pinned ``type`` strings map explicitly and totally to pyarrow types; any
 unmapped string raises :class:`UnknownColumnTypeError` rather than silently
 defaulting:
@@ -83,6 +89,10 @@ class UnknownColumnTypeError(ValueError):
     """Raised when a pinned column's ``type`` string has no pyarrow mapping."""
 
 
+#: Requirement levels a pinned record may declare in its optional ``level`` key.
+COLUMN_LEVELS: frozenset[str] = frozenset({"Mandatory", "Conditional", "Recommended", "Optional"})
+
+
 @dataclass(frozen=True)
 class PinnedColumn:
     """One pinned column record from a ``schemas/*_columns.json`` file."""
@@ -93,6 +103,7 @@ class PinnedColumn:
     in_scope: bool
     group: str
     description: str
+    level: str | None = None
 
 
 def _parse_columns(raw: Any) -> tuple[PinnedColumn, ...]:
@@ -131,6 +142,15 @@ def _parse_columns(raw: Any) -> tuple[PinnedColumn, ...]:
         for key in ("nullable", "in_scope"):
             if not isinstance(entry[key], bool):
                 raise ValueError(f"Pinned column {name!r} has a non-boolean {key!r}")
+        level = entry.get("level")
+        if level is not None:
+            if not isinstance(level, str):
+                raise ValueError(f"Pinned column {name!r} has a non-string 'level'")
+            if level not in COLUMN_LEVELS:
+                raise ValueError(
+                    f"Pinned column {name!r} has invalid level {level!r}; "
+                    f"expected one of {sorted(COLUMN_LEVELS)}"
+                )
         columns.append(
             PinnedColumn(
                 name=name,
@@ -139,6 +159,7 @@ def _parse_columns(raw: Any) -> tuple[PinnedColumn, ...]:
                 in_scope=entry["in_scope"],
                 group=entry["group"],
                 description=entry["description"],
+                level=level,
             )
         )
     return tuple(columns)
@@ -179,6 +200,19 @@ def _schema_for(path: Path) -> pa.Schema:
 def _in_scope_for(path: Path) -> tuple[str, ...]:
     """Cached in-scope column names per resolved pinned-columns path."""
     return tuple(column.name for column in _load_columns(path) if column.in_scope)
+
+
+@cache
+def _levels_for(path: Path) -> tuple[tuple[str, str], ...]:
+    """Cached ``(column_name, level)`` pairs per resolved pinned-columns path.
+
+    Columns whose record carries no ``level`` key are omitted.
+    """
+    pairs: list[tuple[str, str]] = []
+    for column in _load_columns(path):
+        if column.level is not None:
+            pairs.append((column.name, column.level))
+    return tuple(pairs)
 
 
 def schema_from_pinned_json(path: str | Path) -> pa.Schema:
@@ -242,3 +276,30 @@ def focus_v1_4_in_scope_columns() -> tuple[str, ...]:
         Names of FOCUS v1.4 columns renderers are expected to populate.
     """
     return _in_scope_for(FOCUS_V1_4_COLUMNS_JSON.resolve())
+
+
+def column_levels(path: str | Path) -> dict[str, str]:
+    """Return ``column_name -> requirement level`` for a pinned JSON file.
+
+    Only columns whose record declares the optional ``level`` key appear in the
+    mapping, so files without requirement levels (CUR 2.0) yield an empty dict.
+
+    Args:
+        path: Path to a ``schemas/*_columns.json`` file.
+
+    Returns:
+        A mapping from column name to one of :data:`COLUMN_LEVELS`.
+    """
+    return dict(_levels_for(Path(path).resolve()))
+
+
+def focus_v1_4_levels() -> dict[str, str]:
+    """Return ``column_name -> FOCUS v1.4 requirement level`` in pinned order.
+
+    Cached through :func:`_levels_for`; the returned dict is a fresh copy, so
+    callers cannot corrupt the cache.
+
+    Returns:
+        A mapping from FOCUS v1.4 column name to one of :data:`COLUMN_LEVELS`.
+    """
+    return column_levels(FOCUS_V1_4_COLUMNS_JSON)

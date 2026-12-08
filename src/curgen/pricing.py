@@ -40,12 +40,107 @@ DEFAULT_BEDROCK_INPUT_PRICE = 1.0  # USD per million tokens
 DEFAULT_BEDROCK_OUTPUT_PRICE = 3.0  # USD per million tokens
 
 
+#: Ordered substring rules mapping CUR/AWS usage-type spelling to a
+#: vendor-neutral FOCUS meter label. Matching is case-insensitive, so region
+#: prefixes (``USW2-``, ``USE1-``, ``us-east-1-``) do not need stripping. A
+#: more specific rule must precede a more general one: ``EBS:VolumeP-IOPS``
+#: before ``EBS:VolumeUsage``, and ``-Storage`` before ``PIOPS``.
+_FOCUS_METER_RULES: tuple[tuple[str, str], ...] = (
+    # ECS Fargate
+    ("fargate-vcpu", "vCPU Usage"),
+    ("fargate-gb", "Memory Usage"),
+    # EBS
+    ("volumep-iops", "Provisioned IOPS"),
+    ("volumep-throughput", "Provisioned Throughput"),
+    ("ebs:volumeusage", "Block Volume Usage"),
+    # RDS / OpenSearch storage, including RDS PIOPS-Storage.
+    ("rds:chargedbackupusage", "Backup Storage"),
+    ("-storage", "Storage"),
+    ("piops", "Provisioned IOPS"),
+    # Compute / node usage.
+    ("amazoneks-hours", "Cluster Usage"),
+    ("esinstance", "Compute Usage"),
+    ("boxusage", "Compute Usage"),
+    ("instanceusage", "Compute Usage"),
+    ("nodeusage", "Compute Usage"),
+    ("node:", "Compute Usage"),
+    ("lambda-gb-second", "Compute Usage"),
+    # Security services.
+    ("kms-keys", "Key Storage"),
+    ("kms-request", "API Requests"),
+    ("awssecretsmanager-secrets", "Secret Storage"),
+    ("awssecretsmanagerapirequest", "API Requests"),
+    # API Gateway.
+    ("apigatewaymessage", "Message Units"),
+    ("apigatewayminute", "Connection Minutes"),
+    ("apigateway", "API Requests"),
+    # Bedrock token metres; the usage type embeds the model name and uses
+    # hyphen, underscore and camel-case spellings across offers.
+    ("-cache-read", "Cache Read Tokens"),
+    ("_cache_read", "Cache Read Tokens"),
+    ("cacheread", "Cache Read Tokens"),
+    ("-cache-write", "Cache Write Tokens"),
+    ("_cache_write", "Cache Write Tokens"),
+    ("cachewrite", "Cache Write Tokens"),
+    ("-input-tokens", "Input Tokens"),
+    ("_input_tokens", "Input Tokens"),
+    ("inputtokencount", "Input Tokens"),
+    ("-output-tokens", "Output Tokens"),
+    ("_output_tokens", "Output Tokens"),
+    ("outputtokencount", "Output Tokens"),
+    ("batchoutputtokens", "Output Tokens"),
+    # DynamoDB capacity/request units.
+    ("readcapacityunit", "Read Capacity Units"),
+    ("writecapacityunit", "Write Capacity Units"),
+    ("readrequestunits", "Read Request Units"),
+    ("writerequestunits", "Write Request Units"),
+    # Networking.
+    ("natgateway-bytes", "Data Transfer"),
+    ("natgateway-hours", "Network Connectivity"),
+    ("datatransfer", "Data Transfer"),
+    ("loadbalancerusage", "Load Balancer Usage"),
+    ("lcuusage", "Load Balancer Capacity Units"),
+    # Object storage and log storage. DynamoDB and CloudWatch Logs reuse
+    # TimedStorage-ByteHrs, so they pass an explicit meter.
+    ("timedstorage", "Object Storage"),
+    ("dataprocessing", "Log Ingestion"),
+    # Requests (Lambda, SQS, SNS, S3, KMS, API Gateway, Secrets Manager).
+    ("request", "API Requests"),
+)
+
+
+@functools.lru_cache(maxsize=1024)
+def default_focus_meter(usage_type: str) -> str:
+    """Map a CUR/AWS usage type to a vendor-neutral FOCUS meter label.
+
+    FOCUS renderers must not read ``usage_type`` directly, so every priced
+    ``LineItem`` carries this label instead. The mapping is
+    total: unknown usage types (including the empty string) return ``"Usage"``
+    rather than an empty string, which keeps ``SkuMeter`` non-null whenever a
+    ``SkuId`` can be built.
+
+    Args:
+        usage_type: An AWS usage type, e.g. ``BoxUsage:m5.large``,
+            ``USW2-EBS:VolumeP-IOPS.gp3`` or ``use1-ApiGatewayMessage``.
+
+    Returns:
+        A stable FOCUS meter label such as ``"Compute Usage"``.
+    """
+    normalised = usage_type.lower()
+    for fragment, meter in _FOCUS_METER_RULES:
+        if fragment in normalised:
+            return meter
+    return "Usage"
+
+
 @dataclass(frozen=True)
 class LineItem:
     """One line item representing a priced usage component for a resource over an interval.
 
     usage_type and operation are AWS vocabulary required for CUR/CUR 2.0 rendering.
-    The FOCUS renderer derives from unit, quantity, rate, and product_attributes (D0).
+    The FOCUS renderer derives from ``meter``, ``unit``, ``quantity``, ``rate`` and
+    ``product_attributes``. An empty ``meter`` is filled from
+    :func:`default_focus_meter` in ``__post_init__``; an explicit label wins.
     """
 
     usage_type: str
@@ -54,6 +149,12 @@ class LineItem:
     quantity: Decimal
     rate: Decimal
     product_attributes: dict[str, str] = field(default_factory=dict)
+    meter: str = ""
+
+    def __post_init__(self) -> None:
+        """Fill an omitted FOCUS meter label from the usage type."""
+        if not self.meter:
+            object.__setattr__(self, "meter", default_focus_meter(self.usage_type))
 
     @property
     def cost(self) -> Decimal:
@@ -749,6 +850,9 @@ class PricingLoader:
                 quantity=Decimal(str(storage_gb)),
                 rate=Decimal(str(storage_hourly_rate)),
                 product_attributes=product_attributes,
+                # S3 and CloudWatch Logs share this usage type; DynamoDB is
+                # table storage, not object or log storage.
+                meter="Storage",
             )
 
             if billing_mode == "PROVISIONED":
@@ -894,6 +998,7 @@ class PricingLoader:
                     quantity=Decimal(str(storage_gb)),
                     rate=Decimal("0.000342"),
                     product_attributes=product_attributes,
+                    meter="Storage",
                 ),
             ]
 
@@ -1519,6 +1624,7 @@ class PricingLoader:
                 quantity=item.quantity * desired_count,
                 rate=item.rate,
                 product_attributes=item.product_attributes,
+                meter=item.meter,
             )
             for item in task_items
         ]
@@ -3183,6 +3289,8 @@ class PricingLoader:
                     quantity=Decimal(str(stored_gb)) / Decimal("730"),
                     rate=Decimal(str(storage_per_gb_month)),
                     product_attributes={"region": region},
+                    # TimedStorage-ByteHrs is shared with S3 and DynamoDB.
+                    meter="Log Storage",
                 ),
                 LineItem(
                     usage_type=regional("DataProcessing-Bytes", region),
@@ -3219,6 +3327,7 @@ class PricingLoader:
                 quantity=Decimal(str(stored_gb)) / Decimal("730"),
                 rate=Decimal(str(DEFAULT_STORAGE_PER_GB_MONTH)),
                 product_attributes={"region": region},
+                meter="Log Storage",
             ),
             LineItem(
                 usage_type=regional("DataProcessing-Bytes", region),

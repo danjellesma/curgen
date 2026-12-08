@@ -22,9 +22,10 @@ are `in_scope` and populated, see [`reference/schema.md`](reference/schema.md). 
 present in the file but may be null, and some in-scope columns are not yet populated.
 
 ### FOCUS
-FinOps Cost and Reporting Specification — a vendor-neutral, emerging alternative to CUR. 65 columns,
-all in scope. `FocusObserver` renders it when you pass `curgen run --focus` (or set `output.focus_enabled`),
-into `focus/`. `curgen query` then exposes a `focus` view.
+FinOps Cost and Reporting Specification — a vendor-neutral, emerging alternative to CUR. CURGen's
+FOCUS output is **experimental**: it populates 48 of its 65 pinned columns. `FocusObserver` renders
+it when you pass `curgen run --focus` (or set `output.focus_enabled`), into monthly partitions under
+`focus/`. `curgen query` then exposes a `focus` view.
 
 ### Ground truth / answer key
 The **expected-cost record** of a run: for every resource transition, what it cost and why, and for

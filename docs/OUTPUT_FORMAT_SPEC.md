@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.5
+**Version:** 3.7
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,8 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.7 | 2026-12-06 | FOCUS v1.4 is now streamed and partitioned by calendar month like CUR 2.0 (`focus/data/BILLING_PERIOD=...` + per-month manifest); the single-file layout is retired; `curgen query` globs all partitions into the `focus` view; FOCUS remains hourly. |
+| 3.6 | 2026-12-06 | FOCUS v1.4 now populates 48 of 65 columns: SKU identity (`SkuId`, `SkuMeter`, `SkuPriceId`, `SkuPriceDetails`), billing/sub-account names and types, host provider, invoice detail IDs, pricing category and unit prices, region display names, availability zones, resource names, charge descriptions and FOCUS unit spellings. `ChargeClass` remains null (no corrections); the 16 commitment/capacity-allocation/contract columns remain null. |
 | 3.5 | 2026-11-08 | CUR 2.0 tag maps use AWS's key prefixes (`user_` in `resource_tags`, `resourceTags/` in `tags`); the `product` map and the derived product/pricing columns (SKU, rate IDs, location, operation, unit, instance family, product family, legal entity, availability zone) are populated; CloudFront data-transfer usage is hourly, not the monthly total repeated; 30 commitment/split-cost/tax/transfer columns are marked out of scope. |
 | 3.4 | 2026-10-17 | FOCUS v1.4 is reachable: `curgen run --focus` / `output.focus_enabled`. FOCUS `BillingPeriodStart`/`End`/`InvoiceId` are per calendar month, matching CUR. FOCUS no longer bills the partial hour a resource launched in. `curgen query` runs in UTC. |
 | 3.3 | 2026-10-17 | `--fidelity aggregated` / `output.cur.aggregation_enabled` work: usage before the last `hourly_window_days` days is rolled up to daily rows (see §Daily aggregation). `full` is the default. |
@@ -37,7 +39,10 @@ so successive runs accumulate side by side. Every path in this document, and the
 │   └── metadata/BILLING_PERIOD={YYYY-MM}/
 │       └── curgen-cur2-Manifest.json
 ├── focus/                             # only with --focus (§1b)
-│   ├── curgen-focus-v1_4.parquet
+│   ├── data/BILLING_PERIOD={YYYY-MM}/
+│   │   └── curgen-focus-v1_4.parquet   # one per calendar month the run touches
+│   ├── metadata/BILLING_PERIOD={YYYY-MM}/
+│   │   └── curgen-focus-Manifest.json
 │   └── README.md
 ├── ground_truth/                      # unless --no-ground-truth
 │   ├── ground_truth_{YYYY-MM-DD}.jsonl
@@ -248,7 +253,7 @@ df = table.to_pandas()
 
 ## 1b. FOCUS v1.4 (opt-in: `--focus`)
 
-CURGen also renders FOCUS v1.4 through `FocusObserver` (`src/curgen/observers/focus.py`). It is pinned against `schemas/focus_v1_4_columns.json` (65 columns, all in scope) and built by `curgen.schemas.focus_v1_4_schema()`. Like `CUR2Observer`, it is ledger-driven: rendering happens once, in `finalize()`.
+CURGen also renders FOCUS v1.4 through `FocusObserver` (`src/curgen/observers/focus.py`). **FOCUS output is experimental:** it is a preview, not the supported format, and currently populates 48 of the 65 pinned columns (`schemas/focus_v1_4_columns.json`; the other 17 are present-but-null: `ChargeClass` plus the 16 feature-gated commitment/capacity/allocation/contract columns). It is built by `curgen.schemas.focus_v1_4_schema()`. Like `CUR2Observer`, it is ledger-driven: rendering happens once, in `finalize()`, one calendar month at a time. Within a month it expands one window of hours at a time and streams Arrow chunks to that month's file, so no step holds the whole run's rows in memory.
 
 It is **off by default**. Turn it on with `curgen run --focus` or with `output.focus_enabled: true` in the scenario; `--no-focus` forces it off. It renders from the same interval ledger as CUR 2.0, so:
 
@@ -256,23 +261,42 @@ It is **off by default**. Turn it on with `curgen run --focus` or with `output.f
 - **Costs agree.** FOCUS has one row per hourly CUR row, at the same cost.
 - **Billing periods agree.** `BillingPeriodStart` / `BillingPeriodEnd` / `InvoiceId` are the calendar month and per-month invoice of the CUR row (§Billing periods).
 
-Two differences from CUR remain:
+One difference from CUR remains:
 
 - **Always hourly.** FOCUS ignores `--fidelity aggregated`. Under aggregation, FOCUS and CUR have different row counts, but the same totals.
-- **One file per run.** FOCUS is not partitioned by month.
-- **Not built for scale.** FOCUS still expands every hour in one pass and builds per-row Python lists. On `scale/10k_resources`, `--focus` raises peak RSS from 1.10 to 4.55 GB and run time from 7 to 22 s. Avoid it on `scale/50k_resources` and `scale/100k_resources`.
 
-All three agreements are asserted in `tests/test_cli_focus.py`. It writes:
+### Path pattern
+
+FOCUS is partitioned by calendar month in the same shape as CUR 2.0:
 
 ```
 focus/
-├── curgen-focus-v1_4.parquet
+├── data/BILLING_PERIOD={YYYY-MM}/
+│   └── curgen-focus-v1_4.parquet      # one per calendar month the run touches
+├── metadata/BILLING_PERIOD={YYYY-MM}/
+│   └── curgen-focus-Manifest.json
 └── README.md
 ```
 
+There is one partition per calendar month that the simulation window `[start, end)` overlaps, even if no usage falls in it. A row belongs to the month its `ChargePeriodStart` falls in; rows are hourly and months start on the hour, so no row spans two months. `BillingPeriodStart` / `BillingPeriodEnd` are the full calendar month (first of the month 00:00 UTC to the first of the next month), even when the run covers only part of it. `InvoiceId` is `curgen-<seed>-<YYYYMM>`, one invoice per month, and `InvoiceDetailId` is unique within an invoice.
+
+Each `curgen-focus-Manifest.json` holds:
+
+| Field | Meaning |
+|---|---|
+| `exportName` | `"curgen-focus"` |
+| `billingPeriod` | `{"start", "end"}`: the month's bounds, ISO 8601 UTC |
+| `dataFiles` | that month's data files, relative to `focus/` |
+| `rowCount` | the total rows in `dataFiles` |
+| `columns` | `[{"name", "type"}]` for every column, in pinned order |
+
+As with CUR 2.0, a `BILLING_PERIOD=` directory is read as a hive partition by default; pass `partitioning=None` (pyarrow) or `hive_partitioning=false` (DuckDB) if you need exactly the pinned schema. `curgen query` already does.
+
+All three agreements are asserted in `tests/test_cli_focus.py`; the partition layout and CUR reconciliation at scale are asserted in `tests/test_focus_scale.py`.
+
 `focus/README.md` carries a **thinness caveat** that any consumer must read before trusting a passing FOCUS validator: CURGen models no reservations, savings plans, negotiated discounts, or amortized prepaid commitments, so on every row `EffectiveCost == BilledCost == ContractedCost == ListCost` and `ChargeCategory == "Usage"`. A green FOCUS validator confirms schema/structural conformance only — not commitment-discount, credit, refund, or tax coverage.
 
-`curgen query` (§1, above) registers a `focus` view whenever `focus/curgen-focus-v1_4.parquet` exists in the run directory.
+`curgen query` (§1, above) registers every `focus/data/**/*.parquet` file as one DuckDB view named `focus` whenever the run wrote FOCUS output.
 
 ---
 

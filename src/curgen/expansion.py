@@ -21,6 +21,7 @@ from typing import Any
 import polars as pl
 
 from curgen.billing_interval import BillingInterval
+from curgen.focus_metadata import focus_service_info
 from curgen.pricing import LineItem, PricingLoader
 
 # CUR column headers following AWS CUR specification (legacy 1.0 schema)
@@ -1051,52 +1052,11 @@ class _IntervalFocusMetadata:
     pricing_unit: str
 
 
-# resource_type -> (ServiceName, ServiceCategory, ServiceSubcategory), following
-# the FOCUS v1.4 service taxonomy. Keyed by `Resource.resource_type` (not CUR's
-# `product_code`) so that services sharing a CUR product code (e.g. NAT
-# Gateway and EC2 both bill under "AmazonEC2") still resolve to distinct FOCUS
-# service identities.
-_FOCUS_SERVICE_INFO: dict[str, tuple[str, str, str]] = {
-    "ec2": ("Amazon Elastic Compute Cloud", "Compute", "Virtual Machine"),
-    "elb": ("Amazon Elastic Load Balancing", "Networking", "Load Balancing"),
-    "ebs": ("Amazon Elastic Block Store", "Storage", "Block Storage"),
-    "lambda": ("AWS Lambda", "Compute", "Serverless"),
-    "dynamodb": ("Amazon DynamoDB", "Databases", "NoSQL Database"),
-    "eks_cluster": ("Amazon Elastic Kubernetes Service", "Containers", "Container Orchestration"),
-    "eks_nodegroup": (
-        "Amazon Elastic Kubernetes Service",
-        "Containers",
-        "Container Orchestration",
-    ),
-    "ecs_service": ("Amazon Elastic Container Service", "Containers", "Container Orchestration"),
-    "ecs_task": ("Amazon Elastic Container Service", "Containers", "Container Orchestration"),
-    "elasticache": ("Amazon ElastiCache", "Databases", "Caching"),
-    "redshift": ("Amazon Redshift", "Analytics", "Data Warehouse"),
-    "opensearch": ("Amazon OpenSearch Service", "Analytics", "Search"),
-    "rds": ("Amazon Relational Database Service", "Databases", "Relational Database"),
-    "s3": ("Amazon Simple Storage Service", "Storage", "Object Storage"),
-    "sqs": ("Amazon Simple Queue Service", "Application Integration", "Messaging"),
-    "sns": ("Amazon Simple Notification Service", "Application Integration", "Messaging"),
-    "natgateway": ("Amazon Virtual Private Cloud", "Networking", "NAT Gateway"),
-    "cloudfront": ("Amazon CloudFront", "Networking", "Content Delivery Network"),
-    "cloudwatchlogs": ("Amazon CloudWatch", "Management and Governance", "Monitoring"),
-    "kms": ("AWS Key Management Service", "Security, Identity, & Compliance", "Key Management"),
-    "apigateway": ("Amazon API Gateway", "Application Integration", "API Management"),
-    "secretsmanager": (
-        "AWS Secrets Manager",
-        "Security, Identity, & Compliance",
-        "Secrets Management",
-    ),
-    "bedrock": (
-        "Amazon Bedrock",
-        "Artificial Intelligence",
-        "Foundation Models",
-    ),
-}
-
-_FOCUS_DEFAULT_SERVICE_INFO: tuple[str, str, str] = ("AWS", "Other", "Other")
-
-
+# Service identity is resolved by resource type (not CUR's `product_code`) so
+# that services sharing a CUR product code (e.g. NAT Gateway and EC2 both bill
+# under "AmazonEC2") still resolve to distinct FOCUS service identities. The
+# table lives in `curgen.focus_metadata` so the renderer and its conformance
+# tests share one source of truth.
 def get_interval_focus_metadata(
     interval: BillingInterval,
     pricing_loader: PricingLoader,
@@ -1117,14 +1077,11 @@ def get_interval_focus_metadata(
         The resolved vendor-neutral per-interval FOCUS metadata.
     """
     cur_meta = get_interval_cur_metadata(interval, pricing_loader)
-    svc = interval.resource_type.lower().replace("-", "_")
-    service_name, service_category, service_subcategory = _FOCUS_SERVICE_INFO.get(
-        svc, _FOCUS_DEFAULT_SERVICE_INFO
-    )
+    service = focus_service_info(interval.resource_type)
     return _IntervalFocusMetadata(
-        service_name=service_name,
-        service_category=service_category,
-        service_subcategory=service_subcategory,
+        service_name=service.name,
+        service_category=service.category,
+        service_subcategory=service.subcategory,
         resource_type=interval.resource_type,
         region=interval.region,
         base_cost=cur_meta.base_cost,

@@ -34,8 +34,13 @@ runtime.
 
 ## FOCUS cost
 
-On `scale/10k_resources`, `--focus` raised peak memory from 1.10 to 4.55 GB and run time from 7 to
-22 s. Avoid it on `scale/50k_resources` and `scale/100k_resources`.
+FOCUS is now streamed and partitioned by calendar month like CUR 2.0, so it no longer raises peak
+memory. On `scale/10k_resources --fidelity full --no-ground-truth`, CUR-only took 25.2 s and
+peaked at 1.37 GB (13.8 MB, 1,577,000 rows); CUR + FOCUS took 57.0 s and also peaked at 1.37 GB
+(13.8 MB CUR + 10.4 MB FOCUS, 1,577,000 rows each). Rendering FOCUS adds CPU and output size, not
+memory; the old 4.55 GB figure described the pre-streaming renderer.
+`tests/test_focus_scale.py` re-runs this scenario and asserts the partition layout and CUR/FOCUS
+reconciliation, not RSS.
 
 ## Reading these numbers
 

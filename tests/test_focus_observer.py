@@ -11,17 +11,25 @@ data.
 from __future__ import annotations
 
 import dataclasses
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pyarrow as pa  # type: ignore[import-untyped]
-import pyarrow.parquet as pq
 import pytest
 
 from curgen.billing_interval import IntervalLedger
 from curgen.expansion import get_interval_focus_metadata
-from curgen.models import EC2Resource, NATGatewayResource, ResourceState
+from curgen.focus_files import focus_parquet_files, read_focus_table
+from curgen.models import (
+    EBSResource,
+    EBSState,
+    EC2Resource,
+    ELBResource,
+    NATGatewayResource,
+    ResourceState,
+)
 from curgen.observers.focus import (
     _FOCUS_README_FILENAME,
     FocusObserver,
@@ -38,7 +46,6 @@ ACCOUNT_ID = "111122223333"
 ACCOUNT_NAME = "Test Account"
 REGION = "us-east-1"
 INSTANCE_TYPE = "m5.large"
-FOCUS_RELPATH = Path("focus") / "curgen-focus-v1_4.parquet"
 
 _AWS_VOCAB_SUBSTRINGS = ("usage_type", "usagetype", "operation")
 
@@ -49,12 +56,13 @@ def make_ec2(
     tags: dict[str, str] | None = None,
     state: ResourceState = ResourceState.RUNNING,
     instance_type: str = INSTANCE_TYPE,
+    region: str = REGION,
 ) -> EC2Resource:
     """Build an EC2 resource with sensible defaults for observer tests."""
     return EC2Resource(
         id=resource_id,
         account_id=ACCOUNT_ID,
-        region=REGION,
+        region=region,
         state=state,
         created_at=T0,
         instance_type=instance_type,
@@ -101,8 +109,8 @@ def ledger_running_window(resource: EC2Resource, start: datetime, end: datetime)
 
 
 def read_focus(tmp_path: Path) -> pa.Table:
-    """Read the emitted FOCUS Parquet file for the given output directory."""
-    return pq.read_table(tmp_path / FOCUS_RELPATH)
+    """Read the emitted FOCUS Parquet partitions for the given output directory."""
+    return read_focus_table(tmp_path)
 
 
 def pylist(table: pa.Table, name: str) -> list[Any]:
@@ -133,9 +141,11 @@ class TestEmittedSchemaConformance:
         assert table.num_rows == 3
 
     def test_empty_ledger_writes_schema_complete_empty_file(self, tmp_path: Path) -> None:
-        """Finalizing with no intervals writes a 0-row file with the full schema."""
+        """Finalizing with no intervals writes one 0-row file with the full schema."""
         make_observer(tmp_path, IntervalLedger(), WorldState(seed=1)).finalize()
 
+        (data_file,) = focus_parquet_files(tmp_path)
+        assert data_file.parent.name == "BILLING_PERIOD=2026-01"
         table = read_focus(tmp_path)
         assert table.num_rows == 0
         assert table.schema.equals(focus_v1_4_schema(), check_metadata=False)
@@ -362,6 +372,274 @@ class TestThinnessReadme:
         # second call overwrites cleanly rather than erroring or duplicating
         path2 = write_focus_thinness_readme(tmp_path)
         assert path == path2
+
+
+class TestServiceMetadataColumns:
+    """Region, zone and unit columns come from the shared FOCUS metadata tables."""
+
+    def test_region_name_is_display_value_not_region_id(self, tmp_path: Path) -> None:
+        """RegionName is the human-readable name while RegionId stays the code."""
+        resource = make_ec2("i-region")
+        world = WorldState(seed=1)
+        world.add_resource(resource)
+        ledger = ledger_running_window(resource, T0, T0 + timedelta(hours=1))
+        make_observer(tmp_path, ledger, world).finalize()
+
+        table = read_focus(tmp_path)
+        assert pylist(table, "RegionId") == [REGION]
+        assert pylist(table, "RegionName") == ["US East (N. Virginia)"]
+
+    def test_availability_zone_for_zonal_and_regional_resources(self, tmp_path: Path) -> None:
+        """Zonal services report region + 'a'; regional services leave it null."""
+        ec2 = make_ec2("i-zonal")
+        elb = ELBResource(
+            id="elb-regional",
+            account_id=ACCOUNT_ID,
+            region=REGION,
+            state=ResourceState.ACTIVE,
+            created_at=T0,
+            load_balancer_arn=f"arn:aws:elasticloadbalancing:{REGION}:{ACCOUNT_ID}:loadbalancer/app/x/1",
+            load_balancer_name="regional-alb",
+            lb_type="application",
+            scheme="internet-facing",
+            lcu_hours=10.0,
+            dns_name="x.us-east-1.elb.amazonaws.com",
+        )
+        world = WorldState(seed=1)
+        world.add_resource(ec2)
+        world.add_resource(elb)
+        ledger = IntervalLedger()
+        for resource in (ec2, elb):
+            ledger.record_change(resource, T0)
+        ledger.close_all(T0 + timedelta(hours=1))
+        make_observer(tmp_path, ledger, world).finalize()
+
+        table = read_focus(tmp_path)
+        by_type: dict[str, set[str | None]] = {}
+        for row in table.to_pylist():
+            by_type.setdefault(row["ResourceType"], set()).add(row["AvailabilityZone"])
+        assert by_type["ec2"] == {f"{REGION}a"}
+        assert by_type["elb"] == {None}
+
+    def test_consumed_and_pricing_units_use_focus_spelling(self, tmp_path: Path) -> None:
+        """CUR unit spellings such as Hrs/GB-Mo/IOPS-Mo/MBps-Mo are translated."""
+        ec2 = make_ec2("i-units")
+        ebs = EBSResource(
+            id="vol-units",
+            account_id=ACCOUNT_ID,
+            region=REGION,
+            state=ResourceState.RUNNING,
+            created_at=T0,
+            volume_type="gp3",
+            size_gb=100,
+            iops=4000,
+            throughput=200,
+            ebs_state=EBSState.IN_USE,
+        )
+        world = WorldState(seed=1)
+        world.add_resource(ec2)
+        world.add_resource(ebs)
+        ledger = IntervalLedger()
+        for resource in (ec2, ebs):
+            ledger.record_change(resource, T0)
+        ledger.close_all(T0 + timedelta(hours=1))
+        make_observer(tmp_path, ledger, world).finalize()
+
+        table = read_focus(tmp_path)
+        assert set(pylist(table, "ConsumedUnit")) == {
+            "Hours",
+            "GB-Months",
+            "IOPS-Months",
+            "MBps-Months",
+        }
+        assert pylist(table, "ConsumedUnit") == pylist(table, "PricingUnit")
+        for row in table.to_pylist():
+            assert row["ConsumedUnit"] not in {"Hrs", "GB-Mo", "IOPS-Mo", "MBps-Mo"}
+
+
+class TestResourceIdentityColumns:
+    """ResourceName and ChargeDescription are human-facing, never ID echoes."""
+
+    def test_resource_name_comes_from_name_tag_or_is_null(self, tmp_path: Path) -> None:
+        """A Name tag yields a display name; no tag means null, never the ID."""
+        named = make_ec2("i-named", tags={"Name": "web-server"})
+        unnamed = make_ec2("i-unnamed")
+        world = WorldState(seed=1)
+        world.add_resource(named)
+        world.add_resource(unnamed)
+        ledger = IntervalLedger()
+        for resource in (named, unnamed):
+            ledger.record_change(resource, T0)
+        ledger.close_all(T0 + timedelta(hours=1))
+        make_observer(tmp_path, ledger, world).finalize()
+
+        table = read_focus(tmp_path)
+        names = dict(zip(pylist(table, "ResourceId"), pylist(table, "ResourceName"), strict=True))
+        assert names["i-named"] == "web-server"
+        assert names["i-unnamed"] is None
+        for resource_id, name in names.items():
+            assert name != resource_id
+
+    def test_resource_name_uses_model_name_field_for_named_services(self, tmp_path: Path) -> None:
+        """ELB's user-assigned name becomes ResourceName."""
+        elb = ELBResource(
+            id="elb-named",
+            account_id=ACCOUNT_ID,
+            region=REGION,
+            state=ResourceState.ACTIVE,
+            created_at=T0,
+            load_balancer_arn=f"arn:aws:elasticloadbalancing:{REGION}:{ACCOUNT_ID}:loadbalancer/app/x/1",
+            load_balancer_name="my-alb",
+            lb_type="application",
+            scheme="internet-facing",
+            lcu_hours=5.0,
+            dns_name="x.us-east-1.elb.amazonaws.com",
+        )
+        world = WorldState(seed=1)
+        world.add_resource(elb)
+        ledger = ledger_running_window(elb, T0, T0 + timedelta(hours=1))
+        make_observer(tmp_path, ledger, world).finalize()
+
+        table = read_focus(tmp_path)
+        assert set(pylist(table, "ResourceName")) == {"my-alb"}
+
+    def test_charge_description_is_never_null_and_names_the_region(self, tmp_path: Path) -> None:
+        """Every row gets a description built from service, meter and region."""
+        resource = make_ec2("i-desc", tags={"Name": "web-server"})
+        world = WorldState(seed=1)
+        world.add_resource(resource)
+        ledger = ledger_running_window(resource, T0, T0 + timedelta(hours=2))
+        make_observer(tmp_path, ledger, world).finalize()
+
+        table = read_focus(tmp_path)
+        descriptions = pylist(table, "ChargeDescription")
+        assert len(descriptions) == 2
+        for description in descriptions:
+            assert description
+            assert "Amazon Elastic Compute Cloud" in description
+            assert "Compute Usage" in description
+            assert "US East (N. Virginia)" in description
+            assert "web-server" in description
+
+
+class TestSkuIdentityColumns:
+    """SkuId/SkuMeter/SkuPriceId/SkuPriceDetails give vendor-neutral SKU identity."""
+
+    def test_sku_columns_populated_for_ec2(self, tmp_path: Path) -> None:
+        """Every row carries a meter, a stable SKU ID and parsed price details."""
+        resource = make_ec2("i-sku")
+        world = WorldState(seed=1)
+        world.add_resource(resource)
+        ledger = ledger_running_window(resource, T0, T0 + timedelta(hours=3))
+        make_observer(tmp_path, ledger, world).finalize()
+
+        table = read_focus(tmp_path)
+        assert set(pylist(table, "SkuMeter")) == {"Compute Usage"}
+        sku_ids = pylist(table, "SkuId")
+        sku_price_ids = pylist(table, "SkuPriceId")
+        assert all(sku_id.startswith("SKU-") for sku_id in sku_ids)
+        assert all(price_id.startswith("SKUPRICE-") for price_id in sku_price_ids)
+        # One component, one price entry: every hourly row is the same SKU.
+        assert len(set(sku_ids)) == 1
+        assert len(set(sku_price_ids)) == 1
+
+        details = [json.loads(raw) for raw in pylist(table, "SkuPriceDetails")]
+        assert len({json.dumps(entry, sort_keys=True) for entry in details}) == 1
+        assert details[0]["InstanceType"] == INSTANCE_TYPE
+        assert details[0]["x_Meter"] == "Compute Usage"
+        assert details[0]["x_Service"] == "ec2"
+        assert details[0]["x_Region"] == REGION
+
+    def test_same_functionality_across_regions_shares_sku_not_price(self, tmp_path: Path) -> None:
+        """SkuId ignores region/price; SkuPriceId is region- and price-specific."""
+        east = make_ec2("i-east", region="us-east-1")
+        west = make_ec2("i-west", region="us-west-2")
+
+        east_world = WorldState(seed=1)
+        east_world.add_resource(east)
+        make_observer(
+            tmp_path / "east",
+            ledger_running_window(east, T0, T0 + timedelta(hours=1)),
+            east_world,
+        ).finalize()
+
+        west_world = WorldState(seed=1)
+        west_world.add_resource(west)
+        make_observer(
+            tmp_path / "west",
+            ledger_running_window(west, T0, T0 + timedelta(hours=1)),
+            west_world,
+        ).finalize()
+
+        east_row = read_focus(tmp_path / "east").to_pylist()[0]
+        west_row = read_focus(tmp_path / "west").to_pylist()[0]
+        assert east_row["SkuId"] == west_row["SkuId"]
+        assert east_row["SkuPriceId"] != west_row["SkuPriceId"]
+        assert east_row["RegionId"] != west_row["RegionId"]
+
+    def test_sku_price_details_are_consistent_per_sku_price_id(self, tmp_path: Path) -> None:
+        """Every SkuPriceId always carries the same JSON details object."""
+        ec2 = make_ec2("i-details")
+        ebs = EBSResource(
+            id="vol-details",
+            account_id=ACCOUNT_ID,
+            region=REGION,
+            state=ResourceState.RUNNING,
+            created_at=T0,
+            volume_type="gp3",
+            size_gb=100,
+            iops=4000,
+            throughput=200,
+            ebs_state=EBSState.IN_USE,
+        )
+        world = WorldState(seed=1)
+        world.add_resource(ec2)
+        world.add_resource(ebs)
+        ledger = IntervalLedger()
+        for resource in (ec2, ebs):
+            ledger.record_change(resource, T0)
+        ledger.close_all(T0 + timedelta(hours=2))
+        make_observer(tmp_path, ledger, world).finalize()
+
+        details_by_price_id: dict[str, set[str]] = {}
+        for row in read_focus(tmp_path).to_pylist():
+            assert row["SkuPriceDetails"] is not None
+            parsed = json.loads(row["SkuPriceDetails"])
+            assert isinstance(parsed, dict)
+            assert parsed["x_Meter"]
+            details_by_price_id.setdefault(row["SkuPriceId"], set()).add(
+                json.dumps(parsed, sort_keys=True)
+            )
+        assert details_by_price_id
+        for sku_price_id, variants in details_by_price_id.items():
+            assert len(variants) == 1, (sku_price_id, variants)
+
+
+class TestChunkedRendering:
+    """Rendering a period in several chunks must not reset the detail-ID sequence."""
+
+    def test_invoice_detail_ids_stay_unique_across_chunks(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A forced 2-row render chunk still yields one unique ID sequence."""
+        monkeypatch.setattr("curgen.observers.focus._RENDER_CHUNK_ROWS", 2)
+        world = WorldState(seed=1)
+        resources = [make_ec2("i-a"), make_ec2("i-b")]
+        ledger = IntervalLedger()
+        for resource in resources:
+            world.add_resource(resource)
+            ledger.record_change(resource, T0)
+        ledger.close_all(T0 + timedelta(hours=3))
+        make_observer(tmp_path, ledger, world).finalize()
+
+        table = read_focus(tmp_path)
+        assert table.num_rows == 6
+        invoice_ids = set(pylist(table, "InvoiceId"))
+        assert invoice_ids == {"curgen-42-202601"}
+        invoice_id = invoice_ids.pop()
+        assert pylist(table, "InvoiceDetailId") == [
+            f"{invoice_id}-{ordinal:08d}" for ordinal in range(1, 7)
+        ]
 
 
 class TestUsageHoursHourlyExpansion:

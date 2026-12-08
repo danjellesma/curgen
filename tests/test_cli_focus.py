@@ -19,10 +19,10 @@ import pyarrow.parquet as pq
 import pytest
 
 from curgen.cur2_files import cur2_parquet_files, read_cur2_table
+from curgen.focus_files import focus_parquet_files, read_focus_table
 
 PROJECT_ROOT = Path(__file__).parent.parent
 SCENARIO = PROJECT_ROOT / "scenarios" / "teaching" / "cost_change_detection.yaml"
-FOCUS_FILE = Path("focus") / "curgen-focus-v1_4.parquet"
 
 
 def _run(output_dir: Path, *extra: str, scenario: Path = SCENARIO) -> Path:
@@ -66,14 +66,14 @@ class TestFocusFlag:
         assert not (runs["default"] / "focus").exists()
 
     def test_focus_writes_parquet_and_caveat(self, runs: dict[str, Path]) -> None:
-        assert (runs["focus"] / FOCUS_FILE).is_file()
+        assert focus_parquet_files(runs["focus"])
         assert (runs["focus"] / "focus" / "README.md").is_file()
 
     def test_focus_does_not_change_cur(self, runs: dict[str, Path]) -> None:
         assert _cur_digest(runs["focus"]) == _cur_digest(runs["default"])
 
     def test_focus_costs_match_cur(self, runs: dict[str, Path]) -> None:
-        focus = pq.read_table(runs["focus"] / FOCUS_FILE).to_pylist()
+        focus = read_focus_table(runs["focus"]).to_pylist()
         cur = read_cur2_table(runs["focus"]).to_pylist()
         assert len(focus) == len(cur)
         assert float(sum(r["BilledCost"] for r in focus)) == pytest.approx(
@@ -81,7 +81,7 @@ class TestFocusFlag:
         )
 
     def test_billing_period_and_invoice_agree_with_cur(self, runs: dict[str, Path]) -> None:
-        focus = pq.read_table(runs["focus"] / FOCUS_FILE).to_pylist()
+        focus = read_focus_table(runs["focus"]).to_pylist()
         cur = read_cur2_table(runs["focus"]).to_pylist()
         assert {
             (r["BillingPeriodStart"], r["BillingPeriodEnd"], r["InvoiceId"]) for r in focus
@@ -109,7 +109,10 @@ class TestFocusFlag:
             cwd=PROJECT_ROOT,
         )
         assert result.returncode == 0, result.stderr
-        assert str(pq.ParquetFile(runs["focus"] / FOCUS_FILE).metadata.num_rows) in result.stdout
+        total_rows = sum(
+            pq.ParquetFile(path).metadata.num_rows for path in focus_parquet_files(runs["focus"])
+        )
+        assert str(total_rows) in result.stdout
 
 
 class TestFocusPrecedence:
@@ -123,7 +126,7 @@ class TestFocusPrecedence:
 
     def test_scenario_setting_turns_it_on(self, focus_on_scenario: Path, tmp_path: Path) -> None:
         run_dir = _run(tmp_path / "out", scenario=focus_on_scenario)
-        assert (run_dir / FOCUS_FILE).is_file()
+        assert focus_parquet_files(run_dir)
 
     def test_no_focus_beats_the_scenario(self, focus_on_scenario: Path, tmp_path: Path) -> None:
         run_dir = _run(tmp_path / "out", "--no-focus", scenario=focus_on_scenario)
@@ -148,7 +151,7 @@ class TestEverythingAtOnce:
             "BILLING_PERIOD=2024-02",
         ]
         cur = read_cur2_table(run_dir).to_pylist()
-        focus = pq.read_table(run_dir / FOCUS_FILE).to_pylist()
+        focus = read_focus_table(run_dir).to_pylist()
         daily_days = {
             r["line_item_usage_start_date"].date().isoformat()
             for r in cur

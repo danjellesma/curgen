@@ -1,4 +1,4 @@
-.PHONY: install test test-parallel test-fast lint typecheck format clean all ci help import-pricing docs docs-build run-example
+.PHONY: install test test-parallel test-fast lint typecheck format clean all ci help import-pricing docs docs-build run-example focus-validate
 
 help:
 	@echo "CURGen Development Commands"
@@ -16,6 +16,7 @@ help:
 	@echo "  make import-pricing SRC=dir - Validate a pricing artifact and import it into pricing/"
 	@echo "  make docs         - Serve the documentation site locally"
 	@echo "  make docs-build   - Build the documentation site into site/ (strict)"
+	@echo "  make focus-validate - Run the opt-in external FOCUS 1.4 validator (slow, downloads rules)"
 	@echo ""
 
 install:
@@ -63,6 +64,11 @@ ci: lint typecheck
 # Development shortcuts
 run-example:
 	uv run curgen run --scenario=scenarios/teaching/cost_change_detection.yaml --output=./output --dry-run
+
+# Opt-in: validates a full-lifecycle run with the upstream focus-validator, which
+# downloads the FOCUS 1.4 rule set on first use. Excluded from `make test`/`ci`.
+focus-validate:
+	CURGEN_RUN_FOCUS_VALIDATOR=1 uv run pytest tests/test_focus_validator.py -v
 
 # Validate an externally produced pricing artifact and copy it into pricing/.
 # SRC is the handoff directory (aws_pricing.json + manifest.json) or the file itself.
