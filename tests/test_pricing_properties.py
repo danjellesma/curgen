@@ -37,6 +37,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+from typing import Any
 
 import pytest
 from hypothesis import given
@@ -60,6 +61,25 @@ _EC2_REGION_TYPE_PAIRS: list[tuple[str, str]] = [
     (region, itype) for region, region_data in _SERVICES["ec2"].items() for itype in region_data
 ]
 
+
+class _FreshLoader(PricingLoader):
+    """A new ``PricingLoader`` (empty memo caches) without re-reading the JSON.
+
+    Every example builds its own loader so the memoization properties start from
+    cold caches; re-parsing the 5.7 MB pricing file for each of those ~550
+    examples was most of this module's runtime. The data is parsed once, into a
+    copy separate from ``_PRICING_JSON`` above, so the source-tie test still
+    compares the loader against data the loader never touched.
+    """
+
+    _parsed: dict[str, Any] | None = None
+
+    def _load_pricing_data(self, pricing_file: Path) -> dict[str, Any]:
+        if _FreshLoader._parsed is None:
+            _FreshLoader._parsed = super()._load_pricing_data(pricing_file)
+        return _FreshLoader._parsed
+
+
 _EBS_VOLUME_TYPES: list[str] = list(_SERVICES["ebs"]["us-east-1"].keys())
 _ELB_TYPES: list[str] = list(_SERVICES["elb"]["us-east-1"].keys())
 
@@ -72,7 +92,7 @@ _ELB_TYPES: list[str] = list(_SERVICES["elb"]["us-east-1"].keys())
 @given(pair=st.sampled_from(_EC2_REGION_TYPE_PAIRS))
 def test_ec2_hourly_price_matches_json_source(pair: tuple[str, str]) -> None:
     region, instance_type = pair
-    loader = PricingLoader(pricing_file=_PRICING_FILE)
+    loader = _FreshLoader(pricing_file=_PRICING_FILE)
     expected = float(_SERVICES["ec2"][region][instance_type]["hourly_price"])
     assert loader.get_hourly_price("ec2", region, instance_type) == expected
 
@@ -80,7 +100,7 @@ def test_ec2_hourly_price_matches_json_source(pair: tuple[str, str]) -> None:
 @given(pair=st.sampled_from(_EC2_REGION_TYPE_PAIRS))
 def test_price_ec2_returns_defensive_copy(pair: tuple[str, str]) -> None:
     region, instance_type = pair
-    loader = PricingLoader(pricing_file=_PRICING_FILE)
+    loader = _FreshLoader(pricing_file=_PRICING_FILE)
 
     first = loader.price_ec2(region=region, instance_type=instance_type)
     first.clear()  # mutate the caller's copy
@@ -93,7 +113,7 @@ def test_price_ec2_returns_defensive_copy(pair: tuple[str, str]) -> None:
 @given(pair=st.sampled_from(_EC2_REGION_TYPE_PAIRS))
 def test_price_ec2_cached_matches_uncached(pair: tuple[str, str]) -> None:
     region, instance_type = pair
-    loader = PricingLoader(pricing_file=_PRICING_FILE)
+    loader = _FreshLoader(pricing_file=_PRICING_FILE)
 
     cached = loader.price_ec2(region=region, instance_type=instance_type)
     uncached = loader._price_ec2_uncached(region=region, instance_type=instance_type)  # noqa: SLF001
@@ -115,7 +135,7 @@ def test_price_ec2_cached_matches_uncached(pair: tuple[str, str]) -> None:
 def test_price_ebs_is_finite_and_nonnegative(
     volume_type: str, size_gb: int, iops: int | None, throughput: int | None
 ) -> None:
-    loader = PricingLoader(pricing_file=_PRICING_FILE)
+    loader = _FreshLoader(pricing_file=_PRICING_FILE)
     price = loader.get_ebs_hourly_price(
         volume_type=volume_type, size_gb=size_gb, iops=iops, throughput=throughput
     )
@@ -128,7 +148,7 @@ def test_price_ebs_is_finite_and_nonnegative(
     size_gb=st.integers(min_value=1, max_value=16384),
 )
 def test_price_ebs_returns_defensive_copy(volume_type: str, size_gb: int) -> None:
-    loader = PricingLoader(pricing_file=_PRICING_FILE)
+    loader = _FreshLoader(pricing_file=_PRICING_FILE)
 
     first = loader.price_ebs(volume_type=volume_type, size_gb=size_gb)
     original_len = len(first)
@@ -143,7 +163,7 @@ def test_price_ebs_returns_defensive_copy(volume_type: str, size_gb: int) -> Non
     size_gb=st.integers(min_value=1, max_value=16384),
 )
 def test_price_ebs_cached_matches_uncached(volume_type: str, size_gb: int) -> None:
-    loader = PricingLoader(pricing_file=_PRICING_FILE)
+    loader = _FreshLoader(pricing_file=_PRICING_FILE)
 
     cached = loader.price_ebs(volume_type=volume_type, size_gb=size_gb)
     uncached = loader._price_ebs_uncached(  # noqa: SLF001
@@ -161,7 +181,7 @@ def test_price_ebs_cached_matches_uncached(volume_type: str, size_gb: int) -> No
 
 @given(lb_type=st.sampled_from(_ELB_TYPES))
 def test_price_elb_cached_matches_uncached_and_is_finite(lb_type: str) -> None:
-    loader = PricingLoader(pricing_file=_PRICING_FILE)
+    loader = _FreshLoader(pricing_file=_PRICING_FILE)
 
     cached = loader.price_elb(lb_type=lb_type)
     uncached = loader._price_elb_uncached(lb_type=lb_type)  # noqa: SLF001
@@ -181,7 +201,7 @@ def test_price_elb_cached_matches_uncached_and_is_finite(lb_type: str) -> None:
 def test_price_eks_nodegroup_returns_defensive_copy(
     instance_types: list[str], desired_size: int
 ) -> None:
-    loader = PricingLoader(pricing_file=_PRICING_FILE)
+    loader = _FreshLoader(pricing_file=_PRICING_FILE)
 
     first = loader.price_eks_nodegroup(instance_types=instance_types, desired_size=desired_size)
     original_len = len(first)
@@ -200,7 +220,7 @@ def test_price_eks_nodegroup_returns_defensive_copy(
 def test_price_eks_nodegroup_is_finite_and_nonnegative(
     instance_types: list[str], desired_size: int
 ) -> None:
-    loader = PricingLoader(pricing_file=_PRICING_FILE)
+    loader = _FreshLoader(pricing_file=_PRICING_FILE)
     price = loader.get_eks_nodegroup_hourly_price(
         instance_types=instance_types, desired_size=desired_size
     )
@@ -217,7 +237,7 @@ def test_price_eks_nodegroup_is_finite_and_nonnegative(
 @given(pair=st.sampled_from(_EC2_REGION_TYPE_PAIRS))
 def test_get_hourly_price_equals_sum_of_line_items(pair: tuple[str, str]) -> None:
     region, instance_type = pair
-    loader = PricingLoader(pricing_file=_PRICING_FILE)
+    loader = _FreshLoader(pricing_file=_PRICING_FILE)
     items = loader.price_ec2(region=region, instance_type=instance_type)
     expected = _sum_line_items(items)
     assert loader.get_hourly_price("ec2", region, instance_type) == expected
@@ -239,7 +259,7 @@ def test_get_hourly_price_equals_sum_of_line_items(pair: tuple[str, str]) -> Non
 def test_get_hourly_price_finite_nonnegative_for_arbitrary_inputs(
     service: str, region: str, instance_type: str
 ) -> None:
-    loader = PricingLoader(pricing_file=_PRICING_FILE)
+    loader = _FreshLoader(pricing_file=_PRICING_FILE)
     price = loader.get_hourly_price(service, region, instance_type)
     assert math.isfinite(price)
     assert price >= 0.0

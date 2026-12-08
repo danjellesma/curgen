@@ -20,11 +20,13 @@ Key Findings (documented as tests):
 
 from __future__ import annotations
 
+import functools
 import json
 import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import polars as pl
 import pytest
 import yaml
 
@@ -208,29 +210,48 @@ def _read_anomalies_json(output_dir: Path) -> list[dict] | None:
     return json.loads(anomalies_path.read_text())
 
 
-def _read_all_cur_rows(output_dir: Path) -> list[dict]:
-    """Read all CUR rows from the CUR 2.0 Parquet file.
+_CUR_COLUMNS = [
+    "line_item_usage_type",
+    "line_item_product_code",
+    "line_item_usage_start_date",
+    "line_item_unblended_cost",
+]
 
-    Returns dicts keyed by legacy CUR 1.0 column-name aliases so the many
-    downstream assertions in this file (written against CURObserver's CSV
-    output) don't need to change.
+
+@functools.cache
+def _cur_frame(output_dir: Path) -> pl.DataFrame:
+    """The CUR 2.0 columns these tests query, read once per run directory.
+
+    The session fixtures write each scenario once, so the frame is cached too.
+    Filtering it column-wise replaces materialising every row as a dict and
+    re-parsing its timestamp per test, which took minutes on ``mid_size_saas``.
     """
-    table = read_cur2_table(output_dir)
-    rows: list[dict] = []
-    for record in table.to_pylist():
-        usage_start = record["line_item_usage_start_date"]
-        rows.append(
-            {
-                "lineItem/ResourceId": record["line_item_resource_id"] or "",
-                "lineItem/UsageType": record["line_item_usage_type"] or "",
-                "lineItem/ProductCode": record["line_item_product_code"] or "",
-                "lineItem/UsageStartDate": (
-                    usage_start.strftime("%Y-%m-%dT%H:%M:%SZ") if usage_start else ""
-                ),
-                "lineItem/UnblendedCost": str(record["line_item_unblended_cost"]),
-            }
-        )
-    return rows
+    frame = pl.from_arrow(read_cur2_table(output_dir, columns=_CUR_COLUMNS))
+    assert isinstance(frame, pl.DataFrame)
+    return frame
+
+
+def _cur_rows(output_dir: Path, *conditions: pl.Expr) -> pl.DataFrame:
+    """CUR rows matching every condition (rows without a usage start excluded)."""
+    return _cur_frame(output_dir).filter(
+        pl.col("line_item_usage_start_date").is_not_null(), *conditions
+    )
+
+
+def _cost(rows: pl.DataFrame) -> float:
+    return float(rows["line_item_unblended_cost"].sum())
+
+
+def _usage_type_contains(fragment: str) -> pl.Expr:
+    return pl.col("line_item_usage_type").str.contains(fragment, literal=True)
+
+
+def _starts_in(start: datetime, end: datetime | None = None) -> pl.Expr:
+    """Usage starts at or after ``start`` (and before ``end`` when given)."""
+    expr = pl.col("line_item_usage_start_date") >= start
+    if end is not None:
+        expr = expr & (pl.col("line_item_usage_start_date") < end)
+    return expr
 
 
 def _get_hourly_checkpoints(records: list[dict]) -> dict[int, dict]:
@@ -573,53 +594,34 @@ class TestAnomalyCURRecords:
 
     def test_saas_startup_wrong_instance_type_cur(self, saas_startup_output: Path) -> None:
         """CUR should contain r5.2xlarge billing rows after the anomaly fires."""
-        rows = _read_all_cur_rows(saas_startup_output)
         anomaly = SAAS_STARTUP_ANOMALIES["wrong_instance_type"]
         start_date = datetime(2024, 3, 1, tzinfo=UTC)
         anomaly_time = start_date + timedelta(hours=anomaly["sim_hour"])
 
-        # Find CUR rows with r5.2xlarge usage type after anomaly time
-        matching_rows = []
-        for row in rows:
-            usage_type = row.get("lineItem/UsageType", "")
-            if "r5.2xlarge" not in usage_type:
-                continue
-            usage_start_str = row.get("lineItem/UsageStartDate", "")
-            if not usage_start_str:
-                continue
-            usage_start = _parse_timestamp(usage_start_str)
-            if usage_start >= anomaly_time:
-                matching_rows.append(row)
+        matching_rows = _cur_rows(
+            saas_startup_output, _usage_type_contains("r5.2xlarge"), _starts_in(anomaly_time)
+        )
 
-        assert len(matching_rows) > 0, (
+        assert matching_rows.height > 0, (
             f"No CUR rows found for r5.2xlarge after anomaly time {anomaly_time.isoformat()}"
         )
 
         # Verify the cost in the CUR rows is non-trivial
-        total_cost = sum(float(r.get("lineItem/UnblendedCost", "0")) for r in matching_rows)
-        assert total_cost > 0.0, "CUR rows for r5.2xlarge have zero total cost"
+        assert _cost(matching_rows) > 0.0, "CUR rows for r5.2xlarge have zero total cost"
 
     def test_saas_startup_forgotten_rds_cur(self, saas_startup_output: Path) -> None:
         """CUR should contain RDS billing rows after the forgotten_test_rds anomaly."""
-        rows = _read_all_cur_rows(saas_startup_output)
         anomaly = SAAS_STARTUP_ANOMALIES["forgotten_test_rds"]
         start_date = datetime(2024, 3, 1, tzinfo=UTC)
         anomaly_time = start_date + timedelta(hours=anomaly["sim_hour"])
 
-        # Find RDS CUR rows after anomaly time
-        matching_rows = []
-        for row in rows:
-            product_code = row.get("lineItem/ProductCode", "")
-            if product_code != "AmazonRDS":
-                continue
-            usage_start_str = row.get("lineItem/UsageStartDate", "")
-            if not usage_start_str:
-                continue
-            usage_start = _parse_timestamp(usage_start_str)
-            if usage_start >= anomaly_time:
-                matching_rows.append(row)
+        matching_rows = _cur_rows(
+            saas_startup_output,
+            pl.col("line_item_product_code") == "AmazonRDS",
+            _starts_in(anomaly_time),
+        )
 
-        assert len(matching_rows) > 0, (
+        assert matching_rows.height > 0, (
             f"No AmazonRDS CUR rows found after anomaly time {anomaly_time.isoformat()}"
         )
 
@@ -627,31 +629,23 @@ class TestAnomalyCURRecords:
         self, saas_startup_output: Path
     ) -> None:
         """Total EC2 hourly cost should increase after wrong_instance_type fires."""
-        rows = _read_all_cur_rows(saas_startup_output)
         anomaly = SAAS_STARTUP_ANOMALIES["wrong_instance_type"]
         start_date = datetime(2024, 3, 1, tzinfo=UTC)
         anomaly_time = start_date + timedelta(hours=anomaly["sim_hour"])
 
         # Compute EC2 cost in hour before anomaly vs hour after
         hour_before_start = anomaly_time - timedelta(hours=1)
-
-        cost_before = 0.0
-        cost_after = 0.0
-
-        for row in rows:
-            product_code = row.get("lineItem/ProductCode", "")
-            if product_code != "AmazonEC2":
-                continue
-            usage_start_str = row.get("lineItem/UsageStartDate", "")
-            if not usage_start_str:
-                continue
-            usage_start = _parse_timestamp(usage_start_str)
-            cost = float(row.get("lineItem/UnblendedCost", "0"))
-
-            if hour_before_start <= usage_start < anomaly_time:
-                cost_before += cost
-            elif anomaly_time <= usage_start < anomaly_time + timedelta(hours=1):
-                cost_after += cost
+        ec2 = pl.col("line_item_product_code") == "AmazonEC2"
+        cost_before = _cost(
+            _cur_rows(saas_startup_output, ec2, _starts_in(hour_before_start, anomaly_time))
+        )
+        cost_after = _cost(
+            _cur_rows(
+                saas_startup_output,
+                ec2,
+                _starts_in(anomaly_time, anomaly_time + timedelta(hours=1)),
+            )
+        )
 
         # After the anomaly fires, the cost should be higher
         assert cost_after > cost_before, (
@@ -661,38 +655,34 @@ class TestAnomalyCURRecords:
 
     def test_mid_size_saas_ec2_anomalies_in_cur(self, mid_size_saas_output: Path) -> None:
         """EC2 anomalies in mid_size_saas should produce CUR rows."""
-        rows = _read_all_cur_rows(mid_size_saas_output)
         start_date = datetime(2024, 3, 1, tzinfo=UTC)
 
         # Check fat_finger_gpu_instances (p3.8xlarge)
         gpu_anomaly = MID_SIZE_SAAS_ANOMALIES["fat_finger_gpu_instances"]
         gpu_time = start_date + timedelta(hours=gpu_anomaly["sim_hour"])
 
-        p3_rows = [
-            r
-            for r in rows
-            if "p3.8xlarge" in r.get("lineItem/UsageType", "")
-            and _parse_timestamp(r["lineItem/UsageStartDate"]) >= gpu_time
-        ]
-        assert len(p3_rows) > 0, "No CUR rows for p3.8xlarge after fat_finger_gpu_instances anomaly"
+        p3_rows = _cur_rows(
+            mid_size_saas_output, _usage_type_contains("p3.8xlarge"), _starts_in(gpu_time)
+        )
+        assert p3_rows.height > 0, (
+            "No CUR rows for p3.8xlarge after fat_finger_gpu_instances anomaly"
+        )
 
         # Check scaling_stuck_high (c5.xlarge)
         scaling_anomaly = MID_SIZE_SAAS_ANOMALIES["scaling_stuck_high"]
         scaling_time = start_date + timedelta(hours=scaling_anomaly["sim_hour"])
 
-        c5_rows_after = [
-            r
-            for r in rows
-            if "c5.xlarge" in r.get("lineItem/UsageType", "")
-            and _parse_timestamp(r["lineItem/UsageStartDate"]) >= scaling_time
-        ]
-        assert len(c5_rows_after) > 0, "No CUR rows for c5.xlarge after scaling_stuck_high anomaly"
+        c5_rows_after = _cur_rows(
+            mid_size_saas_output, _usage_type_contains("c5.xlarge"), _starts_in(scaling_time)
+        )
+        assert c5_rows_after.height > 0, (
+            "No CUR rows for c5.xlarge after scaling_stuck_high anomaly"
+        )
 
     def test_saas_startup_wrong_instance_type_cur_magnitude(
         self, saas_startup_output: Path
     ) -> None:
         """CUR bills the r5.2xlarge hour at exactly the annotated delta."""
-        rows = _read_all_cur_rows(saas_startup_output)
         anomaly = SAAS_STARTUP_ANOMALIES["wrong_instance_type"]
         start_date = datetime(2024, 3, 1, tzinfo=UTC)
         anomaly_time = start_date + timedelta(hours=anomaly["sim_hour"])
@@ -703,17 +693,13 @@ class TestAnomalyCURRecords:
         # row is [H+1h, H+2h) — the hour after the anomaly event.
         first_billed = anomaly_time + timedelta(hours=1)
         first_billed_end = anomaly_time + timedelta(hours=2)
-        total_cost = 0.0
-        for row in rows:
-            usage_type = row.get("lineItem/UsageType", "")
-            if "r5.2xlarge" not in usage_type:
-                continue
-            usage_start_str = row.get("lineItem/UsageStartDate", "")
-            if not usage_start_str:
-                continue
-            usage_start = _parse_timestamp(usage_start_str)
-            if first_billed <= usage_start < first_billed_end:
-                total_cost += float(row.get("lineItem/UnblendedCost", "0"))
+        total_cost = _cost(
+            _cur_rows(
+                saas_startup_output,
+                _usage_type_contains("r5.2xlarge"),
+                _starts_in(first_billed, first_billed_end),
+            )
+        )
 
         expected = _annotated_delta(SAAS_STARTUP_SCENARIO, "wrong_instance_type")
         assert total_cost > 0, "No CUR cost for r5.2xlarge in the anomaly hour"
