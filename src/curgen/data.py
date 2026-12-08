@@ -1,8 +1,12 @@
 """Locate CURGen's bundled data files.
 
-CURGen ships three kinds of non-Python data:
+CURGen ships the following kinds of non-Python data:
 
 - ``pricing/aws_pricing.json`` — the price snapshot the billing engine reads
+- ``pricing/aws_commitments.parquet`` + ``pricing/aws_commitments_provenance.json`` — the
+  Reserved Instance and Savings Plan rates, loaded only when a scenario declares commitments
+- ``pricing/aws_commitments.schema.json`` — the contract both commitment files are validated
+  against, and the declaration of the Parquet table's columns
 - ``schemas/*.json`` — the pinned CUR 2.0 and FOCUS column definitions
 - ``scenarios/`` — the example scenarios the README and the tests use
 
@@ -54,6 +58,15 @@ def data_root() -> Path:
 #: The price snapshot. Overridable per-instance via ``PricingLoader(pricing_file=...)``.
 PRICING_JSON: Path = data_root() / "pricing" / "aws_pricing.json"
 
+#: Reserved Instance and Savings Plan list rates. Loaded lazily, only by commitment scenarios.
+COMMITMENTS_PRICING_PARQUET: Path = data_root() / "pricing" / "aws_commitments.parquet"
+
+#: Human-readable provenance for the commitments table, committed beside it.
+COMMITMENTS_PROVENANCE_JSON: Path = data_root() / "pricing" / "aws_commitments_provenance.json"
+
+#: Contract for the commitments table and its provenance; the import gate validates against it.
+COMMITMENTS_SCHEMA_JSON: Path = data_root() / "pricing" / "aws_commitments.schema.json"
+
 #: Pinned column definitions for the CUR 2.0 and FOCUS renderers.
 SCHEMAS_DIR: Path = data_root() / "schemas"
 CUR2_COLUMNS_JSON: Path = SCHEMAS_DIR / "cur2_columns.json"
@@ -87,5 +100,12 @@ def missing_data() -> list[Path]:
     Returns:
         Paths that were expected but are not present.
     """
-    expected = (PRICING_JSON, CUR2_COLUMNS_JSON, FOCUS_V1_4_COLUMNS_JSON)
+    expected = (
+        PRICING_JSON,
+        COMMITMENTS_PRICING_PARQUET,
+        COMMITMENTS_PROVENANCE_JSON,
+        COMMITMENTS_SCHEMA_JSON,
+        CUR2_COLUMNS_JSON,
+        FOCUS_V1_4_COLUMNS_JSON,
+    )
     return [path for path in expected if not path.is_file()]

@@ -10,14 +10,42 @@ a vendor-neutral resolver added alongside the existing CUR one, rather than
 from :func:`curgen.expansion.get_interval_cur_metadata` (which returns
 CUR-shaped fields including ``usage_type``).
 
-FOCUS thinness: this simulator does
-not model reservations, savings plans, or negotiated discounts. Every row
-therefore has ``EffectiveCost == BilledCost == ContractedCost == ListCost``
-and ``ChargeCategory == "Usage"``. This is intentional and conformant, not a
+FOCUS thinness: this simulator now models reservations and savings plans, so
+the shape it renders depends on whether the run has a commitment ledger. A
+commitment-free run still renders the thin shape: every row has
+``EffectiveCost == BilledCost == ContractedCost == ListCost`` and
+``ChargeCategory == "Usage"``. That is intentional and conformant, not a
 shortcut, but it means a green FOCUS validator does not by itself imply full
 commitment-discount coverage. :func:`write_focus_thinness_readme` emits an
 explicit caveat file alongside the Parquet output so this isn't left for the
 data alone to imply.
+
+A run whose commitment ledger holds Reserved Instances or Savings Plans renders
+the four charge shapes FOCUS v1.4 asks a commitment-aware data generator for:
+
+* uncovered usage (``ChargeCategory="Usage"``, ``PricingCategory="Standard"``,
+  every cost metric equal to the public on-demand cost);
+* covered usage (``ChargeCategory="Usage"``, ``PricingCategory="Committed"``,
+  ``BilledCost=0``, ``EffectiveCost`` from the allocator, ``ListCost`` still the
+  public on-demand cost);
+* unused commitment (``ChargeCategory="Usage"``, ``PricingCategory="Committed"``,
+  ``CommitmentDiscountStatus="Unused"``, ``BilledCost=0``, ``ListCost=0``,
+  ``EffectiveCost`` equal to the amortized fee nobody consumed);
+* commitment purchase (``ChargeCategory="Purchase"``, ``ChargeFrequency``
+  ``"One-Time"`` or ``"Recurring"``, ``BilledCost`` equal to the cash fee,
+  ``EffectiveCost=0`` because the amortization lands on the usage rows).
+
+That split is what makes the three-basis reconciliation hold: ``SUM(BilledCost)``,
+``SUM(EffectiveCost)`` and ``SUM(ListCost)`` over this dataset each equal the
+corresponding CUR 2.0 total, because both renderers run the same allocator over
+the same input rows.
+
+Feeding that allocator without letting AWS/CUR vocabulary into FOCUS is the job
+of :mod:`curgen.commitments.adapter`. That module is the only place
+``usage_type``/``operation`` are read while building allocation input; this
+module consumes only its vendor-neutral output, the
+:class:`~curgen.commitments.records.AllocatedUsageRow` values the allocator
+returns.
 
 Like :class:`~curgen.observers.cur2.CUR2Observer`, this observer is
 ledger-driven: no per-event work, all rendering happens in :meth:`finalize`
@@ -49,14 +77,40 @@ from curgen.billing_periods import (
     calendar_billing_periods,
     invoice_id_for,
 )
+from curgen.commitments.adapter import (
+    IntervalLineItem,
+    build_interval_line_items,
+    build_window_usage_rows,
+    resolve_ri_on_demand_rates,
+)
+from curgen.commitments.engine import WindowAllocationResult, allocate_window
+from curgen.commitments.models import (
+    Commitment,
+    CommitmentFamily,
+    CommitmentLedger,
+    CommitmentTerm,
+    ReservedInstanceCommitment,
+    SavingsPlanCommitment,
+    SavingsPlanOfferingType,
+)
+from curgen.commitments.normalization import unit_normalization_factor
+from curgen.commitments.pricing import CommitmentPricingProvider
+from curgen.commitments.records import (
+    AllocatedUsageRow,
+    CommitmentFeeRow,
+    RIHourTally,
+)
+from curgen.commitments.ri_allocator import PeriodRIAccumulator
 from curgen.expansion import (
     get_interval_focus_metadata,
     get_interval_line_items,
 )
 from curgen.focus_files import FOCUS_DIRNAME
 from curgen.focus_metadata import (
+    FocusServiceInfo,
     focus_availability_zone,
     focus_region_name,
+    focus_service_info,
     focus_unit,
 )
 from curgen.focus_names import charge_description, resource_display_name
@@ -72,7 +126,7 @@ from curgen.scenario import ACCOUNT_TYPE_STANDALONE, resolve_accounts
 from curgen.schemas import focus_v1_4_schema
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator, Mapping
+    from collections.abc import Iterable, Iterator, Mapping, Sequence
 
     from curgen.models import Resource, ResourceState
     from curgen.pricing import PricingLoader
@@ -95,12 +149,57 @@ _DEFAULT_SERVICE_PROVIDER = "AWS"
 #: service and the host provider whose infrastructure runs it. Every simulated
 #: service is AWS-hosted, so both columns carry the same canonical name.
 _DEFAULT_HOST_PROVIDER = _DEFAULT_SERVICE_PROVIDER
-#: FOCUS ``PricingCategory`` for on-demand list pricing, which is all CURGen
-#: models (no commitments or dynamic pricing).
+#: FOCUS ``PricingCategory`` for on-demand list pricing.
 _DEFAULT_PRICING_CATEGORY = "Standard"
 #: FOCUS ``SubAccountType`` display value. CURGen's sub accounts are AWS
 #: accounts, not projects or folders, so one consistent label is correct.
 _DEFAULT_SUB_ACCOUNT_TYPE = "Account"
+
+#: FOCUS charge shapes a commitment-aware run renders (see the module docstring).
+_CHARGE_CATEGORY_USAGE = "Usage"
+_CHARGE_CATEGORY_PURCHASE = "Purchase"
+_FREQUENCY_USAGE_BASED = "Usage-Based"
+_FREQUENCY_ONE_TIME = "One-Time"
+_FREQUENCY_RECURRING = "Recurring"
+_PRICING_CATEGORY_COMMITTED = "Committed"
+_STATUS_USED = "Used"
+_STATUS_UNUSED = "Unused"
+
+#: ``CommitmentDiscountCategory`` values: a reservation discounts a usage
+#: quantity, a savings plan discounts spend.
+_DISCOUNT_CATEGORY_USAGE = "Usage"
+_DISCOUNT_CATEGORY_SPEND = "Spend"
+#: ``CommitmentDiscountUnit`` values, one per discount category. A commitment
+#: keeps its unit across every row it appears on (FOCUS C-008-M).
+_UNIT_NORMALIZED = "Normalized Units"
+_UNIT_SPEND = _DEFAULT_CURRENCY
+
+#: ``CommitmentDiscountType`` labels, as AWS names the products.
+_TYPE_RESERVED_INSTANCE = "Reserved Instance"
+_TYPE_COMPUTE_SAVINGS_PLAN = "Compute Savings Plan"
+_TYPE_EC2_INSTANCE_SAVINGS_PLAN = "EC2 Instance Savings Plan"
+
+#: FOCUS identity for Savings Plan charges. Amazon publishes savings plans as
+#: their own offering, so the plans' purchase and unused rows carry this
+#: identity rather than the covered service's.
+_SAVINGS_PLAN_SERVICE = FocusServiceInfo("AWS Savings Plans", "Compute", "Other (Compute)")
+#: ``SkuMeter`` labels for the two commitment families' non-usage charges.
+_METER_RESERVED_INSTANCE = "Reserved Instance"
+_METER_SAVINGS_PLAN = "Savings Plan"
+
+#: ``decimal128(20, 10)`` is the pinned FOCUS money type, so every emitted cost
+#: and quantity is quantized to ten decimal places -- the same rounding
+#: boundary the on-demand path applies through ``Decimal(f"{value:.10f}")``.
+_MONEY_QUANTUM = Decimal("0.0000000001")
+_ZERO_COST = Decimal("0")
+
+#: Window floor for the commitment path. ``window_width`` sizes a window from
+#: the usage density, and an idle month has no usage to size from: the shared
+#: helper then returns one hour, which would allocate a month of idle
+#: commitments in 700+ window calls. One window per day bounds that, and it
+#: never widens a window that already has usage to size from.
+_COMMITMENT_IDLE_WINDOW = timedelta(hours=24)
+
 
 #: Literal prefixes for the synthetic, vendor-neutral SKU identifiers. FOCUS
 #: defines both columns as opaque strings; the prefix makes it obvious at a
@@ -133,6 +232,38 @@ credits, refunds, taxes, or any other FOCUS charge category — those are out
 of scope for this simulator today. Do not treat a green validator run alone
 as evidence of full FOCUS feature coverage.
 
+"""
+
+_FOCUS_COMMITMENT_README = """\
+# FOCUS v1.4 output — commitment-aware caveat
+
+This dataset is a **conformant** FOCUS v1.4 projection. CURGen models AWS
+Reserved Instances and Savings Plans, so `ChargeCategory` carries two values and
+the cost metrics deliberately diverge:
+
+- `Usage` rows are either uncovered (`PricingCategory == "Standard"`, every cost
+  metric equal to the public on-demand cost) or committed
+  (`PricingCategory == "Committed"`, `CommitmentDiscountStatus == "Used"` with
+  `BilledCost == 0`, or `CommitmentDiscountStatus == "Unused"` with
+  `BilledCost == 0` and `ListCost == 0`).
+- `Purchase` rows carry the commitment's cash fee
+  (`ChargeFrequency == "One-Time"` for an upfront payment,
+  `"Recurring"` for the monthly reservation or hourly plan fee) with
+  `EffectiveCost == 0`, because the prepaid amount is amortized onto the usage
+  rows that consumed it.
+- `ListCost` stays the public on-demand cost of the usage a commitment covered,
+  so `ListCost - EffectiveCost` is the saving the commitment delivered.
+
+Across a billing period, `SUM(BilledCost)` equals the invoiced cash,
+`SUM(EffectiveCost)` equals the amortized cost, and `SUM(ListCost)` equals the
+public on-demand cost — the same three totals CUR 2.0 reports.
+
+Still **out of scope**, and therefore absent from this dataset: negotiated (EDP)
+discounts, credits, refunds, taxes, capacity reservations, and split cost
+allocation. `ChargeClass` is null because no correction rows exist. A FOCUS
+validator passing against this data confirms schema, structural and
+commitment-discount conformance; it does not imply coverage of those remaining
+features.
 """
 
 _INTERVAL_USAGE_DTYPE: dict[str, Any] = {
@@ -709,19 +840,769 @@ def _iter_focus_tables(
         offset += chunk.height
 
 
-def write_focus_thinness_readme(output_dir: Path) -> Path:
-    """Write the D-E thinness caveat statement alongside the FOCUS output.
+def write_focus_thinness_readme(output_dir: Path, *, has_commitments: bool = False) -> Path:
+    """Write the FOCUS caveat statement alongside the FOCUS output.
+
+    A commitment-free run gets the original D-E thinness caveat verbatim, so
+    existing fixtures and consumers see byte-identical text. A run that
+    modelled Reserved Instances or Savings Plans gets the commitment-aware
+    statement instead, which documents the four charge shapes actually present
+    and the features that remain out of scope.
 
     Args:
         output_dir: The FOCUS output directory (``<run>/focus``).
+        has_commitments: Whether the run's commitment ledger was non-empty.
 
     Returns:
         The path of the written README file.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / _FOCUS_README_FILENAME
-    path.write_text(_FOCUS_THINNESS_README, encoding="utf-8")
+    text = _FOCUS_COMMITMENT_README if has_commitments else _FOCUS_THINNESS_README
+    path.write_text(text, encoding="utf-8")
     return path
+
+
+@dataclass(frozen=True)
+class _CommitmentRenderContext:
+    """Per-run state the commitment rendering path needs for every window.
+
+    Attributes:
+        pricing_provider: Source of per-unit commitment rates.
+        ri_od_rates: Public on-demand rate per EC2 reservation, so an idle hour
+            still prices a ``discount_rate`` override correctly.
+        commitments_by_id: The ledger's commitments keyed by ID, so a fee or
+            utilization row can recover the customer-facing identity
+            (name, service, region, tags) behind a commitment ARN.
+        sku_index: FOCUS SKU identities for the usage rows.
+        line_items: Every resolved interval/line-item pair, expanded into
+            allocation input rows window by window.
+    """
+
+    pricing_provider: CommitmentPricingProvider
+    ri_od_rates: dict[str, Decimal]
+    commitments_by_id: dict[str, Commitment]
+    sku_index: _SkuIndex
+    line_items: Sequence[IntervalLineItem]
+
+    def sku_identity(
+        self, interval_idx: int, pricing_unit: str, rate: Decimal
+    ) -> _SkuIdentity | None:
+        """Return the FOCUS SKU identity of the line item a usage row came from."""
+        return self.sku_index.lookup(interval_idx, pricing_unit, rate)
+
+
+@dataclass(frozen=True)
+class _SkuIdentity:
+    """Vendor-neutral SKU identity for one priced component.
+
+    Attributes:
+        sku_id: Stable ``SkuId`` (survives price changes).
+        sku_meter: ``SkuMeter`` label.
+        sku_details: Compact JSON ``SkuPriceDetails`` payload.
+    """
+
+    sku_id: str
+    sku_meter: str
+    sku_details: str
+
+
+def _rate_key(rate: Decimal) -> str:
+    """Render a rate as a hashable, formatting-stable lookup key."""
+    return format(rate.normalize(), "f")
+
+
+@dataclass(frozen=True)
+class _SkuIndex:
+    """Per-line-item FOCUS SKU identities, keyed so an allocated row can find its own.
+
+    The allocator returns :class:`~curgen.commitments.records.AllocatedUsageRow`
+    values, which do not carry the line item's meter or product attributes --
+    the two inputs ``SkuId`` is derived from. The renderer therefore indexes the
+    identities it resolved at expansion time and looks each allocated row up by
+    ``(interval_idx, pricing unit, rate)``: an interval's line items differ in
+    unit or rate in every service this simulator models, so the lookup is
+    unambiguous. ``by_unit`` is the fallback for the pathological case where two
+    line items share both.
+    """
+
+    by_rate: dict[tuple[int, str, str], _SkuIdentity]
+    by_unit: dict[tuple[int, str], _SkuIdentity]
+
+    def lookup(self, interval_idx: int, pricing_unit: str, rate: Decimal) -> _SkuIdentity | None:
+        """Return the SKU identity of the line item a row was allocated from."""
+        identity = self.by_rate.get((interval_idx, pricing_unit, _rate_key(rate)))
+        if identity is not None:
+            return identity
+        return self.by_unit.get((interval_idx, pricing_unit))
+
+
+def _build_sku_index(items: Iterable[IntervalLineItem]) -> _SkuIndex:
+    """Index every resolved line item's FOCUS SKU identity.
+
+    Args:
+        items: Resolved interval/line-item pairs.
+
+    Returns:
+        The lookup tables :class:`_SkuIndex` exposes.
+    """
+    by_rate: dict[tuple[int, str, str], _SkuIdentity] = {}
+    by_unit: dict[tuple[int, str], _SkuIdentity] = {}
+    for resolved in items:
+        item = resolved.item
+        service_name = focus_service_info(resolved.interval.resource_type).name
+        identity = _SkuIdentity(
+            sku_id=_stable_sku_id(service_name, item.meter, item.product_attributes),
+            sku_meter=item.meter,
+            sku_details=_sku_price_details(item.meter, item.product_attributes),
+        )
+        unit = focus_unit(item.unit)
+        by_rate[(resolved.interval_idx, unit, _rate_key(item.rate))] = identity
+        by_unit.setdefault((resolved.interval_idx, unit), identity)
+    return _SkuIndex(by_rate=by_rate, by_unit=by_unit)
+
+
+def _quantize(value: Decimal) -> Decimal:
+    """Round a cost or quantity to the pinned ``decimal128(20, 10)`` scale."""
+    return value.quantize(_MONEY_QUANTUM)
+
+
+def _commitment_service(commitment: Commitment) -> FocusServiceInfo:
+    """Return the FOCUS service identity a commitment's non-usage rows carry."""
+    if isinstance(commitment, ReservedInstanceCommitment):
+        return focus_service_info(commitment.service)
+    return _SAVINGS_PLAN_SERVICE
+
+
+def _commitment_type(commitment: Commitment) -> str:
+    """Return the ``CommitmentDiscountType`` label for a commitment."""
+    if isinstance(commitment, ReservedInstanceCommitment):
+        return _TYPE_RESERVED_INSTANCE
+    if commitment.offering_type is SavingsPlanOfferingType.EC2_INSTANCE:
+        return _TYPE_EC2_INSTANCE_SAVINGS_PLAN
+    return _TYPE_COMPUTE_SAVINGS_PLAN
+
+
+def _commitment_discount_category(commitment: Commitment) -> str:
+    """Return the ``CommitmentDiscountCategory`` for a commitment."""
+    if isinstance(commitment, ReservedInstanceCommitment):
+        return _DISCOUNT_CATEGORY_USAGE
+    return _DISCOUNT_CATEGORY_SPEND
+
+
+def _commitment_discount_unit(commitment: Commitment) -> str:
+    """Return the ``CommitmentDiscountUnit`` for a commitment."""
+    if isinstance(commitment, ReservedInstanceCommitment):
+        return _UNIT_NORMALIZED
+    return _UNIT_SPEND
+
+
+def _commitment_region(commitment: Commitment) -> str | None:
+    """Return the region a commitment's non-usage rows belong to, if any.
+
+    A regional or EC2-Instance commitment is tied to one region; a Compute
+    Savings Plan applies anywhere, so its rows carry no region.
+    """
+    return commitment.region
+
+
+def _commitment_resource_type(commitment: Commitment) -> str:
+    """Return the ``ResourceType`` a commitment's non-usage rows describe."""
+    if isinstance(commitment, ReservedInstanceCommitment):
+        return _TYPE_RESERVED_INSTANCE
+    return "Savings Plan"
+
+
+def _commitment_sku_identity(commitment: Commitment) -> _SkuIdentity:
+    """Derive the synthetic but stable SKU identity of a commitment's own charges.
+
+    A reservation or plan is itself a purchasable SKU, so its purchase and
+    unused rows need an identity of their own rather than one borrowed from the
+    usage they cover. Only functionality inputs feed ``SkuId``, so a price
+    change does not mint a new one.
+
+    Args:
+        commitment: The commitment being billed.
+
+    Returns:
+        The commitment's SKU identity.
+    """
+    meter = (
+        _METER_RESERVED_INSTANCE
+        if isinstance(commitment, ReservedInstanceCommitment)
+        else _METER_SAVINGS_PLAN
+    )
+    attributes = {
+        "commitment_family": _commitment_family_label(commitment),
+        "lease_contract_length": commitment.term.value,
+        "purchase_option": commitment.payment_option.value,
+    }
+    if isinstance(commitment, ReservedInstanceCommitment):
+        attributes["instance_type"] = commitment.instance_type
+        attributes["offering_class"] = commitment.offering_class.value
+    else:
+        attributes["offering_type"] = commitment.offering_type.value
+        attributes["instance_type_family"] = commitment.instance_type_family or ""
+    service_name = _commitment_service(commitment).name
+    return _SkuIdentity(
+        sku_id=_stable_sku_id(service_name, meter, attributes),
+        sku_meter=meter,
+        sku_details=_sku_price_details(meter, attributes),
+    )
+
+
+def _commitment_family_label(commitment: Commitment) -> str:
+    """Return ``"reserved_instance"`` or ``"savings_plan"`` for a commitment."""
+    return (
+        CommitmentFamily.RESERVED_INSTANCE.value
+        if isinstance(commitment, ReservedInstanceCommitment)
+        else CommitmentFamily.SAVINGS_PLAN.value
+    )
+
+
+def _sku_columns(
+    identity: _SkuIdentity, *, region: str | None, unit: str, rate: Decimal
+) -> dict[str, Any]:
+    """Build the four FOCUS SKU columns for one priced entry."""
+    return {
+        "SkuId": identity.sku_id,
+        "SkuMeter": identity.sku_meter,
+        "SkuPriceDetails": identity.sku_details,
+        "SkuPriceId": _stable_sku_price_id(identity.sku_id, region or "", unit, rate),
+    }
+
+
+def _focus_identity_columns(
+    *,
+    account_id: str,
+    region: str | None,
+    availability_zone: str | None,
+    service: FocusServiceInfo,
+    resource_id: str | None,
+    resource_name: str | None,
+    resource_type: str | None,
+    tags: tuple[tuple[str, str], ...] | None,
+    accounts: Mapping[str, ResolvedAccount],
+) -> dict[str, Any]:
+    """Build the account, region, resource and service columns shared by every row."""
+    resolved = _account_or_none(accounts, account_id)
+    return {
+        "AvailabilityZone": availability_zone,
+        "BillingAccountId": resolved.payer_id if resolved is not None else account_id,
+        "BillingAccountName": resolved.payer_name if resolved is not None else None,
+        "BillingAccountType": _billing_account_type(accounts, resolved),
+        "BillingCurrency": _DEFAULT_CURRENCY,
+        "HostProviderName": _DEFAULT_HOST_PROVIDER,
+        "InvoiceIssuerName": _DEFAULT_INVOICE_ISSUER,
+        "PricingCurrency": _DEFAULT_CURRENCY,
+        "RegionId": region,
+        "RegionName": focus_region_name(region) if region else None,
+        "ResourceId": resource_id,
+        "ResourceName": resource_name,
+        "ResourceType": resource_type,
+        "ServiceCategory": service.category,
+        "ServiceName": service.name,
+        "ServiceProviderName": _DEFAULT_SERVICE_PROVIDER,
+        "ServiceSubcategory": service.subcategory,
+        "SubAccountId": account_id,
+        "SubAccountName": resolved.name if resolved is not None else None,
+        "SubAccountType": _DEFAULT_SUB_ACCOUNT_TYPE,
+        "Tags": json.dumps(dict(tags), sort_keys=True) if tags else None,
+    }
+
+
+def _usage_row_values(
+    row: AllocatedUsageRow,
+    *,
+    context: _CommitmentRenderContext,
+    tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
+    accounts: Mapping[str, ResolvedAccount],
+    resources: Mapping[str, Resource],
+) -> dict[str, Any]:
+    """Render one allocated usage row as FOCUS columns.
+
+    Args:
+        row: The allocator's output row (uncovered, RI-covered or
+            Savings-Plan-covered; negation rows never reach here).
+        context: Per-run commitment rendering state.
+        tags_by_interval: Tags in force for each interval.
+        accounts: Resolved scenario accounts.
+        resources: Live world resources, for display names.
+
+    Returns:
+        The row's FOCUS column values.
+    """
+    tags = tags_by_interval.get(row.interval_idx)
+    service = focus_service_info(row.service)
+    region = row.region or None
+    unit = focus_unit(row.pricing_unit)
+    identity = context.sku_identity(row.interval_idx, unit, row.public_on_demand_rate)
+    sku = (
+        _sku_columns(identity, region=region, unit=unit, rate=row.public_on_demand_rate)
+        if identity is not None
+        else {"SkuId": None, "SkuMeter": None, "SkuPriceDetails": None, "SkuPriceId": None}
+    )
+    resource_name = resource_display_name(
+        resource=resources.get(row.resource_id),
+        resource_id=row.resource_id,
+        resource_type=row.service,
+        tags=dict(tags or ()),
+    )
+    covered = row.line_item_type != "Usage"
+    region_name = focus_region_name(region) if region else ""
+    values: dict[str, Any] = {
+        **_focus_identity_columns(
+            account_id=row.account_id,
+            region=region,
+            availability_zone=row.availability_zone,
+            service=service,
+            resource_id=row.resource_id,
+            resource_name=resource_name,
+            resource_type=row.service,
+            tags=tags,
+            accounts=accounts,
+        ),
+        **sku,
+        "ChargeCategory": _CHARGE_CATEGORY_USAGE,
+        "ChargeDescription": charge_description(
+            service_name=service.name,
+            meter=sku["SkuMeter"] or "",
+            region_name=region_name,
+            resource_name=resource_name,
+        ),
+        "ChargeFrequency": _FREQUENCY_USAGE_BASED,
+        "ChargePeriodStart": row.usage_start,
+        "ChargePeriodEnd": row.usage_end,
+        "PricingUnit": unit,
+        "PricingQuantity": _quantize(row.quantity),
+        "ConsumedUnit": unit,
+        "ConsumedQuantity": _quantize(row.quantity),
+        "PricingCurrencyEffectiveCost": _quantize(row.effective_cost),
+        "EffectiveCost": _quantize(row.effective_cost),
+        "PricingCurrencyListUnitPrice": _quantize(row.public_on_demand_rate),
+        "ListUnitPrice": _quantize(row.public_on_demand_rate),
+        "ListCost": _quantize(row.public_on_demand_cost),
+        "PricingCurrencyContractedUnitPrice": _quantize(row.public_on_demand_rate),
+        "ContractedUnitPrice": _quantize(row.public_on_demand_rate),
+        "ContractedCost": _quantize(row.public_on_demand_cost),
+        "BilledCost": _ZERO_COST,
+    }
+    if not covered:
+        # Uncovered usage is billed at the public rate: every metric agrees.
+        values["PricingCategory"] = _DEFAULT_PRICING_CATEGORY
+        values["BilledCost"] = _quantize(row.unblended_cost)
+        return values
+
+    commitment = context.commitments_by_id[row.commitment_id or ""]
+    values.update(
+        PricingCategory=_PRICING_CATEGORY_COMMITTED,
+        CommitmentDiscountCategory=_commitment_discount_category(commitment),
+        CommitmentDiscountId=row.commitment_arn,
+        CommitmentDiscountName=row.commitment_name or row.commitment_id,
+        CommitmentDiscountType=_commitment_type(commitment),
+        CommitmentDiscountStatus=_STATUS_USED,
+    )
+    if isinstance(commitment, ReservedInstanceCommitment):
+        # A reservation discounts a usage quantity: ``Normalized Units``.
+        values["CommitmentDiscountQuantity"] = _quantize(row.normalized_usage_amount or _ZERO_COST)
+        values["CommitmentDiscountUnit"] = _UNIT_NORMALIZED
+    else:
+        # A savings plan discounts spend, so its "quantity" is dollars spent.
+        values["CommitmentDiscountQuantity"] = _quantize(row.effective_cost)
+        values["CommitmentDiscountUnit"] = _UNIT_SPEND
+    return values
+
+
+def _unused_ri_row_values(
+    tally: RIHourTally,
+    commitment: ReservedInstanceCommitment,
+    *,
+    accounts: Mapping[str, ResolvedAccount],
+) -> dict[str, Any]:
+    """Render one hour of an unused reservation as a FOCUS "Unused" row.
+
+    Args:
+        tally: The hour's per-reservation utilization breakdown.
+        commitment: The reservation the tally belongs to.
+        accounts: Resolved scenario accounts.
+
+    Returns:
+        The row's FOCUS column values.
+    """
+    identity = _commitment_sku_identity(commitment)
+    service = _commitment_service(commitment)
+    region = _commitment_region(commitment)
+    unused = tally.unused_normalized_units
+    return {
+        **_focus_identity_columns(
+            account_id=tally.owner_account_id,
+            region=region,
+            availability_zone=commitment.availability_zone,
+            service=service,
+            resource_id=tally.commitment_arn,
+            resource_name=commitment.name,
+            resource_type=_commitment_resource_type(commitment),
+            tags=tuple(sorted(commitment.tags.items())),
+            accounts=accounts,
+        ),
+        **_sku_columns(identity, region=region, unit=_UNIT_NORMALIZED, rate=_ZERO_COST),
+        "ChargeCategory": _CHARGE_CATEGORY_USAGE,
+        "ChargeDescription": charge_description(
+            service_name=service.name,
+            meter=identity.sku_meter,
+            region_name=focus_region_name(region) if region else "",
+            resource_name=commitment.name,
+        ),
+        "ChargeFrequency": _FREQUENCY_USAGE_BASED,
+        "ChargePeriodStart": tally.usage_start,
+        "ChargePeriodEnd": tally.usage_end,
+        "PricingCategory": _PRICING_CATEGORY_COMMITTED,
+        "PricingUnit": _UNIT_NORMALIZED,
+        "PricingQuantity": _quantize(unused),
+        "ListUnitPrice": _ZERO_COST,
+        "PricingCurrencyListUnitPrice": _ZERO_COST,
+        "ListCost": _ZERO_COST,
+        "ContractedUnitPrice": _ZERO_COST,
+        "PricingCurrencyContractedUnitPrice": _ZERO_COST,
+        "ContractedCost": _ZERO_COST,
+        "BilledCost": _ZERO_COST,
+        "EffectiveCost": _quantize(tally.unused_recurring_fee + tally.unused_amortized_upfront_fee),
+        "PricingCurrencyEffectiveCost": _quantize(
+            tally.unused_recurring_fee + tally.unused_amortized_upfront_fee
+        ),
+        "CommitmentDiscountCategory": _DISCOUNT_CATEGORY_USAGE,
+        "CommitmentDiscountId": tally.commitment_arn,
+        "CommitmentDiscountName": commitment.name or commitment.commitment_id,
+        "CommitmentDiscountType": _TYPE_RESERVED_INSTANCE,
+        "CommitmentDiscountStatus": _STATUS_UNUSED,
+        "CommitmentDiscountQuantity": _quantize(unused),
+        "CommitmentDiscountUnit": _UNIT_NORMALIZED,
+    }
+
+
+def _unused_sp_row_values(
+    fee: CommitmentFeeRow,
+    commitment: SavingsPlanCommitment,
+    *,
+    accounts: Mapping[str, ResolvedAccount],
+) -> dict[str, Any]:
+    """Render one hour of unused Savings Plan commitment as a FOCUS "Unused" row.
+
+    Args:
+        fee: The hour's ``SavingsPlanRecurringFee`` row, which carries the
+            plan's hourly commitment and how much of it usage consumed.
+        commitment: The plan the fee row belongs to.
+        accounts: Resolved scenario accounts.
+
+    Returns:
+        The row's FOCUS column values.
+    """
+    identity = _commitment_sku_identity(commitment)
+    service = _commitment_service(commitment)
+    region = _commitment_region(commitment)
+    unused = (fee.sp_total_commitment_to_date or _ZERO_COST) - (
+        fee.sp_used_commitment or _ZERO_COST
+    )
+    return {
+        **_focus_identity_columns(
+            account_id=fee.account_id,
+            region=region,
+            availability_zone=None,
+            service=service,
+            resource_id=fee.commitment_arn,
+            resource_name=commitment.name,
+            resource_type=_commitment_resource_type(commitment),
+            tags=tuple(sorted(commitment.tags.items())),
+            accounts=accounts,
+        ),
+        **_sku_columns(identity, region=region, unit=_UNIT_SPEND, rate=_ZERO_COST),
+        "ChargeCategory": _CHARGE_CATEGORY_USAGE,
+        "ChargeDescription": charge_description(
+            service_name=service.name,
+            meter=identity.sku_meter,
+            region_name=focus_region_name(region) if region else "",
+            resource_name=commitment.name,
+        ),
+        "ChargeFrequency": _FREQUENCY_USAGE_BASED,
+        "ChargePeriodStart": fee.usage_start,
+        "ChargePeriodEnd": fee.usage_end,
+        "PricingCategory": _PRICING_CATEGORY_COMMITTED,
+        "PricingUnit": _UNIT_SPEND,
+        "PricingQuantity": _quantize(unused),
+        "ListUnitPrice": _ZERO_COST,
+        "PricingCurrencyListUnitPrice": _ZERO_COST,
+        "ListCost": _ZERO_COST,
+        "ContractedUnitPrice": _ZERO_COST,
+        "PricingCurrencyContractedUnitPrice": _ZERO_COST,
+        "ContractedCost": _ZERO_COST,
+        "BilledCost": _ZERO_COST,
+        "EffectiveCost": _quantize(unused),
+        "PricingCurrencyEffectiveCost": _quantize(unused),
+        "CommitmentDiscountCategory": _DISCOUNT_CATEGORY_SPEND,
+        "CommitmentDiscountId": fee.commitment_arn,
+        "CommitmentDiscountName": commitment.name or commitment.commitment_id,
+        "CommitmentDiscountType": _commitment_type(commitment),
+        "CommitmentDiscountStatus": _STATUS_UNUSED,
+        "CommitmentDiscountQuantity": _quantize(unused),
+        "CommitmentDiscountUnit": _UNIT_SPEND,
+    }
+
+
+def _purchase_row_values(
+    fee: CommitmentFeeRow,
+    commitment: Commitment,
+    *,
+    charge_frequency: str,
+    quantity: Decimal,
+    accounts: Mapping[str, ResolvedAccount],
+) -> dict[str, Any]:
+    """Render one commitment cash fee as a FOCUS "Purchase" row.
+
+    FOCUS splits the two halves of a commitment's economics: the cash leaves on
+    the purchase row (``BilledCost``) while the amortized value is recognized on
+    the usage rows that consumed it (``EffectiveCost``). The purchase row's own
+    ``EffectiveCost``, ``ListCost`` and ``ContractedCost`` are therefore zero,
+    with unit prices to match so the per-row metric identities still hold.
+
+    Args:
+        fee: The ``Fee`` / ``RIFee`` / ``SavingsPlanUpfrontFee`` /
+            ``SavingsPlanRecurringFee`` row carrying the cash amount.
+        commitment: The commitment the fee belongs to.
+        charge_frequency: ``"One-Time"`` or ``"Recurring"``.
+        quantity: ``PricingQuantity``/``CommitmentDiscountQuantity``: the
+            commitment quantity paid for (or per charge period, when recurring).
+        accounts: Resolved scenario accounts.
+
+    Returns:
+        The row's FOCUS column values.
+    """
+    identity = _commitment_sku_identity(commitment)
+    service = _commitment_service(commitment)
+    region = _commitment_region(commitment)
+    unit = _commitment_discount_unit(commitment)
+    return {
+        **_focus_identity_columns(
+            account_id=fee.account_id,
+            region=region,
+            availability_zone=(
+                commitment.availability_zone
+                if isinstance(commitment, ReservedInstanceCommitment)
+                else None
+            ),
+            service=service,
+            resource_id=fee.commitment_arn,
+            resource_name=commitment.name,
+            resource_type=_commitment_resource_type(commitment),
+            tags=tuple(sorted(commitment.tags.items())),
+            accounts=accounts,
+        ),
+        **_sku_columns(identity, region=region, unit=unit, rate=_ZERO_COST),
+        "ChargeCategory": _CHARGE_CATEGORY_PURCHASE,
+        "ChargeDescription": charge_description(
+            service_name=service.name,
+            meter=identity.sku_meter,
+            region_name=focus_region_name(region) if region else "",
+            resource_name=commitment.name,
+        ),
+        "ChargeFrequency": charge_frequency,
+        "ChargePeriodStart": fee.usage_start,
+        "ChargePeriodEnd": fee.usage_end,
+        "PricingCategory": _DEFAULT_PRICING_CATEGORY,
+        "PricingUnit": unit,
+        "PricingQuantity": _quantize(quantity),
+        "ListUnitPrice": _ZERO_COST,
+        "PricingCurrencyListUnitPrice": _ZERO_COST,
+        "ListCost": _ZERO_COST,
+        "ContractedUnitPrice": _ZERO_COST,
+        "PricingCurrencyContractedUnitPrice": _ZERO_COST,
+        "ContractedCost": _ZERO_COST,
+        "BilledCost": _quantize(fee.unblended_cost),
+        "EffectiveCost": _ZERO_COST,
+        "PricingCurrencyEffectiveCost": _ZERO_COST,
+        "CommitmentDiscountCategory": _commitment_discount_category(commitment),
+        "CommitmentDiscountId": fee.commitment_arn,
+        "CommitmentDiscountName": commitment.name or commitment.commitment_id,
+        "CommitmentDiscountType": _commitment_type(commitment),
+        "CommitmentDiscountQuantity": _quantize(quantity),
+        "CommitmentDiscountUnit": unit,
+    }
+
+
+def _reserved_normalized_units(commitment: ReservedInstanceCommitment, hours: int) -> Decimal:
+    """Return the normalized units a reservation provides over ``hours``."""
+    factor = unit_normalization_factor(
+        commitment.service,
+        commitment.instance_type,
+        multi_az=(commitment.deployment_option == "Multi-AZ"),
+    )
+    return Decimal(commitment.count) * factor * hours
+
+
+def _window_rows(
+    result: WindowAllocationResult,
+    *,
+    context: _CommitmentRenderContext,
+    tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
+    accounts: Mapping[str, ResolvedAccount],
+    resources: Mapping[str, Resource],
+) -> list[dict[str, Any]]:
+    """Turn one window's allocation into FOCUS rows, in a deterministic order.
+
+    Order is: allocated usage rows in the allocator's own order, then every
+    unused-commitment row, then the window's purchase rows. Savings Plan
+    negation rows are skipped on purpose -- FOCUS expresses a commitment
+    discount directly (``BilledCost = 0``, ``EffectiveCost`` from the plan)
+    rather than as a covered line plus a cancelling one, so emitting them would
+    double-count the discount.
+
+    Args:
+        result: The window's :class:`~curgen.commitments.engine.WindowAllocationResult`.
+        context: Per-run commitment rendering state.
+        tags_by_interval: Tags in force for each interval.
+        accounts: Resolved scenario accounts.
+        resources: Live world resources, for display names.
+
+    Returns:
+        The window's FOCUS column dicts, ready to be tabulated.
+    """
+    rows: list[dict[str, Any]] = []
+    for allocated in result.allocated_rows:
+        if allocated.line_item_type == "SavingsPlanNegation":
+            continue
+        rows.append(
+            _usage_row_values(
+                allocated,
+                context=context,
+                tags_by_interval=tags_by_interval,
+                accounts=accounts,
+                resources=resources,
+            )
+        )
+
+    for tally in result.ri_tallies:
+        unused_fee = tally.unused_recurring_fee + tally.unused_amortized_upfront_fee
+        if tally.unused_normalized_units <= _ZERO_COST and unused_fee <= _ZERO_COST:
+            continue
+        commitment = context.commitments_by_id[tally.commitment_id]
+        assert isinstance(commitment, ReservedInstanceCommitment)
+        rows.append(_unused_ri_row_values(tally, commitment, accounts=accounts))
+
+    for fee in result.sp_recurring_fee_rows:
+        unused = (fee.sp_total_commitment_to_date or _ZERO_COST) - (
+            fee.sp_used_commitment or _ZERO_COST
+        )
+        if unused <= _ZERO_COST:
+            continue
+        commitment = context.commitments_by_id[fee.commitment_id]
+        assert isinstance(commitment, SavingsPlanCommitment)
+        rows.append(_unused_sp_row_values(fee, commitment, accounts=accounts))
+
+    for fee in result.sp_recurring_fee_rows:
+        if fee.unblended_cost <= _ZERO_COST:
+            continue
+        commitment = context.commitments_by_id[fee.commitment_id]
+        assert isinstance(commitment, SavingsPlanCommitment)
+        rows.append(
+            _purchase_row_values(
+                fee,
+                commitment,
+                charge_frequency=_FREQUENCY_RECURRING,
+                quantity=fee.sp_total_commitment_to_date or _ZERO_COST,
+                accounts=accounts,
+            )
+        )
+
+    for fee in result.upfront_fee_rows:
+        commitment = context.commitments_by_id[fee.commitment_id]
+        if isinstance(commitment, ReservedInstanceCommitment):
+            quantity = _reserved_normalized_units(
+                commitment, CommitmentTerm(fee.lease_contract_length).hours
+            )
+        else:
+            quantity = (fee.sp_total_commitment_to_date or _ZERO_COST) * Decimal(
+                CommitmentTerm(fee.lease_contract_length).hours
+            )
+        rows.append(
+            _purchase_row_values(
+                fee,
+                commitment,
+                charge_frequency=_FREQUENCY_ONE_TIME,
+                quantity=quantity,
+                accounts=accounts,
+            )
+        )
+
+    return rows
+
+
+def _monthly_ri_purchase_rows(
+    fee_rows: Sequence[CommitmentFeeRow],
+    *,
+    context: _CommitmentRenderContext,
+    accounts: Mapping[str, ResolvedAccount],
+) -> list[dict[str, Any]]:
+    """Render a billing period's monthly reservation fees as ``Purchase``/``Recurring`` rows.
+
+    AWS bills an active reservation once per calendar month, so one row per
+    reservation per period -- rather than one per hour -- is both the shape AWS
+    emits and the smallest representation. Only reservations with cash due are
+    emitted; an All Upfront reservation's ``RIFee`` carries no recurring fee, and
+    its cash already left on the one-time ``Fee`` row.
+    """
+    rows: list[dict[str, Any]] = []
+    for fee in fee_rows:
+        if fee.unblended_cost <= _ZERO_COST:
+            continue
+        commitment = context.commitments_by_id[fee.commitment_id]
+        assert isinstance(commitment, ReservedInstanceCommitment)
+        rows.append(
+            _purchase_row_values(
+                fee,
+                commitment,
+                charge_frequency=_FREQUENCY_RECURRING,
+                quantity=fee.ri_total_reserved_normalized_units or _ZERO_COST,
+                accounts=accounts,
+            )
+        )
+    return rows
+
+
+def _build_commitment_focus_table(
+    rows: Sequence[dict[str, Any]],
+    *,
+    billing_period: tuple[datetime, datetime],
+    invoice_id: str,
+    row_offset: int,
+) -> pa.Table:
+    """Tabulate FOCUS column dicts into one table with the full pinned schema.
+
+    Args:
+        rows: Rendered FOCUS column dicts for this block.
+        billing_period: The calendar month's ``(start, exclusive end)``.
+        invoice_id: Deterministic invoice ID for this billing period.
+        row_offset: Rows already emitted earlier in this period's file, so
+            ``InvoiceDetailId`` keeps counting across blocks.
+
+    Returns:
+        A pyarrow table with exactly the pinned FOCUS v1.4 schema.
+    """
+    schema = focus_v1_4_schema()
+    n = len(rows)
+    period_start = _ensure_utc(billing_period[0])
+    period_end = _ensure_utc(billing_period[1])
+    data: dict[str, Any] = {}
+    for field in schema:
+        values = [row.get(field.name) for row in rows]
+        data[field.name] = (
+            values if any(value is not None for value in values) else pa.nulls(n, type=field.type)
+        )
+    data["BillingPeriodStart"] = [period_start] * n
+    data["BillingPeriodEnd"] = [period_end] * n
+    data["InvoiceId"] = [invoice_id] * n
+    data["InvoiceDetailId"] = [
+        f"{invoice_id}-{ordinal:08d}" for ordinal in range(row_offset + 1, row_offset + n + 1)
+    ]
+    return pa.Table.from_pydict(data, schema=schema)
 
 
 class FocusObserver(Observer):
@@ -737,6 +1618,9 @@ class FocusObserver(Observer):
         world_state: Reference to the shared WorldState container.
         pricing_loader: Loader for AWS pricing data.
         interval_ledger: The interval ledger holding closed billing intervals.
+        commitment_ledger: The director's Reserved Instances and Savings Plans.
+        commitment_pricing: Optional provider of published commitment rates;
+            built lazily at finalize only when the ledger is non-empty.
     """
 
     def __init__(
@@ -746,6 +1630,8 @@ class FocusObserver(Observer):
         pricing_loader: PricingLoader,
         interval_ledger: IntervalLedger,
         scenario: ScenarioConfig,
+        commitment_ledger: CommitmentLedger | None = None,
+        commitment_pricing: CommitmentPricingProvider | None = None,
     ) -> None:
         """Initialize the FOCUS observer.
 
@@ -757,13 +1643,24 @@ class FocusObserver(Observer):
             scenario: The scenario being simulated; supplies the seed, the
                 simulation window (and so the billing periods) and the
                 account hierarchy.
+            commitment_ledger: The director's commitment ledger. Defaults to an
+                empty ledger so callers that only render on-demand usage are
+                unaffected.
+            commitment_pricing: Optional pre-built commitment pricing provider.
+                When omitted, one is created lazily at finalize time, and only
+                if the commitment ledger is non-empty, so a commitment-free run
+                never touches the commitment pricing artifact.
         """
         super().__init__(output_dir, world_state)
         self.pricing_loader = pricing_loader
         self.interval_ledger = interval_ledger
+        self.commitment_ledger = commitment_ledger or CommitmentLedger()
+        self._commitment_pricing = commitment_pricing
         self._seed = scenario.seed
         sim_start = _ensure_utc(scenario.simulation.start_date)
         sim_end = sim_start + timedelta(hours=scenario.simulation.duration_hours)
+        self._sim_start = sim_start
+        self._sim_end = sim_end
         self._billing_periods = calendar_billing_periods(sim_start, sim_end)
         self._accounts: dict[str, ResolvedAccount] = resolve_accounts(scenario.simulation.accounts)
         # Kept for callers/tests that read the effective payer map directly;
@@ -834,8 +1731,13 @@ class FocusObserver(Observer):
         ``focus/data/BILLING_PERIOD=YYYY-MM/`` plus a manifest under
         ``focus/metadata/BILLING_PERIOD=YYYY-MM/``. A row belongs to the month
         its charge starts in. Every month the run touches gets a file, empty
-        or not. The D-E thinness caveat README is written once alongside the
-        partitions.
+        or not. The caveat README is written once alongside the partitions.
+
+        An empty commitment ledger takes the on-demand-only fast path, which is
+        byte-for-byte what this renderer emitted before commitments existed:
+        no pricing provider, no allocator, and the seven
+        ``CommitmentDiscount*`` columns null on every row. A non-empty ledger
+        routes each period through :meth:`_commitment_period_tables` instead.
         """
         intervals = [
             interval for interval in self.interval_ledger.closed_intervals if interval.is_billable
@@ -861,27 +1763,151 @@ class FocusObserver(Observer):
         # an ARN-derived name where one is genuine and returns null otherwise.
         resources_by_id = self.world_state.resources
 
+        if self.commitment_ledger.is_empty:
+            for period in self._billing_periods:
+                windows = iter_hourly_windows(
+                    anchored,
+                    period[0],
+                    period[1],
+                    width,
+                    row_columns=_ROW_COLUMNS,
+                    sort_key=_HOURLY_SORT_KEY,
+                )
+                tables = _iter_focus_tables(
+                    rechunk(windows, _RENDER_CHUNK_ROWS),
+                    tags_by_interval=tags_by_interval,
+                    accounts=self._accounts,
+                    resources=resources_by_id,
+                    billing_period=period,
+                    invoice_id=self.invoice_id(period[0]),
+                    row_offset=0,
+                )
+                self._write_period(period, tables)
+
+            write_focus_thinness_readme(self.output_dir / _FOCUS_OUTPUT_DIRNAME)
+            return
+
+        context = self._build_commitment_context(intervals)
+        commitment_width = width if anchored.height else max(width, _COMMITMENT_IDLE_WINDOW)
         for period in self._billing_periods:
-            windows = iter_hourly_windows(
-                anchored,
-                period[0],
-                period[1],
-                width,
-                row_columns=_ROW_COLUMNS,
-                sort_key=_HOURLY_SORT_KEY,
-            )
-            tables = _iter_focus_tables(
-                rechunk(windows, _RENDER_CHUNK_ROWS),
+            tables = self._commitment_period_tables(
+                period,
+                commitment_width,
+                context,
                 tags_by_interval=tags_by_interval,
-                accounts=self._accounts,
                 resources=resources_by_id,
-                billing_period=period,
-                invoice_id=self.invoice_id(period[0]),
-                row_offset=0,
             )
             self._write_period(period, tables)
 
-        write_focus_thinness_readme(self.output_dir / _FOCUS_OUTPUT_DIRNAME)
+        write_focus_thinness_readme(self.output_dir / _FOCUS_OUTPUT_DIRNAME, has_commitments=True)
+
+    def _build_commitment_context(
+        self, intervals: Sequence[BillingInterval]
+    ) -> _CommitmentRenderContext:
+        """Build the state the commitment rendering path needs for every window.
+
+        Args:
+            intervals: The closed, billable intervals being rendered.
+
+        Returns:
+            The per-run commitment rendering context.
+        """
+        items = build_interval_line_items(intervals, self.pricing_loader)
+        return _CommitmentRenderContext(
+            pricing_provider=self._commitment_pricing or CommitmentPricingProvider(),
+            ri_od_rates=resolve_ri_on_demand_rates(self.commitment_ledger, self.pricing_loader),
+            commitments_by_id={
+                commitment.commitment_id: commitment
+                for commitment in self.commitment_ledger.commitments
+            },
+            sku_index=_build_sku_index(items),
+            line_items=items,
+        )
+
+    def _commitment_period_tables(
+        self,
+        period: tuple[datetime, datetime],
+        width: timedelta,
+        context: _CommitmentRenderContext,
+        *,
+        tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
+        resources: Mapping[str, Resource],
+    ) -> Iterator[pa.Table]:
+        """Allocate one billing period's hours and yield its FOCUS tables.
+
+        Steps the period in consecutive windows and runs the same
+        :func:`curgen.commitments.engine.allocate_window` CUR 2.0 runs, so both
+        renderers consume one allocation. A window with active commitments but
+        no usage is still allocated: an idle month must still emit its savings
+        plan fees and unused-reservation rows. The period's monthly reservation
+        fees follow the last window.
+
+        Args:
+            period: The billing period's ``(start, exclusive end)``.
+            width: Allocation window width.
+            context: Per-run commitment rendering state.
+            tags_by_interval: Tags in force for each interval.
+            resources: Live world resources, for display names.
+
+        Yields:
+            One table per non-empty window, then the period's monthly
+            reservation fee rows.
+        """
+        start = max(period[0], self._sim_start)
+        end = min(period[1], self._sim_end)
+        if start >= end:
+            return
+
+        accumulator = PeriodRIAccumulator(period_start=start, period_end=end)
+        invoice_id = self.invoice_id(period[0])
+        row_offset = 0
+        window_start = start
+        while window_start < end:
+            window_end = min(window_start + width, end)
+            hourly_rows = build_window_usage_rows(
+                context.line_items,
+                self.pricing_loader,
+                window_start=window_start,
+                window_end=window_end,
+            )
+            result = allocate_window(
+                hourly_rows,
+                self.commitment_ledger,
+                window_start=window_start,
+                window_end=window_end,
+                payer_account_ids=self._payer_account_ids,
+                pricing_provider=context.pricing_provider,
+                ri_accumulator=accumulator,
+                ri_od_rates=context.ri_od_rates,
+            )
+            rows = _window_rows(
+                result,
+                context=context,
+                tags_by_interval=tags_by_interval,
+                accounts=self._accounts,
+                resources=resources,
+            )
+            if rows:
+                table = _build_commitment_focus_table(
+                    rows,
+                    billing_period=period,
+                    invoice_id=invoice_id,
+                    row_offset=row_offset,
+                )
+                row_offset += table.num_rows
+                yield table
+            window_start = window_end
+
+        monthly_rows = _monthly_ri_purchase_rows(
+            accumulator.finalize(), context=context, accounts=self._accounts
+        )
+        if monthly_rows:
+            yield _build_commitment_focus_table(
+                monthly_rows,
+                billing_period=period,
+                invoice_id=invoice_id,
+                row_offset=row_offset,
+            )
 
     def _write_period(self, period: tuple[datetime, datetime], tables: Iterable[pa.Table]) -> None:
         """Write one billing period's data file and manifest.

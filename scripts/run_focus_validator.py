@@ -12,7 +12,10 @@ It exists because the validator opens its ``focus_validator/rules/
 currency_codes.csv`` resource relative to the process working directory, so the
 command has to ``chdir`` into the installed package before validating. It takes
 one positional argument (the Parquet file) and prints the validator's console
-report to stdout.
+report to stdout. An optional ``--applicability-criteria <VALUE>`` argument is
+passed through to the validator's own CLI, so callers can ask it to report
+warning-level criteria (for example ``--applicability-criteria ALL``); without
+the flag no such argument is sent.
 """
 
 from __future__ import annotations
@@ -25,6 +28,8 @@ import focus_validator  # type: ignore[import-not-found]
 import focus_validator.main  # type: ignore[import-not-found]
 
 #: Argument list the validator's own CLI expects, without the program name.
+#: ``--applicability-criteria`` is deliberately absent: it is only appended when
+#: the caller asks for it, so the default invocation stays unchanged.
 VALIDATOR_ARGS = (
     "--validate-version",
     "1.4",
@@ -37,13 +42,19 @@ VALIDATOR_ARGS = (
     "--show-violations",
 )
 
+APPLICABILITY_CRITERIA_FLAG = "--applicability-criteria"
+
+USAGE = "usage: run_focus_validator.py <focus.parquet> [--applicability-criteria <VALUE>]"
+
 
 def main(argv: list[str] | None = None) -> int:
     """Validate one FOCUS Parquet file and return the validator's exit status.
 
     Args:
         argv: Command-line arguments; defaults to ``sys.argv``. Exactly one
-            argument is expected: the FOCUS Parquet file to validate.
+            positional argument is expected, the FOCUS Parquet file to
+            validate, optionally preceded or followed by
+            ``--applicability-criteria <VALUE>``.
 
     Returns:
         ``0`` when the validator completes, ``2`` for bad usage. Validator
@@ -51,14 +62,28 @@ def main(argv: list[str] | None = None) -> int:
         in the subprocess return code.
     """
     args = sys.argv[1:] if argv is None else argv
-    if len(args) != 1:
-        print(
-            "usage: run_focus_validator.py <focus.parquet>",
-            file=sys.stderr,
-        )
+    criteria: str | None = None
+    positional: list[str] = []
+    index = 0
+    while index < len(args):
+        argument = args[index]
+        if argument == APPLICABILITY_CRITERIA_FLAG:
+            if index + 1 >= len(args):
+                print(USAGE, file=sys.stderr)
+                return 2
+            criteria = args[index + 1]
+            index += 2
+            continue
+        positional.append(argument)
+        index += 1
+    if len(positional) != 1:
+        print(USAGE, file=sys.stderr)
         return 2
 
-    data_file = Path(args[0]).resolve()
+    data_file = Path(positional[0]).resolve()
+    validator_args = list(VALIDATOR_ARGS)
+    if criteria is not None:
+        validator_args += [APPLICABILITY_CRITERIA_FLAG, criteria]
     # ``currency_codes.csv`` is opened relative to the package's grandparent
     # directory, so the validator must see that directory as its CWD.
     os.chdir(Path(focus_validator.__file__).resolve().parent.parent)
@@ -66,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
         "focus-validator",
         "--data-file",
         str(data_file),
-        *VALIDATOR_ARGS,
+        *validator_args,
     ]
     result = focus_validator.main.main()
     return 0 if result is None else int(result)

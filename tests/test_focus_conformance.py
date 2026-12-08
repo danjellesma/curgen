@@ -236,12 +236,19 @@ class TestAllowedValues:
             f"ServiceSubcategory values not allowed for their ServiceCategory: {sorted(offending)}"
         )
 
-    def test_pricing_category_is_standard_on_usage_rows(self, rows: list[dict[str, Any]]) -> None:
+    def test_pricing_category_is_standard_on_uncommitted_usage_rows(
+        self, rows: list[dict[str, Any]]
+    ) -> None:
         usage = _usage_rows(rows)
         assert usage
         for row in usage:
             assert row["PricingCategory"] in PRICING_CATEGORIES, row["PricingCategory"]
-            assert row["PricingCategory"] == "Standard", row["PricingCategory"]
+            if row["CommitmentDiscountId"] is not None:
+                # Usage a commitment covered is priced "Committed"; only the
+                # uncovered remainder is "Standard".
+                assert row["PricingCategory"] == "Committed", row["PricingCategory"]
+            else:
+                assert row["PricingCategory"] == "Standard", row["PricingCategory"]
 
     def test_charge_frequency_is_allowed(self, rows: list[dict[str, Any]]) -> None:
         offending = {row["ChargeFrequency"] for row in rows} - CHARGE_FREQUENCIES
@@ -335,7 +342,12 @@ class TestCrossColumnRules:
         for row in rows:
             for column in ("ConsumedUnit", "PricingUnit"):
                 unit = row[column]
-                assert unit is not None, (row["ResourceId"], column)
+                if unit is None:
+                    # An unused-commitment row has no consumed quantity, and
+                    # FOCUS forbids a consumed unit alongside it.
+                    assert column == "ConsumedUnit", row["ResourceId"]
+                    assert row["CommitmentDiscountStatus"] == "Unused", row["ResourceId"]
+                    continue
                 assert unit not in AWS_CUR_UNIT_SPELLINGS, (row["ResourceId"], column, unit)
 
     def test_tags_parse_as_json_objects_when_present(self, rows: list[dict[str, Any]]) -> None:

@@ -17,12 +17,16 @@ byte-for-byte identical either way, and a test asserts that.
 To make a scenario CUR-only by default, set `output.ground_truth_enabled: false` in its YAML. The
 `--ground-truth` and `--no-ground-truth` flags always win over that setting.
 
+With commitments, CUR 2.0 renders commitment line items both hourly and under
+`--fidelity aggregated`. Allocation is always hourly; only rendering rolls up, and `RIFee` stays
+monthly. FOCUS renders the same commitments.
+
 ## FOCUS
 
 > **Status: experimental.** FOCUS v1.4 output is a preview, not the supported format. CUR 2.0 is
-> what CURGen is built for. It currently populates 48 of its 65 pinned columns, models only
-> `Usage` charges, and writes monthly partitions (see [FOCUS limits](#focus-limits)). Expect its
-> shape to change.
+> what CURGen is built for. It currently populates 55 of its 65 pinned columns, models on-demand
+> `Usage`, committed-usage and `Purchase` charges, and writes monthly partitions (see
+> [FOCUS limits](#focus-limits)). Expect its shape to change.
 
 [FOCUS](https://focus.finops.org/) is a vendor-neutral billing format. CURGen can write v1.4
 alongside CUR 2.0:
@@ -53,10 +57,13 @@ changes a CUR byte.
   the whole run; [Benchmarks](../benchmarks.md#focus-cost) has a measurement. The remaining cost
   is CPU and output size, not memory.
 - **It is always hourly**, and it ignores `--fidelity aggregated`.
-- **A passing FOCUS validator only proves the structure is right.** CURGen models no commitments
-  or discounts, so `EffectiveCost`, `BilledCost`, `ContractedCost` and `ListCost` are equal on
-  every row, and every `ChargeCategory` is `Usage`. Each run writes a `focus/README.md` that
-  repeats this.
+- **A passing FOCUS validator only proves the structure is right.** On a commitment-free run,
+  `EffectiveCost`, `BilledCost`, `ContractedCost` and `ListCost` are equal on every row, and every
+  `ChargeCategory` is `Usage`. A run with commitments carries `Usage` and `Purchase` charges,
+  `Standard` and `Committed` pricing categories, `Used` and `Unused` commitment statuses, and its
+  three cost bases reconcile to the CUR 2.0 totals. EDP, credits, refunds, tax, capacity
+  reservations and split cost allocation remain out of scope. Each run writes a `focus/README.md`
+  that repeats this.
 
 See [the FOCUS section](../OUTPUT_FORMAT_SPEC.md#1b-focus-v14-opt-in-focus) of the output spec for
 details.

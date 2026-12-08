@@ -1,0 +1,228 @@
+# Savings Plans Teaching Scenario
+#
+# Purpose: show how EC2 Instance and Compute Savings Plans appear in CUR 2.0 --
+# `SavingsPlanCoveredUsage` / `SavingsPlanNegation` pairs, the hourly
+# `SavingsPlanRecurringFee`, and the on-demand `Usage` rows that survive when a
+# plan's hourly commitment runs out.
+#
+# What this scenario teaches:
+#   1. AWS commitment precedence: Reserved Instances -> EC2 Instance Savings
+#      Plans -> Compute Savings Plans -> On-Demand. Here there are no RIs; the
+#      EC2 Instance plan is applied before the Compute plan.
+#   2. Scope: an EC2InstanceSavingsPlans offer covers EC2-hours in one region and
+#      one instance family only. The m5 family plan below absorbs the m5
+#      instances, while a Compute plan covers the remaining EC2, ECS Fargate and
+#      Lambda usage.
+#   3. A Compute plan can cover EC2, ECS Fargate and AWS Lambda. Its hourly
+#      commitment is finite, so once it is spent the rest of the hour bills at
+#      the public on-demand rate (the `Usage` rows).
+#   4. Covered and negation line items cancel exactly, so the plan changes the
+#      effective/amortized cost, not the unblended cash on covered usage.
+#   5. A plan purchased mid-run starts covering usage in its purchase hour.
+#   6. When Fargate usage outgrows the plan commitment, the allocator spends the
+#      plan on ECS first (its ARN ties break before Lambda/EC2) and the rest of
+#      the Fargate hours bill at the public On-Demand rate.
+#
+# Fargate Spot limitation: the scenario vocabulary cannot create Fargate Spot
+# tasks because `ECSLaunchType` in `src/curgen/models.py` only allows EC2 /
+# FARGATE / EXTERNAL, so `ECSLaunchType("FARGATE_SPOT")` raises. This scenario
+# therefore expresses the "uncovered Fargate" lesson with on-demand Fargate
+# capacity that the plans cannot fully cover. Spot tasks are ineligible for both
+# RI and Savings Plan coverage (`classify_sp_usage_component` returns None for
+# `is_spot` rows); that path is covered by unit tests with synthetic intervals.
+#
+# Pricing: `pricing/aws_commitments.parquet` is not imported yet, so every plan
+# sets an explicit `discount_rate` (fraction off on-demand), keeping the run free
+# of commitment-pricing fallbacks under `--strict`. Usage prices resolve from
+# `pricing/aws_pricing.json`.
+#
+# On-demand references for us-east-1:
+#   m5.xlarge = $0.192/hr, m5.large = $0.096/hr
+#   t3.medium = $0.0416/hr
+#   Fargate   = $0.04048/vCPU-hr + $0.004445/GB-hr
+#   Lambda    = base hourly rate by memory (512 MB = $0.03/hr)
+#
+# Expected cost behavior:
+#   Hours 0-35:  the m5 family plan covers m5 EC2; the Compute plan covers the
+#                t3 instance, the Lambda function and the web Fargate service.
+#   Hour  36:    a second Compute plan is purchased and starts covering usage in
+#                that hour (the remaining EC2/Lambda/Fargate mix is covered).
+#   Hour  48:    a much larger Fargate service launches. Its hourly cost alone
+#                exceeds the plans' combined $0.40/hr commitment, so part of its
+#                vCPU/memory usage stays `Usage`.
+#   Hour  60:    another t3.medium launches -> more EC2 for the Compute plan.
+
+scenario_name: "Savings Plans"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 96  # 4 days
+  accounts:
+    - id: "200000000000"
+      name: "Prod"
+      regions:
+        - "us-east-1"
+
+commitments:
+  # EC2 Instance Savings Plan: only m5 EC2-hours in us-east-1. It is applied
+  # before the Compute plan regardless of purchase time.
+  - type: savings_plan
+    name: "sp-ec2-instance-m5"
+    offering_type: "EC2InstanceSavingsPlans"
+    region: "us-east-1"
+    instance_type_family: "m5"
+    hourly_commitment: "0.20"
+    payment_option: "No Upfront"
+    term: "1yr"
+    owner_account_id: "200000000000"
+    sharing_enabled: true
+    discount_rate: "0.38"
+    tags:
+      Commitment: "ec2-instance-sp"
+
+  # Compute Savings Plan: the broad offer, covering EC2 (any family), ECS
+  # Fargate and Lambda. Its budget is deliberately smaller than the Fargate
+  # service's hourly cost, so some Fargate usage must reach On-Demand.
+  - type: savings_plan
+    name: "sp-compute"
+    offering_type: "ComputeSavingsPlans"
+    hourly_commitment: "0.30"
+    payment_option: "No Upfront"
+    term: "1yr"
+    owner_account_id: "200000000000"
+    sharing_enabled: true
+    discount_rate: "0.28"
+    tags:
+      Commitment: "compute-sp"
+
+# Events must be in chronological order.
+scripted_events:
+  # === HOUR 0: mixed EC2 / Fargate / Lambda estate ===
+
+  # m5.xlarge: covered by the EC2 Instance plan first.
+  # Cost: $0.192/hr on-demand.
+  - hour: 0
+    action: launch_instances
+    count: 1
+    instance_type: m5.xlarge
+    tags:
+      Environment: "production"
+      Workload: "api"
+      Family: "m5"
+
+  # m5.large: same family, so it competes for the same EC2 Instance plan budget.
+  # Cost: $0.096/hr on-demand.
+  - hour: 0
+    action: launch_instances
+    count: 1
+    instance_type: m5.large
+    tags:
+      Environment: "production"
+      Workload: "worker"
+      Family: "m5"
+
+  # t3.medium: outside the m5 family, so only the Compute plan can cover it.
+  # This is the "Compute plan covers EC2" half of the mix.
+  # Cost: $0.0416/hr on-demand.
+  - hour: 0
+    action: launch_instances
+    count: 1
+    instance_type: t3.medium
+    tags:
+      Environment: "production"
+      Workload: "scheduler"
+      Family: "t3"
+
+  # ECS cluster to host the Fargate service below.
+  - hour: 0
+    action: create_ecs_clusters
+    count: 1
+    cluster_name: "ecs-fargate-cluster"
+    tags:
+      Environment: "production"
+      CostCenter: "containers"
+
+  # Fargate service with a deliberately large hourly cost:
+  #   4 tasks x (2 vCPU x $0.04048 + 4 GB x $0.004445) = $0.39496/hr.
+  # That alone exceeds the Compute plan's $0.30/hr commitment, so a slice of
+  # Fargate vCPU usage is guaranteed to remain uncovered (`Usage`).
+  - hour: 0
+    action: create_ecs_services
+    count: 1
+    cluster_name: "ecs-fargate-cluster"
+    service_name: "web"
+    task_definition: "web:1"
+    launch_type: FARGATE
+    desired_size: 4
+    cpu: "2048"
+    memory: "4096"
+    tags:
+      Environment: "production"
+      CostCenter: "containers"
+      ServiceType: "web"
+
+  # Lambda function: a Compute plan also covers AWSLambda.
+  # Cost: $0.03/hr base rate at 512 MB.
+  - hour: 0
+    action: create_functions
+    count: 1
+    runtime: python3.12
+    memory_mb: 512
+    timeout_seconds: 60
+    handler: index.handler
+    tags:
+      Environment: "production"
+      CostCenter: "serverless"
+      FunctionType: "event-processor"
+
+  # === HOUR 36: mid-run second Compute plan ===
+
+  # A second Compute plan starts here. It is applied after the existing Compute
+  # plan (`start_time` order), so it covers the Fargate remainder first and
+  # leaves still less than half of the Fargate spend uncovered.
+  - hour: 36
+    action: purchase_savings_plan
+    hourly_commitment: "0.10"
+    offering_type: "ComputeSavingsPlans"
+    payment_option: "No Upfront"
+    term: "1yr"
+    discount_rate: "0.28"
+    name: "sp-mid-compute"
+    tags:
+      Commitment: "mid-run-compute"
+
+  # === HOUR 48: a bigger Fargate service than the plans can cover ===
+
+  # 8 tasks x (2 vCPU x $0.04048 + 4 GB x $0.004445) = $0.78992/hr, which is
+  # larger than the plans' combined $0.40/hr commitment. The plans spend what
+  # they have on ECS first, so a visible slice of Fargate stays `Usage`.
+  - hour: 48
+    action: create_ecs_services
+    count: 1
+    cluster_name: "ecs-fargate-cluster"
+    service_name: "batch"
+    task_definition: "batch:1"
+    launch_type: FARGATE
+    desired_size: 8
+    cpu: "2048"
+    memory: "4096"
+    tags:
+      Environment: "production"
+      CostCenter: "containers"
+      ServiceType: "batch"
+
+  # === HOUR 60: more Compute-eligible EC2 capacity ===
+
+  # Another t3.medium grows the Compute plan's EC2 share.
+  # Cost: +$0.0416/hr on-demand before allocation.
+  - hour: 60
+    action: launch_instances
+    count: 1
+    instance_type: t3.medium
+    tags:
+      Environment: "production"
+      Workload: "scheduler"
+      Family: "t3"

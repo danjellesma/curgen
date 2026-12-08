@@ -2,7 +2,7 @@
 
 # Selector Keys
 
-Every non-tag selector key understood by `_matches_selector` — **77 in total**. A selector is a comma-separated list of `key=value` pairs; a resource must match every pair to be selected.
+Every non-tag selector key understood by `_matches_selector` — **79 in total**. A selector is a comma-separated list of `key=value` pairs; a resource must match every pair to be selected.
 
 ```
 selector: "instance_type=t3.micro,state=running"
@@ -62,6 +62,7 @@ Tag selectors use a separate `tag:<key>=<value>` form and are **not** in this vo
 | `node_type` | Elasti Cache, Redshift |
 | `nodegroup_name` | EKS Node Group |
 | `opensearch_state` | Open Search |
+| `operating_system` | EC2 |
 | `origin_domain` | Cloud Front Distribution |
 | `price_class` | Cloud Front Distribution |
 | `provider` | Bedrock |
@@ -86,6 +87,7 @@ Tag selectors use a separate `tag:<key>=<value>` form and are **not** in this vo
 | `table_class` | Dynamo DB |
 | `table_name` | Dynamo DB |
 | `task_definition` | ECS Service |
+| `tenancy` | EC2 |
 | `tier` | Bedrock |
 | `topic_name` | SNS Topic |
 | `versioning_enabled` | S3Bucket |

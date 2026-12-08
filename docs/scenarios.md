@@ -24,6 +24,7 @@ has small, focused examples, and `scenarios/archetypes/` has two realistic multi
 | `stochastic_events` | no | Seeded random churn, for five services |
 | `patterns` | no | Recurring calendar-driven changes, compiled into scripted events |
 | `anomalies` | no | Labelled cost events, written to `ground_truth/anomalies.json` |
+| `commitments` | no | Reserved Instances and Savings Plans the scenario holds (see below) |
 | `output` | no | Only `ground_truth_enabled` affects anything (see below) |
 | `scenario_name` | no | Used for the run directory name and the output banner |
 | `version` | no | Free-form |
@@ -393,14 +394,72 @@ declared it — `expected_detection`.
 3. **For your own scenarios, `expected_detection` is annotation.** Nothing at run time compares
    `cost_delta_per_hour` to the actual delta. A wrong value produces a wrong answer key, not an
    error. For the shipped archetypes it *is* checked: `TestAnomalyCostDelta` in
-   `tests/test_anomaly_verification.py` asserts each one exactly. The `events` list is **not**
-   written to the file.
+   `tests/test_anomaly_verification.py` asserts each one exactly, and `TestCommitmentAnomalies`
+   asserts the annotations in `teaching/commitment_anomalies.yaml` the same way. The `events` list
+   is **not** written to the file.
 
 An anomaly at or past `duration_hours` is a load error. It used to be skipped with a warning
 while staying in `anomalies.json`.
 
 `anomalies.json` is only produced when ground truth is enabled; there is no way to emit it on its
 own.
+
+---
+
+## `commitments`
+
+Reserved Instances and Savings Plans the scenario holds. Commitments change what covered usage
+costs, so the same estate bills differently depending on this section.
+
+```yaml
+commitments:
+  - type: reserved_instance
+    name: "ri-regional-m5"
+    region: us-east-1
+    instance_type: m5.large
+    count: 2
+    scope: Region
+    payment_option: Partial Upfront
+    term: 1yr
+    owner_account_id: "200000000000"
+    sharing_enabled: true
+    discount_rate: "0.40"
+
+  - type: savings_plan
+    name: "sp-compute"
+    offering_type: ComputeSavingsPlans
+    hourly_commitment: "0.30"
+    owner_account_id: "200000000000"
+    discount_rate: "0.28"
+```
+
+Two kinds:
+
+- **`reserved_instance`** reserves EC2 capacity at a discounted rate: a family or exact instance
+  type, a region (or one Availability Zone for zonal scope), a term and a payment option. Covered
+  usage renders as `DiscountedUsage`; the fee side is a one-time `Fee` and a monthly `RIFee`.
+- **`savings_plan`** commits to an hourly spend rather than to instances. `ComputeSavingsPlans`
+  covers EC2, ECS Fargate and Lambda; `EC2InstanceSavingsPlans` is narrowed to one region and one
+  instance family. Covered usage renders as `SavingsPlanCoveredUsage` plus a cancelling
+  `SavingsPlanNegation`, with `SavingsPlanRecurringFee` rows alongside.
+
+Precedence is AWS's: zonal RI, then regional RI, then EC2 Instance SP, then Compute SP, with
+whatever remains billed as on-demand `Usage`.
+
+**Set `discount_rate` explicitly today.** `pricing/aws_commitments.parquet` is not imported yet,
+so a commitment without an override has no published rate to find and falls back to on-demand
+(recorded as a commitment-pricing fallback, which `--strict` rejects). Every shipped commitment
+sets `discount_rate` (a fraction off on-demand) or `effective_rate` (an absolute hourly rate).
+
+A commitment listed here is a baseline commitment: an absent `start_hour` means it predates the
+simulation, and a negative hour also starts it before hour 0. To buy one mid-run, script
+`purchase_reserved_instance` or `purchase_savings_plan`; to end one early, use `expire_commitment`
+or set `duration_hours`. The actions are in
+[reference/actions.md](reference/actions.md#commitments).
+
+`sharing_enabled` (default `true`) decides whether a commitment can cover other accounts under the
+same payer. The owner is served first, then linked members; see
+[Consolidated billing](#consolidated-billing-payer-accounts) for the hierarchy.
 
 ---
 
@@ -467,6 +526,10 @@ not examples.
 | `teaching/multi_account_simple.yaml` | Several accounts in one bill |
 | `teaching/consolidated_billing.yaml` | Payer/member hierarchy, 1 payer and 3 members |
 | `teaching/multi_region.yaml` | Two regions at their different real published rates |
+| `teaching/reserved_instances.yaml` | Regional and zonal EC2 RIs, an upfront `Fee`, monthly `RIFee`, and expiry |
+| `teaching/savings_plans.yaml` | EC2 Instance and Compute SPs, covered/negation pairs, a finite hourly commitment |
+| `teaching/consolidated_commitments.yaml` | RI and SP sharing across a payer hierarchy |
+| `teaching/commitment_anomalies.yaml` | Three labelled commitment anomalies: RI expiry, underutilised RI after rightsizing, instance-family drift missing an EC2 Instance SP |
 | `archetypes/saas_startup.yaml` | Baseline + waste + patterns + anomalies + stochastic, all together |
 | `archetypes/mid_size_saas.yaml` | The same, wider service mix |
 | `scale/1k_resources.yaml` | Fastest non-trivial smoke test |

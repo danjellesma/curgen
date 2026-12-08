@@ -112,12 +112,24 @@ class EC2Resource(Resource):
 
     Attributes:
         instance_type: EC2 instance type (e.g., 't3.micro', 'm5.large').
+        operating_system: EC2 operating system (``Linux``, ``Windows``, ``RHEL``,
+            ``SUSE``). AWS prices and reserves each platform separately.
+        tenancy: EC2 tenancy (``Shared``, ``Dedicated``, ``Host``). Dedicated
+            and Host tenancy are not eligible for RI size flexibility.
         launch_time: Timestamp when the instance was launched.
         state_transitions: Ordered list of state transitions for audit trail.
     """
 
     resource_type: str = Field(default="ec2", description="Always 'ec2' for EC2 instances")
     instance_type: str = Field(..., description="EC2 instance type (e.g., 't3.micro')")
+    operating_system: str = Field(
+        default="Linux",
+        description="EC2 operating system (Linux, Windows, RHEL, SUSE)",
+    )
+    tenancy: str = Field(
+        default="Shared",
+        description="EC2 tenancy (Shared, Dedicated, Host)",
+    )
     launch_time: datetime = Field(..., description="Instance launch timestamp")
     state_transitions: list[StateTransition] = Field(
         default_factory=list,
@@ -524,6 +536,7 @@ class ECSLaunchType(StrEnum):
 
     EC2 = "EC2"
     FARGATE = "FARGATE"
+    FARGATE_SPOT = "FARGATE_SPOT"
     EXTERNAL = "EXTERNAL"
 
 

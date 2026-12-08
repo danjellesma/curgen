@@ -23,7 +23,7 @@ present in the file but may be null, and some in-scope columns are not yet popul
 
 ### FOCUS
 FinOps Cost and Reporting Specification — a vendor-neutral, emerging alternative to CUR. CURGen's
-FOCUS output is **experimental**: it populates 48 of its 65 pinned columns. `FocusObserver` renders
+FOCUS output is **experimental**: it populates 55 of its 65 pinned columns. `FocusObserver` renders
 it when you pass `curgen run --focus` (or set `output.focus_enabled`), into monthly partitions under
 `focus/`. `curgen query` then exposes a `focus` view.
 
@@ -110,13 +110,58 @@ Critically, `CUR2Observer` **ignores the notifications entirely** — its `on_st
 
 ---
 
+## Commitments — Reserved Instances and Savings Plans
+
+### Reserved Instance (RI)
+A reservation of EC2 capacity at a discounted rate for a 1- or 3-year term, paid All, Partial or No
+Upfront. A **regional** RI is size-flexible within an instance family; a **zonal** RI covers only
+the exact instance type in one Availability Zone. Covered usage renders as `DiscountedUsage`; the
+one-time purchase fee is `Fee`, and `RIFee` carries the monthly amortized and unused amounts.
+
+### Savings Plan (SP)
+A commitment to spend a fixed hourly amount on eligible compute for a term, in exchange for a
+discounted rate. A **Compute** SP covers EC2, ECS Fargate and Lambda broadly; an **EC2 Instance** SP
+is narrowed to one region and one instance family. Covered usage emits `SavingsPlanCoveredUsage`
+with a cancelling `SavingsPlanNegation`, while `SavingsPlanRecurringFee` and `SavingsPlanUpfrontFee`
+carry the plan's own cost.
+
+### Amortized cost / Effective cost
+The commitment's true hourly cost: the upfront fee spread evenly across the term's hours plus the
+recurring charge. CUR 2.0 reports it in the effective-cost columns (for example
+`reservation_effective_cost` and `savings_plan_savings_plan_effective_cost`), while the unblended
+(cash) columns show what was actually invoiced that hour. The difference is why a covered hour can
+bill `$0` cash and still carry cost.
+
+### Normalization factor
+The weight AWS gives an instance size when matching size-flexible regional RIs. Units are relative
+to the family's smallest size, so an `m5.xlarge` consumes twice the units of an `m5.large`. A
+regional RI has a fixed number of units to spend each hour, and coverage depends on how those fit
+the running estate, not on instance counts.
+
+### Commitment utilization
+How much of what was reserved or committed was actually used: used normalized units as a share of
+reserved units for RIs, or spent commitment as a share of the hourly commitment for SPs. Low
+utilization means you paid for capacity or budget that ran idle.
+
+### Commitment coverage
+The share of eligible on-demand cost that commitments paid for. Coverage is about the estate — how
+much of the bill a commitment covered — while utilization is about the commitment itself. You can
+have full utilization and low coverage at once: every reserved unit is working, but most usage is
+still on-demand.
+
+Ground-truth `hourly_checkpoint` records expose both per program in `ri_utilization_pct`,
+`sp_utilization_pct`, `ri_coverage_pct` and `sp_coverage_pct`; the
+[output spec](OUTPUT_FORMAT_SPEC.md) defines the fields.
+
+---
+
 ## Scenario authoring — the inputs
 
 ### Scenario
 A YAML file describing a simulated organisation and timeline. Validated by `scenario.py` into a
 `ScenarioConfig`. Top-level keys: `scenario_name`, `version`, `company`, `simulation`, `seed`,
-`scripted_events`, `stochastic_events`, `baseline`, `patterns`, `anomalies`, `tagging_policy`,
-`output`, plus the two vestigial ones below.
+`scripted_events`, `stochastic_events`, `baseline`, `patterns`, `anomalies`, `commitments`,
+`tagging_policy`, `output`, plus the two vestigial ones below.
 
 ### Scripted event
 An explicit, hand-authored instruction: *"at hour 240, stop these EC2 instances"*. Carries an `hour`,

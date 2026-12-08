@@ -1,0 +1,280 @@
+# Consolidated Billing + Commitments Teaching Scenario
+#
+# Purpose: show how Reserved Instance and Savings Plan sharing behaves under
+# AWS Organizations consolidated billing -- who owns a commitment, which linked
+# accounts it may cover, and what happens at the sharing boundary.
+#
+# What this scenario teaches:
+#   1. A shared Regional RI owned by Prod covers Prod first, then overflows to
+#      other accounts under the same payer. With 3 x m5.large (12 normalized
+#      units), Prod's m5.xlarge (8 units) is fully covered, leaving 4 units for
+#      Staging's two m5.large (8 units): one Staging m5.large is fully covered
+#      and the second falls through to Savings Plans / On-Demand.
+#   2. An isolated Compute Savings Plan (`sharing_enabled: false`) never leaves
+#      its owner account. Its ARN appears only on `line_item_usage_account_id =
+#      200000000000` rows.
+#   3. A Compute Savings Plan owned by the Payer and shared across the
+#      organization covers the remaining eligible compute in Staging and
+#      Sandbox. Its ARN appears on both members' rows.
+#   4. RI sharing and SP sharing use the same payer relationship: an account is
+#      "linked" only when its effective payer matches the owner's effective
+#      payer.
+#
+# Accounts:
+#   Payer   (100000000000) -- management account, no resources of its own; it
+#                            owns the shared Compute plan.
+#   Prod    (200000000000) -- member; owns the shared RI and isolated plan.
+#   Staging (300000000000) -- member; receives the RI overflow.
+#   Sandbox (400000000000) -- member; smallest workload.
+#
+# Pricing: `pricing/aws_commitments.parquet` is not imported yet, so every
+# commitment sets an explicit `discount_rate` (fraction off on-demand), keeping
+# the run free of commitment-pricing fallbacks under `--strict`. Usage prices
+# resolve from `pricing/aws_pricing.json`.
+#
+# On-demand references for us-east-1:
+#   m5.xlarge = $0.192/hr (8 normalized units)
+#   m5.large  = $0.096/hr (4 normalized units)
+#   t3.medium = $0.0416/hr
+#   t3.small  = $0.0208/hr
+#   Fargate   = $0.04048/vCPU-hr + $0.004445/GB-hr
+#   Lambda    = base hourly rate by memory (512 MB = $0.03/hr, 256 MB = $0.015/hr)
+#
+# Expected cost behavior:
+#   Prod:    the shared RI covers the m5.xlarge; the isolated Compute plan then
+#            covers part of Prod's Fargate service (ECS candidates sort first);
+#            the shared Payer plan covers the rest of Prod plus Staging/Sandbox.
+#   Staging: one m5.large is RI-covered, the second falls to the shared Payer
+#            Compute plan (plus its t3 instances).
+#   Sandbox: its t3/Lambda usage is covered by the shared Payer Compute plan.
+
+scenario_name: "Consolidated Commitments"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 96  # 4 days
+  accounts:
+    - id: "100000000000"
+      name: "Payer"
+      regions:
+        - "us-east-1"
+    - id: "200000000000"
+      name: "Prod"
+      regions:
+        - "us-east-1"
+      payer_account_id: "100000000000"
+    - id: "300000000000"
+      name: "Staging"
+      regions:
+        - "us-east-1"
+      payer_account_id: "100000000000"
+    - id: "400000000000"
+      name: "Sandbox"
+      regions:
+        - "us-east-1"
+      payer_account_id: "100000000000"
+
+commitments:
+  # Shared Regional RI owned by Prod. 3 x m5.large = 12 normalized units.
+  # Prod skips paying the commitment itself in this teaching case (the payer
+  # consolidates), but ownership is Prod's, which is what drives tier ordering.
+  - type: reserved_instance
+    name: "ri-shared-prod-m5"
+    region: "us-east-1"
+    instance_type: "m5.large"
+    count: 3
+    scope: "Region"
+    payment_option: "No Upfront"
+    term: "1yr"
+    owner_account_id: "200000000000"
+    sharing_enabled: true
+    discount_rate: "0.36"
+    tags:
+      Commitment: "shared-regional-ri"
+
+  # Isolated Compute Savings Plan owned by Prod. `sharing_enabled: false` keeps
+  # it inside Prod. Its start_hour predates the simulation (purchased 60 days
+  # ago) and earlier than the baseline plans, so it is applied first and its ARN
+  # is guaranteed to appear on Prod rows.
+  - type: savings_plan
+    name: "sp-isolated-prod"
+    offering_type: "ComputeSavingsPlans"
+    hourly_commitment: "0.05"
+    payment_option: "No Upfront"
+    term: "1yr"
+    start_hour: -1440
+    owner_account_id: "200000000000"
+    sharing_enabled: false
+    discount_rate: "0.28"
+    tags:
+      Commitment: "isolated-compute-sp"
+
+  # Shared Compute Savings Plan owned by the Payer. It covers eligible compute
+  # in every member account of the organization.
+  - type: savings_plan
+    name: "sp-shared-payer"
+    offering_type: "ComputeSavingsPlans"
+    hourly_commitment: "0.40"
+    payment_option: "No Upfront"
+    term: "1yr"
+    owner_account_id: "100000000000"
+    sharing_enabled: true
+    discount_rate: "0.28"
+    tags:
+      Commitment: "shared-compute-sp"
+
+# Events must be in chronological order.
+scripted_events:
+  # === HOUR 0: Prod estate (RI owner + isolated plan owner) ===
+
+  # m5.xlarge = 8 units; fully covered by the shared Prod RI.
+  # Cost: $0.192/hr on-demand before allocation.
+  - hour: 0
+    action: launch_instances
+    count: 1
+    instance_type: m5.xlarge
+    account_id: "200000000000"
+    tags:
+      Environment: "production"
+      Workload: "api"
+      Account: "Prod"
+
+  # t3.medium: Compute-eligible EC2 for the isolated/shared plans.
+  # Cost: $0.0416/hr on-demand.
+  - hour: 0
+    action: launch_instances
+    count: 1
+    instance_type: t3.medium
+    account_id: "200000000000"
+    tags:
+      Environment: "production"
+      Workload: "scheduler"
+      Account: "Prod"
+
+  # Prod ECS cluster + a small Fargate service (Compute-eligible).
+  # Cost: 2 tasks x (1 vCPU x $0.04048 + 2 GB x $0.004445) = $0.09874/hr.
+  - hour: 0
+    action: create_ecs_clusters
+    count: 1
+    cluster_name: "prod-fargate-cluster"
+    account_id: "200000000000"
+    tags:
+      Environment: "production"
+      CostCenter: "containers"
+
+  - hour: 0
+    action: create_ecs_services
+    count: 1
+    cluster_name: "prod-fargate-cluster"
+    service_name: "api"
+    task_definition: "api:1"
+    launch_type: FARGATE
+    desired_size: 2
+    cpu: "1024"
+    memory: "2048"
+    account_id: "200000000000"
+    tags:
+      Environment: "production"
+      CostCenter: "containers"
+
+  # Prod Lambda function (Compute-eligible).
+  # Cost: $0.03/hr base rate at 512 MB.
+  - hour: 0
+    action: create_functions
+    count: 1
+    runtime: python3.12
+    memory_mb: 512
+    timeout_seconds: 60
+    handler: index.handler
+    account_id: "200000000000"
+    tags:
+      Environment: "production"
+      CostCenter: "serverless"
+
+  # === HOUR 0: Staging estate (RI overflow + shared plan) ===
+
+  # Two m5.large = 8 units. The shared RI has 4 units left after Prod, so one
+  # of these is covered and the other falls to the shared Compute plan.
+  # Cost: $0.192/hr on-demand before allocation.
+  - hour: 0
+    action: launch_instances
+    count: 2
+    instance_type: m5.large
+    account_id: "300000000000"
+    tags:
+      Environment: "staging"
+      Workload: "web"
+      Account: "Staging"
+
+  # Staging t3 instances: Compute-eligible and outside the RI's m5 family.
+  # Cost: 2 x $0.0416 = $0.0832/hr on-demand.
+  - hour: 0
+    action: launch_instances
+    count: 2
+    instance_type: t3.medium
+    account_id: "300000000000"
+    tags:
+      Environment: "staging"
+      Workload: "worker"
+      Account: "Staging"
+
+  # === HOUR 0: Sandbox estate (shared plan only) ===
+
+  # Smallest workload; no RI or isolated plan can reach it.
+  # Cost: 2 x $0.0208 = $0.0416/hr on-demand.
+  - hour: 0
+    action: launch_instances
+    count: 2
+    instance_type: t3.small
+    account_id: "400000000000"
+    tags:
+      Environment: "sandbox"
+      Workload: "experiment"
+      Account: "Sandbox"
+
+  # Sandbox Lambda function, also covered only by the shared Payer plan.
+  # Cost: $0.015/hr base rate at 256 MB.
+  - hour: 0
+    action: create_functions
+    count: 1
+    runtime: nodejs20.x
+    memory_mb: 256
+    timeout_seconds: 30
+    handler: index.handler
+    account_id: "400000000000"
+    tags:
+      Environment: "sandbox"
+      CostCenter: "innovation"
+      Account: "Sandbox"
+
+  # === HOUR 36: Staging scales up ===
+
+  # More Compute-eligible EC2 in Staging; the shared Payer plan picks it up.
+  # Cost: +2 x $0.0416 = +$0.0832/hr on-demand before allocation.
+  - hour: 36
+    action: launch_instances
+    count: 2
+    instance_type: t3.medium
+    account_id: "300000000000"
+    tags:
+      Environment: "staging"
+      Workload: "worker"
+      Account: "Staging"
+      Purpose: "load-testing"
+
+  # === HOUR 60: Sandbox grows slightly ===
+
+  # Another sandbox instance, still only reachable by the shared plan.
+  # Cost: +$0.0208/hr on-demand before allocation.
+  - hour: 60
+    action: launch_instances
+    count: 1
+    instance_type: t3.small
+    account_id: "400000000000"
+    tags:
+      Environment: "sandbox"
+      Workload: "experiment"
+      Account: "Sandbox"

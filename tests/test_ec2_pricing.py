@@ -1,16 +1,37 @@
 """Tests for EC2 instance type pricing in CURGen.
 
 This module contains unit tests for EC2 pricing calculations across
-all supported instance families.
+all supported instance families, plus the EC2 platform attributes (WP-16):
+``operating_system`` and ``tenancy`` on resources, scenarios, selectors and
+commitment allocation.
 """
 
 from __future__ import annotations
 
+import json
+from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
+from typing import Any
 
+import duckdb
 import pytest
+from pydantic import ValidationError
 
+from curgen.billing_interval import extract_billing_key
+from curgen.director import FluxDirector
+from curgen.models import EC2Resource, ResourceState
+from curgen.observers.cur2 import CUR2Observer
+from curgen.observers.focus import FocusObserver
+from curgen.observers.ground_truth import GroundTruthObserver
 from curgen.pricing import LineItem, PricingLoader, sum_line_items
+from curgen.scenario import ScenarioConfig, resolve_payer_account_ids
+from curgen.selector import select_resources
+from curgen.world import WorldState
+
+ACCOUNT = "123456789012"
+REGION = "us-east-1"
+T0 = datetime(2024, 1, 1, tzinfo=UTC)
 
 
 @pytest.fixture
@@ -450,3 +471,458 @@ class TestEC2Decomposition:
         assert len(items) == 1
         wrapper_price = pricing_loader.get_hourly_price("ec2", "us-east-1", "z99.super-mega")
         assert abs(sum_line_items(items) - wrapper_price) < 1e-9
+
+
+# --------------------------------------------------------------------------- #
+# EC2 operating system and tenancy (WP-16)
+# --------------------------------------------------------------------------- #
+
+
+def _ec2(
+    resource_id: str,
+    *,
+    instance_type: str = "m5.large",
+    operating_system: str = "Linux",
+    tenancy: str = "Shared",
+) -> EC2Resource:
+    """Build one running EC2 instance with an explicit platform."""
+    return EC2Resource(
+        id=resource_id,
+        resource_type="ec2",
+        account_id=ACCOUNT,
+        region=REGION,
+        state=ResourceState.RUNNING,
+        created_at=T0,
+        instance_type=instance_type,
+        operating_system=operating_system,
+        tenancy=tenancy,
+        launch_time=T0,
+    )
+
+
+def _scenario(
+    *,
+    duration_hours: int = 2,
+    baseline_resources: list[dict[str, Any]] | None = None,
+    events: list[dict[str, Any]] | None = None,
+    commitments: list[dict[str, Any]] | None = None,
+) -> ScenarioConfig:
+    """Build a scenario from the pieces an EC2 platform test varies."""
+    raw: dict[str, Any] = {
+        "scenario_name": "ec2-platform",
+        "company": "Test Corp",
+        "seed": 42,
+        "simulation": {
+            "start_date": "2024-01-01T00:00:00",
+            "duration_hours": duration_hours,
+            "accounts": [{"id": ACCOUNT, "name": "Production", "regions": [REGION]}],
+        },
+        "scripted_events": events or [],
+        "commitments": commitments or [],
+    }
+    if baseline_resources:
+        raw["baseline"] = {"resources": baseline_resources}
+    return ScenarioConfig.model_validate(raw)
+
+
+def _run_dir(tmp_path: Path) -> Path:
+    return tmp_path / "run"
+
+
+class TestEC2ResourcePlatformDefaults:
+    """``operating_system`` and ``tenancy`` are backward compatible on the model."""
+
+    def test_defaults_are_linux_shared(self) -> None:
+        resource = _ec2("i-default")
+        assert resource.operating_system == "Linux"
+        assert resource.tenancy == "Shared"
+
+    def test_custom_platform_round_trips(self) -> None:
+        resource = _ec2("i-custom", operating_system="Windows", tenancy="Dedicated")
+        assert resource.operating_system == "Windows"
+        assert resource.tenancy == "Dedicated"
+
+    def test_billing_key_carries_the_platform(self) -> None:
+        resource = _ec2("i-key", operating_system="RHEL", tenancy="Host")
+        assert extract_billing_key(resource) == (
+            ResourceState.RUNNING,
+            ACCOUNT,
+            REGION,
+            "m5.large",
+            "RHEL",
+            "Host",
+        )
+
+
+class TestScenarioPlatformValidation:
+    """Scenario YAML validates and wires the EC2 platform into resources."""
+
+    def test_baseline_platform_is_wired_into_the_resource(self, tmp_path: Path) -> None:
+        scenario = _scenario(
+            baseline_resources=[
+                {
+                    "service": "ec2",
+                    "instance_type": "m5.large",
+                    "operating_system": "Windows",
+                    "tenancy": "Dedicated",
+                }
+            ]
+        )
+        director = FluxDirector(scenario=scenario, output_dir=_run_dir(tmp_path))
+        director._initialize_baseline()
+
+        resources = [
+            resource
+            for resource in director.world.get_all_resources()
+            if isinstance(resource, EC2Resource)
+        ]
+        assert len(resources) == 1
+        assert resources[0].operating_system == "Windows"
+        assert resources[0].tenancy == "Dedicated"
+
+    def test_baseline_defaults_to_linux_shared(self, tmp_path: Path) -> None:
+        scenario = _scenario(baseline_resources=[{"service": "ec2", "instance_type": "m5.large"}])
+        director = FluxDirector(scenario=scenario, output_dir=_run_dir(tmp_path))
+        director._initialize_baseline()
+
+        resource = next(
+            resource
+            for resource in director.world.get_all_resources()
+            if isinstance(resource, EC2Resource)
+        )
+        assert resource.operating_system == "Linux"
+        assert resource.tenancy == "Shared"
+
+    def test_scripted_launch_platform_is_wired_into_the_resource(self, tmp_path: Path) -> None:
+        scenario = _scenario(
+            events=[
+                {
+                    "hour": 0,
+                    "action": "launch_instances",
+                    "count": 1,
+                    "instance_type": "m5.large",
+                    "operating_system": "Windows",
+                    "tenancy": "Dedicated",
+                }
+            ]
+        )
+        director = FluxDirector(scenario=scenario, output_dir=_run_dir(tmp_path))
+        director._execute_scripted_event(scenario.scripted_events[0])
+
+        resource = next(
+            resource
+            for resource in director.world.get_all_resources()
+            if isinstance(resource, EC2Resource)
+        )
+        assert resource.operating_system == "Windows"
+        assert resource.tenancy == "Dedicated"
+
+    @pytest.mark.parametrize(
+        "event",
+        [
+            {"operating_system": "Ubuntu"},
+            {"operating_system": "windows"},
+            {"tenancy": "Dedicated Host"},
+            {"tenancy": "shared"},
+        ],
+    )
+    def test_invalid_scripted_platform_is_rejected(self, event: dict[str, Any]) -> None:
+        with pytest.raises(ValidationError):
+            _scenario(
+                events=[
+                    {"hour": 0, "action": "launch_instances", "instance_type": "m5.large", **event}
+                ]
+            )
+
+    @pytest.mark.parametrize(
+        "event",
+        [
+            {"operating_system": "Ubuntu"},
+            {"tenancy": "shared"},
+        ],
+    )
+    def test_invalid_baseline_platform_is_rejected(self, event: dict[str, Any]) -> None:
+        with pytest.raises(ValidationError):
+            _scenario(baseline_resources=[{"service": "ec2", "instance_type": "m5.large", **event}])
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"operating_system": "Ubuntu"},
+            {"tenancy": "dedicated"},
+        ],
+    )
+    def test_invalid_reserved_instance_platform_is_rejected(
+        self, overrides: dict[str, Any]
+    ) -> None:
+        with pytest.raises(ValidationError):
+            _scenario(
+                commitments=[
+                    {
+                        "type": "reserved_instance",
+                        "region": REGION,
+                        "instance_type": "m5.large",
+                        **overrides,
+                    }
+                ]
+            )
+
+    @pytest.mark.parametrize("selector", ["operating_system=Windows", "tenancy=Dedicated"])
+    def test_platform_selectors_are_recognized_at_load_time(self, selector: str) -> None:
+        scenario = _scenario(
+            events=[
+                {
+                    "hour": 0,
+                    "action": "stop_instances",
+                    "count": 1,
+                    "selector": selector,
+                }
+            ]
+        )
+        assert scenario.scripted_events[0].selector == selector
+
+
+class TestPlatformSelectors:
+    """Selectors can target the EC2 platform directly."""
+
+    def test_select_by_operating_system(self) -> None:
+        world = WorldState(seed=42)
+        world.add_resource(_ec2("i-linux", operating_system="Linux"))
+        world.add_resource(_ec2("i-windows", operating_system="Windows"))
+        world.add_resource(_ec2("i-rhel", operating_system="RHEL"))
+
+        selected = select_resources(world, "operating_system=Windows", 10, EC2Resource)
+        assert [resource.id for resource in selected] == ["i-windows"]
+
+    def test_select_by_tenancy(self) -> None:
+        world = WorldState(seed=42)
+        world.add_resource(_ec2("i-shared"))
+        world.add_resource(_ec2("i-dedicated", tenancy="Dedicated"))
+        world.add_resource(_ec2("i-host", tenancy="Host"))
+
+        selected = select_resources(world, "tenancy=Dedicated", 10, EC2Resource)
+        assert [resource.id for resource in selected] == ["i-dedicated"]
+
+    def test_platform_selector_is_scoped_to_ec2(self) -> None:
+        world = WorldState(seed=42)
+        world.add_resource(_ec2("i-linux"))
+        assert select_resources(world, "operating_system=Windows", 10, EC2Resource) == []
+
+
+def _cur2_rows(out: Path, sql: str) -> list[tuple[Any, ...]]:
+    """Run one query over a run's CUR 2.0 partitions."""
+    con = duckdb.connect()
+    con.execute("SET TimeZone='UTC'")
+    glob = str(out / "cur2" / "data" / "BILLING_PERIOD=*" / "*.parquet")
+    try:
+        return con.execute(sql.format(p=glob)).fetchall()
+    finally:
+        con.close()
+
+
+def _focus_rows(out: Path, sql: str) -> list[tuple[Any, ...]]:
+    """Run one query over a run's FOCUS partitions."""
+    con = duckdb.connect()
+    con.execute("SET TimeZone='UTC'")
+    glob = str(out / "focus" / "data" / "BILLING_PERIOD=*" / "*.parquet")
+    try:
+        return con.execute(sql.format(f=glob)).fetchall()
+    finally:
+        con.close()
+
+
+def _ground_truth_checkpoints(out: Path) -> list[dict[str, Any]]:
+    """Read every hourly checkpoint of a run's ground truth output."""
+    records: list[dict[str, Any]] = []
+    for path in sorted((out / "ground_truth").glob("*.jsonl")):
+        for line in path.read_text().splitlines():
+            if line.strip():
+                records.append(json.loads(line))
+    return [record for record in records if record.get("event_type") == "hourly_checkpoint"]
+
+
+#: Six baseline EC2 instances covering the platform matrix the allocator must
+#: separate: Linux/Shared, Windows/Shared and Linux/Dedicated, each at
+#: ``m5.large`` and ``m5.xlarge``.
+_PLATFORM_BASELINE: list[dict[str, Any]] = [
+    {
+        "service": "ec2",
+        "instance_type": "m5.large",
+        "operating_system": "Linux",
+        "tenancy": "Shared",
+    },
+    {
+        "service": "ec2",
+        "instance_type": "m5.xlarge",
+        "operating_system": "Linux",
+        "tenancy": "Shared",
+    },
+    {
+        "service": "ec2",
+        "instance_type": "m5.large",
+        "operating_system": "Windows",
+        "tenancy": "Shared",
+    },
+    {
+        "service": "ec2",
+        "instance_type": "m5.xlarge",
+        "operating_system": "Windows",
+        "tenancy": "Shared",
+    },
+    {
+        "service": "ec2",
+        "instance_type": "m5.large",
+        "operating_system": "Linux",
+        "tenancy": "Dedicated",
+    },
+    {
+        "service": "ec2",
+        "instance_type": "m5.xlarge",
+        "operating_system": "Linux",
+        "tenancy": "Dedicated",
+    },
+]
+
+
+def _platform_ri(name: str, *, operating_system: str, tenancy: str, count: int) -> dict[str, Any]:
+    """Build a baseline Reserved Instance with a synthetic discount override."""
+    return {
+        "type": "reserved_instance",
+        "name": name,
+        "region": REGION,
+        "instance_type": "m5.large",
+        "count": count,
+        "operating_system": operating_system,
+        "tenancy": tenancy,
+        "discount_rate": "0.25",
+    }
+
+
+class TestPlatformReservedInstanceMatching:
+    """RIs match the platform end to end across CUR 2.0, FOCUS and ground truth."""
+
+    def test_windows_dedicated_and_linux_ri_matching(self, tmp_path: Path) -> None:
+        scenario = _scenario(
+            baseline_resources=_PLATFORM_BASELINE,
+            commitments=[
+                # Four Linux/Shared reservations give enough normalized units to
+                # cover one m5.large (4) plus one m5.xlarge (8) with headroom.
+                _platform_ri("linux", operating_system="Linux", tenancy="Shared", count=4),
+                _platform_ri("windows", operating_system="Windows", tenancy="Shared", count=1),
+                _platform_ri("dedicated", operating_system="Linux", tenancy="Dedicated", count=1),
+            ],
+        )
+        out = _run_dir(tmp_path)
+        director = FluxDirector(scenario=scenario, output_dir=out)
+        director.add_observer(
+            CUR2Observer(
+                out,
+                director.world,
+                director.pricing_loader,
+                director.interval_ledger,
+                scenario,
+                commitment_ledger=director.commitment_ledger,
+            )
+        )
+        director.add_observer(
+            FocusObserver(
+                out,
+                director.world,
+                director.pricing_loader,
+                director.interval_ledger,
+                scenario,
+                commitment_ledger=director.commitment_ledger,
+            )
+        )
+        ground_truth = GroundTruthObserver(
+            out,
+            director.world,
+            director.pricing_loader,
+            commitment_ledger=director.commitment_ledger,
+            payer_account_ids=resolve_payer_account_ids(scenario.simulation.accounts),
+        )
+        director.add_observer(ground_truth)
+        director.run()
+
+        resources = {
+            (resource.operating_system, resource.tenancy, resource.instance_type): resource.id
+            for resource in director.world.get_all_resources()
+            if isinstance(resource, EC2Resource)
+        }
+        ris = {commitment.name: commitment for commitment in director.commitment_ledger.commitments}
+        assert set(ris) == {"linux", "windows", "dedicated"}
+
+        def cur2_coverage(resource_id: str) -> set[tuple[Any, ...]]:
+            return set(
+                _cur2_rows(
+                    out,
+                    f"SELECT DISTINCT line_item_line_item_type, reservation_reservation_a_r_n "
+                    f"FROM read_parquet('{{p}}') "
+                    f"WHERE line_item_resource_id = '{resource_id}' "
+                    f"AND line_item_line_item_type IN ('Usage', 'DiscountedUsage')",
+                )
+            )
+
+        def focus_coverage(resource_id: str) -> set[tuple[Any, ...]]:
+            return set(
+                _focus_rows(
+                    out,
+                    f"SELECT DISTINCT PricingCategory, CommitmentDiscountId "
+                    f"FROM read_parquet('{{f}}') "
+                    f"WHERE ResourceId = '{resource_id}' AND ChargeCategory = 'Usage'",
+                )
+            )
+
+        # Linux/Shared: the RI size-flexes from m5.large to m5.xlarge.
+        linux_large = resources[("Linux", "Shared", "m5.large")]
+        linux_xlarge = resources[("Linux", "Shared", "m5.xlarge")]
+        assert cur2_coverage(linux_large) == {("DiscountedUsage", ris["linux"].arn)}
+        assert cur2_coverage(linux_xlarge) == {("DiscountedUsage", ris["linux"].arn)}
+        assert focus_coverage(linux_large) == {("Committed", ris["linux"].arn)}
+        assert focus_coverage(linux_xlarge) == {("Committed", ris["linux"].arn)}
+
+        # Windows: the RI covers only the same size, never xlarge or Linux.
+        windows_large = resources[("Windows", "Shared", "m5.large")]
+        windows_xlarge = resources[("Windows", "Shared", "m5.xlarge")]
+        assert cur2_coverage(windows_large) == {("DiscountedUsage", ris["windows"].arn)}
+        assert cur2_coverage(windows_xlarge) == {("Usage", None)}
+        assert focus_coverage(windows_large) == {("Committed", ris["windows"].arn)}
+        assert focus_coverage(windows_xlarge) == {("Standard", None)}
+
+        # Dedicated: the RI covers only the same size, never xlarge or Shared.
+        dedicated_large = resources[("Linux", "Dedicated", "m5.large")]
+        dedicated_xlarge = resources[("Linux", "Dedicated", "m5.xlarge")]
+        assert cur2_coverage(dedicated_large) == {("DiscountedUsage", ris["dedicated"].arn)}
+        assert cur2_coverage(dedicated_xlarge) == {("Usage", None)}
+        assert focus_coverage(dedicated_large) == {("Committed", ris["dedicated"].arn)}
+        assert focus_coverage(dedicated_xlarge) == {("Standard", None)}
+
+        # Ground truth sees the same platform on every row it allocates.
+        gt_rows = {
+            row.resource_id: row for row in ground_truth._hourly_usage_rows(T0, T0.replace(hour=1))
+        }
+        assert gt_rows[windows_large].operating_system == "Windows"
+        assert gt_rows[windows_large].tenancy == "Shared"
+        assert gt_rows[dedicated_large].tenancy == "Dedicated"
+        assert gt_rows[linux_large].operating_system == "Linux"
+        assert gt_rows[linux_large].tenancy == "Shared"
+
+        # And its amortized totals reconcile with CUR 2.0's platform-aware
+        # allocation, so a regression in either renderer shows up here.
+        gt_amortized = sum(
+            float(checkpoint["total_amortized_cost"])
+            for checkpoint in _ground_truth_checkpoints(out)
+        )
+        cur_amortized = _cur2_rows(
+            out,
+            """
+            SELECT coalesce(sum(CASE line_item_line_item_type
+                                  WHEN 'Usage' THEN line_item_unblended_cost
+                                  WHEN 'DiscountedUsage' THEN reservation_effective_cost
+                                  WHEN 'RIFee' THEN reservation_unused_recurring_fee
+                                                    + reservation_unused_amortized_upfront_fee_for_billing_period
+                                  ELSE 0 END), 0)
+            FROM read_parquet('{p}')
+            """,
+        )[0][0]
+        assert abs(gt_amortized - float(cur_amortized)) < 1e-6

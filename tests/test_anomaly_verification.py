@@ -34,16 +34,18 @@ from curgen.observers import (
     GroundTruthObserver,
 )
 from curgen.observers.cur2 import CUR2Observer
-from curgen.scenario import load_scenario
+from curgen.scenario import load_scenario, resolve_payer_account_ids
 
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
 
 ARCHETYPES_DIR = Path(__file__).parent.parent / "scenarios" / "archetypes"
+TEACHING_DIR = Path(__file__).parent.parent / "scenarios" / "teaching"
 
 SAAS_STARTUP_SCENARIO = ARCHETYPES_DIR / "saas_startup.yaml"
 MID_SIZE_SAAS_SCENARIO = ARCHETYPES_DIR / "mid_size_saas.yaml"
+COMMITMENT_ANOMALIES_SCENARIO = TEACHING_DIR / "commitment_anomalies.yaml"
 
 # Hand-copied anomaly metadata. `cost_delta_per_hour` is deliberately absent:
 # it is read from the YAML via `_annotated_delta`, so a corrected annotation
@@ -110,6 +112,31 @@ MID_SIZE_SAAS_ANOMALIES = {
     },
 }
 
+# commitment_anomalies anomalies (from the YAML)
+COMMITMENT_ANOMALIES = {
+    "instance_family_drift_misses_sp": {
+        "day": 1,
+        "hour": 0,
+        "sim_hour": 1 * 24,  # 24
+        "severity": "high",
+        "affected_service": "ec2",
+    },
+    "ri_expiration_spike": {
+        "day": 2,
+        "hour": 0,
+        "sim_hour": 2 * 24,  # 48
+        "severity": "high",
+        "affected_service": "ec2",
+    },
+    "underutilized_ri_after_rightsizing": {
+        "day": 3,
+        "hour": 0,
+        "sim_hour": 3 * 24,  # 72
+        "severity": "medium",
+        "affected_service": "ec2",
+    },
+}
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -143,11 +170,14 @@ def _run_scenario_with_anomaly_metadata(scenario_path: str, output_dir: Path) ->
         pricing_loader=director.pricing_loader,
         interval_ledger=director.interval_ledger,
         scenario=scenario,
+        commitment_ledger=director.commitment_ledger,
     )
     ground_truth_observer = GroundTruthObserver(
         output_dir=output_dir,
         world_state=director.world,
         pricing_loader=director.pricing_loader,
+        commitment_ledger=director.commitment_ledger,
+        payer_account_ids=resolve_payer_account_ids(scenario.simulation.accounts),
     )
 
     # Wire anomaly definitions -- this is the missing link in the CLI
@@ -208,6 +238,55 @@ def _get_hourly_checkpoints(records: list[dict]) -> dict[int, dict]:
     return {r["hour"]: r for r in records if r.get("event_type") == "hourly_checkpoint"}
 
 
+_CUR_AMORTIZED_COLUMNS = [
+    "line_item_usage_start_date",
+    "line_item_line_item_type",
+    "line_item_unblended_cost",
+    "reservation_effective_cost",
+    "savings_plan_savings_plan_effective_cost",
+]
+
+
+def _per_hour_amortized(output_dir: Path) -> dict[datetime, float]:
+    """Return effective (amortized) commitment-aware cost per simulated hour.
+
+    Per row: ``Usage`` contributes its unblended on-demand cost,
+    ``DiscountedUsage`` its reservation effective cost, and
+    ``SavingsPlanCoveredUsage`` its Savings Plan effective cost. Every other
+    line-item type contributes zero, which deliberately excludes fee rows:
+    ``RIFee`` is a monthly aggregate posted once for the whole billing period,
+    so it cannot be attributed to a single hour without a spreading rule this
+    helper does not implement. It is therefore used only where covered plus
+    uncovered usage is the whole story (the family-drift and RI-expiration
+    checks); an hourly cost step that moves reserved usage onto a fee row is
+    measured from the ground-truth checkpoint instead.
+
+    Args:
+        output_dir: A single run's output directory (the one containing ``cur2/``).
+
+    Returns:
+        A map from hour-aligned ``line_item_usage_start_date`` to effective cost.
+    """
+    table = read_cur2_table(output_dir, columns=_CUR_AMORTIZED_COLUMNS)
+    totals: dict[datetime, float] = {}
+    for record in table.to_pylist():
+        usage_start = record["line_item_usage_start_date"]
+        if usage_start is None:
+            continue
+        hour = usage_start.replace(minute=0, second=0, microsecond=0)
+        line_item_type = record["line_item_line_item_type"]
+        if line_item_type == "Usage":
+            amount = record["line_item_unblended_cost"]
+        elif line_item_type == "DiscountedUsage":
+            amount = record["reservation_effective_cost"]
+        elif line_item_type == "SavingsPlanCoveredUsage":
+            amount = record["savings_plan_savings_plan_effective_cost"]
+        else:
+            amount = None
+        totals[hour] = totals.get(hour, 0.0) + float(amount or 0.0)
+    return totals
+
+
 def _get_state_changes(records: list[dict]) -> list[dict]:
     """Extract state_change records."""
     return [r for r in records if r.get("event_type") == "state_change"]
@@ -244,6 +323,16 @@ def mid_size_saas_output(tmp_path_factory: pytest.TempPathFactory) -> Path:
         pytest.skip(f"Scenario not found: {MID_SIZE_SAAS_SCENARIO}")
     output_dir = tmp_path_factory.mktemp("mid_size_saas")
     _run_scenario_with_anomaly_metadata(str(MID_SIZE_SAAS_SCENARIO), output_dir)
+    return output_dir
+
+
+@pytest.fixture(scope="session")
+def commitment_anomalies_output(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Generate commitment_anomalies scenario data once for all tests."""
+    if not COMMITMENT_ANOMALIES_SCENARIO.exists():
+        pytest.skip(f"Scenario not found: {COMMITMENT_ANOMALIES_SCENARIO}")
+    output_dir = tmp_path_factory.mktemp("commitment_anomalies")
+    _run_scenario_with_anomaly_metadata(str(COMMITMENT_ANOMALIES_SCENARIO), output_dir)
     return output_dir
 
 
@@ -397,6 +486,8 @@ def _checkpoint_totals(raw: dict, output_dir: Path) -> dict[int, float]:
             output_dir=output_dir,
             world_state=director.world,
             pricing_loader=director.pricing_loader,
+            commitment_ledger=director.commitment_ledger,
+            payer_account_ids=resolve_payer_account_ids(scenario.simulation.accounts),
         )
     )
     director.run()
@@ -723,3 +814,211 @@ class TestGroundTruthStateChanges:
             assert sc["cost_delta"] > 0, (
                 f"RDS state change to active has cost_delta={sc['cost_delta']}"
             )
+
+
+# ---------------------------------------------------------------------------
+# 5. Commitment anomalies: coverage changes are the whole cost story
+# ---------------------------------------------------------------------------
+
+#: The commitment_anomalies scenario starts here (a Monday in January).
+COMMITMENT_START = datetime(2024, 1, 1, tzinfo=UTC)
+
+
+@pytest.mark.slow
+class TestCommitmentAnomalies:
+    """Verify the commitment anomaly benchmark against ground truth and CUR.
+
+    Each anomaly is a commitment-coverage change rather than a resource-count
+    change, so these tests check the three streams an agent would see: the
+    labeled answer key (``anomalies.json``), the ground-truth hourly
+    checkpoints, and the CUR 2.0 rows.
+    """
+
+    def test_anomalies_json_metadata(self, commitment_anomalies_output: Path) -> None:
+        """anomalies.json lists all three anomalies with their annotated deltas."""
+        anomalies = _read_anomalies_json(commitment_anomalies_output)
+        assert anomalies is not None, "ground_truth/anomalies.json was not written"
+        by_name = {anomaly["name"]: anomaly for anomaly in anomalies}
+        assert set(by_name) == set(COMMITMENT_ANOMALIES)
+
+        for name, expected in COMMITMENT_ANOMALIES.items():
+            anomaly = by_name[name]
+            assert anomaly["sim_hour"] == expected["sim_hour"]
+            assert anomaly["severity"] == expected["severity"]
+
+            detection = anomaly.get("expected_detection")
+            assert detection is not None, f"{name} missing expected_detection"
+            assert detection["cost_delta_per_hour"] == _annotated_delta(
+                COMMITMENT_ANOMALIES_SCENARIO, name
+            )
+            assert detection["affected_service"] == expected["affected_service"]
+
+    def test_ri_expiration_moves_cost_in_ground_truth(
+        self, commitment_anomalies_output: Path
+    ) -> None:
+        """The reservation expiry is reported and raises amortized cost by 0.0768."""
+        records = _read_all_ground_truth(commitment_anomalies_output)
+        expirations = [
+            record
+            for record in records
+            if record.get("event_type") == "commitment_expiration"
+            and record.get("commitment_name") == "ri-m5-expiring"
+        ]
+        assert len(expirations) == 1, (
+            f"expected one commitment_expiration for ri-m5-expiring, got {len(expirations)}"
+        )
+
+        checkpoints = _get_hourly_checkpoints(records)
+        expected = _annotated_delta(COMMITMENT_ANOMALIES_SCENARIO, "ri_expiration_spike")
+        assert checkpoints[48]["cost_delta_from_previous_hour"] == pytest.approx(
+            expected, rel=1e-6, abs=1e-9
+        )
+        assert checkpoints[48]["ri_coverage_pct"] < checkpoints[47]["ri_coverage_pct"], (
+            "RI coverage did not fall after the reservation expired"
+        )
+
+    def test_ri_expiration_moves_cost_in_cur(self, commitment_anomalies_output: Path) -> None:
+        """CUR's effective cost for the hour of expiry rises by the same delta."""
+        amortized = _per_hour_amortized(commitment_anomalies_output)
+        before = amortized[COMMITMENT_START + timedelta(hours=47)]
+        after = amortized[COMMITMENT_START + timedelta(hours=48)]
+        expected = _annotated_delta(COMMITMENT_ANOMALIES_SCENARIO, "ri_expiration_spike")
+        assert after - before == pytest.approx(expected, rel=1e-6, abs=1e-9), (
+            f"CUR effective cost moved by {after - before:.6f}, annotated {expected}"
+        )
+
+    def test_rightsizing_leaves_a_paid_unused_reservation(
+        self, commitment_anomalies_output: Path
+    ) -> None:
+        """Terminating 3 c5.xlarge saves only 0.34/hr; the RIFee keeps billing."""
+        records = _read_all_ground_truth(commitment_anomalies_output)
+        checkpoints = _get_hourly_checkpoints(records)
+        expected = _annotated_delta(
+            COMMITMENT_ANOMALIES_SCENARIO, "underutilized_ri_after_rightsizing"
+        )
+
+        assert checkpoints[71]["ri_utilization_pct"] == pytest.approx(100.0, abs=1e-9)
+        assert checkpoints[72]["ri_utilization_pct"] < 60, (
+            f"RI utilization should drop after rightsizing, got "
+            f"{checkpoints[72]['ri_utilization_pct']}"
+        )
+        assert checkpoints[72]["cost_delta_from_previous_hour"] == pytest.approx(
+            expected, rel=1e-6, abs=1e-9
+        )
+
+        table = read_cur2_table(
+            commitment_anomalies_output,
+            columns=[
+                "line_item_usage_start_date",
+                "line_item_usage_type",
+                "line_item_line_item_type",
+                "line_item_unblended_cost",
+                "reservation_unused_recurring_fee",
+            ],
+        )
+        rows = table.to_pylist()
+
+        ri_fees = [
+            row
+            for row in rows
+            if row["line_item_line_item_type"] == "RIFee"
+            and "c5.xlarge" in (row["line_item_usage_type"] or "")
+        ]
+        assert ri_fees, "no RIFee row for the c5.xlarge reservation"
+        assert any((row["reservation_unused_recurring_fee"] or 0.0) > 0 for row in ri_fees), (
+            "the c5.xlarge RIFee carries no unused recurring fee after rightsizing"
+        )
+
+        def c5_usage_cost(hour: int) -> float:
+            target = COMMITMENT_START + timedelta(hours=hour)
+            return sum(
+                float(row["line_item_unblended_cost"] or 0.0)
+                for row in rows
+                if row["line_item_line_item_type"] == "Usage"
+                and "c5.xlarge" in (row["line_item_usage_type"] or "")
+                and row["line_item_usage_start_date"].replace(minute=0, second=0, microsecond=0)
+                == target
+            )
+
+        usage_delta = c5_usage_cost(72) - c5_usage_cost(71)
+        assert usage_delta == pytest.approx(expected, rel=1e-6, abs=1e-9), (
+            f"uncovered c5.xlarge usage moved by {usage_delta:.6f}, annotated {expected}"
+        )
+
+        after_rightsizing = [
+            row
+            for row in rows
+            if "c5.xlarge" in (row["line_item_usage_type"] or "")
+            and row["line_item_usage_start_date"] >= COMMITMENT_START + timedelta(hours=72)
+        ]
+        assert after_rightsizing
+        assert all(
+            row["line_item_line_item_type"] == "DiscountedUsage" for row in after_rightsizing
+        ), "the surviving c5.xlarge should be covered by the reservation"
+
+    def test_instance_family_drift_misses_the_plan(self, commitment_anomalies_output: Path) -> None:
+        """r5.large hours are uncovered: plan utilization falls and CUR bills Usage."""
+        records = _read_all_ground_truth(commitment_anomalies_output)
+        checkpoints = _get_hourly_checkpoints(records)
+        expected = _annotated_delta(
+            COMMITMENT_ANOMALIES_SCENARIO, "instance_family_drift_misses_sp"
+        )
+
+        assert checkpoints[25]["cost_delta_from_previous_hour"] == pytest.approx(
+            expected, rel=1e-6, abs=1e-9
+        )
+        assert checkpoints[25]["sp_utilization_pct"] is not None
+        assert checkpoints[25]["sp_utilization_pct"] < 100
+
+        table = read_cur2_table(
+            commitment_anomalies_output,
+            columns=[
+                "line_item_usage_start_date",
+                "line_item_usage_type",
+                "line_item_line_item_type",
+                "savings_plan_savings_plan_a_r_n",
+            ],
+        )
+        r5_rows = [
+            row for row in table.to_pylist() if "r5.large" in (row["line_item_usage_type"] or "")
+        ]
+        assert r5_rows, "no CUR rows for r5.large"
+        assert all(row["line_item_line_item_type"] == "Usage" for row in r5_rows), (
+            "r5.large should not be covered by the m5-scoped EC2 Instance plan"
+        )
+        assert all(row["savings_plan_savings_plan_a_r_n"] is None for row in r5_rows), (
+            "r5.large rows should carry no Savings Plan ARN"
+        )
+
+        amortized = _per_hour_amortized(commitment_anomalies_output)
+        before = amortized[COMMITMENT_START + timedelta(hours=24)]
+        after = amortized[COMMITMENT_START + timedelta(hours=25)]
+        assert after - before == pytest.approx(expected, rel=1e-6, abs=1e-9), (
+            f"CUR effective cost moved by {after - before:.6f}, annotated {expected}"
+        )
+
+    def test_expiration_counterfactual_saves_the_delta_every_hour(self, tmp_path: Path) -> None:
+        """Without the expiry, the remaining 48 hours are cheaper by delta each hour."""
+        raw = yaml.safe_load(COMMITMENT_ANOMALIES_SCENARIO.read_text())
+        with_dir = tmp_path / "with_expiry"
+        with_dir.mkdir()
+        with_expiry = _checkpoint_totals(raw, with_dir)
+
+        raw_without = yaml.safe_load(COMMITMENT_ANOMALIES_SCENARIO.read_text())
+        raw_without["anomalies"] = [
+            anomaly
+            for anomaly in raw_without["anomalies"]
+            if anomaly["name"] != "ri_expiration_spike"
+        ]
+        without_dir = tmp_path / "without_expiry"
+        without_dir.mkdir()
+        without_expiry = _checkpoint_totals(raw_without, without_dir)
+
+        expected = _annotated_delta(COMMITMENT_ANOMALIES_SCENARIO, "ri_expiration_spike")
+        measured = sum(with_expiry[hour] for hour in range(48, 96)) - sum(
+            without_expiry[hour] for hour in range(48, 96)
+        )
+        assert measured == pytest.approx(expected * (96 - 48), rel=1e-9), (
+            f"expiry cost the run {measured:.6f} over 48 hours, annotated "
+            f"{expected * (96 - 48):.6f}"
+        )

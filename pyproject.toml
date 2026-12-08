@@ -50,6 +50,9 @@ packages = ["src/curgen"]
 # deep inside the loader on the first run.
 [tool.hatch.build.targets.wheel.force-include]
 "pricing/aws_pricing.json" = "curgen/_data/pricing/aws_pricing.json"
+"pricing/aws_commitments.parquet" = "curgen/_data/pricing/aws_commitments.parquet"
+"pricing/aws_commitments_provenance.json" = "curgen/_data/pricing/aws_commitments_provenance.json"
+"pricing/aws_commitments.schema.json" = "curgen/_data/pricing/aws_commitments.schema.json"
 "schemas/cur2_columns.json" = "curgen/_data/schemas/cur2_columns.json"
 "schemas/focus_v1_4_columns.json" = "curgen/_data/schemas/focus_v1_4_columns.json"
 "scenarios" = "curgen/_data/scenarios"

@@ -10,12 +10,22 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from curgen.commitments.models import (
+    RI_SERVICES,
+    CommitmentTerm,
+    PaymentOption,
+    RIOfferingClass,
+    RIScope,
+    SavingsPlanOfferingType,
+)
+from curgen.commitments.normalization import parse_instance_family_and_size
 from curgen.data import data_root
 from curgen.selector import validate_selector_string
 
@@ -124,8 +134,39 @@ VALID_ACTIONS: frozenset[str] = frozenset(
         "create_bedrock_endpoints",
         "delete_bedrock_endpoints",
         "update_bedrock_endpoints",
+        # Commitment actions
+        "purchase_reserved_instance",
+        "purchase_savings_plan",
+        "expire_commitment",
     }
 )
+
+
+# EC2 platform vocabulary shared by baseline resources, scripted launch events
+# and Reserved Instance configs. AWS prices and reserves each platform
+# separately, so a typo is rejected at scenario-load time instead of becoming a
+# resource that no commitment can ever match.
+EC2_OPERATING_SYSTEMS: frozenset[str] = frozenset({"Linux", "Windows", "RHEL", "SUSE"})
+EC2_TENANCIES: frozenset[str] = frozenset({"Shared", "Dedicated", "Host"})
+
+
+def _validate_ec2_operating_system(v: str | None) -> str | None:
+    """Reject an EC2 operating system outside the AWS/RI vocabulary."""
+    if v is not None and v not in EC2_OPERATING_SYSTEMS:
+        raise ValueError(
+            f"Invalid operating_system {v!r}. Must be one of: "
+            f"{', '.join(sorted(EC2_OPERATING_SYSTEMS))}"
+        )
+    return v
+
+
+def _validate_ec2_tenancy(v: str | None) -> str | None:
+    """Reject an EC2 tenancy outside the AWS/RI vocabulary."""
+    if v is not None and v not in EC2_TENANCIES:
+        raise ValueError(
+            f"Invalid tenancy {v!r}. Must be one of: {', '.join(sorted(EC2_TENANCIES))}"
+        )
+    return v
 
 
 def _validate_selector_field(v: str | None) -> str | None:
@@ -342,6 +383,44 @@ class ScriptedEvent(BaseModel):
     hourly_cache_write_tokens: int | None = Field(
         default=None, ge=0, description="Bedrock hourly cache write tokens"
     )
+    # Commitment-specific fields
+    service: str | None = Field(default=None, description="Covered AWS service for a commitment")
+    region: str | None = Field(default=None, description="Region a commitment applies to")
+    scope: RIScope | None = Field(default=None, description="Regional or zonal RI scope")
+    availability_zone: str | None = Field(
+        default=None, description="Availability Zone for zonal RIs"
+    )
+    operating_system: str | None = Field(default=None, description="EC2 operating system")
+    tenancy: str | None = Field(default=None, description="EC2 tenancy")
+    deployment_option: str | None = Field(default=None, description="RDS Single-AZ or Multi-AZ")
+    offering_class: RIOfferingClass | None = Field(
+        default=None, description="RI standard or convertible"
+    )
+    term: CommitmentTerm | None = Field(default=None, description="Commitment term")
+    payment_option: PaymentOption | None = Field(
+        default=None, description="Commitment payment option"
+    )
+    duration_hours: int | None = Field(
+        default=None, gt=0, description="Commitment length in hours; defaults to the term"
+    )
+    hourly_commitment: Decimal | None = Field(
+        default=None, gt=0, description="Hourly Savings Plan commitment in USD"
+    )
+    offering_type: SavingsPlanOfferingType | None = Field(
+        default=None, description="Savings Plan offering type"
+    )
+    instance_type_family: str | None = Field(
+        default=None, description="Instance family covered by an EC2 Instance Savings Plan"
+    )
+    sharing_enabled: bool | None = Field(default=None, description="Commitment sharing enabled")
+    discount_rate: Decimal | None = Field(
+        default=None, gt=0, lt=1, description="Rate override as a fraction off on-demand"
+    )
+    effective_rate: Decimal | None = Field(
+        default=None, gt=0, description="Rate override as an absolute hourly rate"
+    )
+    commitment_id: str | None = Field(default=None, description="Commitment to expire")
+    name: str | None = Field(default=None, description="Commitment name")
 
     @model_validator(mode="after")
     def warn_on_unknown_fields(self) -> ScriptedEvent:
@@ -369,6 +448,18 @@ class ScriptedEvent(BaseModel):
         """Validate that the selector only uses recognized selector keys."""
         return _validate_selector_field(v)
 
+    @field_validator("operating_system")
+    @classmethod
+    def validate_operating_system(cls, v: str | None) -> str | None:
+        """Validate an EC2 operating system when one is supplied."""
+        return _validate_ec2_operating_system(v)
+
+    @field_validator("tenancy")
+    @classmethod
+    def validate_tenancy(cls, v: str | None) -> str | None:
+        """Validate an EC2 tenancy when one is supplied."""
+        return _validate_ec2_tenancy(v)
+
     @field_validator("action")
     @classmethod
     def validate_action(cls, v: str) -> str:
@@ -383,6 +474,22 @@ def _validate_action(v: str) -> str:
             f"Invalid action '{v}'. Must be one of: {', '.join(sorted(VALID_ACTIONS))}"
         )
     return v
+
+    @model_validator(mode="after")
+    def validate_commitment_params(self) -> ScriptedEvent:
+        """Require the parameters each commitment action needs at dispatch time.
+
+        The director would otherwise have to invent them (a default Savings Plan
+        spend, an RI instance type, or a target to expire), so a missing
+        parameter is a scenario error rather than a silent default.
+        """
+        if self.action == "purchase_savings_plan" and self.hourly_commitment is None:
+            raise ValueError("purchase_savings_plan requires 'hourly_commitment'")
+        if self.action == "purchase_reserved_instance" and self.instance_type is None:
+            raise ValueError("purchase_reserved_instance requires 'instance_type'")
+        if self.action == "expire_commitment" and self.commitment_id is None and self.name is None:
+            raise ValueError("expire_commitment requires 'commitment_id' or 'name'")
+        return self
 
 
 def _validate_account_id_format(v: str) -> str:
@@ -1307,6 +1414,8 @@ class BaselineResource(BaseModel):
     tags: dict[str, str] = Field(default_factory=dict, description="Resource tags")
     # EC2-specific
     instance_type: str | None = Field(default=None, description="EC2 instance type")
+    operating_system: str | None = Field(default=None, description="EC2 operating system")
+    tenancy: str | None = Field(default=None, description="EC2 tenancy")
     # EBS-specific
     volume_type: str | None = Field(default=None, description="EBS volume type")
     size_gb: int | None = Field(default=None, ge=1, description="Volume/storage size in GB")
@@ -1391,6 +1500,18 @@ class BaselineResource(BaseModel):
             )
         return v
 
+    @field_validator("operating_system")
+    @classmethod
+    def validate_operating_system(cls, v: str | None) -> str | None:
+        """Validate an EC2 operating system when one is supplied."""
+        return _validate_ec2_operating_system(v)
+
+    @field_validator("tenancy")
+    @classmethod
+    def validate_tenancy(cls, v: str | None) -> str | None:
+        """Validate an EC2 tenancy when one is supplied."""
+        return _validate_ec2_tenancy(v)
+
 
 class WastePattern(BaseModel):
     """A waste pattern representing resources in suboptimal states.
@@ -1438,6 +1559,194 @@ class WastePattern(BaseModel):
                 f"Invalid waste type '{v}'. Must be one of: {', '.join(sorted(valid_types))}"
             )
         return v
+
+
+class ReservedInstanceConfig(BaseModel):
+    """A Reserved Instance the scenario holds from simulation start or mid-run.
+
+    Attributes:
+        type: Discriminator; always ``reserved_instance``.
+        name: Optional human-readable name, also usable to expire the commitment.
+        owner_account_id: Account that owns the commitment. Defaults to the
+            first declared account.
+        service: The covered AWS service.
+        region: The region the commitment applies to.
+        scope: Regional or single Availability Zone.
+        availability_zone: Required for, and only valid with, zonal scope.
+        instance_type: The exact instance type or database class.
+        operating_system: EC2 operating system; must be unset for other services.
+        tenancy: EC2 tenancy; must be unset for other services.
+        engine: Database or cache engine, where applicable.
+        deployment_option: RDS ``Single-AZ`` or ``Multi-AZ``.
+        offering_class: Standard or convertible.
+        term: The lease length.
+        payment_option: The payment schedule.
+        count: Number of reservations held.
+        start_hour: Simulation hour the commitment starts. ``None`` means it
+            predates the simulation; a negative hour also predates the start.
+        duration_hours: Explicit length in hours. Defaults to the term's hours.
+        sharing_enabled: Whether the commitment is shared across accounts.
+        discount_rate: Rate override as a fraction off on-demand pricing.
+        effective_rate: Rate override as an absolute hourly rate.
+        tags: Customer tags attached to the commitment.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["reserved_instance"]
+    name: str | None = None
+    owner_account_id: str | None = None
+    service: str = "ec2"
+    region: str
+    scope: RIScope = RIScope.REGION
+    availability_zone: str | None = None
+    instance_type: str
+    operating_system: str | None = None
+    tenancy: str | None = None
+    engine: str | None = None
+    deployment_option: str | None = None
+    offering_class: RIOfferingClass = RIOfferingClass.STANDARD
+    term: CommitmentTerm = CommitmentTerm.ONE_YEAR
+    payment_option: PaymentOption = PaymentOption.NO_UPFRONT
+    count: int = Field(default=1, ge=1)
+    start_hour: int | None = None
+    duration_hours: int | None = Field(default=None, gt=0)
+    sharing_enabled: bool = True
+    discount_rate: Decimal | None = Field(default=None, gt=0, lt=1)
+    effective_rate: Decimal | None = Field(default=None, gt=0)
+    tags: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("service")
+    @classmethod
+    def validate_service(cls, v: str) -> str:
+        """Validate that the service can be covered by a Reserved Instance."""
+        if v not in RI_SERVICES:
+            raise ValueError(
+                f"service {v!r} cannot carry Reserved Instances; "
+                f"expected one of {sorted(RI_SERVICES)}"
+            )
+        return v
+
+    @field_validator("instance_type")
+    @classmethod
+    def validate_instance_type(cls, v: str) -> str:
+        """Reject an instance type that is not ``<family>.<size>`` at load time."""
+        parse_instance_family_and_size(v)
+        return v
+
+    @field_validator("operating_system")
+    @classmethod
+    def validate_operating_system(cls, v: str | None) -> str | None:
+        """Validate an EC2 operating system when one is supplied."""
+        return _validate_ec2_operating_system(v)
+
+    @field_validator("tenancy")
+    @classmethod
+    def validate_tenancy(cls, v: str | None) -> str | None:
+        """Validate an EC2 tenancy when one is supplied."""
+        return _validate_ec2_tenancy(v)
+
+    @model_validator(mode="before")
+    @classmethod
+    def fill_ec2_platform_defaults(cls, data: Any) -> Any:
+        """Fill the EC2 platform defaults AWS implies, mirroring the commitment model."""
+        if not isinstance(data, dict):
+            return data
+        values = dict(data)
+        if values.get("service", "ec2") == "ec2":
+            if values.get("operating_system") is None:
+                values["operating_system"] = "Linux"
+            if values.get("tenancy") is None:
+                values["tenancy"] = "Shared"
+        return values
+
+    @model_validator(mode="after")
+    def validate_platform_and_scope(self) -> ReservedInstanceConfig:
+        """Validate scope/zone pairing, platform fields and rate overrides."""
+        if self.scope is RIScope.AVAILABILITY_ZONE and not (self.availability_zone or "").strip():
+            raise ValueError("availability_zone is required when scope is Availability Zone")
+        if self.scope is RIScope.REGION and self.availability_zone is not None:
+            raise ValueError("availability_zone is only valid when scope is Availability Zone")
+        if self.service == "ec2":
+            if not (self.operating_system or "").strip():
+                raise ValueError("operating_system is required for ec2 commitments")
+            if not (self.tenancy or "").strip():
+                raise ValueError("tenancy is required for ec2 commitments")
+        elif self.operating_system is not None or self.tenancy is not None:
+            raise ValueError("operating_system and tenancy are only valid for ec2 commitments")
+        if self.discount_rate is not None and self.effective_rate is not None:
+            raise ValueError("discount_rate and effective_rate are mutually exclusive")
+        return self
+
+
+class SavingsPlanConfig(BaseModel):
+    """A Savings Plan the scenario holds from simulation start or mid-run.
+
+    Attributes:
+        type: Discriminator; always ``savings_plan``.
+        name: Optional human-readable name, also usable to expire the plan.
+        owner_account_id: Account that owns the plan. Defaults to the first
+            declared account.
+        offering_type: Compute or EC2 Instance Savings Plan.
+        hourly_commitment: The hourly spend the plan commits to, in USD.
+        term: The lease length.
+        payment_option: The payment schedule.
+        region: Covered region; required for, and only valid with, an
+            EC2 Instance Savings Plan.
+        instance_type_family: Covered family; required for, and only valid
+            with, an EC2 Instance Savings Plan.
+        start_hour: Simulation hour the plan starts. ``None`` means it predates
+            the simulation; a negative hour also predates the start.
+        duration_hours: Explicit length in hours. Defaults to the term's hours.
+        sharing_enabled: Whether the plan is shared across accounts.
+        discount_rate: Rate override as a fraction off on-demand pricing.
+        effective_rate: Rate override as an absolute hourly rate.
+        tags: Customer tags attached to the plan.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["savings_plan"]
+    name: str | None = None
+    owner_account_id: str | None = None
+    offering_type: SavingsPlanOfferingType = SavingsPlanOfferingType.COMPUTE
+    hourly_commitment: Decimal = Field(..., gt=0)
+    term: CommitmentTerm = CommitmentTerm.ONE_YEAR
+    payment_option: PaymentOption = PaymentOption.NO_UPFRONT
+    region: str | None = None
+    instance_type_family: str | None = None
+    start_hour: int | None = None
+    duration_hours: int | None = Field(default=None, gt=0)
+    sharing_enabled: bool = True
+    discount_rate: Decimal | None = Field(default=None, gt=0, lt=1)
+    effective_rate: Decimal | None = Field(default=None, gt=0)
+    tags: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_offering_scope(self) -> SavingsPlanConfig:
+        """Validate the offering type's scope fields and rate overrides."""
+        if self.offering_type is SavingsPlanOfferingType.EC2_INSTANCE:
+            if not (self.region or "").strip():
+                raise ValueError("region is required for an EC2InstanceSavingsPlans commitment")
+            if not (self.instance_type_family or "").strip():
+                raise ValueError(
+                    "instance_type_family is required for an EC2InstanceSavingsPlans commitment"
+                )
+        else:
+            if self.region is not None:
+                raise ValueError("region is only valid for an EC2InstanceSavingsPlans commitment")
+            if self.instance_type_family is not None:
+                raise ValueError(
+                    "instance_type_family is only valid for an EC2InstanceSavingsPlans commitment"
+                )
+        if self.discount_rate is not None and self.effective_rate is not None:
+            raise ValueError("discount_rate and effective_rate are mutually exclusive")
+        return self
+
+
+type CommitmentConfig = Annotated[
+    ReservedInstanceConfig | SavingsPlanConfig, Field(discriminator="type")
+]
 
 
 class BaselineConfig(BaseModel):
@@ -1488,6 +1797,10 @@ class ScenarioConfig(BaseModel):
     stochastic_events: StochasticEventsConfig | None = Field(
         default=None, description="Stochastic event configuration"
     )
+    commitments: list[CommitmentConfig] = Field(
+        default_factory=list,
+        description="Reserved Instances and Savings Plans the simulation holds",
+    )
     baseline: BaselineConfig | None = Field(
         default=None, description="Pre-existing resources at simulation start"
     )
@@ -1517,6 +1830,27 @@ class ScenarioConfig(BaseModel):
                         f"event at index {i - 1} (hour={v[i - 1].hour})"
                     )
         return v
+
+    @model_validator(mode="after")
+    def validate_commitment_accounts(self) -> ScenarioConfig:
+        """Reject a commitment that names an undeclared owner account.
+
+        Fail at load time rather than when the director registers the
+        commitment, so a typo points at the scenario file instead of surfacing
+        mid-run.
+        """
+        declared = {account.id for account in self.simulation.accounts}
+        for index, commitment in enumerate(self.commitments):
+            owner = commitment.owner_account_id
+            if owner is None or owner in declared:
+                continue
+            label = commitment.name or f"commitments[{index}]"
+            raise ValueError(
+                f"Commitment {label!r} (commitments[{index}]) has owner_account_id "
+                f"{owner!r}, which is not a declared account id. Declared accounts: "
+                f"{', '.join(sorted(declared))}."
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_scripted_events_within_duration(self) -> ScenarioConfig:

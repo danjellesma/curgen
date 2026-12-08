@@ -29,7 +29,8 @@ SCENARIOS_DIR = Path(__file__).parent.parent / "scenarios" / "teaching"
 ARCHETYPES_DIR = Path(__file__).parent.parent / "scenarios" / "archetypes"
 
 # Scenarios to test for determinism -- covers scripted, attribution, multi-service,
-# and stochastic event types.
+# stochastic event types, Reserved Instances, Savings Plans and consolidated
+# billing (commitment sharing across accounts).
 DETERMINISM_SCENARIOS = [
     "simple_lifecycle.yaml",
     "attribution_shift.yaml",
@@ -39,6 +40,11 @@ DETERMINISM_SCENARIOS = [
     "stochastic_simple.yaml",
     "baseline_example.yaml",
     "multi_region.yaml",
+    # Commitment rendering: RI + SP allocation is a second pass over the hourly
+    # ledger, and both observers must see the director's commitment ledger.
+    "reserved_instances.yaml",
+    "savings_plans.yaml",
+    "consolidated_commitments.yaml",
 ]
 
 # Archetype scenarios (longer, multi-feature) -- tested separately as they are
@@ -63,6 +69,7 @@ def _run_scenario(scenario_path: str, output_dir: Path) -> None:
             pricing_loader=director.pricing_loader,
             interval_ledger=director.interval_ledger,
             scenario=scenario,
+            commitment_ledger=director.commitment_ledger,
         )
     )
     director.add_observer(
@@ -70,6 +77,7 @@ def _run_scenario(scenario_path: str, output_dir: Path) -> None:
             output_dir=output_dir,
             world_state=director.world,
             pricing_loader=director.pricing_loader,
+            commitment_ledger=director.commitment_ledger,
         )
     )
     director.run()

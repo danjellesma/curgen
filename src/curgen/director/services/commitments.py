@@ -1,0 +1,305 @@
+"""FluxDirector mixin: commitment purchase and expiry methods.
+
+Split out of the former monolithic director.py.
+CommitmentDirectorMixin is mixed into curgen.director.core.FluxDirector alongside
+the other per-service mixins; it inherits DirectorCoreMixin for the shared
+attributes/helpers (self.scenario, self.world, self._get_simulation_time, ...)
+set up in FluxDirector.__init__.
+
+Commitments are registered in ``self.commitment_ledger`` with an explicit
+``start_time``; no SimPy process is scheduled, so registering a baseline
+commitment cannot perturb the simulation's event ordering. Identifiers are
+drawn from ``self.world.random`` so a scenario replays its commitment IDs
+exactly.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+from curgen.commitments.models import (
+    CommitmentTerm,
+    PaymentOption,
+    ReservedInstanceCommitment,
+    RIOfferingClass,
+    RIScope,
+    SavingsPlanCommitment,
+    SavingsPlanOfferingType,
+    build_ri_arn,
+    build_sp_arn,
+    generate_ri_id,
+    generate_sp_id,
+    generate_subscription_id,
+)
+from curgen.director.core import DirectorCoreMixin
+from curgen.scenario import ReservedInstanceConfig, SavingsPlanConfig
+
+logger = logging.getLogger(__name__)
+
+
+class CommitmentDirectorMixin(DirectorCoreMixin):
+    """Purchase and expire Reserved Instances and Savings Plans."""
+
+    def purchase_reserved_instance(
+        self,
+        *,
+        service: str = "ec2",
+        region: str,
+        instance_type: str,
+        count: int = 1,
+        owner_account_id: str | None = None,
+        name: str | None = None,
+        scope: RIScope = RIScope.REGION,
+        availability_zone: str | None = None,
+        operating_system: str | None = None,
+        tenancy: str | None = None,
+        engine: str | None = None,
+        deployment_option: str | None = None,
+        offering_class: RIOfferingClass = RIOfferingClass.STANDARD,
+        term: CommitmentTerm = CommitmentTerm.ONE_YEAR,
+        payment_option: PaymentOption = PaymentOption.NO_UPFRONT,
+        start_time: datetime | None = None,
+        duration_hours: int | None = None,
+        sharing_enabled: bool = True,
+        discount_rate: Decimal | None = None,
+        effective_rate: Decimal | None = None,
+        is_baseline: bool = False,
+        tags: dict[str, str] | None = None,
+    ) -> ReservedInstanceCommitment:
+        """Purchase a Reserved Instance and register it in the commitment ledger.
+
+        Args:
+            service: The covered AWS service.
+            region: The region the reservation applies to.
+            instance_type: The exact instance type or database class.
+            count: Number of reservations held.
+            owner_account_id: Owning account; defaults to the first declared account.
+            name: Optional human-readable name.
+            scope: Regional or single Availability Zone.
+            availability_zone: The zone for zonal reservations.
+            operating_system: EC2 operating system.
+            tenancy: EC2 tenancy.
+            engine: Database or cache engine, where applicable.
+            deployment_option: RDS ``Single-AZ`` or ``Multi-AZ``.
+            offering_class: Standard or convertible.
+            term: The lease length.
+            payment_option: The payment schedule.
+            start_time: When the reservation starts; defaults to the current
+                simulation time.
+            duration_hours: Explicit length in hours; defaults to the term.
+            sharing_enabled: Whether the reservation is shared across accounts.
+            discount_rate: Rate override as a fraction off on-demand pricing.
+            effective_rate: Rate override as an absolute hourly rate.
+            is_baseline: Whether this reservation predates the simulation start.
+            tags: Customer tags attached to the reservation.
+
+        Returns:
+            The registered commitment.
+        """
+        account_id = owner_account_id or self.scenario.simulation.accounts[0].id
+        start = start_time or self._get_simulation_time()
+        end = start + timedelta(hours=duration_hours or term.hours)
+
+        commitment_id = generate_ri_id(self.world.random)
+        subscription_id = generate_subscription_id(self.world.random)
+        arn = build_ri_arn(service, region, account_id, commitment_id)
+
+        commitment = ReservedInstanceCommitment(
+            commitment_id=commitment_id,
+            arn=arn,
+            subscription_id=subscription_id,
+            name=name,
+            owner_account_id=account_id,
+            service=service,
+            region=region,
+            scope=scope,
+            availability_zone=availability_zone,
+            instance_type=instance_type,
+            operating_system=operating_system,
+            tenancy=tenancy,
+            engine=engine,
+            deployment_option=deployment_option,
+            offering_class=offering_class,
+            term=term,
+            payment_option=payment_option,
+            count=count,
+            start_time=start,
+            end_time=end,
+            sharing_enabled=sharing_enabled,
+            is_baseline=is_baseline,
+            discount_rate=discount_rate,
+            effective_rate=effective_rate,
+            tags=tags or {},
+        )
+        self.commitment_ledger.add(commitment)
+        if not is_baseline:
+            self._notify_commitment_event("commitment_purchase", commitment, start)
+        return commitment
+
+    def purchase_savings_plan(
+        self,
+        *,
+        hourly_commitment: Decimal,
+        owner_account_id: str | None = None,
+        name: str | None = None,
+        offering_type: SavingsPlanOfferingType = SavingsPlanOfferingType.COMPUTE,
+        term: CommitmentTerm = CommitmentTerm.ONE_YEAR,
+        payment_option: PaymentOption = PaymentOption.NO_UPFRONT,
+        region: str | None = None,
+        instance_type_family: str | None = None,
+        start_time: datetime | None = None,
+        duration_hours: int | None = None,
+        sharing_enabled: bool = True,
+        discount_rate: Decimal | None = None,
+        effective_rate: Decimal | None = None,
+        is_baseline: bool = False,
+        tags: dict[str, str] | None = None,
+    ) -> SavingsPlanCommitment:
+        """Purchase a Savings Plan and register it in the commitment ledger.
+
+        Args:
+            hourly_commitment: The hourly spend the plan commits to, in USD.
+            owner_account_id: Owning account; defaults to the first declared account.
+            name: Optional human-readable name.
+            offering_type: Compute or EC2 Instance Savings Plan.
+            term: The lease length.
+            payment_option: The payment schedule.
+            region: Covered region, for an EC2 Instance Savings Plan.
+            instance_type_family: Covered family, for an EC2 Instance Savings Plan.
+            start_time: When the plan starts; defaults to the current simulation time.
+            duration_hours: Explicit length in hours; defaults to the term.
+            sharing_enabled: Whether the plan is shared across accounts.
+            discount_rate: Rate override as a fraction off on-demand pricing.
+            effective_rate: Rate override as an absolute hourly rate.
+            is_baseline: Whether this plan predates the simulation start.
+            tags: Customer tags attached to the plan.
+
+        Returns:
+            The registered commitment.
+        """
+        account_id = owner_account_id or self.scenario.simulation.accounts[0].id
+        start = start_time or self._get_simulation_time()
+        end = start + timedelta(hours=duration_hours or term.hours)
+
+        commitment_id = generate_sp_id(self.world.random)
+        arn = build_sp_arn(account_id, commitment_id)
+
+        commitment = SavingsPlanCommitment(
+            commitment_id=commitment_id,
+            arn=arn,
+            name=name,
+            owner_account_id=account_id,
+            offering_type=offering_type,
+            hourly_commitment=hourly_commitment,
+            term=term,
+            payment_option=payment_option,
+            region=region,
+            instance_type_family=instance_type_family,
+            start_time=start,
+            end_time=end,
+            sharing_enabled=sharing_enabled,
+            is_baseline=is_baseline,
+            discount_rate=discount_rate,
+            effective_rate=effective_rate,
+            tags=tags or {},
+        )
+        self.commitment_ledger.add(commitment)
+        if not is_baseline:
+            self._notify_commitment_event("commitment_purchase", commitment, start)
+        return commitment
+
+    def expire_commitment(self, identifier: str, timestamp: datetime) -> bool:
+        """End a commitment early, by commitment id or by name.
+
+        Args:
+            identifier: A ``commitment_id`` or a commitment name.
+            timestamp: When the commitment ends. Normalized to UTC.
+
+        Returns:
+            True if the commitment was found and shortened, False if the
+            identifier is unknown or ``timestamp`` falls outside its open
+            interval.
+        """
+        expired = self.commitment_ledger.expire(identifier, timestamp)
+        if expired is None:
+            return False
+        self._notify_commitment_event("commitment_expiration", expired, timestamp)
+        return True
+
+    def _initialize_baseline_commitments(self) -> None:
+        """Register every commitment from the scenario's ``commitments:`` block.
+
+        ``start_hour`` decides the timeline: absent means the commitment
+        predates the simulation (baseline), negative means it starts before
+        hour 0, and zero or greater starts mid-run. No SimPy processes are
+        scheduled -- the commitment is simply registered with an explicit
+        ``start_time`` -- so this cannot perturb event ordering.
+
+        The zero-commitment path returns before any ``world.random`` draw, so
+        scenarios without commitments keep a byte-identical random stream.
+        """
+        if not self.scenario.commitments:
+            return
+
+        sim_start = self.scenario.simulation.start_date
+        registered = 0
+
+        for config in self.scenario.commitments:
+            if config.start_hour is None:
+                start_time = sim_start - timedelta(days=30)
+                is_baseline = True
+            elif config.start_hour < 0:
+                start_time = sim_start + timedelta(hours=config.start_hour)
+                is_baseline = True
+            else:
+                start_time = sim_start + timedelta(hours=config.start_hour)
+                is_baseline = False
+
+            if isinstance(config, ReservedInstanceConfig):
+                self.purchase_reserved_instance(
+                    service=config.service,
+                    region=config.region,
+                    instance_type=config.instance_type,
+                    count=config.count,
+                    owner_account_id=config.owner_account_id,
+                    name=config.name,
+                    scope=config.scope,
+                    availability_zone=config.availability_zone,
+                    operating_system=config.operating_system,
+                    tenancy=config.tenancy,
+                    engine=config.engine,
+                    deployment_option=config.deployment_option,
+                    offering_class=config.offering_class,
+                    term=config.term,
+                    payment_option=config.payment_option,
+                    start_time=start_time,
+                    duration_hours=config.duration_hours,
+                    sharing_enabled=config.sharing_enabled,
+                    discount_rate=config.discount_rate,
+                    effective_rate=config.effective_rate,
+                    is_baseline=is_baseline,
+                    tags=config.tags,
+                )
+            elif isinstance(config, SavingsPlanConfig):
+                self.purchase_savings_plan(
+                    hourly_commitment=config.hourly_commitment,
+                    owner_account_id=config.owner_account_id,
+                    name=config.name,
+                    offering_type=config.offering_type,
+                    term=config.term,
+                    payment_option=config.payment_option,
+                    region=config.region,
+                    instance_type_family=config.instance_type_family,
+                    start_time=start_time,
+                    duration_hours=config.duration_hours,
+                    sharing_enabled=config.sharing_enabled,
+                    discount_rate=config.discount_rate,
+                    effective_rate=config.effective_rate,
+                    is_baseline=is_baseline,
+                    tags=config.tags,
+                )
+            registered += 1
+
+        logger.info("Registered %d commitment(s) from the scenario", registered)

@@ -2,7 +2,7 @@
 
 # Scripted Event Actions
 
-Every action a `scripted_events` entry may use — **76 in total** across 20 services.
+Every action a `scripted_events` entry may use — **79 in total** across 21 services.
 
 Generated from `curgen.scenario.VALID_ACTIONS`, the same vocabulary the scenario loader validates against, so an action listed here cannot be rejected as invalid. Descriptions come from the docstring of the director method that implements the action. Every action here is asserted to have a dispatch branch in `FluxDirector._execute_scripted_event` by `tests/test_scenario_action_coverage.py`.
 
@@ -49,6 +49,14 @@ Which resources an action applies to is chosen by its `selector`; see [selectors
 | `create_log_groups` | creates | Create a new CloudWatch Logs log group. |
 | `delete_log_groups` | Cloud Watch Logs | Delete a CloudWatch Logs log group. |
 | `update_log_group_retention` | Cloud Watch Logs | Update the retention policy of a CloudWatch Logs log group. |
+
+## Commitments
+
+| Action | Targets | Description |
+|---|---|---|
+| `expire_commitment` | creates | End a commitment early, by commitment id or by name. |
+| `purchase_reserved_instance` | creates | Purchase a Reserved Instance and register it in the commitment ledger. |
+| `purchase_savings_plan` | creates | Purchase a Savings Plan and register it in the commitment ledger. |
 
 ## DynamoDB
 

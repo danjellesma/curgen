@@ -17,10 +17,20 @@ the event timestamp, and rendering splits it into hourly rows over
 
 Column population policy: the pinned schema carries all 131 CUR 2.0 data
 dictionary columns; only in-scope columns for which this simulator has data
-are populated, and every out-of-scope column (``reservation_*``,
-``savings_plan_*``, ``discount*``, ``capacity_reservation_*``, ...) is left
-null. Commitment-shaped line item types are deferred, so
-``line_item_line_item_type`` is always ``"Usage"``.
+are populated, and every out-of-scope column (``discount*``,
+``capacity_reservation_*``, ``split_line_item_*``, ...) is left null.
+``line_item_line_item_type``, ``pricing_term`` and the public on-demand
+cost/rate columns are carried per row (instead of being constant for the whole
+export), so commitment line items (``DiscountedUsage``,
+``SavingsPlanCoveredUsage``, fee rows, ...) can be rendered.
+
+Commitment allocation is a second pass over the expanded ledger, run only when
+the commitment ledger is non-empty: every hour is allocated through Reserved
+Instances, then Savings Plans, then public On-Demand, and the resulting
+commitment columns (``reservation_*``, ``savings_plan_*``, pricing, and
+normalization) are populated per line item. A run with no commitments takes a
+fast path that never instantiates the commitment pricing provider and leaves
+all those columns null, so on-demand-only output is unchanged.
 
 Trap guarded here: the legacy observer smuggles ``_cpu`` and ``_memory``
 through ``resource.tags`` for ECS sizing. Underscore-prefixed keys are
@@ -39,6 +49,8 @@ import hashlib
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -54,6 +66,16 @@ from curgen.billing_periods import (
     calendar_billing_periods,
     invoice_id_for,
 )
+from curgen.commitments.adapter import (
+    instance_type_from_usage_type,
+    resolve_ri_on_demand_rates,
+    ri_scope_attributes,
+)
+from curgen.commitments.engine import allocate_window
+from curgen.commitments.models import CommitmentLedger
+from curgen.commitments.pricing import CommitmentPricingProvider
+from curgen.commitments.records import AllocatedUsageRow, CommitmentFeeRow, HourlyUsageRow
+from curgen.commitments.ri_allocator import PeriodRIAccumulator
 from curgen.cur2_files import CUR2_DIRNAME
 from curgen.expansion import get_interval_cur_metadata, get_interval_line_items
 from curgen.hourly import (
@@ -125,6 +147,16 @@ _PRODUCT_FAMILY_BY_PRODUCT_CODE: dict[str, str] = {
     "AmazonBedrock": "Amazon Bedrock",
 }
 
+#: Product families that only commitment fee rows emit. ``ComputeSavingsPlans``
+#: is kept out of :data:`_PRODUCT_FAMILY_BY_PRODUCT_CODE` on purpose:
+#: ``tests/test_cur2_observer.py`` asserts that every product code a
+#: commitment-free director run emits has an entry in the public map, and a
+#: Savings Plan fee code is never emitted without a commitment. It is merged in
+#: locally where the product-family column is built.
+_COMMITMENT_PRODUCT_FAMILIES: dict[str, str] = {
+    "ComputeSavingsPlans": "Savings Plan",
+}
+
 #: CUR 2.0 ``product.storageClass`` value per CURGen S3 storage class (carried in
 #: the interval's ``volume_type``).
 _S3_STORAGE_CLASS: dict[str, str] = {
@@ -150,6 +182,10 @@ _INTERVAL_USAGE_DTYPE: dict[str, Any] = {
     "billing_mode": pl.String,
     "lb_type": pl.String,
     "interval_idx": pl.Int64,
+    "line_item_type": pl.String,
+    "pricing_term": pl.String,
+    "public_on_demand_cost": pl.Float64,
+    "public_on_demand_rate": pl.Float64,
 }
 
 
@@ -174,6 +210,12 @@ class _IntervalUsage:
         pricing_unit: Unit the quantity/rate are denominated in (e.g. ``GB-Mo``).
         hourly_cost: Unblended cost for one hour of this line item.
         instance_type: Instance type from the pricing metadata, or ``""``.
+        operating_system: EC2 operating system (``Linux``, ``Windows``, ``RHEL``,
+            ``SUSE``), or ``"Linux"`` for non-EC2 usage. Carried only for
+            commitment allocation, never rendered into a CUR 2.0 column.
+        tenancy: EC2 tenancy (``Shared``, ``Dedicated``, ``Host``), or
+            ``"Shared"`` for non-EC2 usage. Carried only for commitment
+            allocation, never rendered into a CUR 2.0 column.
         volume_type: Volume/storage type from the pricing metadata, or ``""``.
         memory_size: Memory attribute from the pricing metadata, or ``""``.
         billing_mode: Billing-mode attribute from the pricing metadata, or ``""``.
@@ -184,6 +226,25 @@ class _IntervalUsage:
             scalar column survives explode/sort unlike a variable-length tag
             tuple would), rather than a resource-id lookup, since one
             resource can carry different tags across different intervals.
+            The sentinel ``-1`` marks a row that belongs to no billing
+            interval (future non-resource commitment fee rows); such rows
+            render empty tag maps.
+        line_item_type: CUR 2.0 ``line_item_line_item_type`` (e.g. ``Usage``,
+            ``DiscountedUsage``). ``hourly_cost`` is the *unblended* cost for
+            this type; it is distinct from ``public_on_demand_cost``.
+        pricing_term: CUR 2.0 ``pricing_term`` (e.g. ``On-Demand``,
+            ``Reserved``).
+        public_on_demand_cost: What this hour would have cost at public
+            on-demand rates. Equals ``hourly_cost`` for on-demand usage and
+            diverges for committed (discounted) usage.
+        public_on_demand_rate: Public on-demand per-unit rate, as distinct
+            from ``rate`` (the rate actually charged).
+        service: Normalized service code (``interval.resource_type``, e.g.
+            ``ec2``, ``ecs_service``), used only by commitment allocation.
+        is_spot: Whether this line item is Spot usage. Spot is never eligible
+            for Reserved Instances or Savings Plans; ECS Fargate Spot bills the
+            same usage type as on-demand Fargate, so the flag is the only
+            reliable discriminator.
     """
 
     resource_id: str
@@ -204,6 +265,14 @@ class _IntervalUsage:
     billing_mode: str
     lb_type: str
     interval_idx: int
+    line_item_type: str = _DEFAULT_LINE_ITEM_TYPE
+    pricing_term: str = _DEFAULT_PRICING_TERM
+    public_on_demand_cost: float = 0.0
+    public_on_demand_rate: float = 0.0
+    service: str = ""
+    is_spot: bool = False
+    operating_system: str = "Linux"
+    tenancy: str = "Shared"
 
 
 def _ensure_utc(timestamp: datetime) -> datetime:
@@ -273,6 +342,12 @@ def _interval_usage_items(
     line_items = get_interval_line_items(interval, pricing_loader)
     start_time = _ensure_utc(interval.start_time)
     end_time = _ensure_utc(interval.end_time)
+    # EC2 billing keys carry the platform at slots 4 and 5 (WP-16). Every other
+    # service's key is shorter, so its rows keep the neutral defaults; the
+    # allocator only consults these for AmazonEC2 box usage.
+    is_ec2 = interval.resource_type == "ec2"
+    operating_system = str(interval.key[4]) if is_ec2 and len(interval.key) > 4 else "Linux"
+    tenancy = str(interval.key[5]) if is_ec2 and len(interval.key) > 5 else "Shared"
     return [
         _IntervalUsage(
             resource_id=interval.resource_id,
@@ -288,11 +363,22 @@ def _interval_usage_items(
             pricing_unit=item.unit,
             hourly_cost=float(item.cost),
             instance_type=meta.instance_type,
+            operating_system=operating_system,
+            tenancy=tenancy,
             volume_type=meta.volume_type,
             memory_size=meta.memory_size,
             billing_mode=meta.billing_mode,
             lb_type=meta.lb_type,
             interval_idx=interval_idx,
+            # Nothing is committed yet, so every line item is plain on-demand
+            # usage and the public on-demand cost/rate are the charged ones.
+            # Commitment allocation (later WPs) will override these per row.
+            line_item_type=_DEFAULT_LINE_ITEM_TYPE,
+            pricing_term=_DEFAULT_PRICING_TERM,
+            public_on_demand_cost=float(item.cost),
+            public_on_demand_rate=float(item.rate),
+            service=interval.resource_type,
+            is_spot=(item.product_attributes.get("spot") == "True") or ("Spot" in item.usage_type),
         )
         for item in line_items
     ]
@@ -343,7 +429,11 @@ _DAY = timedelta(days=1)
 #: Columns a daily row is grouped by: every attribute that reaches a CUR
 #: column, plus ``tag_set``. Grouping by ``rate`` keeps a mid-day price change
 #: as two rows, each with ``cost == amount * rate``; grouping by ``tag_set``
-#: keeps a mid-day tag change as two rows, each with its own tags.
+#: keeps a mid-day tag change as two rows, each with its own tags. Grouping by
+#: ``line_item_type`` / ``pricing_term`` / ``public_on_demand_rate`` keeps a
+#: day's usage rows separate from its committed (discounted) and fee rows,
+#: which carry different line-item types and public on-demand values even
+#: when they share every other attribute.
 _DAILY_GROUP_KEY = [
     "resource_id",
     "account_id",
@@ -351,7 +441,10 @@ _DAILY_GROUP_KEY = [
     "product_code",
     "usage_type",
     "operation",
+    "line_item_type",
+    "pricing_term",
     "rate",
+    "public_on_demand_rate",
     "pricing_unit",
     "instance_type",
     "volume_type",
@@ -363,8 +456,20 @@ _DAILY_GROUP_KEY = [
 ]
 #: Daily rows can share ``_HOURLY_SORT_KEY`` (a tag or rate change mid-day), so
 #: their sort carries tie-breakers that make the order total, and with it
-#: ``identity_line_item_id`` deterministic.
-_DAILY_SORT_KEY = [*_HOURLY_SORT_KEY, "operation", "rate", "tag_set", "interval_idx"]
+#: ``identity_line_item_id`` deterministic. The line-item type and pricing
+#: term sort right after ``product_code`` so a day's usage and committed rows
+#: have a stable relative order; they are constant for on-demand-only data, so
+#: that data's order is unchanged.
+_DAILY_SORT_KEY = [
+    *_HOURLY_SORT_KEY,
+    "line_item_type",
+    "pricing_term",
+    "operation",
+    "rate",
+    "public_on_demand_rate",
+    "tag_set",
+    "interval_idx",
+]
 
 
 def _daily_rows(intervals: pl.DataFrame, start: datetime, end: datetime) -> pl.DataFrame:
@@ -385,8 +490,10 @@ def _daily_rows(intervals: pl.DataFrame, start: datetime, end: datetime) -> pl.D
         end: Exclusive end (midnight).
 
     Returns:
-        Daily rows, sorted by :data:`_DAILY_SORT_KEY`. ``quantity`` and
-        ``hourly_cost`` hold the day's totals.
+        Daily rows, sorted by :data:`_DAILY_SORT_KEY`. ``quantity``,
+        ``hourly_cost`` and ``public_on_demand_cost`` hold the day's totals,
+        the last summed independently of ``hourly_cost`` so a day that mixes
+        usage and committed rows keeps both figures accurate.
     """
     lo = pl.lit(start, dtype=pl.Datetime("us", "UTC"))
     hi = pl.lit(end, dtype=pl.Datetime("us", "UTC"))
@@ -416,6 +523,9 @@ def _daily_rows(intervals: pl.DataFrame, start: datetime, end: datetime) -> pl.D
         .agg(
             quantity=(pl.col("quantity") * pl.col("hours")).sum(),
             hourly_cost=(pl.col("hourly_cost") * pl.col("hours")).sum(),
+            # Public on-demand cost is its own column, never derived from the
+            # charged cost: committed rows bill less than they would have cost.
+            public_on_demand_cost=(pl.col("public_on_demand_cost") * pl.col("hours")).sum(),
             interval_idx=pl.col("interval_idx").min(),
             usage_start=pl.col("day_lo").min(),
             usage_end=pl.col("day_end").max(),
@@ -609,6 +719,11 @@ def _product_map_column(hourly: pl.DataFrame) -> pa.Array[Any]:
     )
 
 
+#: Slot 0 of a :func:`_tags_per_interval_array` result backs the
+#: ``interval_idx == -1`` sentinel, so real interval ``i`` lives at ``i + 1``.
+_TAG_SENTINEL_OFFSET = 1
+
+
 def _tags_per_interval_array(
     tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
     *,
@@ -625,6 +740,14 @@ def _tags_per_interval_array(
     so it survives the gather and the map conversion as a null map entry,
     matching the pre-Polars ``list(tags) or None``.
 
+    Slot 0 is reserved for the ``interval_idx == -1`` sentinel: it holds an
+    *empty* list (not ``None``), so a row that belongs to no interval -- a
+    future non-resource commitment fee row -- renders an empty tag map rather
+    than a null one or an out-of-bounds gather. Interval ``i`` therefore lives
+    at position ``i + 1``; :func:`_resource_tags_column` applies that offset.
+    Reserving the slot also keeps the array non-empty when the ledger has no
+    intervals at all, so gathering an all-sentinel chunk still works.
+
     Args:
         tags_by_interval: Filtered, sorted customer tags keyed by
             ``interval_idx``.
@@ -632,18 +755,26 @@ def _tags_per_interval_array(
             ``user_`` and its combined ``tags`` column uses ``resourceTags/``.
 
     Returns:
-        A list<struct<key, value>> array of length ``len(tags_by_interval)``
-        (0 if empty), indexable by ``interval_idx``.
+        A list<struct<key, value>> array of length ``len(tags_by_interval) + 1``
+        (never empty), indexable by ``interval_idx + 1``.
     """
     size = (max(tags_by_interval) + 1) if tags_by_interval else 0
-    dense: list[list[tuple[str, str]] | None] = [None] * size
+    dense: list[list[tuple[str, str]] | None] = [[]] * _TAG_SENTINEL_OFFSET + [None] * size
     for idx, tags in tags_by_interval.items():
-        dense[idx] = [(f"{prefix}{key}", value) for key, value in tags] if tags else None
+        dense[idx + _TAG_SENTINEL_OFFSET] = (
+            [(f"{prefix}{key}", value) for key, value in tags] if tags else None
+        )
     return pa.array(dense, type=_TAG_LIST_STRUCT_TYPE)
 
 
 def _resource_tags_column(hourly: pl.DataFrame, tags_per_interval: pa.Array[Any]) -> pa.Array[Any]:
     """Vectorized per-row tag map, gathered by ``interval_idx``.
+
+    ``interval_idx == -1`` (a row belonging to no billing interval, such as a
+    future non-resource commitment fee) is shifted onto
+    :data:`_TAG_SENTINEL_OFFSET`'s reserved empty slot, so it gathers an empty
+    list and renders an empty map instead of raising ``ArrowIndexError`` from
+    ``pc.take``. Valid indices are shifted by the same offset.
 
     Args:
         hourly: The hourly rows chunk, with an ``interval_idx`` column.
@@ -654,7 +785,8 @@ def _resource_tags_column(hourly: pl.DataFrame, tags_per_interval: pa.Array[Any]
     Returns:
         The tag column as a ``map<string, string>`` pyarrow array.
     """
-    gathered = pc.take(tags_per_interval, hourly["interval_idx"].to_arrow())
+    indices = pc.add(hourly["interval_idx"].to_arrow(), _TAG_SENTINEL_OFFSET)
+    gathered = pc.take(tags_per_interval, indices)
     return _map_array_from_struct_list(gathered)
 
 
@@ -760,10 +892,28 @@ def _with_derived_product_columns(
         .then(pl.lit("NAT Gateway"))
         .otherwise(
             pl.col("product_code").replace_strict(
-                _PRODUCT_FAMILY_BY_PRODUCT_CODE, default=None, return_dtype=pl.String
+                {**_PRODUCT_FAMILY_BY_PRODUCT_CODE, **_COMMITMENT_PRODUCT_FAMILIES},
+                default=None,
+                return_dtype=pl.String,
             )
         )
     )
+    if "availability_zone" in hourly.columns:
+        # Commitment rows carry an explicit zone: a zonal RI's rows and fees
+        # keep its Availability Zone, while regional RIs and Savings Plans have
+        # none. Applying the ``region + "a"`` fallback here would invent a zone
+        # for a regional commitment, so only use it when the column is absent
+        # (the zero-commitment fast path, where every zonal product has zone a).
+        availability_zone = pl.col("availability_zone")
+    else:
+        availability_zone = (
+            pl.when(
+                pl.col("product_code").is_in(sorted(_ZONAL_PRODUCT_CODES))
+                & (pl.col("region") != "")
+            )
+            .then(pl.col("region") + "a")
+            .otherwise(None)
+        )
     enriched = hourly.with_columns(
         product_location=pl.col("region"),
         product_location_type=pl.lit(_DEFAULT_LOCATION_TYPE),
@@ -781,11 +931,7 @@ def _with_derived_product_columns(
             )
         )
         .otherwise(None),
-        line_item_availability_zone=pl.when(
-            pl.col("product_code").is_in(sorted(_ZONAL_PRODUCT_CODES)) & (pl.col("region") != "")
-        )
-        .then(pl.col("region") + "a")
-        .otherwise(None),
+        line_item_availability_zone=availability_zone,
         rate_str=cast("pl.Series", pl.from_arrow(formatted_rates)).alias("rate_str"),
     )
     enriched = enriched.with_columns(
@@ -862,8 +1008,28 @@ def _build_cur2_table(
     )
 
     rates = _formatted_rate_column(hourly["rate"].to_arrow())
+    # Public on-demand rates equal the charged rates unless commitment
+    # allocation marked a row as discounted, so only format a second time when
+    # they actually diverge for some row.
+    public_on_demand_rates = (
+        rates
+        if hourly["public_on_demand_rate"].equals(hourly["rate"])
+        else _formatted_rate_column(hourly["public_on_demand_rate"].to_arrow())
+    )
     hourly = _with_derived_product_columns(hourly, rates)
-    resource_ids = hourly["resource_id"].to_arrow().cast(pa.string())
+    # Commitment fee rows belong to no resource; POLARS needs a non-null value
+    # to sort deterministically, so they carry ``""`` and CUR renders that as a
+    # null resource ID, as AWS does for fee line items.
+    resource_ids = (
+        hourly.select(
+            pl.when(pl.col("resource_id") == "")
+            .then(None)
+            .otherwise(pl.col("resource_id"))
+            .alias("resource_id")
+        )["resource_id"]
+        .to_arrow()
+        .cast(pa.string())
+    )
     account_ids = hourly["account_id"].to_arrow().cast(pa.string())
     product_codes = hourly["product_code"].to_arrow().cast(pa.string())
     usage_types = hourly["usage_type"].to_arrow().cast(pa.string())
@@ -871,9 +1037,12 @@ def _build_cur2_table(
     starts = hourly["usage_start"].to_arrow()
     ends = hourly["usage_end"].to_arrow()
     cost_array = hourly["hourly_cost"].to_arrow()
+    public_on_demand_cost_array = hourly["public_on_demand_cost"].to_arrow()
     quantity_array = hourly["quantity"].to_arrow()
     pricing_unit_col = hourly["pricing_unit"].to_arrow().cast(pa.string())
     operation_col = hourly["operation"].to_arrow().cast(pa.string())
+    line_item_types = hourly["line_item_type"].to_arrow().cast(pa.string())
+    pricing_terms = hourly["pricing_term"].to_arrow().cast(pa.string())
 
     derived = hourly.select(
         identity_line_item_id=pl.int_range(row_offset + 1, row_offset + n + 1, dtype=pl.Int64).cast(
@@ -938,7 +1107,7 @@ def _build_cur2_table(
         "line_item_blended_rate": rates,
         "line_item_currency_code": [_DEFAULT_CURRENCY] * n,
         "line_item_legal_entity": [_DEFAULT_LEGAL_ENTITY] * n,
-        "line_item_line_item_type": [_DEFAULT_LINE_ITEM_TYPE] * n,
+        "line_item_line_item_type": line_item_types,
         "line_item_net_unblended_cost": cost_array,
         "line_item_net_unblended_rate": rates,
         "line_item_operation": operation_col,
@@ -953,11 +1122,11 @@ def _build_cur2_table(
         "line_item_usage_start_date": starts,
         "line_item_usage_type": usage_types,
         "pricing_currency": [_DEFAULT_CURRENCY] * n,
-        "pricing_public_on_demand_cost": cost_array,
-        "pricing_public_on_demand_rate": rates,
+        "pricing_public_on_demand_cost": public_on_demand_cost_array,
+        "pricing_public_on_demand_rate": public_on_demand_rates,
         "pricing_rate_code": pricing_rate_code_col,
         "pricing_rate_id": pricing_rate_id_col,
-        "pricing_term": [_DEFAULT_PRICING_TERM] * n,
+        "pricing_term": pricing_terms,
         "pricing_unit": pricing_unit_col,
         "product": _product_map_column(hourly),
         "product_instanceSKU": product_instance_sku_col,
@@ -977,7 +1146,18 @@ def _build_cur2_table(
     }
     schema = cur2_schema()
     for name in schema.names:
-        data.setdefault(name, pa.nulls(n, type=schema.field(name).type))
+        if name in data:
+            continue
+        field = schema.field(name)
+        if name in hourly.columns:
+            column = hourly[name].to_arrow()
+            if field.type == pa.string():
+                # Polars renders String as Arrow ``large_string``; the pinned
+                # schema is ``string``, so narrow it back.
+                column = column.cast(pa.string())
+            data[name] = column
+        else:
+            data[name] = pa.nulls(n, type=field.type)
     return pa.Table.from_pydict(data, schema=schema)
 
 
@@ -1042,6 +1222,605 @@ def _iter_cur2_tables(
         offset += chunk.height
 
 
+#: CUR 2.0 spells a commitment's timestamps as UTC ISO-8601 strings.
+_CUR2_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
+
+#: Columns a commitment (as opposed to a plain usage) line item can populate.
+#: They are exactly the ``reservation_*`` / ``savings_plan_*`` groups plus the
+#: pricing and normalization columns AWS fills only on committed line items.
+@cache
+def _commitment_column_names() -> tuple[str, ...]:
+    """Return the CUR 2.0 columns that only commitment line items populate."""
+    schema = cur2_schema()
+    names = [
+        field.name for field in schema if field.name.startswith(("reservation_", "savings_plan_"))
+    ]
+    names.extend(
+        (
+            "line_item_normalization_factor",
+            "line_item_normalized_usage_amount",
+            "line_item_line_item_description",
+            "pricing_lease_contract_length",
+            "pricing_offering_class",
+            "pricing_purchase_option",
+        )
+    )
+    return tuple(names)
+
+
+@cache
+def _commitment_row_schema() -> dict[str, Any]:
+    """Polars schema for a block of rows that may carry commitment columns."""
+    schema = cur2_schema()
+    dtypes: dict[str, Any] = {
+        name: dtype
+        for name, dtype in _INTERVAL_USAGE_DTYPE.items()
+        if name not in ("start_time", "end_time")
+    }
+    dtypes["usage_start"] = pl.Datetime("us", "UTC")
+    dtypes["usage_end"] = pl.Datetime("us", "UTC")
+    dtypes["availability_zone"] = pl.String
+    # Extra allocation-only columns, never rendered into a CUR 2.0 column.
+    dtypes["service"] = pl.String
+    dtypes["is_spot"] = pl.Boolean
+    for name in _commitment_column_names():
+        dtypes[name] = pl.String if schema.field(name).type == pa.string() else pl.Float64
+    return dtypes
+
+
+#: Total, hash-seed-independent ordering for commitment blocks. The ARN columns
+#: are null on usage rows, so they are sorted with nulls first consistently.
+_COMMITMENT_SORT_KEY = [
+    "usage_start",
+    "resource_id",
+    "usage_type",
+    "product_code",
+    "line_item_type",
+    "reservation_reservation_a_r_n",
+    "savings_plan_savings_plan_a_r_n",
+    "interval_idx",
+]
+
+#: Product metadata that lives on the interval, not on an allocated row, keyed
+#: by ``interval_idx``: ``(volume_type, memory_size, billing_mode, lb_type)``.
+_ProductMeta = tuple[str, str, str, str]
+_NO_PRODUCT_META: _ProductMeta = ("", "", "", "")
+
+
+def _format_commitment_timestamp(value: datetime | None) -> str | None:
+    """Render a commitment timestamp as CUR 2.0's UTC ISO-8601 string."""
+    if value is None:
+        return None
+    return _ensure_utc(value).strftime(_CUR2_TIMESTAMP_FORMAT)
+
+
+def _optional_float(value: Decimal | int | None) -> float | None:
+    """Convert an optional Decimal/int to float, preserving ``None``."""
+    return None if value is None else float(value)
+
+
+def _optional_str(value: Decimal | int | None) -> str | None:
+    """Render an optional Decimal/int as its exact decimal string."""
+    return None if value is None else str(value)
+
+
+def _with_nets(values: dict[str, Any], column: str, value: float | None, net_column: str) -> None:
+    """Set a column and its ``_net_`` twin to the same value (no EDP yet)."""
+    values[column] = value
+    values[net_column] = value
+
+
+def _allocated_row_dict(row: AllocatedUsageRow, meta: _ProductMeta) -> dict[str, Any]:
+    """Turn one post-allocation row into a CUR 2.0 row dict."""
+    volume_type, memory_size, billing_mode, lb_type = meta
+    values: dict[str, Any] = {
+        "resource_id": row.resource_id,
+        "account_id": row.account_id,
+        "region": row.region,
+        "product_code": row.product_code,
+        "usage_type": row.usage_type,
+        "operation": row.operation,
+        "quantity": float(row.quantity),
+        "rate": float(row.unblended_rate),
+        "pricing_unit": row.pricing_unit,
+        "hourly_cost": float(row.unblended_cost),
+        "instance_type": row.instance_type,
+        "volume_type": volume_type,
+        "memory_size": memory_size,
+        "billing_mode": billing_mode,
+        "lb_type": lb_type,
+        "interval_idx": row.interval_idx,
+        "line_item_type": row.line_item_type,
+        "pricing_term": row.pricing_term,
+        "public_on_demand_cost": float(row.public_on_demand_cost),
+        "public_on_demand_rate": float(row.public_on_demand_rate),
+        "service": row.service,
+        "is_spot": False,
+        "usage_start": row.usage_start,
+        "usage_end": row.usage_end,
+        "availability_zone": row.availability_zone,
+    }
+    pricing = {
+        "pricing_lease_contract_length": row.lease_contract_length,
+        "pricing_offering_class": row.offering_class,
+        "pricing_purchase_option": row.purchase_option,
+    }
+    if row.line_item_type == "DiscountedUsage":
+        values["line_item_line_item_description"] = (
+            f"Reserved Instance usage for {row.instance_type or row.usage_type}"
+        )
+        values["line_item_normalization_factor"] = _optional_float(row.normalization_factor)
+        values["line_item_normalized_usage_amount"] = _optional_float(row.normalized_usage_amount)
+        values.update(pricing)
+        values.update(
+            reservation_reservation_a_r_n=row.commitment_arn,
+            reservation_subscription_id=row.subscription_id,
+            reservation_start_time=_format_commitment_timestamp(row.commitment_start_time),
+            reservation_end_time=_format_commitment_timestamp(row.commitment_end_time),
+            # A reservation's own Availability Zone (null for regional RIs),
+            # not the covered usage's zone.
+            reservation_availability_zone=row.commitment_availability_zone,
+        )
+        _with_nets(
+            values,
+            "reservation_effective_cost",
+            float(row.effective_cost),
+            "reservation_net_effective_cost",
+        )
+        _with_nets(
+            values,
+            "reservation_amortized_upfront_cost_for_usage",
+            _optional_float(row.ri_amortized_upfront_cost_for_usage),
+            "reservation_net_amortized_upfront_cost_for_usage",
+        )
+        _with_nets(
+            values,
+            "reservation_recurring_fee_for_usage",
+            _optional_float(row.ri_recurring_fee_for_usage),
+            "reservation_net_recurring_fee_for_usage",
+        )
+    elif row.line_item_type in ("SavingsPlanCoveredUsage", "SavingsPlanNegation"):
+        values["line_item_line_item_description"] = (
+            f"Savings Plan {row.offering_type or row.usage_type} usage"
+        )
+        values.update(pricing)
+        values.update(
+            savings_plan_savings_plan_a_r_n=row.commitment_arn,
+            savings_plan_offering_type=row.offering_type,
+            savings_plan_payment_option=row.purchase_option,
+            savings_plan_purchase_term=row.lease_contract_length,
+            savings_plan_start_time=_format_commitment_timestamp(row.commitment_start_time),
+            savings_plan_end_time=_format_commitment_timestamp(row.commitment_end_time),
+            savings_plan_region=row.commitment_region or None,
+            savings_plan_instance_type_family=row.commitment_instance_family or None,
+            savings_plan_savings_plan_rate=_optional_float(row.sp_rate),
+        )
+        _with_nets(
+            values,
+            "savings_plan_savings_plan_effective_cost",
+            _optional_float(row.sp_effective_cost),
+            "savings_plan_net_savings_plan_effective_cost",
+        )
+    return values
+
+
+def _fee_row_dict(fee: CommitmentFeeRow, interval_idx: int) -> dict[str, Any]:
+    """Turn one non-resource commitment fee row into a CUR 2.0 row dict."""
+    is_ri_fee = fee.line_item_type in ("Fee", "RIFee")
+    if is_ri_fee:
+        usage_type = f"HeavyUsage:{fee.instance_type}"
+        pricing_unit = "Hrs" if fee.line_item_type == "RIFee" else "Quantity"
+    else:
+        usage_type = f"{fee.offering_type}:{fee.lease_contract_length}"
+        pricing_unit = "Hrs" if fee.line_item_type == "SavingsPlanRecurringFee" else "Quantity"
+    values: dict[str, Any] = {
+        # Fee rows belong to no resource. ``""`` keeps the Polars sort total;
+        # the renderer turns it back into a null resource ID.
+        "resource_id": "",
+        "account_id": fee.account_id,
+        "region": fee.region,
+        "product_code": fee.product_code,
+        "usage_type": usage_type,
+        "operation": "",
+        "quantity": _fee_quantity(fee),
+        "rate": 0.0,
+        "pricing_unit": pricing_unit,
+        "hourly_cost": float(fee.unblended_cost),
+        "instance_type": fee.instance_type,
+        "volume_type": "",
+        "memory_size": "",
+        "billing_mode": "",
+        "lb_type": "",
+        "interval_idx": interval_idx,
+        "line_item_type": fee.line_item_type,
+        "pricing_term": fee.pricing_term,
+        "public_on_demand_cost": 0.0,
+        "public_on_demand_rate": 0.0,
+        "service": fee.service,
+        "is_spot": False,
+        "usage_start": fee.usage_start,
+        "usage_end": fee.usage_end,
+        "availability_zone": fee.availability_zone,
+        "pricing_lease_contract_length": fee.lease_contract_length,
+        "pricing_offering_class": fee.offering_class,
+        "pricing_purchase_option": fee.purchase_option,
+    }
+    if is_ri_fee:
+        values["line_item_line_item_description"] = (
+            f"{'Recurring' if fee.line_item_type == 'RIFee' else 'Upfront'} fee "
+            f"for Reserved Instance {fee.instance_type}"
+        )
+        values["reservation_reservation_a_r_n"] = fee.commitment_arn
+        values["reservation_subscription_id"] = fee.subscription_id
+        values["reservation_start_time"] = _format_commitment_timestamp(fee.commitment_start_time)
+        values["reservation_end_time"] = _format_commitment_timestamp(fee.commitment_end_time)
+        values["reservation_availability_zone"] = fee.availability_zone
+        values["reservation_number_of_reservations"] = _optional_str(fee.ri_number_of_reservations)
+        _with_nets(
+            values,
+            "reservation_upfront_value",
+            _optional_float(fee.ri_upfront_value),
+            "reservation_net_upfront_value",
+        )
+        if fee.line_item_type == "RIFee":
+            _with_nets(
+                values,
+                "reservation_amortized_upfront_fee_for_billing_period",
+                _optional_float(fee.ri_amortized_upfront_fee_for_billing_period),
+                "reservation_net_amortized_upfront_fee_for_billing_period",
+            )
+            values["reservation_units_per_reservation"] = _optional_str(
+                fee.ri_units_per_reservation
+            )
+            values["reservation_normalized_units_per_reservation"] = _optional_str(
+                fee.ri_normalized_units_per_reservation
+            )
+            values["reservation_total_reserved_units"] = _optional_str(fee.ri_total_reserved_units)
+            values["reservation_total_reserved_normalized_units"] = _optional_str(
+                fee.ri_total_reserved_normalized_units
+            )
+            values["reservation_unused_quantity"] = _optional_float(fee.ri_unused_quantity)
+            values["reservation_unused_normalized_unit_quantity"] = _optional_float(
+                fee.ri_unused_normalized_unit_quantity
+            )
+            _with_nets(
+                values,
+                "reservation_unused_recurring_fee",
+                _optional_float(fee.ri_unused_recurring_fee),
+                "reservation_net_unused_recurring_fee",
+            )
+            _with_nets(
+                values,
+                "reservation_unused_amortized_upfront_fee_for_billing_period",
+                _optional_float(fee.ri_unused_amortized_upfront_fee_for_billing_period),
+                "reservation_net_unused_amortized_upfront_fee_for_billing_period",
+            )
+    else:
+        values["line_item_line_item_description"] = (
+            f"Savings Plan {fee.offering_type or ''} "
+            f"{'recurring' if fee.line_item_type == 'SavingsPlanRecurringFee' else 'upfront'} fee"
+        )
+        values["savings_plan_savings_plan_a_r_n"] = fee.commitment_arn
+        values["savings_plan_offering_type"] = fee.offering_type
+        values["savings_plan_payment_option"] = fee.purchase_option
+        values["savings_plan_purchase_term"] = fee.lease_contract_length
+        values["savings_plan_start_time"] = _format_commitment_timestamp(fee.commitment_start_time)
+        values["savings_plan_end_time"] = _format_commitment_timestamp(fee.commitment_end_time)
+        values["savings_plan_region"] = fee.commitment_region or None
+        values["savings_plan_instance_type_family"] = fee.commitment_instance_family or None
+        values["savings_plan_total_commitment_to_date"] = _optional_float(
+            fee.sp_total_commitment_to_date
+        )
+        values["savings_plan_used_commitment"] = _optional_float(fee.sp_used_commitment)
+        _with_nets(
+            values,
+            "savings_plan_amortized_upfront_commitment_for_billing_period",
+            _optional_float(fee.sp_amortized_upfront_commitment_for_billing_period),
+            "savings_plan_net_amortized_upfront_commitment_for_billing_period",
+        )
+        _with_nets(
+            values,
+            "savings_plan_recurring_commitment_for_billing_period",
+            _optional_float(fee.sp_recurring_commitment_for_billing_period),
+            "savings_plan_net_recurring_commitment_for_billing_period",
+        )
+    return values
+
+
+def _fee_quantity(fee: CommitmentFeeRow) -> float:
+    """Return the CUR ``line_item_usage_amount`` for one fee row."""
+    if fee.line_item_type == "Fee":
+        return float(fee.ri_number_of_reservations or 1)
+    if fee.line_item_type == "RIFee":
+        return float(fee.ri_total_reserved_units or 0)
+    if fee.line_item_type == "SavingsPlanRecurringFee":
+        return float(fee.sp_total_commitment_to_date or 0)
+    return 1.0
+
+
+def _commitment_row_frame(
+    allocated_rows: Sequence[AllocatedUsageRow],
+    fee_rows: Sequence[CommitmentFeeRow],
+    *,
+    product_meta_by_interval: Mapping[int, _ProductMeta],
+    fee_tag_index: Mapping[str, int],
+) -> pl.DataFrame:
+    """Tabulate one window of commitment allocation as CUR 2.0 row columns.
+
+    Args:
+        allocated_rows: The window's post-allocation usage, covered and negation
+            rows, in allocation order.
+        fee_rows: The window's ``Fee`` / ``RIFee`` / Savings Plan fee rows.
+        product_meta_by_interval: Per-interval product attributes that the
+            allocator's row type does not carry.
+        fee_tag_index: Synthetic ``interval_idx`` per tagged commitment, so fee
+            rows render their commitment's tags.
+
+    Returns:
+        A frame with every base row column plus every commitment column, sorted
+        by :data:`_COMMITMENT_SORT_KEY`.
+    """
+    rows = [
+        _allocated_row_dict(row, product_meta_by_interval.get(row.interval_idx, _NO_PRODUCT_META))
+        for row in allocated_rows
+    ]
+    rows.extend(_fee_row_dict(fee, fee_tag_index.get(fee.commitment_id, -1)) for fee in fee_rows)
+    if not rows:
+        return pl.DataFrame(schema=_commitment_row_schema())
+    frame = pl.DataFrame(rows, schema=_commitment_row_schema(), strict=False)
+    return frame.sort(_COMMITMENT_SORT_KEY, nulls_last=False, maintain_order=True)
+
+
+#: Commitment line-item types the aggregated path rolls up to one row per UTC
+#: day. They are exactly the row shapes the allocator emits per hour, whose
+#: additive columns are the hour's totals: summing them over a day preserves
+#: every cost and quantity total, and their identity columns (resource, rate,
+#: commitment ARN, ...) are constant within an hour of one group.
+_DAILY_COMMITMENT_ROLLUP_TYPES = frozenset(
+    {
+        "Usage",
+        "DiscountedUsage",
+        "SavingsPlanCoveredUsage",
+        "SavingsPlanNegation",
+        "SavingsPlanRecurringFee",
+    }
+)
+
+#: Commitment row types that pass through a day-aligned window untouched.
+#: ``Fee`` / ``SavingsPlanUpfrontFee`` are one-off purchase events stamped at
+#: the hour they happened, so merging them into a day would move or drop the
+#: event. ``RIFee`` is emitted only at period finalize and so never reaches a
+#: window frame, but it belongs here defensively: it is a monthly total, not a
+#: per-hour row, and must not be summed again.
+_DAILY_COMMITMENT_PASSTHROUGH_TYPES = frozenset({"Fee", "SavingsPlanUpfrontFee", "RIFee"})
+
+#: Additive frame columns a day rollup sums. Everything else -- identity,
+#: pricing metadata and commitment attribution -- is a group key, so a rate,
+#: tag or commitment change mid-day stays its own row. Nullable money columns
+#: stay null when every hourly value in the group is null (Polars ``sum``).
+_DAILY_COMMITMENT_SUMMED_COLUMNS = [
+    "quantity",
+    "hourly_cost",
+    "public_on_demand_cost",
+    "line_item_normalized_usage_amount",
+    "reservation_effective_cost",
+    "reservation_net_effective_cost",
+    "reservation_amortized_upfront_cost_for_usage",
+    "reservation_net_amortized_upfront_cost_for_usage",
+    "reservation_recurring_fee_for_usage",
+    "reservation_net_recurring_fee_for_usage",
+    "savings_plan_savings_plan_effective_cost",
+    "savings_plan_net_savings_plan_effective_cost",
+    "savings_plan_total_commitment_to_date",
+    "savings_plan_used_commitment",
+    "savings_plan_amortized_upfront_commitment_for_billing_period",
+    "savings_plan_net_amortized_upfront_commitment_for_billing_period",
+    "savings_plan_recurring_commitment_for_billing_period",
+    "savings_plan_net_recurring_commitment_for_billing_period",
+]
+
+
+def _daily_commitment_sort_key(columns: Sequence[str]) -> list[str]:
+    """Total, hash-seed-independent ordering for a rolled-up commitment block.
+
+    :data:`_COMMITMENT_SORT_KEY` is not total for rolled-up rows: two groups can
+    share every column in it and differ only in, say, ``rate`` or ``tag_set``.
+    Sorting on every non-additive column makes the order total, so
+    ``identity_line_item_id`` assignment does not depend on Polars' grouping
+    order or on ``PYTHONHASHSEED``. ``operation``/``rate``/
+    ``public_on_demand_rate`` are named explicitly because they change within a
+    day and are the usual tie.
+
+    Args:
+        columns: The frame's columns, in schema order.
+
+    Returns:
+        The sort key: the commitment key, then every remaining non-additive
+        column (excluding the additive ones and the timestamps, whose order is
+        already carried by ``usage_start``).
+    """
+    key = list(_COMMITMENT_SORT_KEY)
+    for name in ("operation", "rate", "public_on_demand_rate", "interval_idx"):
+        if name not in key:
+            key.append(name)
+    for name in columns:
+        if name in _DAILY_COMMITMENT_SUMMED_COLUMNS or name in ("usage_start", "usage_end"):
+            continue
+        if name not in key:
+            key.append(name)
+    return key
+
+
+def _iter_day_aligned_windows(
+    start: datetime, end: datetime, width: timedelta
+) -> Iterator[tuple[datetime, datetime]]:
+    """Step ``[start, end)`` in windows that never split a UTC day.
+
+    The aggregated commitment path turns each window into one row per UTC day,
+    so a day that straddled two windows would emit two partial rows for the
+    same day -- breaking the "one row per day" contract and the ``usage_start``
+    ordering that concatenating windows relies on. The first window therefore
+    ends at the next UTC midnight (a run that starts mid-day bills a partial
+    first day), and the rest are whole days, with the last clamped at ``end``.
+    ``width`` only sets how many whole days fit in a window, so the same
+    row-group sizing logic drives both fidelities.
+
+    Args:
+        start: First instant to window (UTC).
+        end: Exclusive end of the range (UTC); normally the hourly cutoff,
+            itself a midnight.
+        width: Preferred window width from :func:`curgen.hourly.window_width`.
+
+    Yields:
+        Consecutive ``(window_start, window_end)`` pairs covering ``[start, end)``.
+    """
+    if start >= end:
+        return
+    first_midnight = start.replace(hour=0, minute=0, second=0, microsecond=0) + _DAY
+    first_end = min(first_midnight, end)
+    if first_end > start:
+        yield start, first_end
+        start = first_end
+    days = max(1, int(width.total_seconds() // 86400))
+    step = timedelta(days=days)
+    while start < end:
+        window_end = min(start + step, end)
+        yield start, window_end
+        start = window_end
+
+
+def _daily_commitment_rows(frame: pl.DataFrame, tag_set_of: Mapping[int, int]) -> pl.DataFrame:
+    """Roll one day-aligned window of commitment rows up to one row per UTC day.
+
+    Usage and Savings Plan rows are grouped by every non-additive column plus
+    ``day`` and ``tag_set``, their additive columns summed, and their timestamps
+    spanned (``usage_start = min``, ``usage_end = max``) -- the same regrouping
+    :func:`_daily_rows` applies, but over already-allocated rows so RI/SP
+    coverage and tallies are exactly what the hourly path produced. Fee rows
+    pass through, since a purchase is a point event rather than a daily total.
+
+    ``tag_set`` and ``day`` exist only to group; the returned frame carries
+    exactly ``frame.columns`` so it concatenates with hourly blocks.
+
+    Args:
+        frame: One window of post-allocation rows, from
+            :func:`_commitment_row_frame`.
+        tag_set_of: ``interval_idx`` -> tag-set id (see
+            :class:`_CommitmentRenderContext`); unknown indices map to -1.
+
+    Returns:
+        The window's rows, fee rows first-class and usage rows rolled up, in
+        the frame's schema, sorted by :func:`_daily_commitment_sort_key`.
+    """
+    sort_key = _daily_commitment_sort_key(frame.columns)
+    if frame.height == 0:
+        return frame
+    is_rollable = pl.col("line_item_type").is_in(_DAILY_COMMITMENT_ROLLUP_TYPES)
+    rollable = frame.filter(is_rollable)
+    passthrough = frame.filter(
+        ~is_rollable | pl.col("line_item_type").is_in(_DAILY_COMMITMENT_PASSTHROUGH_TYPES)
+    )
+    if rollable.height == 0:
+        return frame.sort(sort_key, nulls_last=False, maintain_order=True)
+    tag_map = dict(tag_set_of)
+    tagged = rollable.with_columns(
+        day=pl.col("usage_start").dt.truncate("1d"),
+        tag_set=(
+            pl.col("interval_idx").replace_strict(tag_map, default=-1, return_dtype=pl.Int64)
+            if tag_map
+            else pl.lit(-1, dtype=pl.Int64)
+        ),
+    )
+    group_key = [
+        name
+        for name in tagged.columns
+        if name not in _DAILY_COMMITMENT_SUMMED_COLUMNS
+        and name not in ("usage_start", "usage_end", "interval_idx")
+    ]
+    rolled = tagged.group_by(group_key).agg(
+        *(pl.col(name).sum() for name in _DAILY_COMMITMENT_SUMMED_COLUMNS),
+        interval_idx=pl.col("interval_idx").min(),
+        usage_start=pl.col("usage_start").min(),
+        usage_end=pl.col("usage_end").max(),
+    )
+    combined = pl.concat([passthrough, rolled.select(frame.columns)])
+    return combined.sort(sort_key, nulls_last=False, maintain_order=True)
+
+
+def _hourly_usage_rows(
+    frame: pl.DataFrame,
+    *,
+    service_by_interval: Mapping[int, str],
+    is_spot_by_interval: Mapping[int, bool],
+    operating_system_by_interval: Mapping[int, str],
+    tenancy_by_interval: Mapping[int, str],
+    engine_by_interval: Mapping[int, str],
+    multi_az_by_interval: Mapping[int, bool],
+) -> list[HourlyUsageRow]:
+    """Convert an expanded hourly window into commitment-allocation input rows."""
+    rows: list[HourlyUsageRow] = []
+    for record in frame.iter_rows(named=True):
+        product_code = record["product_code"]
+        region = record["region"]
+        availability_zone = (
+            f"{region}a" if product_code in _ZONAL_PRODUCT_CODES and region else None
+        )
+        interval_idx = record["interval_idx"]
+        service = service_by_interval.get(interval_idx, "")
+        rows.append(
+            HourlyUsageRow(
+                usage_start=record["usage_start"],
+                usage_end=record["usage_end"],
+                resource_id=record["resource_id"],
+                account_id=record["account_id"],
+                region=region,
+                availability_zone=availability_zone,
+                service=service,
+                product_code=product_code,
+                usage_type=record["usage_type"],
+                operation=record["operation"],
+                quantity=Decimal(str(record["quantity"])),
+                od_rate=Decimal(str(record["public_on_demand_rate"])),
+                pricing_unit=record["pricing_unit"],
+                instance_type=instance_type_from_usage_type(
+                    service, record["usage_type"], record["instance_type"]
+                ),
+                operating_system=operating_system_by_interval.get(interval_idx, "Linux"),
+                tenancy=tenancy_by_interval.get(interval_idx, "Shared"),
+                engine=engine_by_interval.get(interval_idx, ""),
+                multi_az=multi_az_by_interval.get(interval_idx, False),
+                is_spot=is_spot_by_interval.get(interval_idx, False),
+                interval_idx=interval_idx,
+            )
+        )
+    return rows
+
+
+@dataclass(frozen=True)
+class _CommitmentRenderContext:
+    """Per-run state the commitment rendering path needs for every window."""
+
+    pricing_provider: CommitmentPricingProvider
+    ri_od_rates: dict[str, Decimal]
+    product_meta_by_interval: dict[int, _ProductMeta]
+    service_by_interval: dict[int, str]
+    is_spot_by_interval: dict[int, bool]
+    #: ``interval_idx`` -> EC2 operating system / tenancy, so the allocator can
+    #: enforce platform matching. Non-EC2 intervals map to the neutral defaults.
+    operating_system_by_interval: dict[int, str]
+    tenancy_by_interval: dict[int, str]
+    #: ``interval_idx`` -> RDS/ElastiCache engine and RDS Multi-AZ flag, so the
+    #: allocator can match those reservations. Other services get ``("", False)``.
+    engine_by_interval: dict[int, str]
+    multi_az_by_interval: dict[int, bool]
+    fee_tag_index: dict[str, int]
+    #: ``interval_idx`` -> tag-set id, the same mapping the fast path uses to
+    #: key ``tag_set``. The day rollup groups on it so a mid-day tag change
+    #: stays two rows; ``interval_idx`` values with no entry (fee rows) get -1.
+    tag_set_of: dict[int, int]
+
+
 class CUR2Observer(Observer):
     """Observer that renders the billing-interval ledger into CUR 2.0 Parquet.
 
@@ -1058,6 +1837,9 @@ class CUR2Observer(Observer):
         world_state: Reference to the shared WorldState container.
         pricing_loader: Loader for AWS pricing data.
         interval_ledger: The interval ledger holding closed billing intervals.
+        commitment_ledger: The director's Reserved Instances and Savings Plans.
+        commitment_pricing: Optional provider of published commitment rates;
+            built lazily at finalize only when the ledger is non-empty.
     """
 
     def __init__(
@@ -1067,6 +1849,8 @@ class CUR2Observer(Observer):
         pricing_loader: PricingLoader,
         interval_ledger: IntervalLedger,
         scenario: ScenarioConfig,
+        commitment_ledger: CommitmentLedger | None = None,
+        commitment_pricing: CommitmentPricingProvider | None = None,
     ) -> None:
         """Initialize the CUR 2.0 observer.
 
@@ -1078,13 +1862,24 @@ class CUR2Observer(Observer):
             scenario: The scenario being simulated; supplies the seed, the
                 simulation window (and so the billing periods) and the
                 account names.
+            commitment_ledger: The director's commitment ledger. Defaults to an
+                empty ledger so callers that only render on-demand usage are
+                unaffected.
+            commitment_pricing: Optional pre-built commitment pricing provider.
+                When omitted, one is created lazily at finalize time, and only
+                if the commitment ledger is non-empty, so a commitment-free run
+                never touches the commitment pricing artifact.
         """
         super().__init__(output_dir, world_state)
         self.pricing_loader = pricing_loader
         self.interval_ledger = interval_ledger
+        self.commitment_ledger = commitment_ledger or CommitmentLedger()
+        self._commitment_pricing = commitment_pricing
         self._seed = scenario.seed
         sim_start = _ensure_utc(scenario.simulation.start_date)
         sim_end = sim_start + timedelta(hours=scenario.simulation.duration_hours)
+        self._sim_start = sim_start
+        self._sim_end = sim_end
         self._billing_periods = calendar_billing_periods(sim_start, sim_end)
         cur_config = scenario.output.cur
         #: Rows starting before this are rolled up to daily; ``None`` keeps
@@ -1174,7 +1969,8 @@ class CUR2Observer(Observer):
 
         With ``output.cur.aggregation_enabled``, usage before the last
         ``hourly_window_days`` days is rolled up to one row per day (see
-        :func:`_daily_rows`). Otherwise every row is hourly.
+        :func:`_daily_rows`), including committed usage (see
+        :func:`_daily_commitment_rows`). Otherwise every row is hourly.
 
         Expands the ledger's closed intervals into hourly rows, decorates them
         with bill, identity, product and resource-tag columns, and writes each
@@ -1210,10 +2006,26 @@ class CUR2Observer(Observer):
         )
         width = _window_width(anchored)
 
+        # Commitment allocation is a second pass over the expanded ledger. A
+        # commitment-free run takes none of it: no provider, no allocator, no
+        # extra columns, so its output is byte-for-byte what it was before.
+        commitment_context: _CommitmentRenderContext | None = None
+        if not self.commitment_ledger.is_empty:
+            fee_tag_index: dict[str, int] = {}
+            next_index = len(intervals)
+            for commitment in self.commitment_ledger.commitments:
+                if commitment.tags:
+                    tags_by_interval[next_index] = tuple(sorted(commitment.tags.items()))
+                    fee_tag_index[commitment.commitment_id] = next_index
+                    next_index += 1
+            commitment_context = self._build_commitment_context(
+                usage, fee_tag_index, tag_set_of=tag_set_of, intervals=intervals
+            )
+
         rows_written = 0
         for period in self._billing_periods:
             tables = _iter_cur2_tables(
-                self._period_rows(anchored, period, width),
+                self._period_rows(anchored, period, width, commitment_context=commitment_context),
                 tags_by_interval=tags_by_interval,
                 account_names=self._account_names,
                 payer_account_ids=self._payer_account_ids,
@@ -1223,8 +2035,76 @@ class CUR2Observer(Observer):
             )
             rows_written += self._write_period(period, tables)
 
+    def _build_commitment_context(
+        self,
+        usage: Sequence[_IntervalUsage],
+        fee_tag_index: dict[str, int],
+        *,
+        tag_set_of: Mapping[int, int],
+        intervals: Sequence[BillingInterval],
+    ) -> _CommitmentRenderContext:
+        """Build the state the commitment rendering path needs.
+
+        The per-RI public on-demand rates are resolved once, up front, so even
+        an hour with no usage prices an RI's ``discount_rate`` override against
+        the published rate rather than against zero. The resolver covers every
+        RI service, not just EC2, because the allocator matches RDS,
+        ElastiCache, OpenSearch and Redshift reservations too.
+
+        Args:
+            usage: The resolved per-interval usage records.
+            fee_tag_index: Synthetic tag-array indices for tagged commitments.
+            tag_set_of: ``interval_idx`` -> tag-set id, so the aggregated
+                commitment path can group a day's rows by tags.
+            intervals: The billable intervals, in ``interval_idx`` order; each
+                one's billing key supplies the engine and Multi-AZ scope its
+                allocation rows carry.
+
+        Returns:
+            The per-run commitment rendering context.
+        """
+        provider = self._commitment_pricing or CommitmentPricingProvider()
+        engine_by_interval: dict[int, str] = {}
+        multi_az_by_interval: dict[int, bool] = {}
+        for interval_idx, interval in enumerate(intervals):
+            engine, multi_az = ri_scope_attributes(interval)
+            engine_by_interval[interval_idx] = engine
+            multi_az_by_interval[interval_idx] = multi_az
+        product_meta_by_interval: dict[int, _ProductMeta] = {}
+        service_by_interval: dict[int, str] = {}
+        is_spot_by_interval: dict[int, bool] = {}
+        operating_system_by_interval: dict[int, str] = {}
+        tenancy_by_interval: dict[int, str] = {}
+        for item in usage:
+            product_meta_by_interval.setdefault(
+                item.interval_idx,
+                (item.volume_type, item.memory_size, item.billing_mode, item.lb_type),
+            )
+            service_by_interval.setdefault(item.interval_idx, item.service)
+            is_spot_by_interval.setdefault(item.interval_idx, item.is_spot)
+            operating_system_by_interval.setdefault(item.interval_idx, item.operating_system)
+            tenancy_by_interval.setdefault(item.interval_idx, item.tenancy)
+        return _CommitmentRenderContext(
+            pricing_provider=provider,
+            ri_od_rates=resolve_ri_on_demand_rates(self.commitment_ledger, self.pricing_loader),
+            product_meta_by_interval=product_meta_by_interval,
+            service_by_interval=service_by_interval,
+            is_spot_by_interval=is_spot_by_interval,
+            operating_system_by_interval=operating_system_by_interval,
+            tenancy_by_interval=tenancy_by_interval,
+            engine_by_interval=engine_by_interval,
+            multi_az_by_interval=multi_az_by_interval,
+            fee_tag_index=fee_tag_index,
+            tag_set_of=dict(tag_set_of),
+        )
+
     def _period_rows(
-        self, anchored: pl.DataFrame, period: tuple[datetime, datetime], width: timedelta
+        self,
+        anchored: pl.DataFrame,
+        period: tuple[datetime, datetime],
+        width: timedelta,
+        *,
+        commitment_context: _CommitmentRenderContext | None = None,
     ) -> Iterator[pl.DataFrame]:
         """One billing period's rows in order: daily rollups, then hourly detail.
 
@@ -1232,15 +2112,33 @@ class CUR2Observer(Observer):
         or after it, so emitting the two blocks in sequence keeps the file
         sorted by ``usage_start``.
 
+        When commitments are active, every hour of the period is still expanded
+        and allocated -- a commitment fee or an unused-RI tally exists even in
+        an hour with no usage and must still be rendered -- but pre-cutoff
+        rows are rolled up to one row per UTC day after allocation (see
+        :meth:`_commitment_period_rows`). The monthly ``RIFee`` block follows
+        the window blocks.
+
         Args:
             anchored: Anchored intervals with a ``tag_set`` column.
             period: The billing period's ``(start, exclusive end)``.
             width: Hourly window width.
+            commitment_context: Commitment rendering state, or ``None`` for the
+                zero-commitment fast path.
 
         Yields:
             Blocks of rows for :func:`_iter_cur2_tables`.
         """
         start, end = period
+        if commitment_context is not None:
+            yield from self._commitment_period_rows(
+                anchored,
+                max(start, self._sim_start),
+                min(end, self._sim_end),
+                width,
+                commitment_context,
+            )
+            return
         if self._hourly_cutoff is not None and self._hourly_cutoff > start:
             split = min(self._hourly_cutoff, end)
             daily = _daily_rows(anchored, start, split)
@@ -1248,6 +2146,109 @@ class CUR2Observer(Observer):
                 yield daily
             start = split
         yield from _iter_hourly_windows(anchored, start, end, width)
+
+    def _commitment_period_rows(
+        self,
+        anchored: pl.DataFrame,
+        start: datetime,
+        end: datetime,
+        width: timedelta,
+        context: _CommitmentRenderContext,
+    ) -> Iterator[pl.DataFrame]:
+        """Allocate one billing period's hours through RIs, plans and on-demand.
+
+        Steps the period in consecutive windows. A window with active
+        commitments but no usage is still allocated (and still yields its fee
+        rows): an idle month must emit ``SavingsPlanRecurringFee`` and record
+        ``RIFee`` tallies. The period's ``RIFee`` rows are emitted after the
+        last window.
+
+        Allocation always runs hour by hour over the whole period and feeds
+        one :class:`PeriodRIAccumulator`, so RI tallies and the monthly
+        ``RIFee`` are identical at every fidelity. Only the *rendering* of
+        pre-cutoff rows differs: they are rolled up to one row per UTC day
+        (see :func:`_daily_commitment_rows`), while the last
+        ``hourly_window_days`` days stay hourly, mirroring the zero-commitment
+        fast path in :meth:`_period_rows`.
+
+        Args:
+            anchored: Anchored intervals with a ``tag_set`` column.
+            start: First hour of the billing period.
+            end: Exclusive end of the billing period.
+            width: Hourly (or preferred daily) window width.
+            context: Commitment rendering state.
+
+        Yields:
+            Sorted blocks of post-allocation rows, then the period's ``RIFee``
+            block when any reservation was active.
+        """
+        if start >= end:
+            return
+        accumulator = PeriodRIAccumulator(period_start=start, period_end=end)
+
+        def allocate_rows(window_start: datetime, window_end: datetime) -> pl.DataFrame:
+            """Allocate one window and tabulate its rows."""
+            frame = next(
+                _iter_hourly_windows(anchored, window_start, window_end, window_end - window_start),
+                None,
+            )
+            hourly_rows = (
+                []
+                if frame is None
+                else _hourly_usage_rows(
+                    frame,
+                    service_by_interval=context.service_by_interval,
+                    is_spot_by_interval=context.is_spot_by_interval,
+                    operating_system_by_interval=context.operating_system_by_interval,
+                    tenancy_by_interval=context.tenancy_by_interval,
+                    engine_by_interval=context.engine_by_interval,
+                    multi_az_by_interval=context.multi_az_by_interval,
+                )
+            )
+            result = allocate_window(
+                hourly_rows,
+                self.commitment_ledger,
+                window_start=window_start,
+                window_end=window_end,
+                payer_account_ids=self._payer_account_ids,
+                pricing_provider=context.pricing_provider,
+                ri_accumulator=accumulator,
+                ri_od_rates=context.ri_od_rates,
+            )
+            return _commitment_row_frame(
+                result.allocated_rows,
+                [*result.sp_recurring_fee_rows, *result.upfront_fee_rows],
+                product_meta_by_interval=context.product_meta_by_interval,
+                fee_tag_index=context.fee_tag_index,
+            )
+
+        cutoff = self._hourly_cutoff
+        split = start if cutoff is None or cutoff <= start else min(cutoff, end)
+        if split > start:
+            for window_start, window_end in _iter_day_aligned_windows(start, split, width):
+                rows = _daily_commitment_rows(
+                    allocate_rows(window_start, window_end), context.tag_set_of
+                )
+                if rows.height:
+                    yield rows
+        window_start = split
+        while window_start < end:
+            window_end = min(window_start + width, end)
+            rows = allocate_rows(window_start, window_end)
+            if rows.height:
+                yield rows
+            window_start = window_end
+
+        ri_fees = accumulator.finalize()
+        if ri_fees:
+            fee_rows = _commitment_row_frame(
+                [],
+                ri_fees,
+                product_meta_by_interval=context.product_meta_by_interval,
+                fee_tag_index=context.fee_tag_index,
+            )
+            if fee_rows.height:
+                yield fee_rows
 
     def _write_period(self, period: tuple[datetime, datetime], tables: Iterable[pa.Table]) -> int:
         """Write one billing period's data file and manifest.

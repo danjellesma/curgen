@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.7
+**Version:** 3.8
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.8 | 2026-12-07 | Reserved Instances and Savings Plans are simulated end to end. CUR 2.0 now populates 101 of 131 pinned columns (all `reservation_*`, `savings_plan_*` and `pricing_*` columns) and emits the commitment line-item types; FOCUS v1.4 now populates 55 of 65, with the four commitment charge shapes; Ground Truth adds eight cost/coverage fields to `hourly_checkpoint` and the `commitment_purchase` / `commitment_expiration` record types. |
 | 3.7 | 2026-12-06 | FOCUS v1.4 is now streamed and partitioned by calendar month like CUR 2.0 (`focus/data/BILLING_PERIOD=...` + per-month manifest); the single-file layout is retired; `curgen query` globs all partitions into the `focus` view; FOCUS remains hourly. |
 | 3.6 | 2026-12-06 | FOCUS v1.4 now populates 48 of 65 columns: SKU identity (`SkuId`, `SkuMeter`, `SkuPriceId`, `SkuPriceDetails`), billing/sub-account names and types, host provider, invoice detail IDs, pricing category and unit prices, region display names, availability zones, resource names, charge descriptions and FOCUS unit spellings. `ChargeClass` remains null (no corrections); the 16 commitment/capacity-allocation/contract columns remain null. |
 | 3.5 | 2026-11-08 | CUR 2.0 tag maps use AWS's key prefixes (`user_` in `resource_tags`, `resourceTags/` in `tags`); the `product` map and the derived product/pricing columns (SKU, rate IDs, location, operation, unit, instance family, product family, legal entity, availability zone) are populated; CloudFront data-transfer usage is hourly, not the monthly total repeated; 30 commitment/split-cost/tax/transfer columns are marked out of scope. |
@@ -104,6 +105,8 @@ Off by default (`--fidelity full`). Turn it on with `--fidelity aggregated` or w
 - **`line_item_usage_start_date` / `_end_date`** (and `identity_time_interval`) cover the hours actually billed that day, not the whole day. A run starting at 20:00 gives `20:00 → 00:00`. No row starts before the simulation, and none crosses a month.
 - **Order.** Daily rows come first in each billing period's file, then the hourly rows. Both are sorted by usage start, with tie-breakers that make the order and `identity_line_item_id` deterministic.
 
+**Commitments under aggregation.** Commitment coverage is still decided hour by hour over the whole period; `--fidelity aggregated` only changes rendering. Pre-cutoff rows roll up day-aligned across every non-additive dimension plus the tag set, so a day of steady usage and coverage collapses to one row for that combination. `Fee` and `SavingsPlanUpfrontFee` are point events and pass through unaggregated, and `RIFee` stays one monthly row per reservation. Reservation tallies and `RIFee` amounts are identical at every fidelity.
+
 **This is a CURGen extension.** An AWS CUR 2.0 export has a single time granularity: hourly, daily or monthly. A consumer that assumes every row is one hour long will misread aggregated output; use `--fidelity full` for that.
 
 ### Rendering Model
@@ -114,21 +117,49 @@ Off by default (`--fidelity full`). Turn it on with `--fidelity aggregated` or w
 
 The schema is **pinned as committed data** in `schemas/cur2_columns.json` (131 columns) and built by `curgen.schemas.cur2_schema()` — it is never hand-derived in code, so that file is the source of truth, not this document. Every column is written to the file, in pinned order; columns CURGen doesn't populate are still present, typed, and `null` (CUR 2.0 consumers expect the full data dictionary, not a subset).
 
-Of the 131 pinned columns, 51 are `in_scope` (CURGen populates them where the attribute applies) and 80 are out-of-scope (present as typed nulls):
+CUR 2.0 populates **101 of the 131** pinned columns. The other 30 are present as typed nulls: `cost_category` (1), `discount_*` (3), `split_line_item_*` (11), `capacity_reservation_*` (3), three `line_item_*` columns and nine `product_*` columns. The [schema reference](reference/schema.md) lists every column with its type and whether CURGen populates it; it is generated from the pinned file, which is the only source of truth for column names and scope.
 
 | Column group | In scope / total | Notes |
 |---|---|---|
 | `bill_*` | 8 / 8 | Invoice, billing period, payer account |
 | `identity_*` | 2 / 2 | Line item ID, time interval |
-| `line_item_*` | 19 / 25 | Cost, rate, usage, resource ID, product code, usage type, availability zone, legal entity, etc. Commitment/tax/user/split-cost fields are out of scope |
-| `pricing_*` | 7 / 10 | Rate, unit, term, rate code/ID. Reserved Instance fields are out of scope |
-| `product_*` (+ `product` map) | 13 / 22 | Service code, region, location, SKU, instance family/type, operation, unit, product family, attributes map. Fee and data-transfer from/to fields are out of scope |
+| `line_item_*` | 22 / 25 | Cost, rate, usage, resource ID, product code, usage type, availability zone, legal entity, and the commitment-related fields (line item type, normalization factor, normalized usage). `iam_principal`, `tax_type` and `user_identifier` are out of scope |
+| `pricing_*` | 10 / 10 | Rate, unit, term, rate code/ID, public On-Demand cost and rate, purchase option, offering class, lease term |
+| `product_*` (+ `product` map) | 13 / 22 | Service code, region, location, SKU, instance family/type, operation, unit, product family, attributes map. Fee, comment and data-transfer from/to fields are out of scope |
+| `reservation_*` | 27 / 27 | Reservation identity, term, units, effective and amortized cost, unused recurring and amortized-upfront fees |
+| `savings_plan_*` | 17 / 17 | Savings Plan identity, offering type, term, commitment, used and unused commitment, effective cost, rate |
+| `resource_tags`, `tags` | 1 / 1 each | `MAP<string, string>`; AWS key prefixes (see "Tag map keys" below) |
+| `cost_category` | 0 / 1 | Not modeled |
 | `split_line_item_*` | 0 / 11 | Not modeled — split cost allocation is not enabled |
-| `cost_category`, `resource_tags`, `tags` | 2 / 3 | `resource_tags` and `tags` are `MAP<string, string>`; `cost_category` is out of scope |
-| `reservation_*` | 0 / 27 | Not modeled — CURGen has no reservation/commitment simulation |
-| `savings_plan_*` | 0 / 17 | Not modeled |
-| `discount_*` | 0 / 3 | Not modeled |
+| `discount_*` | 0 / 3 | Not modeled — no negotiated or bundled discounts |
 | `capacity_reservation_*` | 0 / 3 | Not modeled |
+
+### Commitment line items
+
+`line_item_line_item_type` separates uncovered usage from commitment fees and covered usage:
+
+| Line item type | What the row carries |
+|---|---|
+| `Usage` | Usage billed at the public On-Demand rate — everything the commitments did not cover |
+| `DiscountedUsage` | Instance usage covered by a Reserved Instance, with `reservation_effective_cost` (the amortized cost), the reservation's ARN/term/payment option and its unused-quantity fields |
+| `SavingsPlanCoveredUsage` | Usage covered by a Savings Plan; the row carries the public On-Demand cost before the Plan discount, plus the `savings_plan_*` identity, term and rate fields |
+| `SavingsPlanNegation` | The offsetting negative row for a `SavingsPlanCoveredUsage` row, equal and opposite |
+| `RIFee` | The reservation's recurring fee for the billing period (and the amortized-upfront fee), including the portion no instance used |
+| `Fee` | A one-time upfront reservation payment |
+| `SavingsPlanRecurringFee` | The Savings Plan's recurring charge for the hour |
+| `SavingsPlanUpfrontFee` | A one-time upfront Savings Plan payment |
+
+**Precedence.** Within each UTC hour, usage is matched to at most one commitment, in this order: zonal Reserved Instance → regional size-flexible Reserved Instance → EC2 Instance Savings Plan → Compute Savings Plan → public On-Demand. Each tier sees only what the earlier tiers left uncovered, so a row is never split between two commitments.
+
+**Owner and payer.** The owner account is served first. Linked accounts that share a payer draw on the remaining commitment only when commitment sharing is enabled; otherwise their usage falls through to the next tier.
+
+**Conservation.** Three identities hold in every run:
+
+- A covered Savings Plan usage row plus its `SavingsPlanNegation` row sums to zero.
+- The hour's used commitment plus its unused remainder equals the plan's hourly commitment; used commitment is `savings_plan_used_commitment`, and the unused remainder is the hourly commitment minus it.
+- Across a billing period, the sum of `DiscountedUsage.reservation_effective_cost` plus `RIFee`'s unused recurring and unused amortized-upfront amounts equals that period's `RIFee` recurring plus amortized-upfront fee.
+
+**No commitments.** A run with an empty commitment ledger keeps every row `Usage` and is byte-identical to a run produced before commitment simulation existed.
 
 Pinned `type` strings map to pyarrow types as follows (see `src/curgen/schemas.py` module docstring):
 
@@ -253,17 +284,32 @@ df = table.to_pandas()
 
 ## 1b. FOCUS v1.4 (opt-in: `--focus`)
 
-CURGen also renders FOCUS v1.4 through `FocusObserver` (`src/curgen/observers/focus.py`). **FOCUS output is experimental:** it is a preview, not the supported format, and currently populates 48 of the 65 pinned columns (`schemas/focus_v1_4_columns.json`; the other 17 are present-but-null: `ChargeClass` plus the 16 feature-gated commitment/capacity/allocation/contract columns). It is built by `curgen.schemas.focus_v1_4_schema()`. Like `CUR2Observer`, it is ledger-driven: rendering happens once, in `finalize()`, one calendar month at a time. Within a month it expands one window of hours at a time and streams Arrow chunks to that month's file, so no step holds the whole run's rows in memory.
+CURGen also renders FOCUS v1.4 through `FocusObserver` (`src/curgen/observers/focus.py`). **FOCUS output is experimental:** it is a preview, not the supported format, and currently populates 55 of the 65 pinned columns (`schemas/focus_v1_4_columns.json`; the other 10 are present-but-null: `ChargeClass`, `AllocatedMethodId`, `AllocatedMethodDetails`, `AllocatedResourceId`, `AllocatedResourceName`, `AllocatedTags`, `CapacityReservationId`, `CapacityReservationStatus`, `CommitmentProgramEligibilityDetails` and `ContractApplied`). The [schema reference](reference/schema.md) lists every column and whether it is populated. It is built by `curgen.schemas.focus_v1_4_schema()`. Like `CUR2Observer`, it is ledger-driven: rendering happens once, in `finalize()`, one calendar month at a time. Within a month it expands one window of hours at a time and streams Arrow chunks to that month's file, so no step holds the whole run's rows in memory.
 
 It is **off by default**. Turn it on with `curgen run --focus` or with `output.focus_enabled: true` in the scenario; `--no-focus` forces it off. It renders from the same interval ledger as CUR 2.0, so:
 
 - **CUR is unaffected.** Turning FOCUS on never changes a CUR byte.
-- **Costs agree.** FOCUS has one row per hourly CUR row, at the same cost.
+- **Costs agree.** FOCUS renders from the same ledger as CUR 2.0, and each cost basis (`BilledCost`, `EffectiveCost`, `ListCost`) reconciles to the corresponding CUR total over a billing period (see Commitment charges).
 - **Billing periods agree.** `BillingPeriodStart` / `BillingPeriodEnd` / `InvoiceId` are the calendar month and per-month invoice of the CUR row (§Billing periods).
 
 One difference from CUR remains:
 
 - **Always hourly.** FOCUS ignores `--fidelity aggregated`. Under aggregation, FOCUS and CUR have different row counts, but the same totals.
+
+### Commitment charges
+
+A commitment-aware run renders up to four row shapes from the same ledger CUR uses:
+
+| Shape | Identifying fields | Costs |
+|---|---|---|
+| Uncovered usage | `ChargeCategory="Usage"`, `PricingCategory="Standard"` | Public On-Demand |
+| Covered usage | `ChargeCategory="Usage"`, `PricingCategory="Committed"`, `CommitmentDiscountStatus="Used"` | `BilledCost=0`; `EffectiveCost` from the commitment allocator; `ListCost` is still the public On-Demand cost |
+| Unused commitment | `ChargeCategory="Usage"`, `PricingCategory="Committed"`, `CommitmentDiscountStatus="Unused"` | `BilledCost=0`, `ListCost=0`; `EffectiveCost` is the amortized unused fee |
+| Purchase | `ChargeCategory="Purchase"`, `ChargeFrequency="One-Time"` or `"Recurring"` | Carries the cash fee; `EffectiveCost=0` |
+
+`CommitmentDiscountCategory` is `Usage` for a Reserved Instance and `Spend` for a Savings Plan, so the covered and unused rows stay distinguishable. `CommitmentDiscountUnit` is `Normalized Units` or `USD`. `CommitmentDiscountType` is `Reserved Instance`, `Compute Savings Plan` or `EC2 Instance Savings Plan`.
+
+The three cost bases reconcile over a billing period: `SUM(BilledCost)` is the invoiced cash, `SUM(EffectiveCost)` the amortized cost, and `SUM(ListCost)` the public On-Demand cost — each equal to the corresponding CUR 2.0 total.
 
 ### Path pattern
 
@@ -294,7 +340,7 @@ As with CUR 2.0, a `BILLING_PERIOD=` directory is read as a hive partition by de
 
 All three agreements are asserted in `tests/test_cli_focus.py`; the partition layout and CUR reconciliation at scale are asserted in `tests/test_focus_scale.py`.
 
-`focus/README.md` carries a **thinness caveat** that any consumer must read before trusting a passing FOCUS validator: CURGen models no reservations, savings plans, negotiated discounts, or amortized prepaid commitments, so on every row `EffectiveCost == BilledCost == ContractedCost == ListCost` and `ChargeCategory == "Usage"`. A green FOCUS validator confirms schema/structural conformance only — not commitment-discount, credit, refund, or tax coverage.
+`focus/README.md` carries a caveat that any consumer must read before trusting a passing FOCUS validator, and it differs by run. A **commitment-free** run gets the thinness caveat: with no reservations or Savings Plans, every row has `EffectiveCost == BilledCost == ContractedCost == ListCost` and `ChargeCategory == "Usage"`. A **commitment-aware** run gets the commitment caveat instead, describing the four charge shapes above and the ways `BilledCost`, `EffectiveCost` and `ListCost` diverge. Either way, a green validator proves schema, structural and commitment-discount conformance only: negotiated discounts (EDP), credits, refunds, tax, capacity reservations and split cost allocation remain out of scope.
 
 `curgen query` (§1, above) registers every `focus/data/**/*.parquet` file as one DuckDB view named `focus` whenever the run wrote FOCUS output.
 
@@ -317,7 +363,7 @@ ground_truth/ground_truth_{YYYY-MM-DD}.jsonl
 
 ### Record Types
 
-Every record shares this envelope: `timestamp` (ISO 8601, no `Z`), `event_type`, `resource_id`,
+Every record except the commitment lifecycle records (`commitment_purchase`, `commitment_expiration`; see below) shares this envelope: `timestamp` (ISO 8601, no `Z`), `event_type`, `resource_id`,
 `resource_type`, `cost_delta`, `cause`. `resource_type` is **the AWS service type** — `"ec2"`,
 `"ebs"`, `"lambda"`, `"elb"`, `"rds"`, `"s3"` — *not* a per-resource model name. There is no
 `"ec2_instance"`; match on `"ec2"`.
@@ -347,10 +393,33 @@ Individual record types then add their own fields:
   "hour": 1,
   "active_resources": 10,
   "total_expected_cost": 0.96,
+  "total_on_demand_cost": 1.12,
+  "total_amortized_cost": 0.96,
+  "total_billed_cost": 0.82,
+  "commitment_savings": 0.16,
+  "ri_utilization_pct": 82.5,
+  "sp_utilization_pct": 64.0,
+  "ri_coverage_pct": 40.0,
+  "sp_coverage_pct": 35.0,
   "cost_delta_from_previous_hour": 0.104,
   "changes_this_hour": 1
 }
 ```
+
+When the commitment ledger is non-empty, a checkpoint gains eight cost and coverage fields:
+
+| Field | Meaning |
+|---|---|
+| `total_on_demand_cost` | The hour priced at public On-Demand rates, with no commitment applied |
+| `total_amortized_cost` | The hour's effective cost after commitment coverage, including amortized upfront fees and unused commitment |
+| `total_billed_cost` | Cash invoiced for the hour: commitment purchases and recurring fees, not covered usage |
+| `commitment_savings` | Cost avoided versus public On-Demand for the hour |
+| `ri_utilization_pct` | Share of the hour's Reserved Instance commitment that was used |
+| `sp_utilization_pct` | Share of the hour's Savings Plan commitment that was used |
+| `ri_coverage_pct` | Share of the hour's eligible usage covered by Reserved Instances |
+| `sp_coverage_pct` | Share of the hour's eligible usage covered by Savings Plans |
+
+In that case `total_expected_cost == total_amortized_cost`, and `cost_delta_from_previous_hour` is an amortized-cost delta rather than a change in list price. With no commitments the six original fields and the plain On-Demand total are unchanged.
 
 A checkpoint at hour *H* reports the delta of the hour that just closed, so an event scripted at
 hour *H-1* first appears in the checkpoint at *H*. `cost_delta` on a state change is non-zero
@@ -372,6 +441,51 @@ transitions between two billable states report `0.0` even when the priced attrib
   "instance_type": "m5.large"
 }
 ```
+
+**Commitment Event:**
+```json
+{
+  "timestamp": "2024-01-01T00:00:00",
+  "event_type": "commitment_purchase",
+  "commitment_id": "0a1b2c3d4e5f",
+  "commitment_arn": "arn:aws:ec2:us-east-1:123456789012:reserved-instances/0a1b2c3d4e5f",
+  "commitment_family": "reserved_instance",
+  "commitment_name": "baseline-web-ri",
+  "owner_account_id": "123456789012",
+  "term": "1yr",
+  "payment_option": "Partial Upfront",
+  "start_time": "2024-01-01T00:00:00",
+  "end_time": "2025-01-01T00:00:00",
+  "cause": "scripted_event",
+  "service": "ec2",
+  "region": "us-east-1",
+  "instance_type": "m5.large",
+  "count": 10,
+  "scope": "Availability Zone",
+  "offering_class": "standard"
+}
+```
+
+`commitment_purchase` and `commitment_expiration` describe the commitment ledger, so they carry no
+`resource_id`, `resource_type` or `cost_delta`. Both share these fields:
+
+| Field | Meaning |
+|---|---|
+| `commitment_id` / `commitment_arn` | Short ID and full ARN of the commitment |
+| `commitment_family` | `reserved_instance` or `savings_plan` |
+| `commitment_name` | Scenario-level name the commitment was declared under |
+| `owner_account_id` | Account the commitment belongs to |
+| `term` | Committed term, for example `1yr` or `3yr` |
+| `payment_option` | `All Upfront`, `Partial Upfront` or `No Upfront` |
+| `start_time` / `end_time` | ISO 8601 (no `Z`) term bounds |
+| `cause` | Always `scripted_event` for a lifecycle record |
+
+Reserved Instance records add `service`, `region`, `instance_type`, `count`, `scope` and
+`offering_class` (`scope` is `Region` or `Availability Zone`; `offering_class` is `standard` or
+`convertible`). Savings Plan records add `offering_type` (`ComputeSavingsPlans` or
+`EC2InstanceSavingsPlans`), `hourly_commitment` (a decimal string), `region` and
+`instance_type_family`. Expirations are deduplicated: a commitment expired by script and again by
+the term-end scan reports one `commitment_expiration` record, not two.
 
 ### Service-Specific Fields
 

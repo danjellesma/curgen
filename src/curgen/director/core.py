@@ -33,6 +33,14 @@ import simpy
 
 from curgen import __version__
 from curgen.billing_interval import BillingInterval, IntervalLedger
+from curgen.commitments.models import (
+    CommitmentLedger,
+    CommitmentTerm,
+    PaymentOption,
+    RIOfferingClass,
+    RIScope,
+    SavingsPlanOfferingType,
+)
 from curgen.director.targets import ACTION_TARGET_TYPES
 from curgen.models import (
     DynamoDBResource,
@@ -69,6 +77,8 @@ from curgen.world import WorldState
 
 if TYPE_CHECKING:
     from collections.abc import Generator
+
+    from curgen.commitments.models import Commitment
 
 # SimPy time units: 1 unit = 1 second
 SECONDS_PER_HOUR = 3600
@@ -130,6 +140,10 @@ class DirectorCoreMixin:
 
         # Interval ledger for tracking billing intervals
         self._interval_ledger: IntervalLedger = IntervalLedger()
+
+        # Reserved Instances and Savings Plans the scenario holds, in purchase
+        # order. Populated once at baseline initialization.
+        self.commitment_ledger: CommitmentLedger = CommitmentLedger()
 
         # Suppress observer notifications during baseline initialization
         self._suppress_notifications: bool = False
@@ -278,6 +292,21 @@ class DirectorCoreMixin:
         self._interval_ledger.record_change(resource, timestamp)
         for observer in self.observers:
             observer.on_tag_change(resource, old_tags, new_tags, timestamp)
+
+    def _notify_commitment_event(
+        self, event_type: str, commitment: Commitment, timestamp: datetime
+    ) -> None:
+        """Notify all observers of a commitment lifecycle event.
+
+        Args:
+            event_type: ``"commitment_purchase"`` or ``"commitment_expiration"``.
+            commitment: The commitment that changed.
+            timestamp: When the change occurred.
+        """
+        if self._suppress_notifications:
+            return
+        for observer in self.observers:
+            observer.on_commitment_event(event_type, commitment, timestamp)
 
     def _get_simulation_time(self) -> datetime:
         """Get the current simulation datetime based on SimPy environment time.
@@ -500,6 +529,7 @@ from curgen.director.services.api_gateway import APIGatewayDirectorMixin  # noqa
 from curgen.director.services.bedrock import BedrockDirectorMixin  # noqa: E402
 from curgen.director.services.cloudfront import CloudFrontDirectorMixin  # noqa: E402
 from curgen.director.services.cloudwatch_logs import CloudWatchLogsDirectorMixin  # noqa: E402
+from curgen.director.services.commitments import CommitmentDirectorMixin  # noqa: E402
 from curgen.director.services.dynamodb import DynamoDBDirectorMixin  # noqa: E402
 from curgen.director.services.ebs import EBSDirectorMixin  # noqa: E402
 from curgen.director.services.ec2 import EC2DirectorMixin  # noqa: E402
@@ -541,6 +571,7 @@ class FluxDirector(
     CloudFrontDirectorMixin,
     SecretsManagerDirectorMixin,
     KMSDirectorMixin,
+    CommitmentDirectorMixin,
     DirectorCoreMixin,
 ):
     """Orchestrates the CURGen discrete-event simulation.
@@ -660,6 +691,8 @@ class FluxDirector(
                     account_id=account_id,
                     region=region,
                     tags=tags,
+                    operating_system=event.operating_system or "Linux",
+                    tenancy=event.tenancy or "Shared",
                 )
 
         elif event.action == "terminate_instances":
@@ -1608,6 +1641,73 @@ class FluxDirector(
                 applied = self.resume_redshift_cluster(resource.id)
                 self._record_refusal(event, resource, applied)
 
+        # Commitment actions
+        elif event.action == "purchase_reserved_instance":
+            self.purchase_reserved_instance(
+                service=event.service or "ec2",
+                region=event.region or region,
+                instance_type=event.instance_type or "m5.large",
+                count=event.count or 1,
+                owner_account_id=account_id,
+                name=event.name,
+                scope=event.scope or RIScope.REGION,
+                availability_zone=event.availability_zone,
+                operating_system=event.operating_system,
+                tenancy=event.tenancy,
+                engine=event.engine,
+                deployment_option=event.deployment_option,
+                offering_class=event.offering_class or RIOfferingClass.STANDARD,
+                term=event.term or CommitmentTerm.ONE_YEAR,
+                payment_option=event.payment_option or PaymentOption.NO_UPFRONT,
+                duration_hours=event.duration_hours,
+                sharing_enabled=event.sharing_enabled
+                if event.sharing_enabled is not None
+                else True,
+                discount_rate=event.discount_rate,
+                effective_rate=event.effective_rate,
+                tags=event.tags or {},
+            )
+
+        elif event.action == "purchase_savings_plan":
+            if event.hourly_commitment is None:
+                logger.warning(
+                    "purchase_savings_plan at hour %d has no hourly_commitment; skipping",
+                    event.hour,
+                )
+            else:
+                self.purchase_savings_plan(
+                    hourly_commitment=event.hourly_commitment,
+                    owner_account_id=account_id,
+                    name=event.name,
+                    offering_type=event.offering_type or SavingsPlanOfferingType.COMPUTE,
+                    term=event.term or CommitmentTerm.ONE_YEAR,
+                    payment_option=event.payment_option or PaymentOption.NO_UPFRONT,
+                    region=event.region,
+                    instance_type_family=event.instance_type_family,
+                    duration_hours=event.duration_hours,
+                    sharing_enabled=event.sharing_enabled
+                    if event.sharing_enabled is not None
+                    else True,
+                    discount_rate=event.discount_rate,
+                    effective_rate=event.effective_rate,
+                    tags=event.tags or {},
+                )
+
+        elif event.action == "expire_commitment":
+            identifier = event.commitment_id or event.name
+            if identifier is None:
+                logger.warning(
+                    "expire_commitment at hour %d has no commitment_id or name; skipping",
+                    event.hour,
+                )
+            elif not self.expire_commitment(identifier, self._get_simulation_time()):
+                logger.warning(
+                    "expire_commitment at hour %d could not expire %r: unknown identifier "
+                    "or timestamp outside its open interval",
+                    event.hour,
+                    identifier,
+                )
+
         self.total_events_executed += 1
 
     def _execute_scripted_events(self, hour: int) -> None:
@@ -1887,35 +1987,51 @@ class FluxDirector(
         resource final states are set directly after creation. The
         orphaned SimPy transition processes will see an unexpected state
         and harmlessly skip when the simulation runs.
+
+        Commitments are registered in the same suppressed block, so their
+        purchase does not look like a mid-run event either. A scenario with
+        commitments but no ``baseline:`` block still registers them.
         """
-        if not self.scenario.baseline:
+        if not self.scenario.baseline and not self.scenario.commitments:
             return
 
         self._suppress_notifications = True
 
         try:
-            # Create baseline resources
-            for res_config in self.scenario.baseline.resources:
-                created_at = self.scenario.simulation.start_date - timedelta(
-                    days=res_config.age_days
-                )
-                account, region = self._resolve_placement(res_config.account_id)
+            if self.scenario.baseline:
+                # Create baseline resources
+                for res_config in self.scenario.baseline.resources:
+                    created_at = self.scenario.simulation.start_date - timedelta(
+                        days=res_config.age_days
+                    )
+                    account, region = self._resolve_placement(res_config.account_id)
 
-                for _ in range(res_config.count):
-                    self._create_single_baseline_resource(res_config, account, region, created_at)
+                    for _ in range(res_config.count):
+                        self._create_single_baseline_resource(
+                            res_config, account, region, created_at
+                        )
 
-            # Create waste pattern resources
-            for waste_config in self.scenario.baseline.waste:
-                created_at = self.scenario.simulation.start_date - timedelta(
-                    days=waste_config.age_days
-                )
-                account, region = self._resolve_placement(waste_config.account_id)
+                # Create waste pattern resources
+                for waste_config in self.scenario.baseline.waste:
+                    created_at = self.scenario.simulation.start_date - timedelta(
+                        days=waste_config.age_days
+                    )
+                    account, region = self._resolve_placement(waste_config.account_id)
 
-                for _ in range(waste_config.count):
-                    self._create_single_waste_resource(waste_config, account, region, created_at)
+                    for _ in range(waste_config.count):
+                        self._create_single_waste_resource(
+                            waste_config, account, region, created_at
+                        )
+
+            self._initialize_baseline_commitments()
 
         finally:
             self._suppress_notifications = False
+
+        if not self.scenario.baseline:
+            if self.scenario.commitments:
+                self._initialize_ground_truth_baseline_cost()
+            return
 
         for resource in self.world.resources.values():
             self._record_billing_change(resource, self.scenario.simulation.start_date)
@@ -1956,6 +2072,8 @@ class FluxDirector(
                 account_id=account.id,
                 region=region,
                 tags=tags,
+                operating_system=config.operating_system or "Linux",
+                tenancy=config.tenancy or "Shared",
             )
             resource = self.world.get_resource(resource_id)
             if resource is not None and isinstance(resource, EC2Resource):
@@ -2195,20 +2313,29 @@ class FluxDirector(
         under ``_suppress_notifications`` and so produce no ``on_state_change``
         the observer could learn from:
 
-        - ``previous_hour_cost``, so the hour-0 checkpoint shows delta=0
-          (steady state) instead of a massive positive delta from baseline
-          creation.
+        - ``cost_delta_from_previous_hour`` at hour 0, so the first checkpoint
+          shows delta=0 (steady state) instead of a massive positive delta from
+          baseline creation. With an empty commitment ledger this is the plain
+          on-demand total; with commitments the hour-0 baseline is the
+          commitment-aware amortized total the observer will report, so both
+          sides of the subtraction come from the same accounting model.
         - the observer's per-resource billed-cost ledger, so the first event
           touching a baseline resource measures from its actual current cost
           rather than from zero.
+
+        A scenario with commitments but no ``baseline:`` block also reaches
+        this method -- its commitments still need a seeded hour-0 baseline.
         """
         from curgen.observers.ground_truth import GroundTruthObserver
 
+        sim_start = self.scenario.simulation.start_date
         for observer in self.observers:
             if isinstance(observer, GroundTruthObserver):
                 observer.prime_baseline_costs()
-                total_cost = observer._calculate_total_expected_cost()
-                observer.previous_hour_cost = total_cost
+                if observer.commitment_ledger.is_empty:
+                    observer.previous_hour_cost = observer._calculate_total_expected_cost()
+                else:
+                    observer.prime_previous_hour_cost(sim_start)
                 break
 
     def run(self) -> None:

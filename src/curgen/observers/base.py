@@ -5,12 +5,18 @@ Each observer implements the Observer pattern, receiving notifications about
 state changes and time boundaries from the FluxDirector.
 """
 
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from curgen.models import Resource, ResourceState
 from curgen.world import WorldState
+
+if TYPE_CHECKING:
+    from curgen.commitments.models import Commitment
 
 
 class Observer(ABC):
@@ -93,6 +99,26 @@ class Observer(ABC):
             old_tags: The previous tags of the resource.
             new_tags: The new tags of the resource.
             timestamp: The simulation time when the change occurred.
+        """
+        ...
+
+    def on_commitment_event(  # noqa: B027, ARG002 - optional hook, no-op by default
+        self,
+        event_type: str,
+        commitment: Commitment,
+        timestamp: datetime,
+    ) -> None:
+        """Handle a commitment lifecycle event ('commitment_purchase' or 'commitment_expiration').
+
+        Called by the FluxDirector when a Reserved Instance or Savings Plan is
+        purchased or expires. The default is a no-op: observers that do not
+        model commitments need not implement it, so existing subclasses --
+        including third-party and test ones -- keep working unchanged.
+
+        Args:
+            event_type: ``"commitment_purchase"`` or ``"commitment_expiration"``.
+            commitment: The commitment that changed.
+            timestamp: The simulation time when the event occurred.
         """
         ...
 

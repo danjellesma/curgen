@@ -1,0 +1,348 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/danjellesma/curgen/pricing/aws_commitments.schema.json",
+  "title": "AWS Reserved Instance and Savings Plan pricing artifact",
+  "description": "Contract for pricing/aws_commitments.parquet and pricing/aws_commitments_provenance.json, the commitment pricing pair CURGen loads only when a scenario declares Reserved Instances or Savings Plans. The Parquet table carries public AWS list rates; the JSON document beside it records where those rates came from and summarizes them. Both are produced outside this repository from the public AWS Price List offer files and are only replaced through the repository's import gate, which validates them against this file. This document is the JSON Schema for the provenance file; the companion parquet_columns and natural_primary_key keywords declare the table's exact Arrow schema and ordering key. Public AWS vocabulary only: no internal project names, internal file names, or local paths.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "last_updated",
+    "parquet_file",
+    "parquet_sha256",
+    "row_count",
+    "provenance",
+    "summary"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+      "description": "Schema version of this artifact, matching the manifest's schema_version."
+    },
+    "last_updated": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "description": "Date the snapshot was assembled, as YYYY-MM-DD."
+    },
+    "parquet_file": {
+      "const": "aws_commitments.parquet",
+      "description": "File name of the Parquet table this provenance describes."
+    },
+    "parquet_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Lowercase SHA-256 of the Parquet file's bytes."
+    },
+    "row_count": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Number of rows in the Parquet table."
+    },
+    "provenance": {
+      "$ref": "#/$defs/provenance"
+    },
+    "summary": {
+      "$ref": "#/$defs/summary"
+    }
+  },
+  "parquet_columns": [
+    {
+      "name": "commitment_family",
+      "type": "string",
+      "nullable": false,
+      "enum": [
+        "reserved_instance",
+        "savings_plan"
+      ],
+      "description": "Reserved Instance or Savings Plan row."
+    },
+    {
+      "name": "service",
+      "type": "string",
+      "nullable": false,
+      "enum": [
+        "ec2",
+        "rds",
+        "elasticache",
+        "opensearch",
+        "redshift",
+        "ecs",
+        "lambda"
+      ],
+      "description": "CURGen service code the rate applies to."
+    },
+    {
+      "name": "region",
+      "type": "string",
+      "nullable": false,
+      "pattern": "^[a-z]{2}(-gov)?-[a-z]+-[0-9]+$",
+      "description": "Standard AWS region code, GovCloud included. Local Zones, Wavelength Zones and Outposts are excluded."
+    },
+    {
+      "name": "offering_type",
+      "type": "string",
+      "nullable": false,
+      "enum": [
+        "standard",
+        "convertible",
+        "ComputeSavingsPlans",
+        "EC2InstanceSavingsPlans"
+      ],
+      "description": "Reserved Instance offering class (standard or convertible) or Savings Plan type."
+    },
+    {
+      "name": "lease_contract_length",
+      "type": "string",
+      "nullable": false,
+      "enum": [
+        "1yr",
+        "3yr"
+      ],
+      "description": "Commitment term. 1yr is 8760 hours and 3yr is 26280 hours."
+    },
+    {
+      "name": "purchase_option",
+      "type": "string",
+      "nullable": false,
+      "enum": [
+        "All Upfront",
+        "Partial Upfront",
+        "No Upfront"
+      ],
+      "description": "AWS payment option. Savings Plan rows carry the payment option of the rate card they were published under."
+    },
+    {
+      "name": "instance_type",
+      "type": "string",
+      "nullable": true,
+      "description": "Exact instance, node or database class, for example m5.large or db.r5.xlarge. NULL for container and function services."
+    },
+    {
+      "name": "instance_family",
+      "type": "string",
+      "nullable": true,
+      "description": "Family prefix of instance_type, for example m5 or cache.r6g. NULL for container and function services."
+    },
+    {
+      "name": "operating_system",
+      "type": "string",
+      "nullable": true,
+      "description": "EC2 operating system, for example Linux or Windows. NULL for every other service."
+    },
+    {
+      "name": "tenancy",
+      "type": "string",
+      "nullable": true,
+      "description": "EC2 tenancy, for example Shared. NULL for every other service."
+    },
+    {
+      "name": "engine",
+      "type": "string",
+      "nullable": true,
+      "description": "Database or cache engine, for example mysql on RDS or redis on ElastiCache. NULL otherwise."
+    },
+    {
+      "name": "deployment_option",
+      "type": "string",
+      "nullable": true,
+      "description": "RDS deployment, Single-AZ or Multi-AZ. NULL otherwise."
+    },
+    {
+      "name": "usage_component",
+      "type": "string",
+      "nullable": false,
+      "enum": [
+        "instance",
+        "fargate_vcpu",
+        "fargate_memory",
+        "fargate_vcpu_arm",
+        "fargate_memory_arm",
+        "lambda_duration",
+        "lambda_duration_arm",
+        "lambda_request",
+        "lambda_request_arm"
+      ],
+      "description": "Billed component this rate covers."
+    },
+    {
+      "name": "pricing_unit",
+      "type": "string",
+      "nullable": false,
+      "enum": [
+        "Hrs",
+        "vCPU-Hours",
+        "GB-Hours",
+        "GB-Seconds",
+        "Requests"
+      ],
+      "description": "Normalized billing unit, matching a CUR line item's pricing_unit."
+    },
+    {
+      "name": "upfront_fee",
+      "type": "double",
+      "nullable": true,
+      "description": "Total upfront USD for the whole term. Reserved Instances only: 0.0 for No Upfront, strictly positive for Partial and All Upfront. NULL for Savings Plans."
+    },
+    {
+      "name": "recurring_hourly_rate",
+      "type": "double",
+      "nullable": true,
+      "description": "Recurring USD per hour. Reserved Instances only: 0.0 for All Upfront, strictly positive otherwise. NULL for Savings Plans."
+    },
+    {
+      "name": "effective_rate",
+      "type": "double",
+      "nullable": false,
+      "exclusiveMinimum": 0.0,
+      "description": "Amortized USD per pricing_unit per hour. Reserved Instances amortize the upfront fee over the term; Savings Plan rows carry the published discounted rate verbatim. Strictly positive."
+    },
+    {
+      "name": "normalization_factor",
+      "type": "double",
+      "nullable": true,
+      "description": "AWS NormalizationSizeFactor of the instance type where the offer publishes one, else NULL."
+    }
+  ],
+  "natural_primary_key": [
+    "commitment_family",
+    "service",
+    "region",
+    "offering_type",
+    "lease_contract_length",
+    "purchase_option",
+    "COALESCE(instance_type, '')",
+    "COALESCE(operating_system, '')",
+    "COALESCE(tenancy, '')",
+    "COALESCE(engine, '')",
+    "COALESCE(deployment_option, '')",
+    "usage_component"
+  ],
+  "$defs": {
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "currency",
+        "price_type",
+        "offers",
+        "price_effective_date",
+        "region_policy",
+        "exported_slices",
+        "omitted",
+        "curation_notes",
+        "generator_version"
+      ],
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Public description of where the rates came from, for example 'AWS Price List API (public Reserved Instance and Savings Plans offer files)'."
+        },
+        "currency": {
+          "const": "USD",
+          "description": "Currency of every rate in the table."
+        },
+        "price_type": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Which prices the table carries, for example public list rates with no negotiated discounts, Capacity Reservations or Spot."
+        },
+        "offers": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+            "description": "Publication date of the AWS Price List offer, as YYYY-MM-DD."
+          },
+          "description": "AWS Price List offer code to the publication date of the offer file the rows came from, for example AmazonEC2."
+        },
+        "price_effective_date": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Date from which the whole snapshot's prices are effective, as YYYY-MM-DD."
+        },
+        "region_policy": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Which AWS regions the table covers and which are excluded."
+        },
+        "exported_slices": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^(ec2|rds|elasticache|opensearch|redshift|ecs|lambda)\\.(reserved_instance|savings_plan)$"
+          },
+          "description": "Every service and commitment family present in the table, as '<service>.<commitment_family>'."
+        },
+        "omitted": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Offerings AWS publishes nothing for, as dotted globs such as 'ec2.ap-east-2.reserved_instance.*'. Missing prices stay absent; never fabricate a rate."
+        },
+        "curation_notes": {
+          "type": "string",
+          "description": "Free-text record of the mapping and filtering decisions behind the table."
+        },
+        "generator_version": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Version of the tool that produced the table."
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^(ec2|rds|elasticache|opensearch|redshift|ecs|lambda)\\.(reserved_instance|savings_plan)\\.(standard|convertible|ComputeSavingsPlans|EC2InstanceSavingsPlans)$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "rows",
+          "regions",
+          "min_effective_rate",
+          "max_effective_rate"
+        ],
+        "properties": {
+          "rows": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Rows in this service, commitment family and offering type."
+          },
+          "regions": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Distinct regions covered."
+          },
+          "distinct_instance_types": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Distinct instance, node or database classes covered."
+          },
+          "min_effective_rate": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "description": "Smallest effective_rate in this group, in USD per pricing_unit per hour."
+          },
+          "max_effective_rate": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "description": "Largest effective_rate in this group, in USD per pricing_unit per hour."
+          }
+        },
+        "description": "Aggregate per '<service>.<commitment_family>.<offering_type>'."
+      },
+      "description": "Per-group aggregates, keyed by '<service>.<commitment_family>.<offering_type>' and sorted alphabetically."
+    }
+  }
+}

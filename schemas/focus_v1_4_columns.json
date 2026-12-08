@@ -192,7 +192,7 @@
     "column_name": "CommitmentDiscountCategory",
     "type": "String",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "level": "Conditional",
     "group": "Dimension",
     "description": "Indicates whether the commitment discount identified in the CommitmentDiscountId column is based on usage quantity or cost (aka \"spend\")."
@@ -201,7 +201,7 @@
     "column_name": "CommitmentDiscountId",
     "type": "String",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "level": "Conditional",
     "group": "Dimension",
     "description": "The identifier assigned to a commitment discount by the service provider."
@@ -210,7 +210,7 @@
     "column_name": "CommitmentDiscountName",
     "type": "String",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "level": "Conditional",
     "group": "Dimension",
     "description": "The display name assigned to a commitment discount."
@@ -219,7 +219,7 @@
     "column_name": "CommitmentDiscountQuantity",
     "type": "Decimal",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "level": "Conditional",
     "group": "Metric",
     "description": "The amount of a commitment discount purchased or accounted for in commitment discount related rows that is denominated in Commitment Discount Units."
@@ -228,7 +228,7 @@
     "column_name": "CommitmentDiscountStatus",
     "type": "String",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "level": "Conditional",
     "group": "Dimension",
     "description": "Indicates whether the charge corresponds with the consumption of a commitment discount or the unused portion of the committed amount."
@@ -237,7 +237,7 @@
     "column_name": "CommitmentDiscountType",
     "type": "String",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "level": "Conditional",
     "group": "Dimension",
     "description": "A service-provider-assigned identifier for the type of commitment discount applied to the row."
@@ -246,7 +246,7 @@
     "column_name": "CommitmentDiscountUnit",
     "type": "String",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "level": "Conditional",
     "group": "Dimension",
     "description": "The service-provider-specified measurement unit indicating how a service provider measures the Commitment Discount Quantity of a commitment discount."

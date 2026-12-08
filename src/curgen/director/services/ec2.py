@@ -44,6 +44,8 @@ class EC2DirectorMixin(DirectorCoreMixin):
         account_id: str,
         region: str,
         tags: dict[str, str] | None = None,
+        operating_system: str = "Linux",
+        tenancy: str = "Shared",
     ) -> str:
         """Launch a new EC2 instance.
 
@@ -55,6 +57,8 @@ class EC2DirectorMixin(DirectorCoreMixin):
             account_id: AWS account ID for the instance.
             region: AWS region for the instance.
             tags: Optional tags to apply to the instance.
+            operating_system: EC2 operating system (Linux, Windows, RHEL, SUSE).
+            tenancy: EC2 tenancy (Shared, Dedicated, Host).
 
         Returns:
             The resource ID of the newly launched instance.
@@ -72,6 +76,8 @@ class EC2DirectorMixin(DirectorCoreMixin):
             created_at=current_time,
             tags=tags or {},
             instance_type=instance_type,
+            operating_system=operating_system,
+            tenancy=tenancy,
             launch_time=current_time,
         )
 
