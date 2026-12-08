@@ -29,12 +29,13 @@ concurrency:
   cancel-in-progress: true
 jobs:
   deploy:
+    name: Deploy docs
     # GitHub Pages on the Free plan only serves public repositories.
     if: github.event_name != 'pull_request' && !github.event.repository.private
     permissions:
       contents: read
-      pages: write
-      id-token: write
+      pages: write # deploy the built site to GitHub Pages
+      id-token: write # authenticate GitHub Pages deployment via OIDC
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -46,6 +47,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          # No dependency cache on publish/deploy jobs: a poisoned cache entry would reach them.
+          enable-cache: false
       - run: uv run --locked --only-group docs zensical build --clean --strict
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
