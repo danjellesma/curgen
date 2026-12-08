@@ -17,6 +17,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Minimum Python is now 3.12, down from 3.14.** `requires-python` is `>=3.12`, with 3.12 and
+  3.13 classifiers added. The one piece of 3.14-only syntax, an unparenthesised multi-type
+  `except` clause (PEP 758) in `curgen/pricing.py`, is parenthesised; no module relies on PEP
+  649's lazy annotations. The mypy and ruff targets, `.python-version`, the version requirement in
+  the README, CONTRIBUTING and docs, and `uv.lock` are updated. The suite is green on CPython
+  3.12, 3.13 and 3.14. Python 3.11 remains unsupported: the committed golden files encode 3.12's
+  compensated `sum()` (gh-100425), which 3.11 does not reproduce.
 - **The project moved to [danjellesma/curgen](https://github.com/danjellesma/curgen).** The docs are now at <https://danjellesma.github.io/curgen/>, and the package metadata, links and docs point there. The old `AOTCLabs/curgen` repository is archived.
 - The Output Format Spec moves to **3.8**.
 
