@@ -48,7 +48,7 @@ from tests._hypothesis_profiles import load_ci_profile
 
 load_ci_profile()
 
-# CI runs these only when pricing inputs change; see PRICING_PATHS in .github/workflows/ci.yml.
+# Marks the pricing snapshot tests, so they can be selected or skipped with -m.
 pytestmark = pytest.mark.pricing_snapshot
 
 _PRICING_FILE = Path(__file__).parent.parent / "pricing" / "aws_pricing.json"

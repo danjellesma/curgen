@@ -74,7 +74,7 @@ package-check:
 	set -e; tmp="$$(mktemp -d)"; trap 'rm -rf "$$tmp"' EXIT; \
 	uv build --out-dir "$$tmp/dist"; \
 	uvx twine check --strict "$$tmp"/dist/*; \
-	uv venv -q --python 3.14 "$$tmp/smoke"; \
+	uv venv -q --python "$${UV_PYTHON:-3.14}" "$$tmp/smoke"; \
 	uv pip install -q --python "$$tmp/smoke" "$$tmp"/dist/*.whl; \
 	cd "$$tmp"; \
 	smoke/bin/curgen --version; \
