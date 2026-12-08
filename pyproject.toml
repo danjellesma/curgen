@@ -21,11 +21,14 @@ classifiers = [
 ]
 dependencies = [
     "simpy>=4.1.1",
-    "pydantic>=2.10.0",
-    "pyyaml>=6.0.2",
-    "pyarrow>=15.0.0",
-    "polars>=1.0.0",
-    "duckdb>=1.0.0",
+    "pydantic>=2.12.0",
+    "pyyaml>=6.0.3",
+    "pyarrow>=22.0.0",
+    "polars>=1.36.1",
+    "duckdb>=1.4.2",
+    # Windows has no system time-zone database, and polars and pyarrow look up "UTC" through
+    # zoneinfo when they return timestamps as Python datetimes.
+    "tzdata>=2024.1; sys_platform == 'win32'",
 ]
 
 [project.urls]
@@ -133,5 +136,5 @@ python_functions = ["test_*"]
 addopts = "-v --tb=short"
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
-    "pricing_snapshot: checks the bundled pricing snapshot; CI runs these only when pricing inputs change",
+    "pricing_snapshot: checks the bundled pricing snapshot",
 ]

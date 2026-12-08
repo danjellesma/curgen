@@ -1,32 +1,30 @@
-# Checks pull requests that touch code, data or the build. `make ci` runs the same lint,
-# typecheck and test steps locally, plus the random-PYTHONHASHSEED pass that CI only runs weekly.
+# Checks every pull request and every push to main. `make ci` runs the same checks locally,
+# except the Python-version and operating-system matrices.
 #
-# Built to spend few Actions minutes (GitHub bills private repositories per job, rounded up to
-# the minute):
-# - Only changes to the paths below start it. Documentation-only changes go to docs.yml.
-# - Draft pull requests are skipped until marked ready for review.
-# - Pushes to main do not re-run it: the pull request already tested the change, and the
-#   weekly run below covers main.
-# - The random-hash-seed pass and the scale tests run on a schedule, not on every change.
-# - Pull requests skip the pricing_snapshot tests unless they touch the pricing inputs.
+# The repository is public, so GitHub-hosted runners are free and CI favours coverage:
+# - Tests run on Python 3.12, 3.13 and 3.14, each under PYTHONHASHSEED=0 and =random. Output
+#   must not depend on the hash seed, so both run on every change.
+# - The built wheel is installed and run, outside the checkout, on Linux, macOS and Windows.
+# - One job resolves the lowest versions pyproject.toml allows for each direct dependency
+#   instead of uv.lock, so a floor that no longer works fails here, not for a user.
+# - Weekly, the whole workflow runs on main (catching upstream breakage while main is quiet)
+#   together with the scale tests.
+#
+# Branch protection requires one check: `CI OK`. Every pull request gets it, because this
+# workflow has no `paths:` filter. Instead the `changes` job lists the files a pull request
+# touches and sets two flags:
+# - `code`: false only when every file is hand-written documentation or repository metadata
+#   (the list is in the job). Anything else, including a path nobody listed, runs the full suite.
+# - `docs`: true when the documentation site's inputs change. The strict docs build runs here,
+#   so a docs-only pull request is gated by it; docs.yml only deploys from main.
+# Jobs whose flag is false are skipped, and `CI OK` treats skipped as passing and failed or
+# cancelled as failing. Pushes, the schedule and manual runs set both flags.
 name: CI
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - "src/**"
-      - "tests/**"
-      - "scripts/**"
-      - "pricing/**"
-      - "schemas/**"
-      - "scenarios/**"
-      # Generated docs are checked against their sources by tests/test_generated_docs.py.
-      - "docs/reference/**"
-      - "pyproject.toml"
-      - "uv.lock"
-      - "Makefile"
-      - "README.md" # the wheel's long description, checked by twine
-      - ".github/workflows/ci.yml"
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       scale:
@@ -34,78 +32,141 @@ on:
         type: boolean
         default: false
   schedule:
-    # Weekly (Monday 06:00 UTC): the fast suite on main under a random hash seed. It exits
-    # after one step if main has not changed in the past week.
+    # Weekly (Monday 06:00 UTC): every job on main, plus the scale tests.
     - cron: "0 6 * * 1"
-    # Monthly (1st, 07:00 UTC): the scale tests.
-    - cron: "0 7 1 * *"
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  # Superseded pull request runs are cancelled; runs on main always finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   UV_FROZEN: "1"
 jobs:
-  checks:
-    name: Lint and typecheck
-    if: github.event_name != 'schedule' && github.event.pull_request.draft != true
+  changes:
+    name: Detect changes
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.detect.outputs.code }}
+      docs: ${{ steps.detect.outputs.docs }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          enable-cache: true
-      - run: make lint
-      - run: make typecheck
-
-  test:
-    name: Tests (PYTHONHASHSEED=0)
-    if: github.event_name != 'schedule' && github.event.pull_request.draft != true
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      PYTHONHASHSEED: "0"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
         with:
           persist-credentials: false
           # The pull request merge commit and its first parent (the base), to list what changed.
           fetch-depth: 2
-      # The pricing_snapshot tests check the 5.5 MB pricing snapshot and take about 15% of the
-      # suite. They run only when a pull request changes one of these paths, and always weekly.
-      - name: Decide whether to run the pricing snapshot tests
-        id: pricing
-        env:
-          PRICING_PATHS: >-
-            pricing/ scripts/import_pricing.py src/curgen/pricing.py src/curgen/usage_types.py
-            tests/test_pricing_schema.py tests/test_pricing_properties.py
-            tests/_hypothesis_profiles.py uv.lock pyproject.toml
+      - name: Classify the changed files
+        id: detect
         run: |
-          markers="not slow"
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] \
-            && ! git diff --name-only HEAD^1 HEAD -- $PRICING_PATHS | grep -q .; then
-            markers="not slow and not pricing_snapshot"
-            echo "No pricing inputs changed; skipping the pricing_snapshot tests."
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+            echo "Not a pull request; running everything."
+            code=true docs=true
+          else
+            changed="$(git diff --name-only HEAD^1 HEAD)"
+            code=false docs=false
+            while IFS= read -r file; do
+              [ -n "$file" ] || continue
+              echo "changed: $file"
+              case "$file" in
+                # Generated from the code and checked by tests/test_generated_docs.py.
+                docs/reference/*) code=true docs=true ;;
+                docs/* | zensical.toml) docs=true ;;
+                # The docs build installs its dependencies from uv.lock.
+                uv.lock | .github/workflows/ci.yml) code=true docs=true ;;
+                # Documentation and metadata that no test, build or wheel reads. README.md is
+                # not here: it is the wheel's long description, checked by twine.
+                AGENTS.md | CHANGELOG.md | CODE_OF_CONDUCT.md | CONTRIBUTING.md | SECURITY.md) ;;
+                .github/ISSUE_TEMPLATE/* | .github/pull_request_template.md) ;;
+                .github/CODEOWNERS | .github/dependabot.yml) ;;
+                .github/workflows/docs.yml) docs=true ;;
+                .github/workflows/links.yml) ;;
+                *) code=true ;;
+              esac
+            done <<< "$changed"
           fi
-          echo "markers=$markers" >> "$GITHUB_OUTPUT"
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          enable-cache: true
-      - run: uv run pytest tests/ -m "$MARKERS" -n auto -q
-        env:
-          MARKERS: ${{ steps.pricing.outputs.markers }}
+          echo "code=$code docs=$docs"
+          {
+            echo "code=$code"
+            echo "docs=$docs"
+          } >> "$GITHUB_OUTPUT"
 
-  packaging:
-    name: Wheel installs and runs
-    if: github.event_name != 'schedule' && github.event.pull_request.draft != true
+  checks:
+    name: Lint and typecheck
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          # mypy checks against the version in [tool.mypy] python_version, whatever runs it.
+          python-version: "3.14"
+      - run: make lint
+      - run: make typecheck
+
+  test:
+    name: Tests (Python ${{ matrix.python }}, PYTHONHASHSEED=${{ matrix.hashseed }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13", "3.14"]
+        hashseed: ["0", "random"]
+    env:
+      PYTHONHASHSEED: ${{ matrix.hashseed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          python-version: ${{ matrix.python }}
+      - run: uv run pytest tests/ -m "not slow" -n auto -q
+
+  lowest:
+    name: Tests (lowest direct dependencies)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          # The newest supported Python: old releases of a dependency often have no wheel for
+          # it, so this is where a stale floor shows up.
+          python-version: "3.14"
+      # Resolves afresh instead of installing uv.lock: the target ignores UV_FROZEN.
+      - run: make test-lowest
+
+  packaging:
+    name: Wheel installs and runs (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
@@ -114,51 +175,61 @@ jobs:
       # Install the wheel into a clean environment and run it outside the checkout, so a run
       # cannot fall back to the repository's own pricing, schema or scenario files.
       - name: Smoke-test the installed wheel
-        working-directory: ${{ runner.temp }}
         run: |
-          uv venv smoke
-          VIRTUAL_ENV="$PWD/smoke" uv pip install "$GITHUB_WORKSPACE"/dist/*.whl
-          smoke/bin/curgen --version
-          smoke/bin/curgen run --preset solo --no-progress
-          smoke/bin/curgen run --scenario scenarios/teaching/cost_change_detection.yaml --days 1 --no-progress
+          wheel="$(ls "$PWD"/dist/*.whl)"
+          bin=smoke/bin
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            # uv is a native Windows program: give it a C:/... path, not Git Bash's /c/...
+            wheel="$(cygpath -m "$wheel")"
+            bin=smoke/Scripts
+          fi
+          cd "$RUNNER_TEMP"
+          uv venv --python 3.14 smoke
+          uv pip install --python smoke "$wheel"
+          "$bin/curgen" --version
+          "$bin/curgen" run --preset solo --no-progress
+          "$bin/curgen" run --scenario scenarios/teaching/cost_change_detection.yaml --days 1 --no-progress
 
-  weekly:
-    name: Tests on main (PYTHONHASHSEED=random)
-    if: github.event_name == 'schedule' && github.event.schedule == '0 6 * * 1'
+  docs:
+    name: Docs build (strict)
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      PYTHONHASHSEED: random
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 50
-      - name: Skip if main has not changed in the past week
-        id: changed
-        run: |
-          if [ -n "$(git log --since='8 days ago' --format=%H -1)" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No commits on main in the past week; nothing to test."
-          fi
-      - if: steps.changed.outputs.run == 'true'
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
-      - if: steps.changed.outputs.run == 'true'
-        run: uv run pytest tests/ -m "not slow" -n auto -q
+      - run: make docs-build
+
+  ci-ok:
+    # The one required status check. It runs even when a job it needs fails or is skipped.
+    name: CI OK
+    needs: [changes, checks, test, lowest, packaging, docs]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail if a needed job failed or was cancelled
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: |
+          echo "::error::A required CI job failed or was cancelled."
+          exit 1
+      - run: echo "Every needed job passed or was skipped."
 
   scale:
     name: Scale tests
     if: >-
-      (github.event_name == 'schedule' && github.event.schedule == '0 7 1 * *') ||
+      github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' && inputs.scale)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0

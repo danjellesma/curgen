@@ -1,0 +1,40 @@
+# Checks the external links in the README and the documentation once a week, on main. Sites
+# go away or move without any change here, so this runs on a schedule rather than on pull
+# requests, where an unrelated outage would block a merge. A failure shows up as a failed
+# scheduled run; fix or remove the link, or list it in a .lycheeignore at the repository root
+# if the site rejects automated requests.
+#
+# Links to local files are checked too. The strict docs build in ci.yml already gates those
+# for the site on every pull request.
+name: Links
+on:
+  schedule:
+    # Weekly (Monday 07:00 UTC).
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: links-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  lychee:
+    name: Check links
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        with:
+          # Loopback and private-network addresses (a local `make docs` server, for example)
+          # are skipped; lychee also skips example.com and similar reserved domains by default.
+          args: >-
+            --no-progress
+            --exclude-all-private
+            --max-retries 3
+            README.md
+            docs/
+          # GitHub's API token, so github.com links are not rate limited.
+          token: ${{ github.token }}

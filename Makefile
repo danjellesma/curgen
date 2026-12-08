@@ -1,4 +1,4 @@
-.PHONY: install test test-parallel test-fast lint typecheck format clean all ci help import-pricing import-commitments-pricing docs docs-build run-example focus-validate
+.PHONY: install test test-parallel test-fast test-lowest package-check lint typecheck format clean all ci help import-pricing import-commitments-pricing docs docs-build run-example focus-validate
 
 help:
 	@echo "CURGen Development Commands"
@@ -7,12 +7,14 @@ help:
 	@echo "  make test         - Run full test suite (serial, deterministic)"
 	@echo "  make test-parallel - Run full test suite in parallel"
 	@echo "  make test-fast    - Run tests excluding slow scale tests (parallel)"
+	@echo "  make test-lowest  - Run the fast tests against the lowest allowed direct dependencies"
+	@echo "  make package-check - Build and check the wheel and sdist, then run the installed wheel"
 	@echo "  make lint         - Run ruff linter"
 	@echo "  make typecheck    - Run mypy type checker"
 	@echo "  make format       - Format code with ruff"
 	@echo "  make clean        - Remove build artifacts and cache"
 	@echo "  make all          - Run lint, typecheck, and test"
-	@echo "  make ci           - What CI runs on every pull request (lint, typecheck, both hash seeds)"
+	@echo "  make ci           - What GitHub CI runs on a pull request, on this machine's OS and Python"
 	@echo "  make import-pricing SRC=dir - Validate a pricing artifact and import it into pricing/"
 	@echo "  make import-commitments-pricing SRC=dir - Validate a commitments pricing handoff and import it"
 	@echo "  make docs         - Serve the documentation site locally"
@@ -56,11 +58,38 @@ docs:
 docs-build:
 	uv run --group docs zensical build --clean --strict
 
-# Local equivalent of the lint, typecheck and test jobs in .github/workflows/ci.yml,
-# including the random-hash-seed pass.
+# The fast suite against the lowest version of each direct dependency that pyproject.toml
+# allows, instead of uv.lock. It uses its own environment, .venv-lowest/. Resolving rewrites
+# uv.lock, so the lockfile is copied aside first and put back afterwards.
+test-lowest:
+	cp uv.lock .uv.lock.test-lowest
+	trap 'mv .uv.lock.test-lowest uv.lock' EXIT; \
+	env -u UV_FROZEN -u UV_LOCKED UV_PROJECT_ENVIRONMENT=.venv-lowest \
+	  uv run --resolution lowest-direct pytest tests/ -m "not slow" -n auto -q
+
+# Build the wheel and sdist and check their metadata, then install the wheel into a clean
+# environment and run it outside the checkout, so it cannot fall back to the repository's own
+# pricing, schema or scenario files. Everything goes in a temporary directory.
+package-check:
+	set -e; tmp="$$(mktemp -d)"; trap 'rm -rf "$$tmp"' EXIT; \
+	uv build --out-dir "$$tmp/dist"; \
+	uvx twine check --strict "$$tmp"/dist/*; \
+	uv venv -q --python "$${UV_PYTHON:-3.14}" "$$tmp/smoke"; \
+	uv pip install -q --python "$$tmp/smoke" "$$tmp"/dist/*.whl; \
+	cd "$$tmp"; \
+	smoke/bin/curgen --version; \
+	smoke/bin/curgen run --preset solo --no-progress; \
+	smoke/bin/curgen run --scenario scenarios/teaching/cost_change_detection.yaml --days 1 --no-progress
+
+# What .github/workflows/ci.yml runs on a pull request, but on this machine's operating system
+# and Python only: CI repeats the tests on Python 3.12, 3.13 and 3.14, and the wheel check on
+# Linux, macOS and Windows.
 ci: lint typecheck
 	PYTHONHASHSEED=0 uv run pytest tests/ -m "not slow" -n auto -q
 	PYTHONHASHSEED=random uv run pytest tests/ -m "not slow" -n auto -q
+	$(MAKE) test-lowest
+	$(MAKE) package-check
+	$(MAKE) docs-build
 
 # Development shortcuts
 run-example:
