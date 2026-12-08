@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING
 from curgen.commitments.models import ReservedInstanceCommitment
 from curgen.commitments.records import HourlyUsageRow
 from curgen.expansion import get_interval_cur_metadata, get_interval_line_items
+from curgen.usage_types import RDS_INSTANCE_USAGE_PREFIXES
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -66,13 +67,14 @@ ZONAL_PRODUCT_CODES: frozenset[str] = frozenset(
     {"AmazonEC2", "AmazonEBS", "AmazonRDS", "AmazonElastiCache", "AmazonES", "AmazonRedshift"}
 )
 
-#: CUR usage-type prefix each RI service encodes its instance type in.
-_RI_USAGE_TYPE_PREFIXES: dict[str, str] = {
-    "ec2": "BoxUsage:",
-    "rds": "InstanceUsage:",
-    "elasticache": "NodeUsage:",
-    "opensearch": "ESInstance:",
-    "redshift": "Node:",
+#: CUR usage-type prefixes each RI service encodes its instance type in.
+#: Most services have one spelling; RDS has a single-AZ and a Multi-AZ prefix.
+_RI_USAGE_TYPE_PREFIXES: dict[str, tuple[str, ...]] = {
+    "ec2": ("BoxUsage:",),
+    "rds": RDS_INSTANCE_USAGE_PREFIXES,
+    "elasticache": ("NodeUsage:",),
+    "opensearch": ("ESInstance:",),
+    "redshift": ("Node:",),
 }
 
 _HOUR = timedelta(hours=1)
@@ -107,7 +109,9 @@ def instance_type_from_usage_type(service: str, usage_type: str, default: str = 
     """Return the instance type encoded in a CUR usage type.
 
     Region-prefixed usage types such as ``USW2-BoxUsage:m5.large`` are handled
-    by searching for the prefix instead of comparing from the start. ElastiCache
+    by searching for the prefix instead of comparing from the start. A service
+    may have more than one prefix: RDS bills single-AZ hours under
+    ``InstanceUsage:`` and Multi-AZ hours under ``Multi-AZUsage:``. ElastiCache
     only looks for ``NodeUsage:`` and Redshift only for ``Node:``, so neither
     prefix can satisfy the other.
 
@@ -120,13 +124,14 @@ def instance_type_from_usage_type(service: str, usage_type: str, default: str = 
     Returns:
         The instance, node or database class encoded in ``usage_type``.
     """
-    prefix = _RI_USAGE_TYPE_PREFIXES.get(service)
-    if prefix is None:
+    prefixes = _RI_USAGE_TYPE_PREFIXES.get(service)
+    if prefixes is None:
         return default
-    index = usage_type.find(prefix)
-    if index < 0:
-        return default
-    return usage_type[index + len(prefix) :] or default
+    for prefix in prefixes:
+        index = usage_type.find(prefix)
+        if index >= 0:
+            return usage_type[index + len(prefix) :] or default
+    return default
 
 
 @dataclass(frozen=True)
@@ -445,7 +450,11 @@ def _ri_on_demand_rate_for(
             multi_az=(commitment.deployment_option == "Multi-AZ"),
             region=commitment.region,
         )
-        instance_items = [item for item in items if "InstanceUsage:" in item.usage_type]
+        instance_items = [
+            item
+            for item in items
+            if any(prefix in item.usage_type for prefix in RDS_INSTANCE_USAGE_PREFIXES)
+        ]
         return instance_items[0].rate if instance_items else None
     if commitment.service == "elasticache":
         items = pricing_loader.price_elasticache(

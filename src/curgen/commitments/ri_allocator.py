@@ -65,6 +65,7 @@ from curgen.commitments.records import (
     HourlyUsageRow,
     RIHourTally,
 )
+from curgen.usage_types import RDS_INSTANCE_USAGE_PREFIXES
 
 __all__ = [
     "PeriodRIAccumulator",
@@ -87,13 +88,14 @@ _PRODUCT_CODES: dict[str, str] = {
 #: The CUR usage-type prefix every EC2 instance hour carries, EKS nodes included.
 _EC2_BOX_USAGE_PREFIX = "BoxUsage:"
 
-#: CUR usage-type prefix each RI service bills instance/node hours under.
-_RI_USAGE_PREFIXES: dict[str, str] = {
-    "ec2": _EC2_BOX_USAGE_PREFIX,
-    "rds": "InstanceUsage:",
-    "elasticache": "NodeUsage:",
-    "opensearch": "ESInstance:",
-    "redshift": "Node:",
+#: CUR usage-type prefixes that encode an RI service's instance/node hours.
+#: Most services have one spelling; RDS has a single-AZ and a Multi-AZ prefix.
+_RI_USAGE_PREFIXES: dict[str, tuple[str, ...]] = {
+    "ec2": (_EC2_BOX_USAGE_PREFIX,),
+    "rds": RDS_INSTANCE_USAGE_PREFIXES,
+    "elasticache": ("NodeUsage:",),
+    "opensearch": ("ESInstance:",),
+    "redshift": ("Node:",),
 }
 
 #: Precedence buckets: zonal RIs are consumed before regional ones, and a
@@ -321,7 +323,7 @@ def _rds_ri_covers_row(ri: ReservedInstanceCommitment, row: HourlyUsageRow) -> b
     """
     if row.product_code != "AmazonRDS":
         return False
-    if "InstanceUsage:" not in row.usage_type:
+    if not any(prefix in row.usage_type for prefix in RDS_INSTANCE_USAGE_PREFIXES):
         return False
     if row.is_spot:
         return False
@@ -360,7 +362,7 @@ def _elasticache_ri_covers_row(ri: ReservedInstanceCommitment, row: HourlyUsageR
 def _exact_type_ri_covers_row(
     ri: ReservedInstanceCommitment,
     row: HourlyUsageRow,
-    usage_prefix: str,
+    usage_prefixes: tuple[str, ...],
 ) -> bool:
     """Apply exact-node-type matching for OpenSearch and Redshift.
 
@@ -371,15 +373,15 @@ def _exact_type_ri_covers_row(
     Args:
         ri: The Reserved Instance being allocated.
         row: The hourly usage row to test.
-        usage_prefix: The CUR usage-type prefix the service bills instance hours
-            under, e.g. ``Node:`` for Redshift.
+        usage_prefixes: The CUR usage-type prefixes the service bills instance
+            hours under, e.g. ``("Node:",)`` for Redshift.
 
     Returns:
         True when the RI may cover the row.
     """
     if row.product_code != _PRODUCT_CODES[ri.service]:
         return False
-    if usage_prefix not in row.usage_type:
+    if not any(prefix in row.usage_type for prefix in usage_prefixes):
         return False
     return row.instance_type == ri.instance_type
 

@@ -24,6 +24,7 @@ from curgen.usage_types import (
     ebs_volume,
     opensearch_instance,
     opensearch_storage,
+    rds_instance,
     rds_iops,
     rds_storage,
     region_name,
@@ -62,6 +63,7 @@ _FOCUS_METER_RULES: tuple[tuple[str, str], ...] = (
     ("esinstance", "Compute Usage"),
     ("boxusage", "Compute Usage"),
     ("instanceusage", "Compute Usage"),
+    ("multi-azusage", "Compute Usage"),
     ("nodeusage", "Compute Usage"),
     ("node:", "Compute Usage"),
     ("lambda-gb-second", "Compute Usage"),
@@ -2347,7 +2349,7 @@ class PricingLoader:
 
             items: list[LineItem] = [
                 LineItem(
-                    usage_type=regional(f"InstanceUsage:{db_instance_class}", region),
+                    usage_type=regional(rds_instance(db_instance_class, multi_az=multi_az), region),
                     operation="CreateDBInstance",
                     unit="Hrs",
                     quantity=Decimal("1"),
@@ -2361,7 +2363,7 @@ class PricingLoader:
                     },
                 ),
                 LineItem(
-                    usage_type=rds_storage(storage_type, region),
+                    usage_type=rds_storage(storage_type, region, multi_az=multi_az),
                     operation="CreateDBInstance",
                     unit="GB-Mo",
                     quantity=Decimal(str(allocated_storage)) / HOURS_PER_MONTH,
@@ -2386,7 +2388,7 @@ class PricingLoader:
                     },
                 ),
             ]
-            iops_usage_type = rds_iops(storage_type, region)
+            iops_usage_type = rds_iops(storage_type, region, multi_az=multi_az)
             if iops_usage_type is not None:
                 items.insert(
                     2,
@@ -2442,7 +2444,7 @@ class PricingLoader:
 
         fallback_items = [
             LineItem(
-                usage_type=regional(f"InstanceUsage:{db_instance_class}", region),
+                usage_type=regional(rds_instance(db_instance_class, multi_az=multi_az), region),
                 operation="CreateDBInstance",
                 unit="Hrs",
                 quantity=Decimal("1"),
@@ -2456,7 +2458,7 @@ class PricingLoader:
                 },
             ),
             LineItem(
-                usage_type=rds_storage(storage_type, region),
+                usage_type=rds_storage(storage_type, region, multi_az=multi_az),
                 operation="CreateDBInstance",
                 unit="GB-Mo",
                 quantity=Decimal(str(allocated_storage)) / HOURS_PER_MONTH,
@@ -2481,7 +2483,7 @@ class PricingLoader:
                 },
             ),
         ]
-        fallback_iops_usage_type = rds_iops(storage_type, region)
+        fallback_iops_usage_type = rds_iops(storage_type, region, multi_az=multi_az)
         if fallback_iops_usage_type is not None:
             fallback_items.insert(
                 2,

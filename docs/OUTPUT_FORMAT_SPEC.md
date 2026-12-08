@@ -239,8 +239,11 @@ Source: `product_code=` assignments in `src/curgen/expansion.py`.
 - ElastiCache: `NodeUsage:cache.r6g.xlarge`
 - Redshift: `Node:ra3.16xlarge`
 - EKS control plane: `AmazonEKS-Hours:perCluster`; EKS node groups are `AmazonEC2` `BoxUsage:<type>`
-- RDS: `InstanceUsage:<class>`, `RDS:GP3-Storage` / `RDS:PIOPS-Storage` (io1), `RDS:GP3-PIOPS` /
-  `RDS:PIOPS` (io1), `RDS:ChargedBackupUsage`
+- RDS: `InstanceUsage:<class>` (single-AZ) / `Multi-AZUsage:<class>` (Multi-AZ),
+  `RDS:GP3-Storage` / `RDS:PIOPS-Storage` (io1), `RDS:GP3-PIOPS` / `RDS:PIOPS` (io1),
+  `RDS:ChargedBackupUsage`. Multi-AZ storage and IOPS types carry a `Multi-AZ` infix
+  (`RDS:Multi-AZ-GP3-Storage`, `RDS:Multi-AZ-GP3-PIOPS`, ...); gp2 bills no IOPS type in
+  either mode.
 - OpenSearch: `ESInstance:<type>` (data and dedicated-master nodes alike), `ES:GP3-Storage` /
   `ES:GP2-Storage`
 - ECS Fargate: `Fargate-vCPU-Hours:perCPU` / `Fargate-GB-Hours`; EC2-launch-type services emit no
