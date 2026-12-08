@@ -1,6 +1,10 @@
-# Builds the documentation site on pull requests and deploys it to GitHub Pages from main.
-# Based on the workflow `zensical new` generates, with two changes: Zensical comes from uv.lock
-# instead of an unpinned `pip install`, and the build is strict so a broken link stops it.
+# Deploys the documentation site to GitHub Pages from main. Based on the workflow
+# `zensical new` generates, with two changes: Zensical comes from uv.lock instead of an
+# unpinned `pip install`, and the build is strict so a broken link stops it.
+#
+# Pull requests do not run this workflow. Their strict docs build is the `docs` job in ci.yml,
+# so it counts towards the required `CI OK` check, which a workflow with a `paths:` filter
+# cannot provide.
 #
 # Runs only when the site's inputs change. docs/reference/ is generated from the code and
 # committed, so a code change that alters the reference docs also changes files here.
@@ -9,13 +13,6 @@
 # skipped while the repository is private.
 name: Documentation
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - "docs/**"
-      - "zensical.toml"
-      - "uv.lock"
-      - ".github/workflows/docs.yml"
   push:
     branches:
       - main
@@ -31,20 +28,6 @@ concurrency:
   group: docs-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  build:
-    name: Docs build (strict)
-    if: github.event_name == 'pull_request' && github.event.pull_request.draft != true
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          enable-cache: true
-      - run: uv run --locked --only-group docs zensical build --clean --strict
-
   deploy:
     # GitHub Pages on the Free plan only serves public repositories.
     if: github.event_name != 'pull_request' && !github.event.repository.private
@@ -58,14 +41,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: uv run --locked --only-group docs zensical build --clean --strict
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site
-      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         id: deployment

@@ -48,3 +48,7 @@ docs/PRICING_EXPORT_*.md
 # Docs site build output
 site/
 .cache/
+
+# `make test-lowest` environment and the lockfile it sets aside
+.venv-lowest/
+.uv.lock.test-lowest
