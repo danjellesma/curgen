@@ -1,6 +1,6 @@
 """FOCUS v1.4 conformance tests for the target state of ``curgen run --focus``.
 
-Phase 0.2 of ``docs/plans/focus-full-support.md``: these checks encode the
+Phase 0.2: these checks encode the
 allowed-value enums and the cross-column invariants from section 4.3 of the
 plan. They landed as strict xfails while Phase 1 was outstanding; Phase 1 has
 now landed, so they are ordinary assertions that must keep passing.

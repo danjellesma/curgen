@@ -1,6 +1,6 @@
 """Tests for vendor-neutral FOCUS meter labels on priced line items.
 
-Phase 1 wave 1B of docs/plans/focus-full-support.md: every ``LineItem`` that
+Phase 1 wave 1B: every ``LineItem`` that
 comes out of a ``price_*`` method must expose a FOCUS meter label so the
 renderer can build ``SkuMeter``, ``SkuId`` and ``SkuPriceId`` without reading
 AWS ``usage_type`` or ``operation`` (decision D0).

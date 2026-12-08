@@ -1,6 +1,6 @@
 """Column-coverage gate for the FOCUS v1.4 target output.
 
-Phase 0.3 of ``docs/plans/focus-full-support.md``: after Phase 1 every column
+Phase 0.3: after Phase 1 every column
 the current data model can meaningfully express must have at least one non-null
 value across a multi-service, multi-account scenario matrix. The target is the
 32 columns that were ``in_scope`` before Phase 1 plus the 16 Phase 1 columns,

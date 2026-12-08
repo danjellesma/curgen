@@ -1,6 +1,6 @@
 """Tests for the vendor-neutral FOCUS metadata tables.
 
-Phase 1 of ``docs/plans/focus-full-support.md``: service identity, region
+Phase 1: service identity, region
 display names, the zonal/regional split and the unit mapping live in
 :mod:`curgen.focus_metadata` so the renderer and the conformance suite share one
 source of truth. These tests pin that source of truth to FOCUS v1.4's allowed

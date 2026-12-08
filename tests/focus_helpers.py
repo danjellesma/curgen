@@ -1,7 +1,6 @@
 """Shared helpers for the FOCUS v1.4 conformance and column-coverage suites.
 
-Both suites describe the post-Phase-1 target state from
-``docs/plans/focus-full-support.md`` and run the same scenario matrix through
+Both suites describe the post-Phase-1 target state and run the same scenario matrix through
 ``curgen run --focus`` in a subprocess, exactly as ``tests/test_cli_focus.py``
 does. Keeping the runner here avoids duplicating the subprocess contract (and
 the output-path conventions) across the two modules.

@@ -7,8 +7,7 @@ here from the simulation's own models rather than from AWS line-item
 vocabulary, so the FOCUS renderer keeps decision D0's separation from CUR's
 ``usage_type`` and ``operation`` fields.
 
-The rules this module implements (see ``docs/plans/focus-full-support.md``
-§4.1 and Phase 1 items 10-11):
+The rules this module implements:
 
 * A resource has a display name only when a human assigned one. Explicit model
   fields (``table_name``, ``function_name``, ``bucket_name``, ...) are user
