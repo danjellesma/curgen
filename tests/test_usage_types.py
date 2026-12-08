@@ -224,32 +224,59 @@ def test_ebs_emits_only_the_components_the_volume_type_bills(
     ]
 
 
-@pytest.mark.parametrize(
-    ("storage_type", "storage", "iops"),
-    [
-        ("gp2", "RDS:GP2-Storage", None),
-        ("gp3", "RDS:GP3-Storage", "RDS:GP3-PIOPS"),
-        ("io1", "RDS:PIOPS-Storage", "RDS:PIOPS"),
-        ("io2", "RDS:PIOPS-Storage-IO2", "RDS:IO2-PIOPS"),
-    ],
-)
-def test_rds_storage_and_iops_use_the_offer_spelling(
-    storage_type: str, storage: str, iops: str | None
-) -> None:
+#: Expected RDS storage and IOPS spellings per deployment option.
+_RDS_SPELLINGS: dict[bool, dict[str, tuple[str, str | None]]] = {
+    False: {
+        "gp2": ("RDS:GP2-Storage", None),
+        "gp3": ("RDS:GP3-Storage", "RDS:GP3-PIOPS"),
+        "io1": ("RDS:PIOPS-Storage", "RDS:PIOPS"),
+        "io2": ("RDS:PIOPS-Storage-IO2", "RDS:IO2-PIOPS"),
+    },
+    True: {
+        "gp2": ("RDS:Multi-AZ-GP2-Storage", None),
+        "gp3": ("RDS:Multi-AZ-GP3-Storage", "RDS:Multi-AZ-GP3-PIOPS"),
+        "io1": ("RDS:Multi-AZ-PIOPS-Storage", "RDS:Multi-AZ-PIOPS"),
+        "io2": ("RDS:Multi-AZ-PIOPS-Storage-IO2", "RDS:Multi-AZ-IO2-PIOPS"),
+    },
+}
+
+
+@pytest.mark.parametrize("multi_az", [False, True], ids=["single-az", "multi-az"])
+@pytest.mark.parametrize("storage_type", ["gp2", "gp3", "io1", "io2"])
+def test_rds_storage_and_iops_use_the_offer_spelling(storage_type: str, multi_az: bool) -> None:
+    storage, iops = _RDS_SPELLINGS[multi_az][storage_type]
     items = PricingLoader().price_rds(
         engine="mysql",
         db_instance_class="db.m5.large",
         allocated_storage=100,
         storage_type=storage_type,
         iops=4000,
+        multi_az=multi_az,
     )
+    instance = "Multi-AZUsage:db.m5.large" if multi_az else "InstanceUsage:db.m5.large"
     expected = [
-        "InstanceUsage:db.m5.large",
+        instance,
         storage,
         *([iops] if iops else []),
         "RDS:ChargedBackupUsage",
     ]
     assert [item.usage_type for item in items] == expected
+
+
+def test_rds_multi_az_usage_types_carry_the_region_prefix() -> None:
+    """Multi-AZ spellings take the same region prefix as single-AZ spellings."""
+    items = PricingLoader().price_rds(
+        engine="mysql",
+        db_instance_class="db.m5.large",
+        allocated_storage=100,
+        storage_type="gp2",
+        multi_az=True,
+        region="eu-west-1",
+    )
+    usage_types = [item.usage_type for item in items]
+    assert "EU-Multi-AZUsage:db.m5.large" in usage_types
+    assert "EU-RDS:Multi-AZ-GP2-Storage" in usage_types
+    assert all(usage_type.startswith("EU-") for usage_type in usage_types)
 
 
 def test_sqs_us_east_1_uses_rbp_and_other_regions_tier1() -> None:

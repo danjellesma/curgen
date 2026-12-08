@@ -126,7 +126,22 @@ S3_STORAGE_USAGE: dict[str, tuple[str, str]] = {
 #: EBS volume types whose usage-type suffix differs from the volume type name.
 _EBS_SUFFIX: dict[str, str] = {"io1": "piops"}
 
-#: RDS storage and provisioned-IOPS usage types per storage type.
+#: Usage-type prefix AWS uses for a single-AZ RDS instance hour.
+_RDS_INSTANCE_SINGLE_AZ = "InstanceUsage:"
+
+#: Usage-type prefix AWS uses for a Multi-AZ RDS instance hour.
+_RDS_INSTANCE_MULTI_AZ = "Multi-AZUsage:"
+
+#: Both RDS instance-hour prefixes, in single-AZ then Multi-AZ order.
+#:
+#: AWS spells the two deployment options differently, but a Reserved Instance
+#: covers either, so the commitment engine accepts every prefix here.
+RDS_INSTANCE_USAGE_PREFIXES: tuple[str, ...] = (
+    _RDS_INSTANCE_SINGLE_AZ,
+    _RDS_INSTANCE_MULTI_AZ,
+)
+
+#: RDS storage and provisioned-IOPS usage types per storage type, single-AZ.
 _RDS_STORAGE: dict[str, str] = {
     "gp2": "RDS:GP2-Storage",
     "gp3": "RDS:GP3-Storage",
@@ -137,6 +152,20 @@ _RDS_IOPS: dict[str, str] = {
     "gp3": "RDS:GP3-PIOPS",
     "io1": "RDS:PIOPS",
     "io2": "RDS:IO2-PIOPS",
+}
+
+#: RDS storage and provisioned-IOPS usage types per storage type, Multi-AZ.
+#: gp2 bills no IOPS usage type in either deployment option.
+_RDS_MULTI_AZ_STORAGE: dict[str, str] = {
+    "gp2": "RDS:Multi-AZ-GP2-Storage",
+    "gp3": "RDS:Multi-AZ-GP3-Storage",
+    "io1": "RDS:Multi-AZ-PIOPS-Storage",
+    "io2": "RDS:Multi-AZ-PIOPS-Storage-IO2",
+}
+_RDS_MULTI_AZ_IOPS: dict[str, str] = {
+    "gp3": "RDS:Multi-AZ-GP3-PIOPS",
+    "io1": "RDS:Multi-AZ-PIOPS",
+    "io2": "RDS:Multi-AZ-IO2-PIOPS",
 }
 
 #: OpenSearch EBS storage usage types per volume type.
@@ -191,17 +220,65 @@ def ebs_throughput(volume_type: str, region: str) -> str:
     return regional(f"EBS:VolumeP-Throughput.{_EBS_SUFFIX.get(volume_type, volume_type)}", region)
 
 
-def rds_storage(storage_type: str, region: str) -> str:
-    """Return the RDS storage usage type, e.g. ``RDS:PIOPS-Storage`` for io1."""
-    return regional(_RDS_STORAGE.get(storage_type, f"RDS:{storage_type.upper()}-Storage"), region)
+def rds_instance(db_instance_class: str, *, multi_az: bool = False) -> str:
+    """Return the RDS instance usage-type base name for a deployment option.
+
+    AWS bills Multi-AZ instance hours under ``Multi-AZUsage:<class>`` and
+    single-AZ hours under ``InstanceUsage:<class>``. This returns the
+    unprefixed base name because the interval ledger records base names; pass
+    the result through :func:`regional` to render a line item.
+
+    Args:
+        db_instance_class: The DB instance class, e.g. ``db.m5.large``.
+        multi_az: Whether the deployment is Multi-AZ.
+
+    Returns:
+        ``Multi-AZUsage:db.m5.large`` or ``InstanceUsage:db.m5.large``.
+    """
+    prefix = _RDS_INSTANCE_MULTI_AZ if multi_az else _RDS_INSTANCE_SINGLE_AZ
+    return f"{prefix}{db_instance_class}"
 
 
-def rds_iops(storage_type: str, region: str) -> str | None:
+def rds_storage(storage_type: str, region: str, *, multi_az: bool = False) -> str:
+    """Return the RDS storage usage type, e.g. ``RDS:PIOPS-Storage`` for io1.
+
+    Args:
+        storage_type: A CURGen RDS storage type, e.g. ``gp3``.
+        region: An AWS region code.
+        multi_az: Whether the deployment is Multi-AZ.
+
+    Returns:
+        The single-AZ or ``Multi-AZ`` spelling, region-prefixed outside
+        us-east-1. Unknown types fall back to ``RDS:<TYPE>-Storage`` or
+        ``RDS:Multi-AZ-<TYPE>-Storage``.
+    """
+    if multi_az:
+        base = _RDS_MULTI_AZ_STORAGE.get(
+            storage_type, f"RDS:Multi-AZ-{storage_type.upper()}-Storage"
+        )
+    else:
+        base = _RDS_STORAGE.get(storage_type, f"RDS:{storage_type.upper()}-Storage")
+    return regional(base, region)
+
+
+def rds_iops(storage_type: str, region: str, *, multi_az: bool = False) -> str | None:
     """Return the RDS provisioned-IOPS usage type, or ``None`` if the type bills none.
 
-    gp2 storage includes its IOPS in the per-GB rate, so AWS has no IOPS usage type.
+    gp2 storage includes its IOPS in the per-GB rate, so AWS has no IOPS usage
+    type in either deployment option. Unknown storage types likewise bill none,
+    matching the single-AZ behaviour.
+
+    Args:
+        storage_type: A CURGen RDS storage type, e.g. ``io1``.
+        region: An AWS region code.
+        multi_az: Whether the deployment is Multi-AZ.
+
+    Returns:
+        The single-AZ or ``Multi-AZ`` spelling, region-prefixed outside
+        us-east-1, or ``None`` when the storage type bills no IOPS.
     """
-    base = _RDS_IOPS.get(storage_type)
+    table = _RDS_MULTI_AZ_IOPS if multi_az else _RDS_IOPS
+    base = table.get(storage_type)
     return regional(base, region) if base else None
 
 

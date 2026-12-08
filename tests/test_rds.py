@@ -933,6 +933,40 @@ class TestRDSDecomposition:
         assert iops_item.rate == Decimal("0.10")
         assert iops_item.cost > Decimal("0")
 
+    def test_price_rds_multi_az_decomposition(self, pricing_loader: PricingLoader) -> None:
+        """Multi-AZ uses AWS's distinct spellings and only doubles the instance rate."""
+        single = pricing_loader.price_rds(
+            engine="postgres",
+            db_instance_class="db.r5.large",
+            allocated_storage=100,
+            storage_type="gp3",
+            iops=4000,
+            region="us-east-1",
+            backup_storage_gb=50.0,
+        )
+        multi = pricing_loader.price_rds(
+            engine="postgres",
+            db_instance_class="db.r5.large",
+            allocated_storage=100,
+            storage_type="gp3",
+            iops=4000,
+            multi_az=True,
+            region="us-east-1",
+            backup_storage_gb=50.0,
+        )
+
+        assert [item.usage_type for item in multi] == [
+            "Multi-AZUsage:db.r5.large",
+            "RDS:Multi-AZ-GP3-Storage",
+            "RDS:Multi-AZ-GP3-PIOPS",
+            "RDS:ChargedBackupUsage",
+        ]
+        assert multi[0].rate == single[0].rate * 2
+        # Only the spelling changes: every other line keeps its rate and quantity.
+        assert [(item.quantity, item.rate) for item in multi[1:]] == [
+            (item.quantity, item.rate) for item in single[1:]
+        ]
+
     def test_price_rds_fallback_decomposition(self, pricing_loader: PricingLoader) -> None:
         """Test that fallback RDS pricing decomposes into >= 4 line items."""
         items = pricing_loader.price_rds(

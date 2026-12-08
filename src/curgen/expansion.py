@@ -23,6 +23,7 @@ import polars as pl
 from curgen.billing_interval import BillingInterval
 from curgen.focus_metadata import focus_service_info
 from curgen.pricing import LineItem, PricingLoader
+from curgen.usage_types import rds_instance
 
 # CUR column headers following AWS CUR specification (legacy 1.0 schema)
 CUR_COLUMNS: list[str] = [
@@ -504,7 +505,7 @@ def get_interval_cur_metadata(
         )
         return _IntervalCURMetadata(
             product_code="AmazonRDS",
-            usage_type=f"InstanceUsage:{db_instance_class}",
+            usage_type=rds_instance(db_instance_class, multi_az=multi_az),
             base_rate=rate,
             base_cost=rate,
             instance_type=db_instance_class,

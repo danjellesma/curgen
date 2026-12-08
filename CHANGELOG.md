@@ -34,6 +34,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   compensated `sum()` (gh-100425), which 3.11 does not reproduce.
 - **The project moved to [danjellesma/curgen](https://github.com/danjellesma/curgen).** The docs are now at <https://danjellesma.github.io/curgen/>, and the package metadata, links and docs point there. The old `AOTCLabs/curgen` repository is archived.
 - The Output Format Spec moves to **3.9**.
+- **RDS Multi-AZ line items use AWS's Multi-AZ usage types.** Instances bill
+  `Multi-AZUsage:<class>` instead of `InstanceUsage:<class>`, and storage and provisioned IOPS
+  bill the `RDS:Multi-AZ-*` names (`RDS:Multi-AZ-GP3-Storage`, `RDS:Multi-AZ-PIOPS`, ...).
+  Prices, quantities and Reserved Instance coverage are unchanged, and Multi-AZ DB clusters
+  remain unmodelled (fixes #23).
 
 ### Fixed
 

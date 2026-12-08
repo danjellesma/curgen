@@ -75,6 +75,7 @@ METER_CASES: list[tuple[str, str, str]] = [
     ("Node:dc2.large", "Compute Usage", "Hrs"),
     # RDS.
     ("InstanceUsage:db.m5.large", "Compute Usage", "Hrs"),
+    ("Multi-AZUsage:db.m5.large", "Compute Usage", "Hrs"),
     ("RDS:GP3-Storage", "Storage", "GB-Mo"),
     ("RDS:PIOPS-Storage", "Storage", "GB-Mo"),
     ("RDS:GP3-PIOPS", "Provisioned IOPS", "IOPS-Mo"),

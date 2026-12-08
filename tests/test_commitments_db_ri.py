@@ -34,6 +34,7 @@ import pytest
 
 from curgen.billing_interval import BillingInterval
 from curgen.commitments import (
+    CommitmentLedger,
     CommitmentPricingProvider,
     PaymentOption,
     PeriodRIAccumulator,
@@ -43,7 +44,12 @@ from curgen.commitments import (
     ri_covers_row,
     uncovered_to_allocated,
 )
-from curgen.commitments.adapter import build_interval_line_items, build_window_usage_rows
+from curgen.commitments.adapter import (
+    build_interval_line_items,
+    build_window_usage_rows,
+    instance_type_from_usage_type,
+    resolve_ri_on_demand_rates,
+)
 from curgen.commitments.records import HourlyUsageRow
 from curgen.director import FluxDirector
 from curgen.focus_files import focus_parquet_files
@@ -53,6 +59,7 @@ from curgen.observers.focus import FocusObserver
 from curgen.observers.ground_truth import GroundTruthObserver
 from curgen.pricing import PricingLoader
 from curgen.scenario import ScenarioConfig, resolve_payer_account_ids
+from curgen.usage_types import rds_instance
 
 ANCHOR = datetime(2024, 1, 1, tzinfo=UTC)
 HOUR_END = ANCHOR + timedelta(hours=1)
@@ -74,9 +81,9 @@ _PRODUCT_CODES: dict[str, str] = {
     "redshift": "AmazonRedshift",
 }
 
-#: CUR usage-type prefix each RI service encodes its instance type in.
+#: CUR usage-type prefix each non-RDS RI service encodes its instance type in.
+#: The RDS helper below spells Multi-AZ rows through :func:`rds_instance`.
 _USAGE_PREFIXES: dict[str, str] = {
-    "rds": "InstanceUsage:",
     "elasticache": "NodeUsage:",
     "opensearch": "ESInstance:",
     "redshift": "Node:",
@@ -166,7 +173,11 @@ def _row(
     if product_code is None:
         product_code = _PRODUCT_CODES[service]
     if usage_type is None:
-        usage_type = f"{_USAGE_PREFIXES[service]}{instance_type}"
+        usage_type = (
+            rds_instance(instance_type, multi_az=multi_az)
+            if service == "rds"
+            else f"{_USAGE_PREFIXES[service]}{instance_type}"
+        )
     if engine is None:
         engine = _DEFAULT_ENGINES.get(service, "")
     return HourlyUsageRow(
@@ -239,6 +250,44 @@ def test_rds_multi_az_ri_flexes_across_sizes_and_deployments() -> None:
         )
         is True
     )
+
+
+def test_rds_multi_az_usage_type_still_matches_and_resolves_its_od_rate() -> None:
+    """A Multi-AZ row is spelled ``Multi-AZUsage:`` and still covered.
+
+    The RI's own on-demand rate is resolved from the same price list call, so
+    an instance-item filter that knows only the single-AZ prefix leaves the
+    rate unresolved and fails here.
+    """
+    ri = _ri("rds", "db.r5.large", engine="postgres", deployment_option="Multi-AZ")
+    row = _row(multi_az=True, usage_type="Multi-AZUsage:db.r5.large")
+
+    assert instance_type_from_usage_type("rds", row.usage_type) == "db.r5.large"
+    assert ri_covers_row(ri, row, {}) is True
+
+    ledger = CommitmentLedger()
+    ledger.add(ri)
+    loader = PricingLoader()
+    rates = resolve_ri_on_demand_rates(ledger, loader)
+
+    multi_az_instance = loader.price_rds(
+        engine="postgres",
+        db_instance_class="db.r5.large",
+        allocated_storage=20,
+        storage_type="gp2",
+        multi_az=True,
+        region=REGION,
+    )[0]
+    single_az_instance = loader.price_rds(
+        engine="postgres",
+        db_instance_class="db.r5.large",
+        allocated_storage=20,
+        storage_type="gp2",
+        multi_az=False,
+        region=REGION,
+    )[0]
+    assert rates[ri.commitment_id] == multi_az_instance.rate
+    assert rates[ri.commitment_id] == single_az_instance.rate * 2
 
 
 def test_rds_multi_az_ri_does_not_cover_other_engines_regions_accounts_or_usage() -> None:
@@ -590,7 +639,7 @@ def test_rds_storage_iops_and_backup_rows_stay_uncovered(
     result = _allocate([instance, storage, iops, backup], [ri], pricing)
 
     assert [covered.usage_type for covered in result.allocated_rows] == [
-        "InstanceUsage:db.r5.large"
+        "Multi-AZUsage:db.r5.large"
     ]
     assert [row.usage_type for row in result.remaining_uncovered] == [
         "RDS:GP3-Storage",
@@ -1097,15 +1146,17 @@ def test_storage_iops_and_backup_rows_are_usage(reconciled_run: _ReconciledRun) 
             SELECT DISTINCT line_item_usage_type FROM read_parquet('{p}')
             WHERE (line_item_product_code = 'AmazonRDS'
                    AND line_item_usage_type IN (
-                       'RDS:GP3-Storage', 'RDS:GP3-PIOPS', 'RDS:ChargedBackupUsage'))
+                       'RDS:Multi-AZ-GP3-Storage',
+                       'RDS:Multi-AZ-GP3-PIOPS',
+                       'RDS:ChargedBackupUsage'))
                OR (line_item_product_code = 'AmazonES'
                    AND line_item_usage_type = 'ES:GP3-Storage')
             """,
         )
     }
     assert usage_types == {
-        "RDS:GP3-Storage",
-        "RDS:GP3-PIOPS",
+        "RDS:Multi-AZ-GP3-Storage",
+        "RDS:Multi-AZ-GP3-PIOPS",
         "RDS:ChargedBackupUsage",
         "ES:GP3-Storage",
     }
@@ -1118,7 +1169,9 @@ def test_storage_iops_and_backup_rows_are_usage(reconciled_run: _ReconciledRun) 
             SELECT DISTINCT line_item_line_item_type FROM read_parquet('{p}')
             WHERE (line_item_product_code = 'AmazonRDS'
                    AND line_item_usage_type IN (
-                       'RDS:GP3-Storage', 'RDS:GP3-PIOPS', 'RDS:ChargedBackupUsage'))
+                       'RDS:Multi-AZ-GP3-Storage',
+                       'RDS:Multi-AZ-GP3-PIOPS',
+                       'RDS:ChargedBackupUsage'))
                OR (line_item_product_code = 'AmazonES'
                    AND line_item_usage_type = 'ES:GP3-Storage')
             """,

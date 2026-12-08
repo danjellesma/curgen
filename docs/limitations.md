@@ -26,8 +26,7 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   AWS region code (`USW2-BoxUsage:...`, `EU-Requests-Tier1`, `APS1-NatGateway-Hours`);
   us-east-1 is unprefixed except API Gateway and Secrets Manager (`USE1-`) and KMS (the full
   region name, `us-east-1-KMS-Keys`). CloudFront remains unprefixed until its edge-geography
-  mapping lands. The remaining differences are CloudFront geography and the RDS Multi-AZ
-  spellings.
+  mapping lands. CloudFront edge-geography prefixes are the only remaining difference.
 - **Some columns are out of scope, not merely null.** The remaining always-null columns are the
   `discount_*` family, the `split_line_item_*` columns (split cost allocation), the
   `capacity_reservation_*` columns, `line_item_tax_type`, `line_item_user_identifier`,
