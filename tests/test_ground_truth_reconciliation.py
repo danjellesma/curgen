@@ -55,6 +55,7 @@ marked ``slow`` and run in ``make test``.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -97,8 +98,22 @@ SCENARIOS = [
 TOLERANCE = 1e-6
 
 
-def _run_scenario(scenario_relpath: str, output_dir: Path) -> list[dict[str, Any]]:
-    """Run one scenario with both observers and return its ground-truth records."""
+@dataclass(frozen=True)
+class _Run:
+    """One scenario's ground-truth records plus what its director refused or skipped."""
+
+    records: list[dict[str, Any]]
+    zero_match_events: list[Any]
+    refused_actions: list[Any]
+
+
+def _run_scenario(scenario_relpath: str, output_dir: Path) -> _Run:
+    """Run one scenario with both observers.
+
+    Every check in this module reads the same run. Observers only read world
+    state (the Director-Observer contract), so the refusal and zero-match lists
+    are the same as in an observer-free run.
+    """
     scenario_path = SCENARIOS_DIR / scenario_relpath
     scenario = load_scenario(str(scenario_path))
 
@@ -130,7 +145,11 @@ def _run_scenario(scenario_relpath: str, output_dir: Path) -> list[dict[str, Any
         for line in path.read_text().splitlines():
             if line.strip():
                 records.append(json.loads(line))
-    return records
+    return _Run(
+        records=records,
+        zero_match_events=list(director.zero_match_events),
+        refused_actions=list(director.refused_actions),
+    )
 
 
 def _reconciliation_errors(records: list[dict[str, Any]]) -> list[str]:
@@ -171,66 +190,46 @@ def _reconciliation_errors(records: list[dict[str, Any]]) -> list[str]:
     return errors
 
 
-class TestGroundTruthSelfConsistency:
-    """Per-event deltas must integrate to the checkpoint totals."""
+@pytest.mark.parametrize("scenario_relpath", SCENARIOS)
+def test_scenario_answer_key_is_sound(scenario_relpath: str, tmp_path: Path) -> None:
+    """One run per scenario, three checks on it.
 
-    @pytest.mark.parametrize("scenario_relpath", SCENARIOS)
-    def test_deltas_reconcile_with_checkpoints(self, scenario_relpath: str, tmp_path: Path) -> None:
-        """baseline + sum(cost_delta) == total_expected_cost at every hour."""
-        records = _run_scenario(scenario_relpath, tmp_path)
-
-        errors = _reconciliation_errors(records)
-        assert not errors, (
-            f"{scenario_relpath}: ground truth does not reconcile with itself. "
-            "Per-event cost_delta records disagree with the hourly checkpoints, "
-            "so the answer key cannot be used to validate cost-change detection. "
-            "Likely a priced mutation that changes cost without notifying "
-            "observers, or a delta computed from base state instead of "
-            "is_billable().\n  "
-            + "\n  ".join(errors[:10])
-            + (f"\n  ... and {len(errors) - 10} more" if len(errors) > 10 else "")
-        )
-
-    @pytest.mark.parametrize("scenario_relpath", SCENARIOS)
-    def test_every_scenario_writes_both_record_shapes(
-        self, scenario_relpath: str, tmp_path: Path
-    ) -> None:
-        """A scenario that emits no deltas would reconcile vacuously.
-
-        ``simple_lifecycle`` and friends do both, but a scenario that silently
-        stopped producing ``state_change`` records would pass the reconciliation
-        above while being useless as an answer key.
-        """
-        records = _run_scenario(scenario_relpath, tmp_path)
-
-        shapes = {r.get("event_type") for r in records}
-        assert "hourly_checkpoint" in shapes, f"{scenario_relpath}: no checkpoints written"
-        assert "state_change" in shapes, f"{scenario_relpath}: no cost_delta records written"
-
-
-class TestScenariosRunAsWritten:
-    """Every shipped scenario's scripted events do what they say.
-
-    A refused action or a zero-match event means part of the scenario silently
-    did nothing, so the answer key describes a run that did not happen.
-    Before selectors were scoped to the action's
-    resource type, ``large_multi_service`` alone had 341 refused targets.
-    Pricing fallbacks are deliberately not asserted here: they are a known,
-    tracked gap, not a scenario authoring error.
+    These were three tests that each re-ran all 17 scenarios. They are one test
+    so each scenario is simulated once (a third of the cost) on every worker
+    layout, and they fail with the same messages.
     """
+    run = _run_scenario(scenario_relpath, tmp_path)
 
-    @pytest.mark.parametrize("scenario_relpath", SCENARIOS)
-    def test_no_refused_or_zero_match_events(self, scenario_relpath: str, tmp_path: Path) -> None:
-        scenario_path = SCENARIOS_DIR / scenario_relpath
-        director = FluxDirector(
-            scenario=load_scenario(str(scenario_path)),
-            output_dir=tmp_path,
-            scenario_path=str(scenario_path),
-        )
-        director.run()
+    # 1. Both record shapes are written. A scenario that emits no deltas would
+    # reconcile vacuously: one that silently stopped producing state_change
+    # records would pass check 2 while being useless as an answer key.
+    shapes = {r.get("event_type") for r in run.records}
+    assert "hourly_checkpoint" in shapes, f"{scenario_relpath}: no checkpoints written"
+    assert "state_change" in shapes, f"{scenario_relpath}: no cost_delta records written"
 
-        assert director.zero_match_events == [], scenario_relpath
-        assert director.refused_actions == [], (
-            f"{scenario_relpath}: {len(director.refused_actions)} refused actions, first: "
-            f"{director.refused_actions[:3]}"
-        )
+    # 2. Per-event deltas integrate to the checkpoint totals:
+    # baseline + sum(cost_delta) == total_expected_cost at every hour.
+    errors = _reconciliation_errors(run.records)
+    assert not errors, (
+        f"{scenario_relpath}: ground truth does not reconcile with itself. "
+        "Per-event cost_delta records disagree with the hourly checkpoints, "
+        "so the answer key cannot be used to validate cost-change detection. "
+        "Likely a priced mutation that changes cost without notifying "
+        "observers, or a delta computed from base state instead of "
+        "is_billable().\n  "
+        + "\n  ".join(errors[:10])
+        + (f"\n  ... and {len(errors) - 10} more" if len(errors) > 10 else "")
+    )
+
+    # 3. Every scripted event does what it says. A refused action or a
+    # zero-match event means part of the scenario silently did nothing, so the
+    # answer key describes a run that did not happen.
+    # Before selectors were scoped to the action's resource type,
+    # large_multi_service alone had 341 refused targets. Pricing fallbacks are
+    # deliberately not asserted: they are a known, tracked gap, not a
+    # scenario authoring error.
+    assert run.zero_match_events == [], scenario_relpath
+    assert run.refused_actions == [], (
+        f"{scenario_relpath}: {len(run.refused_actions)} refused actions, first: "
+        f"{run.refused_actions[:3]}"
+    )

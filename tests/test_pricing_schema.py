@@ -10,6 +10,7 @@ both directions statically, by parsing every ``_lookup``/``_traverse`` call in
 from __future__ import annotations
 
 import ast
+import contextlib
 import copy
 import hashlib
 import importlib.util
@@ -19,6 +20,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from unittest import mock
 
 import jsonschema
 import pytest
@@ -194,10 +196,27 @@ def _strict_artifact() -> dict[str, Any]:
     return data
 
 
-def _validate(tmp_path: Path, data: dict[str, Any], *, denylist: Path | None = None) -> list[str]:
+def _validate(
+    tmp_path: Path,
+    data: dict[str, Any],
+    *,
+    denylist: Path | None = None,
+    json_schema: bool = True,
+) -> list[str]:
+    """Run the import gate (without scenarios) and return its errors.
+
+    ``json_schema=False`` skips only :func:`check_schema`, which spends ~5s
+    validating the whole 5.7 MB artifact. Use it for rejection tests whose
+    expected error comes from a different check: they assert that error is
+    *present*, so a schema error alongside it could never fail them anyway.
+    Tests asserting an exact error list, or an error the schema raises, keep it.
+    """
     path = tmp_path / "aws_pricing.json"
     path.write_text(json.dumps(data, sort_keys=True, indent=2) + "\n")
-    report = import_pricing.validate(path, denylist=denylist, run_scenarios=False)
+    with contextlib.ExitStack() as stack:
+        if not json_schema:
+            stack.enter_context(mock.patch.object(import_pricing, "check_schema", lambda *_: None))
+        report = import_pricing.validate(path, denylist=denylist, run_scenarios=False)
     errors: list[str] = report.errors
     return errors
 
@@ -209,7 +228,7 @@ def test_import_accepts_complete_strict_artifact(tmp_path: Path) -> None:
 def test_import_rejects_missing_key_not_listed_as_omitted(tmp_path: Path) -> None:
     data = _strict_artifact()
     del data["services"]["natgateway"]["us-east-1"]["data_processing_per_gb"]
-    errors = _validate(tmp_path, data)
+    errors = _validate(tmp_path, data, json_schema=False)
     assert any("natgateway.us-east-1.data_processing_per_gb" in e for e in errors), errors
 
 
@@ -230,7 +249,7 @@ def test_import_requires_provenance_from_2_1(tmp_path: Path) -> None:
 def test_import_rejects_unaccounted_service(tmp_path: Path) -> None:
     data = _strict_artifact()
     data["provenance"]["exported_services"] = [s for s in SERVICES if s != "kms"]
-    assert any("unaccounted ['kms']" in e for e in _validate(tmp_path, data))
+    assert any("unaccounted ['kms']" in e for e in _validate(tmp_path, data, json_schema=False))
 
 
 @pytest.mark.parametrize(
@@ -244,7 +263,7 @@ def test_import_rejects_unaccounted_service(tmp_path: Path) -> None:
 def test_import_rejects_builtin_forbidden_content(tmp_path: Path, notes: str) -> None:
     data = _strict_artifact()
     data["provenance"]["curation_notes"] = notes
-    assert any("forbidden content" in e for e in _validate(tmp_path, data))
+    assert any("forbidden content" in e for e in _validate(tmp_path, data, json_schema=False))
 
 
 def test_import_rejects_denylisted_names(tmp_path: Path) -> None:
@@ -252,13 +271,16 @@ def test_import_rejects_denylisted_names(tmp_path: Path) -> None:
     denylist.write_text("secretproject\n")
     data = _strict_artifact()
     data["provenance"]["curation_notes"] = "exported by SecretProject"
-    assert any("forbidden content" in e for e in _validate(tmp_path, data, denylist=denylist))
+    assert any(
+        "forbidden content" in e
+        for e in _validate(tmp_path, data, denylist=denylist, json_schema=False)
+    )
 
 
 def test_import_requires_a_date_for_every_exported_services_offer(tmp_path: Path) -> None:
     data = _strict_artifact()
     del data["provenance"]["offers"]["AWSDataTransfer"]
-    errors = _validate(tmp_path, data)
+    errors = _validate(tmp_path, data, json_schema=False)
     assert any("s3's offer(s) ['AWSDataTransfer']" in e for e in errors), errors
 
 
@@ -272,7 +294,10 @@ def test_import_rejects_globs_that_cover_a_whole_region_block(tmp_path: Path, gl
 def test_import_rejects_dropped_region(tmp_path: Path) -> None:
     data = _strict_artifact()
     del data["services"]["kms"]["eu-west-1"]
-    assert any("kms: regions dropped: ['eu-west-1']" in e for e in _validate(tmp_path, data))
+    assert any(
+        "kms: regions dropped: ['eu-west-1']" in e
+        for e in _validate(tmp_path, data, json_schema=False)
+    )
 
 
 def test_import_rejects_out_of_bounds_price(tmp_path: Path) -> None:
@@ -287,14 +312,38 @@ def test_import_checks_manifest_sha256(tmp_path: Path) -> None:
     path.write_text(json.dumps(data))
     manifest = {"schema_version": data["version"], "sha256": hashlib.sha256(b"other").hexdigest()}
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
-    report = import_pricing.validate(path, denylist=None, run_scenarios=False)
+    with mock.patch.object(import_pricing, "check_schema", lambda *_: None):
+        report = import_pricing.validate(path, denylist=None, run_scenarios=False)
     assert any("sha256 mismatch" in e for e in report.errors)
 
 
+def test_fallback_comparison_covers_every_scenario_but_the_10k_scale_runs() -> None:
+    paths = {
+        p.relative_to(REPO_ROOT / "scenarios").as_posix() for p in import_pricing.scenario_paths()
+    }
+    assert {"teaching/baseline_example.yaml", "scale/large_multi_service.yaml"} <= paths
+    assert {"archetypes/mid_size_saas.yaml", "scale/1k_resources.yaml"} <= paths
+    assert not any(p.startswith("presets/") or "10k" in p or "50k" in p for p in paths)
+
+
 @pytest.mark.slow
-def test_import_rejects_exported_service_that_still_falls_back(tmp_path: Path) -> None:
+def test_import_rejects_exported_service_that_still_falls_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """End to end through the scenario runs. Remove a class a bundled scenario
-    uses; the gate must reject the resulting fallback unless it is omitted."""
+    uses; the gate must reject the resulting fallback unless it is omitted.
+
+    The gate runs each scenario through the CLI twice per validation (current and
+    candidate artifact). Only ``baseline_example`` is needed to exercise it: it is
+    the smallest scenario that launches a ``db.r5.xlarge`` postgres instance.
+    Running the full comparison set here took ~4 minutes for no extra coverage;
+    which scenarios the gate selects is checked by the test above.
+    """
+    monkeypatch.setattr(
+        import_pricing,
+        "scenario_paths",
+        lambda: [REPO_ROOT / "scenarios" / "teaching" / "baseline_example.yaml"],
+    )
     data = _strict_artifact()
     for region in data["services"]["rds"].values():
         region["postgres"].pop("db.r5.xlarge", None)
