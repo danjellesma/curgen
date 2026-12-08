@@ -35,17 +35,35 @@ uv run curgen run --scenario=scenarios/teaching/cost_change_detection.yaml --dry
 
 Everything runs through uv. There is no virtualenv to activate and no global install.
 
+### Secret scanning before you commit
+
+```bash
+uvx pre-commit install    # installs the git hook from .pre-commit-config.yaml
+```
+
+The hook runs [gitleaks](https://github.com/gitleaks/gitleaks) on your staged changes, using the
+allowlists in `.gitleaks.toml`, and stops the commit on a hit. `uvx pre-commit run gitleaks`
+re-runs it without committing. GitHub secret scanning with push protection is enabled on the
+repository too, so a real credential is also blocked at push time.
+
+The project simulates AWS bills, so its tests and pricing tables contain fake secret ARNs, secret
+IDs and `_per_month` price keys that trip the generic API-key rule. The allowlist is scoped to
+that rule and to those shapes; never widen it to silence a finding instead of inspecting it. The
+hook builds gitleaks from source on first use, so it needs a Go toolchain.
+
 ## Before you open a pull request
 
 ```bash
 make all         # lint + typecheck + test
-make ci          # what CI runs, including a random-PYTHONHASHSEED pass
+make ci          # mirrors the pull-request checks, both hash seeds
 ```
 
-GitHub Actions checks pull requests (`.github/workflows/ci.yml`): lint and typecheck, the
+GitHub Actions on github.com/danjellesma/curgen is the merge gate: a pull request merges only
+once the `CI OK` check passes, and Actions minutes are free for this public repository. The
+workflow files are in `.github/workflows/`. `ci.yml` checks pull requests: lint and typecheck, the
 fast suite under `PYTHONHASHSEED=0`, and a check that the built wheel installs and runs outside
 the checkout. A strict docs build (`.github/workflows/docs.yml`) runs when the site's sources
-change. To save Actions minutes, CI is selective:
+change. To keep runs short, CI is selective:
 
 - It runs only for changes to code, tests, data, the build or the reference docs, and skips
   draft pull requests. A change to hand-written docs runs only the docs build.
