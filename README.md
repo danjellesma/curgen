@@ -13,6 +13,7 @@
   <a href="https://pypi.org/project/curgen/"><img src="https://badgen.net/pypi/python/curgen" alt="Python versions"></a>
   <a href="https://github.com/danjellesma/curgen/actions/workflows/ci.yml"><img src="https://github.com/danjellesma/curgen/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://danjellesma.github.io/curgen/"><img src="https://badgen.net/badge/docs/danjellesma.github.io/blue" alt="Docs"></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/danjellesma/curgen"><img src="https://api.scorecard.dev/projects/github.com/danjellesma/curgen/badge" alt="OpenSSF Scorecard"></a>
   <a href="https://github.com/danjellesma/curgen/blob/main/LICENSE"><img src="https://badgen.net/badge/license/Apache-2.0/blue" alt="License: Apache-2.0"></a>
 </p>
 

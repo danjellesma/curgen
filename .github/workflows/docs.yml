@@ -46,12 +46,13 @@ jobs:
       - run: uv run --locked --only-group docs zensical build --clean --strict
 
   deploy:
+    name: Deploy docs
     # GitHub Pages on the Free plan only serves public repositories.
     if: github.event_name != 'pull_request' && !github.event.repository.private
     permissions:
       contents: read
-      pages: write
-      id-token: write
+      pages: write # deploy the built site to GitHub Pages
+      id-token: write # authenticate GitHub Pages deployment via OIDC
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
