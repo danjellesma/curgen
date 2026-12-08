@@ -9,6 +9,8 @@ useDefault = true
 description = "Secrets Manager ARNs and secret_id attributes in simulated data."
 targetRules = ["generic-api-key"]
 regexTarget = "line"
+condition = "AND"
+paths = ['''^tests/''', '''^src/curgen/''', '''^docs/reference/''']
 regexes = [
   '''arn:aws:secretsmanager:[a-z0-9-]+:\d+:secret:''',
   '''secret_id\s*==?\s*"''',
@@ -18,4 +20,6 @@ regexes = [
 description = "Pricing lookup keys that end in _per_month."
 targetRules = ["generic-api-key"]
 regexTarget = "line"
+condition = "AND"
+paths = ['''^src/curgen/pricing\.py$''', '''^docs/reference/''']
 regexes = ['''(key|secret)_per_month''']
