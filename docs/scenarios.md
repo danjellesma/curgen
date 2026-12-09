@@ -25,6 +25,7 @@ has small, focused examples, and `scenarios/archetypes/` has two realistic multi
 | `patterns` | no | Recurring calendar-driven changes, compiled into scripted events |
 | `anomalies` | no | Labelled cost events, written to `ground_truth/anomalies.json` |
 | `commitments` | no | Reserved Instances and Savings Plans the scenario holds (see below) |
+| `marketplace_subscriptions` | no | AWS Marketplace software billed under the AWS Marketplace entity (see below) |
 | `output` | no | Only `ground_truth_enabled` affects anything (see below) |
 | `scenario_name` | no | Used for the run directory name and the output banner |
 | `version` | no | Free-form |
@@ -463,6 +464,53 @@ same payer. The owner is served first, then linked members; see
 
 ---
 
+## `marketplace_subscriptions`
+
+Third-party software bought through AWS Marketplace. AWS bills it, but under a separate billing
+entity, with the seller as seller of record and at a price no commitment or discount touches. Use
+this section to test tooling that splits Marketplace spend from AWS spend, or that must leave it
+out of commitment coverage.
+
+```yaml
+marketplace_subscriptions:
+  - name: "observability"                 # unique; also the source of the agreement ID
+    product_name: "Acme Observability Pro"
+    seller: "Acme Monitoring, Inc."
+    hourly_fee: "0.75"                    # USD per active hour
+    end_hour: 72                          # cancelled at hour 72; omit to run to the end
+    tags:
+      Team: "platform"
+
+  - name: "vulnerability-scanner"
+    product_name: "Example Vulnerability Scanner"
+    seller: "Example Security LLC"
+    monthly_fee: "1200.00"                # USD at the start, then at each new month
+    start_hour: 6
+    account_id: "200000000000"            # default: the first declared account
+    region: "us-east-1"                   # default: that account's first region
+```
+
+Set exactly one of `hourly_fee` and `monthly_fee`:
+
+- **`hourly_fee`** bills one `Usage` line item for every hour from `start_hour` (default 0) up to
+  `end_hour`.
+- **`monthly_fee`** bills a `Fee` line item when the subscription starts and another at 00:00 UTC
+  on the first of every later month it is active. Fees are not prorated.
+
+`product_code` defaults to a stable code derived from the seller and product name, and
+`usage_type` to a CURGen spelling; set either to match what your tooling expects. A product code
+that looks like an AWS service code (`Amazon...`, `AWS...`) is rejected. So are a duplicate
+`name`, an undeclared account or region, and a `start_hour` at or past the end of the run. How
+the rows appear in CUR 2.0, FOCUS and ground truth is in the
+[Output Format Spec](OUTPUT_FORMAT_SPEC.md#aws-marketplace-line-items).
+
+Subscriptions are declared, not scripted: no action starts or cancels one, and they draw nothing
+from the scenario's random seed, so adding one never changes any other row.
+`teaching/marketplace.yaml` pairs both kinds with a Compute Savings Plan that has unused
+commitment every hour and still covers none of the Marketplace rows.
+
+---
+
 ## `output`
 
 ```yaml
@@ -529,6 +577,7 @@ not examples.
 | `teaching/reserved_instances.yaml` | Regional and zonal EC2 RIs, an upfront `Fee`, monthly `RIFee`, and expiry |
 | `teaching/savings_plans.yaml` | EC2 Instance and Compute SPs, covered/negation pairs, a finite hourly commitment |
 | `teaching/consolidated_commitments.yaml` | RI and SP sharing across a payer hierarchy |
+| `teaching/marketplace.yaml` | Hourly and monthly AWS Marketplace subscriptions that a Savings Plan never covers, across a month boundary |
 | `teaching/commitment_anomalies.yaml` | Three labelled commitment anomalies: RI expiry, underutilised RI after rightsizing, instance-family drift missing an EC2 Instance SP |
 | `archetypes/saas_startup.yaml` | Baseline + waste + patterns + anomalies + stochastic, all together |
 | `archetypes/mid_size_saas.yaml` | The same, wider service mix |

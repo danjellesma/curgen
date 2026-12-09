@@ -27,6 +27,7 @@ from curgen.commitments.models import (
 )
 from curgen.commitments.normalization import parse_instance_family_and_size
 from curgen.data import data_root
+from curgen.marketplace import MarketplaceSubscriptionConfig
 from curgen.selector import validate_selector_string
 
 logger = logging.getLogger(__name__)
@@ -1793,6 +1794,9 @@ class ScenarioConfig(BaseModel):
         seed: Random seed for deterministic generation.
         scripted_events: List of scripted infrastructure events.
         stochastic_events: Optional stochastic event configuration.
+        commitments: Reserved Instances and Savings Plans the simulation holds.
+        marketplace_subscriptions: AWS Marketplace subscriptions (see
+            :mod:`curgen.marketplace`).
         baseline: Optional pre-existing resources at simulation start.
         tagging_policy: Optional tagging compliance configuration.
         output: Output format configuration.
@@ -1816,6 +1820,10 @@ class ScenarioConfig(BaseModel):
     commitments: list[CommitmentConfig] = Field(
         default_factory=list,
         description="Reserved Instances and Savings Plans the simulation holds",
+    )
+    marketplace_subscriptions: list[MarketplaceSubscriptionConfig] = Field(
+        default_factory=list,
+        description="AWS Marketplace subscriptions billed under the AWS Marketplace entity",
     )
     baseline: BaselineConfig | None = Field(
         default=None, description="Pre-existing resources at simulation start"
@@ -1866,6 +1874,42 @@ class ScenarioConfig(BaseModel):
                 f"{owner!r}, which is not a declared account id. Declared accounts: "
                 f"{', '.join(sorted(declared))}."
             )
+        return self
+
+    @model_validator(mode="after")
+    def validate_marketplace_subscriptions(self) -> ScenarioConfig:
+        """Reject a Marketplace subscription that cannot bill as declared.
+
+        Names must be unique (they identify the agreement), the account and region must be
+        declared, and the subscription must start inside the run -- one that starts at or after
+        the end would silently bill nothing.
+        """
+        regions_by_account = {account.id: account.regions for account in self.simulation.accounts}
+        seen: set[str] = set()
+        duration_hours = self.simulation.duration_hours
+        for index, subscription in enumerate(self.marketplace_subscriptions):
+            label = f"Marketplace subscription {subscription.name!r} (marketplace_subscriptions[{index}])"
+            if subscription.name in seen:
+                raise ValueError(f"{label} reuses a name; subscription names must be unique.")
+            seen.add(subscription.name)
+            account_id = subscription.account_id or self.simulation.accounts[0].id
+            if account_id not in regions_by_account:
+                raise ValueError(
+                    f"{label} has account_id {account_id!r}, which is not a declared account id. "
+                    f"Declared accounts: {', '.join(sorted(regions_by_account))}."
+                )
+            if subscription.region is not None and (
+                subscription.region not in regions_by_account[account_id]
+            ):
+                raise ValueError(
+                    f"{label} has region {subscription.region!r}, which account {account_id} "
+                    f"does not declare. Its regions: {', '.join(regions_by_account[account_id])}."
+                )
+            if subscription.start_hour >= duration_hours:
+                raise ValueError(
+                    f"{label} starts at hour {subscription.start_hour}, at or after the "
+                    f"simulation duration ({duration_hours} hours), so it would never bill."
+                )
         return self
 
     @model_validator(mode="after")

@@ -154,6 +154,13 @@ Ground-truth `hourly_checkpoint` records expose both per program in `ri_utilizat
 `sp_utilization_pct`, `ri_coverage_pct` and `sp_coverage_pct`; the
 [output spec](OUTPUT_FORMAT_SPEC.md) defines the fields.
 
+### AWS Marketplace / billing entity
+Third-party software bought through AWS. It appears on the same bill but under a different
+`bill_billing_entity` (`AWS Marketplace` rather than `AWS`), with the seller as seller of record in
+`line_item_legal_entity`. Commitments and AWS discounts never apply to it, so Marketplace spend is
+the usual exclusion when measuring commitment coverage. A scenario declares subscriptions under
+`marketplace_subscriptions` ([Scenarios](scenarios.md#marketplace_subscriptions)).
+
 ---
 
 ## Scenario authoring — the inputs

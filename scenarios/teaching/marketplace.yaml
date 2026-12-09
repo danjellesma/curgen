@@ -1,0 +1,86 @@
+# AWS Marketplace Teaching Scenario
+#
+# Purpose: show how third-party software bought through AWS Marketplace lands
+# in CUR 2.0 and FOCUS next to ordinary AWS usage, and that no commitment ever
+# discounts it.
+#
+# What this scenario teaches:
+#   1. Marketplace rows bill under `bill_billing_entity = "AWS Marketplace"`
+#      with the seller as `line_item_legal_entity` and the listing's own
+#      product code, so a tool can split Marketplace spend from AWS spend.
+#   2. An hourly subscription renders one `Usage` row per active hour; a
+#      monthly subscription renders one `Fee` row when it starts and another
+#      at the start of every later calendar month it is still active.
+#   3. Savings Plans never cover Marketplace charges. The Compute Savings Plan
+#      below commits to more than the EC2 usage it can cover, so it carries
+#      unused commitment every hour -- and the Marketplace rows still bill at
+#      their full price as plain `Usage`.
+#   4. The run crosses a month boundary, so the monthly fee appears in both
+#      the 2024-01 and 2024-02 billing periods.
+#
+# Expected cost behavior (us-east-1, account 200000000000):
+#   Hours  0-71: "Acme Observability Pro" bills $0.75/hr (`Usage`, AWS
+#                Marketplace, seller "Acme Monitoring, Inc.").
+#   Hour  12:    "Example Vulnerability Scanner" starts -> one $1,200 `Fee`
+#                row (2024-01-30T12:00Z).
+#   Hour  42:    2024-02-01T00:00Z -> the second $1,200 monthly `Fee`.
+#   Hour  72:    the observability subscription is cancelled; its rows stop
+#                and ground truth records a -$0.75/hr state_change.
+#   Throughout:  one m5.large ($0.096/hr on-demand, $0.06912/hr at the plan
+#                rate) is fully covered by the $0.08/hr Compute Savings Plan,
+#                which has commitment to spare.
+#
+# Ground truth: hourly subscriptions start and stop as `state_change` records
+# (resource_type `marketplace_subscription`) and count towards each hourly
+# checkpoint's `total_expected_cost`. Monthly fees are one-off charges, recorded
+# as `marketplace_charge` events rather than folded into the hourly run rate.
+
+scenario_name: "AWS Marketplace"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-30T06:00:00"
+  duration_hours: 96  # 4 days, crossing into February
+  accounts:
+    - id: "200000000000"
+      name: "Prod"
+      regions:
+        - "us-east-1"
+
+commitments:
+  - type: savings_plan
+    name: "sp-compute"
+    offering_type: "ComputeSavingsPlans"
+    hourly_commitment: "0.08"
+    payment_option: "No Upfront"
+    term: "1yr"
+    owner_account_id: "200000000000"
+    discount_rate: "0.28"
+
+marketplace_subscriptions:
+  - name: "observability"
+    product_name: "Acme Observability Pro"
+    seller: "Acme Monitoring, Inc."
+    hourly_fee: "0.75"
+    end_hour: 72
+    tags:
+      Team: "platform"
+
+  - name: "vulnerability-scanner"
+    product_name: "Example Vulnerability Scanner"
+    seller: "Example Security LLC"
+    monthly_fee: "1200.00"
+    start_hour: 6
+    tags:
+      Team: "security"
+
+scripted_events:
+  - hour: 0
+    action: launch_instances
+    count: 1
+    instance_type: m5.large
+    tags:
+      Environment: "production"
+      Workload: "api"

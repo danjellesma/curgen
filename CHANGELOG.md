@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **AWS Marketplace subscriptions** ([#21](https://github.com/danjellesma/curgen/issues/21)). A
+  scenario's new `marketplace_subscriptions:` block declares hourly or monthly subscriptions.
+  CUR 2.0 bills them under `bill_billing_entity = "AWS Marketplace"`, with the seller as
+  `line_item_legal_entity`, the listing's product code and a `product_name` key in the `product`
+  map. Hourly subscriptions are `Usage` rows and monthly ones are `Fee` rows. No Reserved Instance
+  or Savings Plan ever covers them. FOCUS renders them with the seller as `ServiceProviderName`
+  (`Usage` or recurring `Purchase`). Ground truth records subscription starts and cancellations,
+  monthly `marketplace_charge` events and a per-hour `marketplace_cost`. The new
+  `teaching/marketplace.yaml` scenario shows them next to an under-used Savings Plan. Runs without
+  subscriptions are byte-identical.
+
 ## [0.5.0] - 2026-12-08
 
 ### Added
