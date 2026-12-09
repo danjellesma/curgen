@@ -867,10 +867,11 @@ class TestDirectorCloudWatchLogsMethods:
         name2 = director._generate_log_group_name()
         name3 = director._generate_log_group_name("custom-base")
 
-        assert name1.startswith("/curgen/log-group-")
-        assert name2.startswith("/curgen/log-group-")
+        assert name1.startswith("/aws/lambda/")
+        assert name2.startswith("/aws/lambda/")
         assert name1 != name2  # Names should be unique
-        assert name3.startswith("/curgen/custom-base-")
+        assert name3.startswith("/aws/lambda/custom-base-")
+        assert "curgen" not in name1
 
     def test_generate_log_group_arn(self, director: FluxDirector) -> None:
         """Test log group ARN generation."""

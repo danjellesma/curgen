@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator
 
 from curgen.director.core import DirectorCoreMixin
+from curgen.naming import friendly_name
 
 logger = logging.getLogger(__name__)
 
@@ -40,10 +41,11 @@ class S3DirectorMixin(DirectorCoreMixin):
         Returns:
             A unique bucket name.
         """
-        suffix = self.world.random.randbytes(6).hex()
+        raw = self.world.random.randbytes(6)
+        suffix = raw.hex()
         if base_name:
             return f"{base_name}-{suffix}"
-        return f"bucket-{suffix}"
+        return friendly_name(int.from_bytes(raw, "big"), "bucket")
 
     def _generate_s3_bucket_arn(self, bucket_name: str) -> str:
         """Generate an ARN for an S3 bucket.

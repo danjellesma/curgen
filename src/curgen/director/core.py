@@ -62,6 +62,7 @@ from curgen.models import (
     S3BucketResource,
     S3BucketState,
 )
+from curgen.naming import friendly_name
 from curgen.observers.base import Observer
 from curgen.pricing import PricingLoader
 from curgen.scenario import (
@@ -1081,7 +1082,7 @@ class FluxDirector(
             count = event.count or 1
             cluster_name = getattr(event, "cluster_name", None)
             service_name = getattr(event, "service_name", None)
-            task_definition = getattr(event, "task_definition", None) or "curgen-task:1"
+            task_definition = getattr(event, "task_definition", None) or "app-task:1"
             desired_count = getattr(event, "desired_size", None) or 1
             launch_type = getattr(event, "launch_type", None) or "FARGATE"
             cpu = getattr(event, "cpu", None) or "256"
@@ -1140,7 +1141,7 @@ class FluxDirector(
         elif event.action == "run_ecs_tasks":
             count = event.count or 1
             cluster_name = getattr(event, "cluster_name", None)
-            task_definition = getattr(event, "task_definition", None) or "curgen-task:1"
+            task_definition = getattr(event, "task_definition", None) or "app-task:1"
             launch_type = getattr(event, "launch_type", None) or "FARGATE"
             cpu = getattr(event, "cpu", None) or "256"
             memory = getattr(event, "memory", None) or "512"
@@ -1276,7 +1277,7 @@ class FluxDirector(
             for _ in range(count):
                 self.create_s3_bucket(
                     bucket_name=event.bucket_name
-                    or f"bucket-{self.world.random.randint(100000, 999999)}",
+                    or friendly_name(self.world.random.randint(100000, 999999), "bucket"),
                     account_id=account.id,
                     region=region,
                     tags=event.tags or {},
@@ -1311,7 +1312,7 @@ class FluxDirector(
             for _ in range(count):
                 self.create_sqs_queue(
                     queue_name=event.queue_name
-                    or f"queue-{self.world.random.randint(100000, 999999)}",
+                    or friendly_name(self.world.random.randint(100000, 999999), "queue"),
                     account_id=account.id,
                     region=region,
                     tags=event.tags or {},
@@ -1343,7 +1344,7 @@ class FluxDirector(
             for _ in range(count):
                 self.create_sns_topic(
                     topic_name=event.topic_name
-                    or f"topic-{self.world.random.randint(100000, 999999)}",
+                    or friendly_name(self.world.random.randint(100000, 999999), "topic"),
                     account_id=account.id,
                     region=region,
                     tags=event.tags or {},
@@ -1406,7 +1407,7 @@ class FluxDirector(
             for _ in range(count):
                 self.create_log_group(
                     log_group_name=event.log_group_name
-                    or f"/aws/curgen/log-{self.world.random.randint(100000, 999999)}",
+                    or friendly_name(self.world.random.randint(100000, 999999), "log-group"),
                     account_id=account.id,
                     region=region,
                     tags=event.tags or {},
@@ -1441,7 +1442,8 @@ class FluxDirector(
                     account_id=account.id,
                     region=region,
                     tags=event.tags or {},
-                    name=event.api_name or f"api-{self.world.random.randint(100000, 999999)}",
+                    name=event.api_name
+                    or friendly_name(self.world.random.randint(100000, 999999), "api"),
                     endpoint_type=cast(
                         Literal["REGIONAL", "EDGE", "PRIVATE"], event.endpoint_type or "REGIONAL"
                     ),
@@ -1504,7 +1506,7 @@ class FluxDirector(
             for _ in range(count):
                 self.create_secret(
                     secret_name=event.secret_name
-                    or f"secret-{self.world.random.randint(100000, 999999)}",
+                    or friendly_name(self.world.random.randint(100000, 999999), "secret"),
                     account_id=account.id,
                     region=region,
                     tags=event.tags or {},
@@ -1566,9 +1568,8 @@ class FluxDirector(
             count = event.count or 1
             account, region = self._resolve_placement(event.account_id)
             for _ in range(count):
-                endpoint_name = (
-                    getattr(event, "endpoint_name", None)
-                    or f"bedrock-{self.world.random.randint(100000, 999999)}"
+                endpoint_name = getattr(event, "endpoint_name", None) or friendly_name(
+                    self.world.random.randint(100000, 999999), "bedrock"
                 )
                 provider = getattr(event, "provider", None) or "Amazon"
                 model_id = (
@@ -1629,7 +1630,9 @@ class FluxDirector(
             account, region = self._resolve_placement(event.account_id)
             for _ in range(count):
                 self.create_redshift_cluster(
-                    cluster_identifier=f"redshift-{self.world.random.randint(100000, 999999)}",
+                    cluster_identifier=friendly_name(
+                        self.world.random.randint(100000, 999999), "redshift"
+                    ),
                     node_type=event.node_type or "dc2.large",
                     number_of_nodes=event.number_of_nodes or 2,
                     account_id=account.id,
@@ -1856,7 +1859,9 @@ class FluxDirector(
             elif event.action == "create_lambda":
                 region = event.region or default_region
                 self.create_function(
-                    function_name=f"stochastic-fn-{self.world.random.randint(100000, 999999)}",
+                    function_name=friendly_name(
+                        self.world.random.randint(100000, 999999), "function"
+                    ),
                     runtime=event.runtime or "python3.12",
                     memory_mb=event.memory_mb or 128,
                     timeout_seconds=30,
@@ -1916,7 +1921,7 @@ class FluxDirector(
             # ----- DynamoDB events -----
             elif event.action == "create_dynamodb":
                 region = event.region or default_region
-                table_name = f"stochastic-table-{self.world.random.randint(100000, 999999)}"
+                table_name = friendly_name(self.world.random.randint(100000, 999999), "table")
                 self.create_table(
                     table_name=table_name,
                     billing_mode=event.billing_mode or "PROVISIONED",
@@ -1948,7 +1953,7 @@ class FluxDirector(
             # ----- RDS events -----
             elif event.action == "create_rds":
                 region = event.region or default_region
-                db_id = f"stochastic-db-{self.world.random.randint(100000, 999999)}"
+                db_id = friendly_name(self.world.random.randint(100000, 999999), "database")
                 self.create_rds_instance(
                     db_instance_identifier=db_id,
                     db_instance_class=event.db_instance_class or "db.t3.micro",
@@ -2151,7 +2156,7 @@ class FluxDirector(
             )
             avg_duration_ms = config.avg_duration_ms if config.avg_duration_ms is not None else 100
             resource_id = self.create_function(
-                function_name=f"baseline-fn-{self.world.random.randint(100000, 999999)}",
+                function_name=friendly_name(self.world.random.randint(100000, 999999), "function"),
                 runtime=config.runtime or "python3.12",
                 memory_mb=config.memory_mb or 128,
                 timeout_seconds=config.timeout_seconds or 3,
@@ -2171,7 +2176,7 @@ class FluxDirector(
 
         elif service == "dynamodb":
             resource_id = self.create_table(
-                table_name=f"baseline-table-{self.world.random.randint(100000, 999999)}",
+                table_name=friendly_name(self.world.random.randint(100000, 999999), "table"),
                 billing_mode=config.billing_mode or "PROVISIONED",
                 rcu=config.read_capacity_units or 5,
                 wcu=config.write_capacity_units or 5,
@@ -2189,7 +2194,9 @@ class FluxDirector(
 
         elif service == "rds":
             resource_id = self.create_rds_instance(
-                db_instance_identifier=f"baseline-db-{self.world.random.randint(100000, 999999)}",
+                db_instance_identifier=friendly_name(
+                    self.world.random.randint(100000, 999999), "database"
+                ),
                 db_instance_class=config.db_instance_class or "db.t3.medium",
                 engine=config.engine or "mysql",
                 engine_version=config.engine_version or "8.0",
@@ -2209,7 +2216,7 @@ class FluxDirector(
 
         elif service == "elasticache":
             resource_id = self.create_elasticache_cluster(
-                cluster_id=f"baseline-cache-{self.world.random.randint(100000, 999999)}",
+                cluster_id=friendly_name(self.world.random.randint(100000, 999999), "cache"),
                 engine=config.engine or "redis",
                 node_type=config.node_type or "cache.t3.micro",
                 num_cache_nodes=config.num_cache_nodes or 1,
@@ -2225,9 +2232,8 @@ class FluxDirector(
                 self.world.update_resource_state(resource_id, ResourceState.ACTIVE, created_at)
 
         elif service == "s3":
-            bucket_name = (
-                getattr(config, "bucket_name", None)
-                or f"baseline-bucket-{self.world.random.randint(100000, 999999)}"
+            bucket_name = getattr(config, "bucket_name", None) or friendly_name(
+                self.world.random.randint(100000, 999999), "bucket"
             )
             resource_id = self.create_s3_bucket(
                 bucket_name=bucket_name,
@@ -2317,7 +2323,9 @@ class FluxDirector(
 
         elif waste_type == "idle_rds":
             resource_id = self.create_rds_instance(
-                db_instance_identifier=f"waste-db-{self.world.random.randint(100000, 999999)}",
+                db_instance_identifier=friendly_name(
+                    self.world.random.randint(100000, 999999), "database"
+                ),
                 db_instance_class=config.db_instance_class or "db.t3.medium",
                 engine=config.engine or "mysql",
                 account_id=account.id,

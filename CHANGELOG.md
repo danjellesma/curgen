@@ -35,8 +35,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **CloudFront line items use the CUR 2.0 edge-usage spelling**: `line_item_usage_type` is now
   `US-Requests-Tier2-HTTPS` / `US-DataTransfer-Out-Bytes`, with the edge-geography prefix
-  (`US-`, `EU-`, `JP-` ...) of the rates the region uses, and `line_item_operation` is `GET`, as in real CUR 2.0 data, instead of the unprefixed
-  names with `GetDistribution`. Prices, quantities and units are unchanged.
+  (`US-`, `EU-`, `JP-` ...) of the rates the region uses, and `line_item_operation` is `GET`,
+  as in real CUR 2.0 data, instead of the unprefixed names with `GetDistribution`. Prices,
+  quantities and units are unchanged.
 - **`make test` (and so `make all`) runs in parallel** with `pytest -n auto --dist worksteal`,
   as `make ci` already did. It used to run the whole suite, slow tests included, in one process
   on one core. `make test-serial` keeps the single-process run for debugging, and
@@ -57,6 +58,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   provisioned throughput rows carry `line_item_product_code = AmazonEC2` and product family
   `Storage` (EC2 instance rows stay `Compute Instance`), so a product-code rollup no longer
   splits EC2 spend in two. Usage types, prices and FOCUS output are unchanged.
+- **Default resource names read like a real team's**: when a scenario leaves a resource unnamed, the
+  generated name now comes from a small list of service-ish words (`payments-fn-1a2b3c`,
+  `catalog-assets-1a2b3c`, `/aws/lambda/orders-handler-1a2b3c`) instead of the generator's own
+  vocabulary (`baseline-fn-…`, `stochastic-db-…`, `waste-db-…`, `/aws/curgen/log-…`, `curgen-api-…`).
+  Only the names change: the seeded random draws are identical, so determinism is unaffected.
 
 ### Fixed
 

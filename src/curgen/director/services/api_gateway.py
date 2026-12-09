@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator
 
 from curgen.director.core import DirectorCoreMixin
+from curgen.naming import friendly_name
 
 logger = logging.getLogger(__name__)
 
@@ -73,10 +74,11 @@ class APIGatewayDirectorMixin(DirectorCoreMixin):
         Returns:
             A unique API name.
         """
-        suffix = self.world.random.randbytes(4).hex()
+        raw = self.world.random.randbytes(4)
+        suffix = raw.hex()
         if base_name:
             return f"{base_name}-{suffix}"
-        return f"curgen-api-{suffix}"
+        return friendly_name(int.from_bytes(raw, "big"), "api")
 
     def create_api_gateway(
         self,
