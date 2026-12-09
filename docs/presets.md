@@ -1,7 +1,7 @@
 # Presets
 
 A preset is a ready-made scenario you run by name. Use one unless you need something specific,
-in which case see [Write your own scenarios](scenarios.md).
+in which case see [Run and customize a scenario](guides/running-scenarios.md).
 
 ```bash
 curgen presets           # list them

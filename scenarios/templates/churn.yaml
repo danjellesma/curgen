@@ -1,0 +1,132 @@
+# Churn
+#
+# Models:     a small, stable baseline with seeded random churn on top: EC2 instances,
+#             Lambda functions, EBS volumes, DynamoDB tables and RDS databases are
+#             created and deleted at random times every day. Nothing is scripted, so
+#             what happens when is entirely a function of `seed`.
+# For:        testing how a tool copes with noisy, high-turnover estates: short-lived
+#             resources, resource-count series, partial-hour billing, and anomaly
+#             detectors that must not fire on ordinary churn.
+# Run:        uv run curgen run --scenario scenarios/templates/churn.yaml
+#
+# Customize:
+#   1. seed                           - a different seed gives a different but
+#                                       reproducible timeline (CLI: --seed N).
+#   2. *.rate_per_day: [min, max]     - for each day one integer in the range is drawn
+#                                       and that many events fire at random times.
+#   3. instance_types / weights       - the mix of what gets launched. Weights must
+#                                       sum to 1.0 and each must be above 0.
+#   4. min_lifetime_hours             - the floor on how long a resource lives before
+#                                       churn may delete it (the shortest-lived tail).
+#   5. *_range                        - sizes, memory and capacity of created resources.
+#
+# Traps:
+#   - Every [min, max] range is min-first. A reversed range such as [500, 50] loads
+#     and then fails at run time.
+#   - Terminate/delete selectors are scoped to the service already, but they match every
+#     resource of that type, baseline included. The `tag:source=stochastic` selectors
+#     below keep churn from eating the baseline.
+#   - Write `lambda:`, not `lambda_:`.
+#   - Churn is planned from seed+1 and independent of the rest of the scenario, so
+#     adding a baseline or scripted event does not reshuffle the churn timeline.
+
+scenario_name: "Churn"
+company: "Quillstone Media"
+seed: 99
+
+simulation:
+  start_date: "2024-03-04T00:00:00"
+  duration_hours: 240                 # 10 days
+  accounts:
+    - id: "650000000001"
+      name: "Production"
+      regions: ["us-east-1"]
+
+baseline:
+  resources:
+    - service: ec2
+      count: 4
+      instance_type: t3.medium
+      age_days: 200
+      tags: {team: platform, env: prod}
+    - service: ebs
+      count: 4
+      volume_type: gp3
+      size_gb: 100
+      age_days: 200
+      tags: {team: platform, env: prod}
+    - service: lambda
+      count: 5
+      runtime: python3.12
+      memory_mb: 256
+      age_days: 90
+      tags: {team: platform, env: prod}
+    - service: dynamodb
+      count: 2
+      billing_mode: PROVISIONED
+      read_capacity_units: 20
+      write_capacity_units: 10
+      age_days: 150
+      tags: {team: platform, env: prod}
+    - service: rds
+      count: 1
+      db_instance_class: db.t3.large
+      engine: postgres
+      age_days: 300
+      tags: {team: platform, env: prod}
+
+stochastic_events:
+  ec2:
+    launch:
+      rate_per_day: [2, 6]
+      instance_types:
+        - {type: t3.micro, weight: 0.5}
+        - {type: t3.small, weight: 0.3}
+        - {type: m5.large, weight: 0.2}
+      tags: {env: dev, source: stochastic}
+    terminate:
+      rate_per_day: [2, 5]
+      selector: "tag:source=stochastic"   # churn only deletes what churn made
+      min_lifetime_hours: 2
+  lambda:
+    create:
+      rate_per_day: [1, 4]
+      runtimes: ["python3.12", "nodejs20.x"]
+      memory_range: [128, 1024]
+      tags: {env: dev, source: stochastic}
+    delete:
+      rate_per_day: [0, 3]
+      selector: "tag:source=stochastic"
+      min_lifetime_hours: 12
+  ebs:
+    create:
+      rate_per_day: [1, 3]
+      volume_types: ["gp3", "gp2"]
+      size_range: [20, 200]
+      tags: {env: dev, source: stochastic}
+    delete:
+      rate_per_day: [0, 2]
+      selector: "tag:source=stochastic"
+      min_lifetime_hours: 24
+  dynamodb:
+    create:
+      rate_per_day: [0, 1]
+      billing_modes: ["PROVISIONED", "PAY_PER_REQUEST"]
+      rcu_range: [5, 50]
+      wcu_range: [5, 25]
+      tags: {env: dev, source: stochastic}
+    delete:
+      rate_per_day: [0, 1]
+      selector: "tag:source=stochastic"
+      min_lifetime_hours: 24
+  rds:
+    create:
+      rate_per_day: [0, 1]
+      db_instance_classes: ["db.t3.micro", "db.t3.small"]
+      engines: ["postgres", "mysql"]
+      allocated_storage_range: [20, 100]
+      tags: {env: dev, source: stochastic}
+    delete:
+      rate_per_day: [0, 1]
+      selector: "tag:source=stochastic"
+      min_lifetime_hours: 24

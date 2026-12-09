@@ -7,8 +7,11 @@ data*, see the pages generated from the code: [actions](reference/actions.md),
 [selectors](reference/selectors.md), [pricing](reference/pricing.md) and
 [schema](reference/schema.md).
 
-Start with a shipped scenario rather than a blank file. `scenarios/presets/` has complete companies, `scenarios/teaching/`
-has small, focused examples, and `scenarios/archetypes/` has two realistic multi-service estates.
+Start from a shipped scenario rather than a blank file. `scenarios/templates/` has commented
+starting points meant to be copied and edited (`curgen new` lists them and copies one for you), `scenarios/presets/` has complete companies,
+`scenarios/teaching/` has small, focused examples, and `scenarios/archetypes/` has two realistic
+multi-service estates. [Run and customize a scenario](guides/running-scenarios.md) walks through
+running them, changing a run from the command line, and the most common edits.
 
 ---
 
@@ -54,6 +57,11 @@ simulation:
 `duration_hours` is capped at 8760 (one year). Each account needs `id`, `name` and at least one
 region; region names must start with a real AWS prefix (`af-`, `ap-`, `ca-`, `eu-`, `il-`, `me-`,
 `mx-`, `sa-`, `us-`, `us-gov-`), though the set is not otherwise validated.
+
+**Only an account's first region is used.** Every resource in an account is placed in
+`regions[0]`; further entries are accepted and ignored. For a multi-region bill, give each region
+its own account and target it with `account_id` on events and baseline entries, as
+`teaching/multi_region.yaml` and `templates/organization.yaml` do.
 
 The bundled pricing snapshot covers all 36 standard regions, GovCloud included, so every
 region using one of those prefixes bills from real data. A region with a valid prefix but no
@@ -132,8 +140,11 @@ Every selector key: [`reference/selectors.md`](reference/selectors.md).
 
 Two kinds of action are easy to miss, because neither creates or destroys anything:
 
-- `modify_instance_type` stops an instance, changes its type and starts it again. Cost changes
-  while the resource stays the same.
+- `modify_instance_type` changes an instance's type while the resource stays the same. It does
+  **not** stop and start the instance for you: like AWS, it only accepts a stopped instance and
+  refuses a running one (a `refused_actions` diagnostic). Script `stop_instances`,
+  `modify_instance_type` and `start_instances` at successive hours, as
+  `templates/rightsizing.yaml` does.
 - `update_*` actions change a usage-volume attribute mid-life, which models cost drift with no
   infrastructure change at all.
 
@@ -555,8 +566,9 @@ simulating.
 
 ## Shipped scenarios
 
-Start with `scenarios/presets/`, the ready-made companies listed in the
-[preset table](reference/presets.md). Their YAML is a good base for your own scenario. The files
+To write your own, start with `scenarios/templates/`, described in
+[Start from a template](guides/running-scenarios.md#start-from-a-template), or with
+`scenarios/presets/`, the ready-made companies listed in the [preset table](reference/presets.md). The files
 below each demonstrate one feature. `scenarios/scale/` holds internal performance benchmarks,
 not examples.
 

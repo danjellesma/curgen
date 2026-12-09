@@ -1,0 +1,123 @@
+# Blank starter scenario
+#
+# Models:     the smallest valid scenario: one account, one region, three days, one
+#             scripted event. Every optional section is present below as a commented-out
+#             block, so you can switch on only what you need.
+# For:        anyone writing a scenario from scratch.
+# Run:        uv run curgen run --scenario scenarios/templates/blank.yaml
+# Validate:   add --dry-run to load and compile without simulating; add --strict to fail
+#             on events that matched nothing.
+#
+# Customize:
+#   1. seed                       - same file + same seed = byte-identical output.
+#   2. simulation.start_date      - weekday matters if you use `patterns`.
+#   3. simulation.duration_hours  - 1..8760. Every event hour must be below this.
+#   4. simulation.accounts        - ids are exactly 12 digits; add `payer_account_id`
+#                                   on members for consolidated billing.
+#   5. scripted_events            - the core of most scenarios. Keep them in
+#                                   chronological order.
+#   6. Uncomment `baseline`, `stochastic_events`, `patterns`, `anomalies`, `output`.
+#
+# Reference: docs/scenarios.md (authoring), docs/reference/actions.md (every action),
+#            docs/reference/selectors.md (every selector key).
+
+scenario_name: "Blank Template"
+company: "Example Co"            # a label for the bill; any string
+seed: 1
+
+simulation:
+  start_date: "2024-03-04T00:00:00"   # a Monday
+  duration_hours: 72                  # 3 days
+  accounts:
+    - id: "111111111111"              # exactly 12 digits
+      name: "Main"
+      regions: ["us-east-1"]          # resources land in the FIRST region listed
+
+scripted_events:
+  - hour: 0                           # must be < duration_hours
+    action: launch_instances
+    count: 2
+    instance_type: t3.medium
+    tags: {team: platform, env: prod}
+
+# ---------------------------------------------------------------------------
+# Pre-existing estate. Only ec2, ebs, elb, lambda, dynamodb, rds, elasticache and s3
+# are allowed here. A misspelled key under `baseline:` is silently ignored, so check
+# the spelling of `resources:` and `waste:` by hand.
+# ---------------------------------------------------------------------------
+# baseline:
+#   resources:
+#     - service: rds
+#       count: 1
+#       db_instance_class: db.r5.large
+#       engine: postgres
+#       multi_az: true
+#       age_days: 200                 # backdates the creation date
+#       tags: {team: platform, env: prod}
+#   waste:                            # stopped_instances | unattached_ebs | unused_alb | idle_rds
+#     - type: unattached_ebs
+#       count: 2
+#       volume_type: gp3
+#       size_gb: 100
+#       age_days: 40
+
+# ---------------------------------------------------------------------------
+# Seeded random churn (ec2, lambda, ebs, dynamodb, rds only). Weights must sum to 1.0;
+# every [min, max] range is min-first.
+# ---------------------------------------------------------------------------
+# stochastic_events:
+#   ec2:
+#     launch:
+#       rate_per_day: [0, 2]          # one integer drawn per day, that many launches
+#       instance_types:
+#         - {type: t3.micro, weight: 0.7}
+#         - {type: t3.small, weight: 0.3}
+#       tags: {source: stochastic}
+#     terminate:
+#       rate_per_day: [0, 2]
+#       selector: "tag:source=stochastic"   # keep it off your hand-written resources
+#       min_lifetime_hours: 6
+
+# ---------------------------------------------------------------------------
+# Recurring changes, compiled into scripted_events at load time. HH:MM must be
+# zero-padded. Only range schedules ("08:00-18:00") emit actions_on_end.
+# ---------------------------------------------------------------------------
+# patterns:
+#   - name: business_hours_workers
+#     schedule: "weekdays 08:00-18:00"
+#     actions_on_start:
+#       - action: launch_instances
+#         count: 2
+#         instance_type: t3.medium
+#         tags: {pattern: business-hours}
+#     actions_on_end:
+#       - action: terminate_instances
+#         count: 2
+#         selector: "tag:pattern=business-hours"   # tag-then-select
+
+# ---------------------------------------------------------------------------
+# Labelled cost events, written to ground_truth/anomalies.json. `day` is 0-indexed;
+# the event lands at hour day*24+hour. Nothing checks cost_delta_per_hour for you, so
+# measure it from a real run (see anomaly_testbed.yaml).
+# ---------------------------------------------------------------------------
+# anomalies:
+#   - name: oversized_instance
+#     day: 1
+#     hour: 9
+#     description: "Wrong instance type launched"
+#     severity: medium                # low | medium | high | critical
+#     events:
+#       - action: launch_instances
+#         count: 1
+#         instance_type: m5.4xlarge
+#         tags: {team: platform, env: prod}
+#     expected_detection:
+#       cost_delta_per_hour: 0.0      # replace with the measured value
+#       explanation: "One m5.4xlarge instead of a t3.medium"
+#       affected_service: ec2
+
+# ---------------------------------------------------------------------------
+# Output. Setting ground_truth_enabled false skips the answer key and runs ~27% faster.
+# ---------------------------------------------------------------------------
+# output:
+#   ground_truth_enabled: true

@@ -8,6 +8,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Seven scenario templates in `scenarios/templates/`**: `blank`, `steady_estate`,
+  `anomaly_testbed`, `business_hours`, `organization`, `churn` and `rightsizing`. Each is a
+  commented starting point saying what it models and which keys to change first. Every one runs
+  cleanly under `--strict`, and the `anomaly_testbed` cost deltas are measured from a run, both
+  checked by `tests/test_templates.py`.
+- **`curgen new` lists the templates; `curgen new TEMPLATE [PATH]` copies one to edit.** It works
+  from an installed package, where there is no `scenarios/` directory to copy by hand, and
+  refuses to overwrite a file without `--force`. The list is generated into
+  `docs/reference/templates.md`.
+- **A guide, "Run and customize a scenario"** (`docs/guides/running-scenarios.md`): running
+  scenario files, overriding a run from the command line, `--strict` and `-q` in scripts,
+  common edits, and checking that a change landed.
 - **AWS Marketplace subscriptions** ([#21](https://github.com/danjellesma/curgen/issues/21)). A
   scenario's new `marketplace_subscriptions:` block declares hourly or monthly subscriptions.
   CUR 2.0 bills them under `bill_billing_entity = "AWS Marketplace"`, with the seller as
@@ -18,6 +30,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   monthly `marketplace_charge` events and a per-hour `marketplace_cost`. The new
   `teaching/marketplace.yaml` scenario shows them next to an under-used Savings Plan. Runs without
   subscriptions are byte-identical.
+
+### Fixed
+
+- **`docs/scenarios.md` corrections.** `modify_instance_type` only accepts a stopped instance; it
+  does not stop and start it for you. Only an account's first region is used.
+- **Exit code 2 is now documented**: bad usage, or an unknown preset or template name.
 
 ## [0.5.0] - 2026-12-08
 

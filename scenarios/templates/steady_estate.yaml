@@ -1,0 +1,137 @@
+# Steady estate
+#
+# Models:     an inherited, mostly static AWS estate: web and API tiers, a database,
+#             a cache, ETL Lambdas, DynamoDB tables and S3 buckets, owned by three teams,
+#             plus a pile of waste (stopped instances, orphaned volumes, an unused
+#             load balancer, an idle database). Two weeks of flat, steady spend.
+# For:        dashboards, cost attribution by tag, and waste / rightsizing finders.
+#             There is no creation event for anything here, so spend has no explanation
+#             in the event stream.
+# Run:        uv run curgen run --scenario scenarios/templates/steady_estate.yaml
+#
+# Customize:
+#   1. baseline.resources[].count / instance_type - scales the whole bill.
+#   2. baseline.resources[].tags                  - team / env / cost-center keys are
+#                                                   what attribution tools group by.
+#   3. baseline.resources[].age_days              - backdates the creation date.
+#   4. baseline.waste[]                           - add, remove or resize waste. Only
+#                                                   four types exist: stopped_instances,
+#                                                   unattached_ebs, unused_alb, idle_rds.
+#   5. scripted_events                            - add changes if you want drift later.
+#
+# Traps: `state:` on baseline resources is mostly ignored (only EC2 `stopped` works),
+# and misspelled keys under `baseline:` are silently dropped. Waste age_days defaults
+# to 30, unlike ordinary baseline resources (0).
+
+scenario_name: "Steady Estate"
+company: "Harborline Logistics"
+seed: 2024
+
+simulation:
+  start_date: "2024-03-04T00:00:00"
+  duration_hours: 336          # 14 days
+  accounts:
+    - id: "210987654321"
+      name: "Production"
+      regions: ["us-east-1"]
+
+baseline:
+  resources:
+    # --- Web and API tiers (platform team) ---
+    - service: ec2
+      count: 6
+      instance_type: m5.large
+      age_days: 400
+      tags: {team: platform, env: prod, cost-center: cc-100, Name: web}
+    - service: ec2
+      count: 4
+      instance_type: c5.xlarge
+      age_days: 250
+      tags: {team: platform, env: prod, cost-center: cc-100, Name: api}
+    - service: ebs
+      count: 10
+      volume_type: gp3
+      size_gb: 100
+      age_days: 400
+      tags: {team: platform, env: prod, cost-center: cc-100}
+    - service: elb
+      count: 2
+      lb_type: application
+      age_days: 400
+      tags: {team: platform, env: prod, cost-center: cc-100}
+
+    # --- Databases and cache (platform team) ---
+    - service: rds
+      count: 1
+      db_instance_class: db.r5.xlarge
+      engine: postgres
+      multi_az: true
+      allocated_storage: 500
+      age_days: 600
+      tags: {team: platform, env: prod, cost-center: cc-100, Name: orders-db}
+    - service: elasticache
+      count: 1
+      engine: redis
+      node_type: cache.r5.large
+      num_cache_nodes: 2
+      age_days: 300
+      tags: {team: platform, env: prod, cost-center: cc-100}
+
+    # --- Analytics (data team) ---
+    - service: lambda
+      count: 20
+      runtime: python3.12
+      memory_mb: 512
+      age_days: 120
+      tags: {team: data, env: prod, cost-center: cc-200}
+    - service: dynamodb
+      count: 4
+      billing_mode: PROVISIONED
+      read_capacity_units: 50
+      write_capacity_units: 20
+      age_days: 200
+      tags: {team: data, env: prod, cost-center: cc-200}
+    - service: s3
+      count: 4
+      age_days: 500
+      tags: {team: data, env: prod, cost-center: cc-200}
+
+    # --- Dev sandbox (growth team); small, but present in every report ---
+    - service: ec2
+      count: 3
+      instance_type: t3.large
+      age_days: 60
+      tags: {team: growth, env: dev, cost-center: cc-300}
+
+  # Waste is deliberately badly tagged, as it is in real life: finders should flag it
+  # by state and age, not by a tidy tag.
+  waste:
+    - type: stopped_instances        # still billing for attached storage
+      count: 4
+      instance_type: m5.xlarge
+      age_days: 90
+      tags: {env: dev, creator: former-employee}
+    - type: unattached_ebs           # orphaned from terminated instances
+      count: 8
+      volume_type: gp3
+      size_gb: 250
+      age_days: 120
+    - type: unused_alb               # no traffic
+      count: 2
+      age_days: 75
+      tags: {env: staging, branch: feature-checkout-v2}
+    - type: idle_rds                 # no connections
+      count: 1
+      db_instance_class: db.m5.large
+      engine: mysql
+      age_days: 150
+      tags: {env: dev, team: growth}
+
+# One small, normal change late in the window so the series is not perfectly flat.
+scripted_events:
+  - hour: 240
+    action: create_functions
+    count: 4
+    runtime: python3.12
+    memory_mb: 512
+    tags: {team: data, env: prod, cost-center: cc-200, Name: etl-v2}
