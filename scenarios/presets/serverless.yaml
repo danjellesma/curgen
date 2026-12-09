@@ -1,8 +1,8 @@
 # Preset: serverless
 # Who: Lumenfold Apps (invented), about 15 people running an API-first product with no servers.
-# What: prod and staging accounts. No EC2 at all: API Gateway, Lambda, DynamoDB, SQS, SNS,
-# CloudFront and S3. API Gateway and Lambda traffic rise in working hours and fall overnight;
-# day 18 moves the public API from REST to the cheaper HTTP flavour.
+# What: prod and staging accounts under one management account. No EC2 at all: API Gateway,
+# Lambda, DynamoDB, SQS, SNS, CloudFront and S3. API Gateway and Lambda traffic rise in working
+# hours and fall overnight; day 18 moves the public API from REST to the cheaper HTTP flavour.
 
 scenario_name: "Serverless Workload Preset"
 version: "1.0"
@@ -13,27 +13,28 @@ simulation:
   start_date: "2026-10-01T00:00:00"  # a Thursday
   duration_hours: 720  # 30 days
   accounts:
-    - {id: '117000000001', name: lumenfold-prod, regions: [us-east-1]}
-    - {id: '117000000002', name: lumenfold-staging, regions: [us-east-1]}
+    - {id: '757662983744', name: lumenfold-prod, regions: [us-east-1], payer_account_id: '173581542901'}
+    - {id: '306802378238', name: lumenfold-staging, regions: [us-east-1], payer_account_id: '173581542901'}
+    - {id: '173581542901', name: lumenfold-management, regions: [us-east-1]}
 
 # Estate that already exists when the window opens.
 baseline:
   resources:
     # Functions
-    - {service: lambda, account_id: '117000000001', count: 120, runtime: python3.12, memory_mb: 1024, invocations_per_hour: 5000, avg_duration_ms: 120, age_days: 150, tags: {team: api, env: prod, service: api-handlers, CostCenter: CC-710}}
-    - {service: lambda, account_id: '117000000001', count: 60, runtime: nodejs20.x, memory_mb: 2048, invocations_per_hour: 2000, avg_duration_ms: 200, age_days: 120, tags: {team: api, env: prod, service: stream-workers, CostCenter: CC-710}}
-    - {service: lambda, account_id: '117000000001', count: 30, runtime: python3.12, memory_mb: 3008, invocations_per_hour: 1000, avg_duration_ms: 400, age_days: 90, tags: {team: api, env: prod, service: media-resize, CostCenter: CC-710}}
-    - {service: lambda, account_id: '117000000002', count: 60, runtime: python3.12, memory_mb: 512, invocations_per_hour: 500, avg_duration_ms: 100, age_days: 90, tags: {team: api, env: staging, service: api-handlers, CostCenter: CC-790}}
+    - {service: lambda, account_id: '757662983744', count: 120, runtime: python3.12, memory_mb: 1024, invocations_per_hour: 5000, avg_duration_ms: 120, age_days: 150, tags: {team: api, env: prod, service: api-handlers, CostCenter: CC-710}}
+    - {service: lambda, account_id: '757662983744', count: 60, runtime: nodejs20.x, memory_mb: 2048, invocations_per_hour: 2000, avg_duration_ms: 200, age_days: 120, tags: {team: api, env: prod, service: stream-workers, CostCenter: CC-710}}
+    - {service: lambda, account_id: '757662983744', count: 30, runtime: python3.12, memory_mb: 3008, invocations_per_hour: 1000, avg_duration_ms: 400, age_days: 90, tags: {team: api, env: prod, service: media-resize, CostCenter: CC-710}}
+    - {service: lambda, account_id: '306802378238', count: 60, runtime: python3.12, memory_mb: 512, invocations_per_hour: 500, avg_duration_ms: 100, age_days: 90, tags: {team: api, env: staging, service: api-handlers, CostCenter: CC-790}}
     # Tables
-    - {service: dynamodb, account_id: '117000000001', count: 8, billing_mode: PROVISIONED, read_capacity_units: 2000, write_capacity_units: 1000, storage_gb_ddb: 200, age_days: 200, tags: {team: api, env: prod, service: core-tables, CostCenter: CC-710}}
-    - {service: dynamodb, account_id: '117000000001', count: 6, billing_mode: PAY_PER_REQUEST, storage_gb_ddb: 50, age_days: 100, tags: {team: api, env: prod, service: event-tables, CostCenter: CC-710}}
-    - {service: dynamodb, account_id: '117000000002', count: 4, billing_mode: PROVISIONED, read_capacity_units: 100, write_capacity_units: 50, age_days: 100, tags: {team: api, env: staging, service: core-tables, CostCenter: CC-790}}
-    - {service: s3, account_id: '117000000001', count: 1, age_days: 200, tags: {team: api, env: prod, service: media, CostCenter: CC-710}}
-    - {service: s3, account_id: '117000000001', count: 1, age_days: 200, tags: {team: api, env: prod, service: exports, CostCenter: CC-710}}
-    - {service: s3, account_id: '117000000002', count: 1, age_days: 200, tags: {team: api, env: staging, service: artifacts, CostCenter: CC-790}}
+    - {service: dynamodb, account_id: '757662983744', count: 8, billing_mode: PROVISIONED, read_capacity_units: 2000, write_capacity_units: 1000, storage_gb_ddb: 200, age_days: 200, tags: {team: api, env: prod, service: core-tables, CostCenter: CC-710}}
+    - {service: dynamodb, account_id: '757662983744', count: 6, billing_mode: PAY_PER_REQUEST, storage_gb_ddb: 50, age_days: 100, tags: {team: api, env: prod, service: event-tables, CostCenter: CC-710}}
+    - {service: dynamodb, account_id: '306802378238', count: 4, billing_mode: PROVISIONED, read_capacity_units: 100, write_capacity_units: 50, age_days: 100, tags: {team: api, env: staging, service: core-tables, CostCenter: CC-790}}
+    - {service: s3, account_id: '757662983744', count: 1, age_days: 200, tags: {team: api, env: prod, service: media, CostCenter: CC-710}}
+    - {service: s3, account_id: '757662983744', count: 1, age_days: 200, tags: {team: api, env: prod, service: exports, CostCenter: CC-710}}
+    - {service: s3, account_id: '306802378238', count: 1, age_days: 200, tags: {team: api, env: staging, service: artifacts, CostCenter: CC-790}}
     # Untagged leftovers from an old prototype
-    - {service: lambda, account_id: '117000000002', count: 10, runtime: nodejs18.x, memory_mb: 1024, invocations_per_hour: 100, avg_duration_ms: 100, age_days: 400}
-    - {service: dynamodb, account_id: '117000000002', count: 2, billing_mode: PROVISIONED, read_capacity_units: 200, write_capacity_units: 100, age_days: 400}
+    - {service: lambda, account_id: '306802378238', count: 10, runtime: nodejs18.x, memory_mb: 1024, invocations_per_hour: 100, avg_duration_ms: 100, age_days: 400}
+    - {service: dynamodb, account_id: '306802378238', count: 2, billing_mode: PROVISIONED, read_capacity_units: 200, write_capacity_units: 100, age_days: 400}
 
 # Weekly and business-hours rhythm.
 patterns:
@@ -78,20 +79,20 @@ scripted_events:
   - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:service=exports', storage_gb: 8000}
   - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:service=artifacts', storage_gb: 1000}
   # Public REST API plus internal HTTP APIs
-  - {hour: 0, action: create_api_gateways, account_id: '117000000001', count: 2, api_type: REST, monthly_requests: 500000000, api_name: public-api, tags: {team: api, env: prod, service: public-api, CostCenter: CC-710}}
-  - {hour: 0, action: create_api_gateways, account_id: '117000000001', count: 4, api_type: HTTP, monthly_requests: 100000000, api_name: internal-api, tags: {team: api, env: prod, service: internal-api, CostCenter: CC-710}}
-  - {hour: 0, action: create_api_gateways, account_id: '117000000002', count: 2, api_type: HTTP, monthly_requests: 5000000, api_name: staging-api, tags: {team: api, env: staging, service: internal-api, CostCenter: CC-790}}
+  - {hour: 0, action: create_api_gateways, account_id: '757662983744', count: 2, api_type: REST, monthly_requests: 500000000, api_name: public-api, tags: {team: api, env: prod, service: public-api, CostCenter: CC-710}}
+  - {hour: 0, action: create_api_gateways, account_id: '757662983744', count: 4, api_type: HTTP, monthly_requests: 100000000, api_name: internal-api, tags: {team: api, env: prod, service: internal-api, CostCenter: CC-710}}
+  - {hour: 0, action: create_api_gateways, account_id: '306802378238', count: 2, api_type: HTTP, monthly_requests: 5000000, api_name: staging-api, tags: {team: api, env: staging, service: internal-api, CostCenter: CC-790}}
   # CDN
-  - {hour: 0, action: create_cloudfront_distributions, account_id: '117000000001', count: 2, price_class: PriceClass_100, data_transfer_gb: 15000, monthly_requests: 300000000, tags: {team: api, env: prod, service: cdn, CostCenter: CC-710}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '757662983744', count: 2, price_class: PriceClass_100, data_transfer_gb: 15000, monthly_requests: 300000000, tags: {team: api, env: prod, service: cdn, CostCenter: CC-710}}
   # Messaging
-  - {hour: 0, action: create_sqs_queues, account_id: '117000000001', count: 12, tags: {team: api, env: prod, service: queues, CostCenter: CC-710}}
-  - {hour: 0, action: create_sns_topics, account_id: '117000000001', count: 6, tags: {team: api, env: prod, service: topics, CostCenter: CC-710}}
-  - {hour: 0, action: create_log_groups, account_id: '117000000001', count: 10, retention_days: 30, stored_bytes: 214748364800, ingested_bytes_per_month: 128849018880, tags: {team: api, env: prod, service: observability, CostCenter: CC-710}}
-  - {hour: 0, action: create_kms_keys, account_id: '117000000001', count: 3, tags: {team: api, env: prod, service: security, CostCenter: CC-710}}
-  - {hour: 0, action: create_secrets, account_id: '117000000001', count: 12, tags: {team: api, env: prod, service: security, CostCenter: CC-710}}
+  - {hour: 0, action: create_sqs_queues, account_id: '757662983744', count: 12, tags: {team: api, env: prod, service: queues, CostCenter: CC-710}}
+  - {hour: 0, action: create_sns_topics, account_id: '757662983744', count: 6, tags: {team: api, env: prod, service: topics, CostCenter: CC-710}}
+  - {hour: 0, action: create_log_groups, account_id: '757662983744', count: 10, retention_days: 30, stored_bytes: 214748364800, ingested_bytes_per_month: 128849018880, tags: {team: api, env: prod, service: observability, CostCenter: CC-710}}
+  - {hour: 0, action: create_kms_keys, account_id: '757662983744', count: 3, tags: {team: api, env: prod, service: security, CostCenter: CC-710}}
+  - {hour: 0, action: create_secrets, account_id: '757662983744', count: 12, tags: {team: api, env: prod, service: security, CostCenter: CC-710}}
   - {hour: 1, action: update_sqs_queues, count: 12, selector: 'resource_type=sqs,tag:service=queues', monthly_requests: 250000000}
   - {hour: 1, action: update_sns_topics, count: 6, selector: 'resource_type=sns,tag:service=topics', monthly_notifications: 150000000}
   # Day 18: public API starts moving from REST to HTTP
-  - {hour: 432, action: create_api_gateways, account_id: '117000000001', count: 2, api_type: HTTP, monthly_requests: 300000000, api_name: public-api-v2, tags: {team: api, env: prod, service: public-api-v2, CostCenter: CC-710}}
+  - {hour: 432, action: create_api_gateways, account_id: '757662983744', count: 2, api_type: HTTP, monthly_requests: 300000000, api_name: public-api-v2, tags: {team: api, env: prod, service: public-api-v2, CostCenter: CC-710}}
   # Day 21: core tables raised ahead of a launch
   - {hour: 504, action: update_table_capacity, count: 4, selector: 'billing_mode=PROVISIONED,tag:service=core-tables,tag:env=prod', rcu: 3000, wcu: 1500}

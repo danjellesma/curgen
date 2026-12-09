@@ -1,9 +1,10 @@
 # Preset: kubernetes
 # Who: Kelpstack Cloud (invented), about 25 people running everything on EKS.
-# What: prod and staging clusters with managed node groups, self-managed EC2 GPU and CI nodes,
-# persistent EBS volumes, load balancers and heavy NAT traffic. Node groups scale with working
-# hours; day 15 migrates the general pool to a new node group. CURGen bills managed node groups
-# under AmazonEKS as EKS:Nodegroup-<type>, so self-managed nodes are what appear as AmazonEC2.
+# What: prod and staging clusters under one management account, with managed node groups,
+# self-managed EC2 GPU and CI nodes, persistent EBS volumes, load balancers and heavy NAT
+# traffic. Node groups scale with working hours; day 15 migrates the general pool to a new
+# node group. CURGen bills managed node groups under AmazonEKS as EKS:Nodegroup-<type>, so
+# self-managed nodes are what appear as AmazonEC2.
 
 scenario_name: "Kubernetes Workload Preset"
 version: "1.0"
@@ -14,33 +15,34 @@ simulation:
   start_date: "2026-10-01T00:00:00"  # a Thursday
   duration_hours: 720  # 30 days
   accounts:
-    - {id: '118000000001', name: kelpstack-prod, regions: [us-east-1]}
-    - {id: '118000000002', name: kelpstack-staging, regions: [us-east-1]}
+    - {id: '906422495758', name: kelpstack-prod, regions: [us-east-1], payer_account_id: '616183619816'}
+    - {id: '843364045248', name: kelpstack-staging, regions: [us-east-1], payer_account_id: '616183619816'}
+    - {id: '616183619816', name: kelpstack-management, regions: [us-east-1]}
 
 # Estate that already exists when the window opens.
 baseline:
   resources:
     # Self-managed nodes: GPU pool and CI
-    - {service: ec2, account_id: '118000000001', count: 4, instance_type: g5.2xlarge, age_days: 120, tags: {team: platform, env: prod, service: nodes-gpu, CostCenter: CC-810}}
-    - {service: ec2, account_id: '118000000001', count: 6, instance_type: m6i.2xlarge, age_days: 120, tags: {team: platform, env: prod, service: nodes-ingress, CostCenter: CC-810}}
-    - {service: ec2, account_id: '118000000002', count: 4, instance_type: c6i.2xlarge, age_days: 90, tags: {team: platform, env: staging, service: ci-nodes, CostCenter: CC-890}}
+    - {service: ec2, account_id: '906422495758', count: 4, instance_type: g5.2xlarge, age_days: 120, tags: {team: platform, env: prod, service: nodes-gpu, CostCenter: CC-810}}
+    - {service: ec2, account_id: '906422495758', count: 6, instance_type: m6i.2xlarge, age_days: 120, tags: {team: platform, env: prod, service: nodes-ingress, CostCenter: CC-810}}
+    - {service: ec2, account_id: '843364045248', count: 4, instance_type: c6i.2xlarge, age_days: 90, tags: {team: platform, env: staging, service: ci-nodes, CostCenter: CC-890}}
     # Persistent volumes
-    - {service: ebs, account_id: '118000000001', count: 60, volume_type: gp3, size_gb: 500, age_days: 150, tags: {team: platform, env: prod, service: persistent-volumes, CostCenter: CC-810}}
-    - {service: ebs, account_id: '118000000001', count: 10, volume_type: io2, size_gb: 1000, iops: 8000, age_days: 150, tags: {team: platform, env: prod, service: persistent-volumes, CostCenter: CC-810, tier: database}}
-    - {service: ebs, account_id: '118000000002', count: 20, volume_type: gp3, size_gb: 200, age_days: 120, tags: {team: platform, env: staging, service: persistent-volumes, CostCenter: CC-890}}
+    - {service: ebs, account_id: '906422495758', count: 60, volume_type: gp3, size_gb: 500, age_days: 150, tags: {team: platform, env: prod, service: persistent-volumes, CostCenter: CC-810}}
+    - {service: ebs, account_id: '906422495758', count: 10, volume_type: io2, size_gb: 1000, iops: 8000, age_days: 150, tags: {team: platform, env: prod, service: persistent-volumes, CostCenter: CC-810, tier: database}}
+    - {service: ebs, account_id: '843364045248', count: 20, volume_type: gp3, size_gb: 200, age_days: 120, tags: {team: platform, env: staging, service: persistent-volumes, CostCenter: CC-890}}
     # Ingress
-    - {service: elb, account_id: '118000000001', count: 4, lb_type: application, age_days: 200, tags: {team: platform, env: prod, service: ingress, CostCenter: CC-810}}
-    - {service: elb, account_id: '118000000001', count: 2, lb_type: network, age_days: 200, tags: {team: platform, env: prod, service: ingress, CostCenter: CC-810}}
-    - {service: elb, account_id: '118000000002', count: 2, lb_type: application, age_days: 200, tags: {team: platform, env: staging, service: ingress, CostCenter: CC-890}}
+    - {service: elb, account_id: '906422495758', count: 4, lb_type: application, age_days: 200, tags: {team: platform, env: prod, service: ingress, CostCenter: CC-810}}
+    - {service: elb, account_id: '906422495758', count: 2, lb_type: network, age_days: 200, tags: {team: platform, env: prod, service: ingress, CostCenter: CC-810}}
+    - {service: elb, account_id: '843364045248', count: 2, lb_type: application, age_days: 200, tags: {team: platform, env: staging, service: ingress, CostCenter: CC-890}}
     # Registry and backups
-    - {service: s3, account_id: '118000000001', count: 2, age_days: 200, tags: {team: platform, env: prod, service: registry, CostCenter: CC-810}}
+    - {service: s3, account_id: '906422495758', count: 2, age_days: 200, tags: {team: platform, env: prod, service: registry, CostCenter: CC-810}}
 
   # Waste a FinOps tool should flag.
   waste:
     # Volumes left by deleted persistent volume claims, untagged
-    - {type: unattached_ebs, account_id: '118000000001', count: 12, volume_type: gp3, size_gb: 200, age_days: 60}
+    - {type: unattached_ebs, account_id: '906422495758', count: 12, volume_type: gp3, size_gb: 200, age_days: 60}
     # Load balancer for a removed service
-    - {type: unused_alb, account_id: '118000000002', count: 1, age_days: 45, tags: {env: staging}}
+    - {type: unused_alb, account_id: '843364045248', count: 1, age_days: 45, tags: {env: staging}}
 
 # Weekly and business-hours rhythm.
 patterns:
@@ -81,21 +83,21 @@ stochastic_events:
 # put traffic on them; later events are the scripted changes.
 scripted_events:
   # Clusters
-  - {hour: 0, action: create_eks_clusters, account_id: '118000000001', count: 1, cluster_name: kelp-prod, kubernetes_version: '1.31', tags: {team: platform, env: prod, service: eks, CostCenter: CC-810}}
-  - {hour: 0, action: create_eks_clusters, account_id: '118000000002', count: 1, cluster_name: kelp-staging, kubernetes_version: '1.31', tags: {team: platform, env: staging, service: eks, CostCenter: CC-890}}
+  - {hour: 0, action: create_eks_clusters, account_id: '906422495758', count: 1, cluster_name: kelp-prod, kubernetes_version: '1.31', tags: {team: platform, env: prod, service: eks, CostCenter: CC-810}}
+  - {hour: 0, action: create_eks_clusters, account_id: '843364045248', count: 1, cluster_name: kelp-staging, kubernetes_version: '1.31', tags: {team: platform, env: staging, service: eks, CostCenter: CC-890}}
   # NAT: cross-AZ image pulls and egress
-  - {hour: 0, action: create_nat_gateways, account_id: '118000000001', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-810}}
-  - {hour: 0, action: create_nat_gateways, account_id: '118000000002', count: 1, tags: {team: platform, env: staging, service: network, CostCenter: CC-890}}
+  - {hour: 0, action: create_nat_gateways, account_id: '906422495758', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-810}}
+  - {hour: 0, action: create_nat_gateways, account_id: '843364045248', count: 1, tags: {team: platform, env: staging, service: network, CostCenter: CC-890}}
   - {hour: 0, action: update_s3_bucket_storage, count: 2, selector: 'resource_type=s3,tag:service=registry', storage_gb: 8000}
-  - {hour: 0, action: create_log_groups, account_id: '118000000001', count: 6, retention_days: 30, stored_bytes: 536870912000, ingested_bytes_per_month: 429496729600, tags: {team: platform, env: prod, service: observability, CostCenter: CC-810}}
+  - {hour: 0, action: create_log_groups, account_id: '906422495758', count: 6, retention_days: 30, stored_bytes: 536870912000, ingested_bytes_per_month: 429496729600, tags: {team: platform, env: prod, service: observability, CostCenter: CC-810}}
   # Managed node pools
-  - {hour: 1, action: create_eks_nodegroups, account_id: '118000000001', count: 1, cluster_name: kelp-prod, nodegroup_name: general, instance_types: [m6i.2xlarge], desired_size: 14, min_size: 10, max_size: 30, disk_size: 200, tags: {team: platform, env: prod, service: nodes-general, CostCenter: CC-810}}
-  - {hour: 1, action: create_eks_nodegroups, account_id: '118000000001', count: 1, cluster_name: kelp-prod, nodegroup_name: memory, instance_types: [r6i.2xlarge], desired_size: 8, min_size: 6, max_size: 16, disk_size: 200, tags: {team: platform, env: prod, service: nodes-memory, CostCenter: CC-810}}
-  - {hour: 1, action: create_eks_nodegroups, account_id: '118000000001', count: 1, cluster_name: kelp-prod, nodegroup_name: compute, instance_types: [c6i.4xlarge], desired_size: 6, min_size: 4, max_size: 12, disk_size: 200, tags: {team: platform, env: prod, service: nodes-compute, CostCenter: CC-810}}
-  - {hour: 1, action: create_eks_nodegroups, account_id: '118000000002', count: 1, cluster_name: kelp-staging, nodegroup_name: general, instance_types: [m6i.xlarge], desired_size: 6, min_size: 3, max_size: 10, disk_size: 100, tags: {team: platform, env: staging, service: nodes-general, CostCenter: CC-890}}
+  - {hour: 1, action: create_eks_nodegroups, account_id: '906422495758', count: 1, cluster_name: kelp-prod, nodegroup_name: general, instance_types: [m6i.2xlarge], desired_size: 14, min_size: 10, max_size: 30, disk_size: 200, tags: {team: platform, env: prod, service: nodes-general, CostCenter: CC-810}}
+  - {hour: 1, action: create_eks_nodegroups, account_id: '906422495758', count: 1, cluster_name: kelp-prod, nodegroup_name: memory, instance_types: [r6i.2xlarge], desired_size: 8, min_size: 6, max_size: 16, disk_size: 200, tags: {team: platform, env: prod, service: nodes-memory, CostCenter: CC-810}}
+  - {hour: 1, action: create_eks_nodegroups, account_id: '906422495758', count: 1, cluster_name: kelp-prod, nodegroup_name: compute, instance_types: [c6i.4xlarge], desired_size: 6, min_size: 4, max_size: 12, disk_size: 200, tags: {team: platform, env: prod, service: nodes-compute, CostCenter: CC-810}}
+  - {hour: 1, action: create_eks_nodegroups, account_id: '843364045248', count: 1, cluster_name: kelp-staging, nodegroup_name: general, instance_types: [m6i.xlarge], desired_size: 6, min_size: 3, max_size: 10, disk_size: 100, tags: {team: platform, env: staging, service: nodes-general, CostCenter: CC-890}}
   - {hour: 1, action: update_load_balancers, count: 6, selector: 'resource_type=elb,tag:service=ingress,tag:env=prod', lcu_hours: 40}
   - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:env=prod', data_transfer_gb: 60}
   - {hour: 1, action: update_nat_gateways, count: 1, selector: 'tag:service=network,tag:env=staging', data_transfer_gb: 10}
   # Day 15: compute pool moves to larger nodes
-  - {hour: 360, action: create_eks_nodegroups, account_id: '118000000001', count: 1, cluster_name: kelp-prod, nodegroup_name: compute-v2, instance_types: [c6i.8xlarge], desired_size: 4, min_size: 2, max_size: 10, disk_size: 200, tags: {team: platform, env: prod, service: nodes-compute-v2, CostCenter: CC-810}}
+  - {hour: 360, action: create_eks_nodegroups, account_id: '906422495758', count: 1, cluster_name: kelp-prod, nodegroup_name: compute-v2, instance_types: [c6i.8xlarge], desired_size: 4, min_size: 2, max_size: 10, disk_size: 200, tags: {team: platform, env: prod, service: nodes-compute-v2, CostCenter: CC-810}}
   - {hour: 372, action: delete_eks_nodegroups, count: 1, selector: 'resource_type=eks_nodegroup,tag:service=nodes-compute'}

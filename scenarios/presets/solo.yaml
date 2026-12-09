@@ -14,32 +14,32 @@ simulation:
   start_date: "2026-10-01T00:00:00"  # a Thursday
   duration_hours: 720  # 30 days
   accounts:
-    - {id: '111000000001', name: quillfern-prod, regions: [us-east-1]}
+    - {id: '453207335095', name: quillfern-prod, regions: [us-east-1]}
 
 # Estate that already exists when the window opens.
 baseline:
   resources:
     # Application
-    - {service: ec2, account_id: '111000000001', count: 2, instance_type: t3.medium, age_days: 240, tags: {team: founders, env: prod, service: app, CostCenter: CC-100}}
-    - {service: ec2, account_id: '111000000001', count: 1, instance_type: t3.small, age_days: 240, tags: {team: founders, env: prod, service: worker, CostCenter: CC-100}}
-    - {service: ec2, account_id: '111000000001', count: 1, instance_type: t3.small, age_days: 90, tags: {team: founders, env: staging, service: app, CostCenter: CC-100}}
-    - {service: ebs, account_id: '111000000001', count: 4, volume_type: gp3, size_gb: 60, age_days: 240, tags: {team: founders, env: prod, service: app, CostCenter: CC-100}}
+    - {service: ec2, account_id: '453207335095', count: 2, instance_type: t3.medium, age_days: 240, tags: {team: founders, env: prod, service: app, CostCenter: CC-100}}
+    - {service: ec2, account_id: '453207335095', count: 1, instance_type: t3.small, age_days: 240, tags: {team: founders, env: prod, service: worker, CostCenter: CC-100}}
+    - {service: ec2, account_id: '453207335095', count: 1, instance_type: t3.small, age_days: 90, tags: {team: founders, env: staging, service: app, CostCenter: CC-100}}
+    - {service: ebs, account_id: '453207335095', count: 4, volume_type: gp3, size_gb: 60, age_days: 240, tags: {team: founders, env: prod, service: app, CostCenter: CC-100}}
     # Data
-    - {service: rds, account_id: '111000000001', count: 1, db_instance_class: db.t3.medium, engine: postgres, allocated_storage: 100, age_days: 300, tags: {team: founders, env: prod, service: db, CostCenter: CC-100}}
-    - {service: elasticache, account_id: '111000000001', count: 1, engine: redis, node_type: cache.t3.small, num_cache_nodes: 1, age_days: 200, tags: {team: founders, env: prod, service: cache, CostCenter: CC-100}}
-    - {service: dynamodb, account_id: '111000000001', count: 1, billing_mode: PROVISIONED, read_capacity_units: 10, write_capacity_units: 5, age_days: 120, tags: {team: founders, env: prod, service: sessions, CostCenter: CC-100}}
+    - {service: rds, account_id: '453207335095', count: 1, db_instance_class: db.t3.medium, engine: postgres, allocated_storage: 100, age_days: 300, tags: {team: founders, env: prod, service: db, CostCenter: CC-100}}
+    - {service: elasticache, account_id: '453207335095', count: 1, engine: redis, node_type: cache.t3.small, num_cache_nodes: 1, age_days: 200, tags: {team: founders, env: prod, service: cache, CostCenter: CC-100}}
+    - {service: dynamodb, account_id: '453207335095', count: 1, billing_mode: PROVISIONED, read_capacity_units: 10, write_capacity_units: 5, age_days: 120, tags: {team: founders, env: prod, service: sessions, CostCenter: CC-100}}
     # Edge
-    - {service: elb, account_id: '111000000001', count: 1, lb_type: application, age_days: 240, tags: {team: founders, env: prod, service: app, CostCenter: CC-100}}
-    - {service: lambda, account_id: '111000000001', count: 6, runtime: python3.12, memory_mb: 256, age_days: 60, tags: {team: founders, env: prod, service: jobs, CostCenter: CC-100}}
-    - {service: s3, account_id: '111000000001', count: 1, age_days: 240, tags: {team: founders, env: prod, service: uploads, CostCenter: CC-100}}
-    - {service: s3, account_id: '111000000001', count: 1, age_days: 240, tags: {team: founders, env: prod, service: backups, CostCenter: CC-100}}
+    - {service: elb, account_id: '453207335095', count: 1, lb_type: application, age_days: 240, tags: {team: founders, env: prod, service: app, CostCenter: CC-100}}
+    - {service: lambda, account_id: '453207335095', count: 6, runtime: python3.12, memory_mb: 256, age_days: 60, tags: {team: founders, env: prod, service: jobs, CostCenter: CC-100}}
+    - {service: s3, account_id: '453207335095', count: 1, age_days: 240, tags: {team: founders, env: prod, service: uploads, CostCenter: CC-100}}
+    - {service: s3, account_id: '453207335095', count: 1, age_days: 240, tags: {team: founders, env: prod, service: backups, CostCenter: CC-100}}
 
   # Waste a FinOps tool should flag.
   waste:
     # A box from an abandoned experiment, stopped and forgotten, untagged
-    - {type: stopped_instances, account_id: '111000000001', count: 1, instance_type: t3.medium, age_days: 70}
+    - {type: stopped_instances, account_id: '453207335095', count: 1, instance_type: t3.medium, age_days: 70}
     # Volumes left behind by old instances
-    - {type: unattached_ebs, account_id: '111000000001', count: 2, volume_type: gp3, size_gb: 50, age_days: 50}
+    - {type: unattached_ebs, account_id: '453207335095', count: 2, volume_type: gp3, size_gb: 50, age_days: 50}
 
 # Weekly and business-hours rhythm.
 patterns:
@@ -47,7 +47,7 @@ patterns:
   - name: ci_runner_hours
     schedule: "weekdays 09:00-18:00"
     actions_on_start:
-      - {action: launch_instances, account_id: '111000000001', count: 1, instance_type: t3.medium, tags: {team: founders, env: dev, service: ci-runner, CostCenter: CC-100, scaling: ci}}
+      - {action: launch_instances, account_id: '453207335095', count: 1, instance_type: t3.medium, tags: {team: founders, env: dev, service: ci-runner, CostCenter: CC-100, scaling: ci}}
     actions_on_end:
       - {action: terminate_instances, count: 1, selector: 'tag:scaling=ci'}
 
@@ -90,10 +90,10 @@ stochastic_events:
 scripted_events:
   - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:service=uploads', storage_gb: 300}
   - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:service=backups', storage_gb: 500}
-  - {hour: 0, action: create_nat_gateways, account_id: '111000000001', count: 1, tags: {team: founders, env: prod, service: network, CostCenter: CC-100}}
-  - {hour: 0, action: create_log_groups, account_id: '111000000001', count: 2, retention_days: 14, stored_bytes: 21474836480, ingested_bytes_per_month: 21474836480, tags: {team: founders, env: prod, service: observability, CostCenter: CC-100}}
-  - {hour: 0, action: create_cloudfront_distributions, account_id: '111000000001', count: 1, price_class: PriceClass_100, data_transfer_gb: 200, tags: {team: founders, env: prod, service: cdn, CostCenter: CC-100}}
+  - {hour: 0, action: create_nat_gateways, account_id: '453207335095', count: 1, tags: {team: founders, env: prod, service: network, CostCenter: CC-100}}
+  - {hour: 0, action: create_log_groups, account_id: '453207335095', count: 2, retention_days: 14, stored_bytes: 21474836480, ingested_bytes_per_month: 21474836480, tags: {team: founders, env: prod, service: observability, CostCenter: CC-100}}
+  - {hour: 0, action: create_cloudfront_distributions, account_id: '453207335095', count: 1, price_class: PriceClass_100, data_transfer_gb: 200, tags: {team: founders, env: prod, service: cdn, CostCenter: CC-100}}
   - {hour: 1, action: update_nat_gateways, count: 1, selector: 'tag:service=network', data_transfer_gb: 1}
   # Day 12: the worker outgrows t3.small, so a t3.large replaces it
-  - {hour: 288, action: launch_instances, account_id: '111000000001', count: 1, instance_type: t3.large, tags: {team: founders, env: prod, service: worker, CostCenter: CC-100}}
+  - {hour: 288, action: launch_instances, account_id: '453207335095', count: 1, instance_type: t3.large, tags: {team: founders, env: prod, service: worker, CostCenter: CC-100}}
   - {hour: 290, action: terminate_instances, count: 1, selector: 'instance_type=t3.small,tag:service=worker,tag:env=prod'}
