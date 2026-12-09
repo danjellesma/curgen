@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-08
+
 ### Added
 
 - **Reserved Instances and Savings Plans are modelled end to end.** EC2 (including `operating_system` and `tenancy` attributes and non-size-flexible platform rules), RDS (with engine matching and Multi-AZ 2x normalization), ElastiCache (Redis/Memcached), OpenSearch and Redshift Reserved Instances, plus Compute and EC2 Instance Savings Plans, are priced from the bundled `pricing/aws_commitments.parquet` artifact (refreshed with `make import-commitments-pricing`). **101 of the 131 CUR 2.0 columns are now in scope.**
@@ -179,5 +181,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Teaching, attribution and scale scenarios.
 - Offline operation with bundled pricing data.
 
-[Unreleased]: https://github.com/danjellesma/curgen/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/danjellesma/curgen/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/danjellesma/curgen/releases/tag/v0.5.0
 [0.4.0]: https://github.com/danjellesma/curgen/releases/tag/v0.4.0
