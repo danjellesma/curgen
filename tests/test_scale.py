@@ -9,79 +9,117 @@ regular CI runs. Run with: uv run pytest tests/test_scale.py -v -m slow
 
 from __future__ import annotations
 
-import tempfile
-import time
-import tracemalloc
+import json
+import subprocess
+import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import pytest
 
-from curgen.director import FluxDirector
-from curgen.observers import (
-    GroundTruthObserver,
-)
-from curgen.observers.cur2 import CUR2Observer
 from curgen.scenario import load_scenario
-
-if TYPE_CHECKING:
-    from curgen.scenario import ScenarioConfig
-
 
 # Path to scale test scenarios
 SCALE_SCENARIOS = Path(__file__).parent.parent / "scenarios" / "scale"
 
+#: Peak memory ceiling for the 10K scenario.
+MEMORY_CEILING_BYTES = 2 * 2**30
 
-def run_scale_simulation(
-    scenario: ScenarioConfig,
-    output_dir: Path,
-) -> FluxDirector:
-    """Run a simulation with all observers for scale testing.
+#: Wall-clock budget for the 10K scenario.
+TIME_BUDGET_SECONDS = 300
 
-    Args:
-        scenario: The scenario configuration to execute.
-        output_dir: Directory for output files.
+# Runs one scale simulation with the CUR 2.0 and ground truth observers and
+# prints its wall time and peak RSS. A fresh process is what makes the memory
+# figure mean anything: it holds only this run, and RSS also counts Arrow and
+# Polars buffers, which tracemalloc cannot see.
+_CHILD_RUN = """
+import json
+import resource
+import sys
+import time
+from pathlib import Path
 
-    Returns:
-        The FluxDirector after simulation completion.
-    """
-    director = FluxDirector(
-        scenario=scenario,
-        output_dir=output_dir,
-    )
+from curgen.director import FluxDirector
+from curgen.observers import GroundTruthObserver
+from curgen.observers.cur2 import CUR2Observer
+from curgen.scenario import load_scenario
 
-    # Create and register all observers
-    cur_observer = CUR2Observer(
+
+def peak_rss_bytes() -> int:
+    if sys.platform == "darwin":
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    # Linux carries ru_maxrss across fork+exec, so a child of a long pytest
+    # run would report the parent's high-water mark. VmHWM resets at exec.
+    with open("/proc/self/status", encoding="ascii") as status:
+        for line in status:
+            if line.startswith("VmHWM:"):
+                return int(line.split()[1]) * 1024
+    raise RuntimeError("VmHWM missing from /proc/self/status")
+
+
+scenario = load_scenario(sys.argv[1])
+output_dir = Path(sys.argv[2])
+start = time.perf_counter()
+director = FluxDirector(scenario=scenario, output_dir=output_dir)
+director.add_observer(
+    CUR2Observer(
         output_dir=output_dir,
         world_state=director.world,
         pricing_loader=director.pricing_loader,
         interval_ledger=director.interval_ledger,
         scenario=scenario,
     )
-    ground_truth_observer = GroundTruthObserver(
+)
+director.add_observer(
+    GroundTruthObserver(
         output_dir=output_dir,
         world_state=director.world,
         pricing_loader=director.pricing_loader,
     )
+)
+director.run()
+elapsed = time.perf_counter() - start
+print("RESULT " + json.dumps({
+    "elapsed": elapsed,
+    "peak_bytes": peak_rss_bytes(),
+    "current_hour": director.current_hour,
+    "total_hours": director.total_hours,
+    "events": director.total_events_executed,
+    "resources": len(director.world.get_all_resources()),
+}))
+"""
 
-    director.add_observer(cur_observer)
-    director.add_observer(ground_truth_observer)
 
-    # Run the simulation
-    director.run()
+@pytest.fixture(scope="module")
+def ten_k_run(tmp_path_factory: pytest.TempPathFactory) -> tuple[dict[str, float], Path]:
+    """Run the 10K scenario once in a child process; return its metrics and output dir.
 
-    return director
-
-
-@pytest.fixture
-def output_dir():  # type: ignore[misc]
-    """Create a temporary directory for test output.
-
-    Yields:
-        Path to the temporary output directory.
+    Both performance tests read this one run. They used to simulate 10K
+    resources twice, once under tracemalloc, which roughly triples run time.
     """
-    with tempfile.TemporaryDirectory() as tmpdir:
-        yield Path(tmpdir)
+    scenario_path = SCALE_SCENARIOS / "10k_resources.yaml"
+    if not scenario_path.exists():
+        pytest.skip(f"Scale scenario not found: {scenario_path}")
+    if sys.platform not in ("linux", "darwin"):
+        pytest.skip("peak RSS is read from /proc or getrusage")
+
+    output_dir = tmp_path_factory.mktemp("scale_10k")
+    completed = subprocess.run(
+        [sys.executable, "-c", _CHILD_RUN, str(scenario_path), str(output_dir)],
+        capture_output=True,
+        text=True,
+        timeout=TIME_BUDGET_SECONDS * 2,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr[-4000:]
+    line = next(x for x in completed.stdout.splitlines() if x.startswith("RESULT "))
+    metrics: dict[str, float] = json.loads(line.removeprefix("RESULT "))
+    print("\n10K Scale Test Results:")
+    print(f"  Elapsed time: {metrics['elapsed']:.1f} seconds")
+    print(f"  Peak RSS: {metrics['peak_bytes'] / 2**20:.0f} MB")
+    print(f"  Hours simulated: {metrics['total_hours']}")
+    print(f"  Events executed: {metrics['events']}")
+    print(f"  Resources created: {metrics['resources']}")
+    return metrics, output_dir
 
 
 @pytest.mark.slow
@@ -97,82 +135,38 @@ class TestScalePerformance:
         uv run pytest tests/test_scale.py -v -m slow
     """
 
-    def test_10k_resources_completes_in_time(self, output_dir: Path) -> None:
+    def test_10k_resources_completes_in_time(
+        self, ten_k_run: tuple[dict[str, float], Path]
+    ) -> None:
         """10K resources x 1 week should complete in under 5 minutes.
-
-        This test validates that CURGen can handle 10,000 resources
-        over a 1-week simulation period within acceptable time bounds.
 
         Performance targets:
         - Completion time: < 300 seconds (5 minutes)
         - Resources: 10,000 (5K t3.micro, 3K m5.large, 2K r5.xlarge)
         - Duration: 168 hours (1 week)
         """
-        scenario_path = SCALE_SCENARIOS / "10k_resources.yaml"
-        if not scenario_path.exists():
-            pytest.skip(f"Scale scenario not found: {scenario_path}")
-
-        scenario = load_scenario(str(scenario_path))
-
-        start_time = time.time()
-
-        director = run_scale_simulation(scenario, output_dir)
-
-        elapsed = time.time() - start_time
-
-        # Performance assertion: should complete in under 5 minutes
-        assert elapsed < 300, f"Expected completion in < 300 seconds, got {elapsed:.1f} seconds"
+        metrics, output_dir = ten_k_run
+        elapsed = metrics["elapsed"]
+        assert elapsed < TIME_BUDGET_SECONDS, (
+            f"Expected completion in < {TIME_BUDGET_SECONDS} seconds, got {elapsed:.1f} seconds"
+        )
 
         # Verify simulation completed correctly
-        assert director.current_hour == director.total_hours - 1
+        assert metrics["current_hour"] == metrics["total_hours"] - 1
         assert (output_dir / "manifest.json").exists()
 
-        # Log performance metrics for analysis
-        print("\n10K Scale Test Results:")
-        print(f"  Elapsed time: {elapsed:.1f} seconds")
-        print(f"  Hours simulated: {director.total_hours}")
-        print(f"  Events executed: {director.total_events_executed}")
-        print(f"  Resources created: {len(director.world.get_all_resources())}")
+    def test_10k_memory_stays_bounded(self, ten_k_run: tuple[dict[str, float], Path]) -> None:
+        """Peak RSS should stay under 2GB for the 10K resource simulation.
 
-    def test_10k_memory_stays_bounded(self, output_dir: Path) -> None:
-        """Memory usage should stay under 2GB for 10K resource simulation.
-
-        This test uses tracemalloc to monitor memory allocation during
-        a 10K resource simulation and verifies peak memory stays bounded.
-
-        Memory targets:
-        - Peak memory: < 2GB (2048 MB)
+        Peak RSS of the process that ran the simulation, which covers native
+        Arrow and Polars allocations as well as the Python heap that
+        tracemalloc measured before.
         """
-        scenario_path = SCALE_SCENARIOS / "10k_resources.yaml"
-        if not scenario_path.exists():
-            pytest.skip(f"Scale scenario not found: {scenario_path}")
-
-        scenario = load_scenario(str(scenario_path))
-
-        # Start memory tracking
-        tracemalloc.start()
-
-        try:
-            director = run_scale_simulation(scenario, output_dir)
-
-            # Get memory statistics
-            current, peak = tracemalloc.get_traced_memory()
-
-            # Convert to MB for readability
-            current_mb = current / 1024 / 1024
-            peak_mb = peak / 1024 / 1024
-
-            # Memory assertion: peak should stay under 2GB
-            assert peak_mb < 2048, f"Expected peak memory < 2048 MB, got {peak_mb:.0f} MB"
-
-            # Log memory metrics for analysis
-            print("\n10K Memory Test Results:")
-            print(f"  Current memory: {current_mb:.0f} MB")
-            print(f"  Peak memory: {peak_mb:.0f} MB")
-            print(f"  Resources in world: {len(director.world.get_all_resources())}")
-
-        finally:
-            tracemalloc.stop()
+        metrics, _ = ten_k_run
+        peak_mb = metrics["peak_bytes"] / 2**20
+        assert metrics["peak_bytes"] < MEMORY_CEILING_BYTES, (
+            f"Expected peak memory < 2048 MB, got {peak_mb:.0f} MB"
+        )
 
     def test_scenario_file_validation(self) -> None:
         """Validate that all scale scenario files can be loaded and parsed.

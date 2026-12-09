@@ -658,23 +658,23 @@ def _product_map_column(hourly: pl.DataFrame) -> pa.Array[Any]:
 
     Only attributes with a non-empty value appear in the map, matching CUR 2.0
     map semantics ("a product attribute only appears ... if it has a value
-    that applies to the specific line item"). Builds one optional key and one
-    optional value per candidate attribute (present only when that row's
-    source column is non-empty), concatenates each side in
-    :data:`_PRODUCT_MAP_FIELDS` order, and constructs the ``map`` array
-    directly from the resulting parallel keys/values list columns' flat
-    values and shared offsets -- entirely in Polars/pyarrow expressions, with
-    no per-row Python work.
+    that applies to the specific line item"). A row with no applicable
+    attribute gets an empty, valid map (not a null one), matching the
+    pre-Polars ``[(name, value) for ... if value]``.
 
-    Building this as two parallel ``list[str]`` columns (rather than one
-    ``list[struct{key, value}]`` column processed by
-    :func:`_map_array_from_struct_list`) is a deliberate, measured choice:
-    struct construction under ``pl.concat_list`` benchmarked roughly 6x
-    slower here (list<struct> forces Polars off its columnar fast path),
-    while the two-list form keeps every step columnar. The two list columns
-    are guaranteed row-for-row length-parallel because both are built from
-    the exact same non-empty predicate, in the same field order, so slicing
-    the values array by the keys array's offsets is safe.
+    The map's flat key and value arrays are gathered by index rather than
+    built as per-row lists. The source columns are stacked field-major into
+    one string series (position ``field * n_rows + row``). Walking positions
+    in row-major order (row, then :data:`_PRODUCT_MAP_FIELDS` order) and
+    keeping those whose value is non-empty gives the gather indices for the
+    flat values; ``position // n_rows`` is each entry's field, which indexes
+    the key names; and because the kept positions are sorted by row, each
+    row's map offset is a ``search_sorted`` over their row numbers.
+
+    This is a measured choice. The earlier form, ``pl.concat_list`` over one
+    ``when/then`` expression per attribute followed by ``list.drop_nulls``,
+    produced the same array about 5x slower and was the largest single cost
+    of rendering CUR 2.0 output.
 
     Args:
         hourly: The hourly rows chunk, with the product-attribute columns
@@ -686,42 +686,25 @@ def _product_map_column(hourly: pl.DataFrame) -> pa.Array[Any]:
     # A field whose source column the chunk lacks is skipped: ``product_name`` is only added
     # when the run has Marketplace subscriptions.
     fields = [(key, source) for key, source in _PRODUCT_MAP_FIELDS if source in hourly.columns]
-    key_lists = [
-        pl.when(pl.col(source) != "").then(pl.lit(key)).otherwise(None) for key, source in fields
-    ]
-    value_lists = [
-        pl.when(pl.col(source) != "").then(pl.col(source)).otherwise(None) for _, source in fields
-    ]
-    out = hourly.select(
-        keys=pl.concat_list(key_lists).list.drop_nulls(),
-        values=pl.concat_list(value_lists).list.drop_nulls(),
+    n_rows = hourly.height
+    n_fields = len(fields)
+    stacked = pl.concat([hourly.get_column(source) for _, source in fields], rechunk=True)
+    flat_index = pl.int_range(n_rows * n_fields, dtype=pl.Int64, eager=True)
+    positions = (flat_index % n_fields) * n_rows + flat_index // n_fields
+    positions = positions.filter((stacked != "").fill_null(False).gather(positions))
+    offsets = (positions % n_rows).search_sorted(
+        pl.int_range(n_rows + 1, dtype=pl.Int64, eager=True), side="left"
     )
-    keys_arrow = out["keys"].to_arrow()
-    values_arrow = out["values"].to_arrow()
-    # Both columns are Polars list[str] columns, so .to_arrow() always yields
-    # a (possibly chunked) ListArray of strings; combine_chunks() + cast make
-    # that concrete for pyarrow-stubs, which otherwise types .to_arrow() and
-    # Array.cast() as a bare Array (see _map_array_from_struct_list).
-    keys_combined = cast(
-        "pa.ListArray[Any]",
-        keys_arrow.combine_chunks() if isinstance(keys_arrow, pa.ChunkedArray) else keys_arrow,
-    )
-    values_combined = cast(
-        "pa.ListArray[Any]",
-        values_arrow.combine_chunks()
-        if isinstance(values_arrow, pa.ChunkedArray)
-        else values_arrow,
-    )
-    offsets = keys_combined.offsets.cast(pa.int32())
-    flat_keys = keys_combined.values.cast(pa.string())
-    flat_values = values_combined.values.cast(pa.string())
+    keys = pl.Series([key for key, _ in fields], dtype=pl.String)
+    flat_keys = keys.gather(positions // n_rows).to_arrow().cast(pa.string())
+    flat_values = stacked.gather(positions).to_arrow().cast(pa.string())
     # Both from_arrays overloads require Int64Array offsets; pyarrow actually
     # accepts Int32Array offsets (verified at runtime -- see the identical
     # note in _map_array_from_struct_list), so no overload can match here.
     return cast(
         "pa.Array[Any]",
         pa.MapArray.from_arrays(  # type: ignore[call-overload]
-            offsets,
+            offsets.cast(pl.Int32).to_arrow(),
             flat_keys,
             flat_values,
         ),
@@ -1031,8 +1014,15 @@ def _build_cur2_table(
         else _formatted_rate_column(hourly["public_on_demand_rate"].to_arrow())
     )
     hourly = _with_derived_product_columns(hourly, rates)
-    billing_entities: Any = [_DEFAULT_BILLING_ENTITY] * n
-    legal_entities: Any = [_DEFAULT_LEGAL_ENTITY] * n
+    schema = cur2_schema()
+
+    def _constant(name: str, value: object) -> pa.Array[Any]:
+        # One value repeated down the chunk. pa.repeat builds the array in C;
+        # a ``[value] * n`` list made from_pydict convert n Python objects.
+        return cast("pa.Array[Any]", pa.repeat(pa.scalar(value, type=schema.field(name).type), n))
+
+    billing_entities = _constant("bill_billing_entity", _DEFAULT_BILLING_ENTITY)
+    legal_entities = _constant("line_item_legal_entity", _DEFAULT_LEGAL_ENTITY)
     if marketplace_products:
         sellers = {code: seller for code, (seller, _) in marketplace_products.items()}
         names = {code: name for code, (_, name) in marketplace_products.items()}
@@ -1126,12 +1116,12 @@ def _build_cur2_table(
     tags_col = _resource_tags_column(hourly, all_tags_per_interval)
 
     data: dict[str, Any] = {
-        "bill_bill_type": [_DEFAULT_BILL_TYPE] * n,
+        "bill_bill_type": _constant("bill_bill_type", _DEFAULT_BILL_TYPE),
         "bill_billing_entity": billing_entities,
-        "bill_billing_period_end_date": [period_end] * n,
-        "bill_billing_period_start_date": [period_start] * n,
-        "bill_invoice_id": [invoice_id] * n,
-        "bill_invoicing_entity": [_DEFAULT_INVOICING_ENTITY] * n,
+        "bill_billing_period_end_date": _constant("bill_billing_period_end_date", period_end),
+        "bill_billing_period_start_date": _constant("bill_billing_period_start_date", period_start),
+        "bill_invoice_id": _constant("bill_invoice_id", invoice_id),
+        "bill_invoicing_entity": _constant("bill_invoicing_entity", _DEFAULT_INVOICING_ENTITY),
         "bill_payer_account_id": payer_account_ids_col,
         "bill_payer_account_name": payer_account_names_col,
         "identity_line_item_id": identity_line_item_id,
@@ -1139,7 +1129,7 @@ def _build_cur2_table(
         "line_item_availability_zone": availability_zone_col,
         "line_item_blended_cost": cost_array,
         "line_item_blended_rate": rates,
-        "line_item_currency_code": [_DEFAULT_CURRENCY] * n,
+        "line_item_currency_code": _constant("line_item_currency_code", _DEFAULT_CURRENCY),
         "line_item_legal_entity": legal_entities,
         "line_item_line_item_type": line_item_types,
         "line_item_net_unblended_cost": cost_array,
@@ -1155,7 +1145,7 @@ def _build_cur2_table(
         "line_item_usage_end_date": ends,
         "line_item_usage_start_date": starts,
         "line_item_usage_type": usage_types,
-        "pricing_currency": [_DEFAULT_CURRENCY] * n,
+        "pricing_currency": _constant("pricing_currency", _DEFAULT_CURRENCY),
         "pricing_public_on_demand_cost": public_on_demand_cost_array,
         "pricing_public_on_demand_rate": public_on_demand_rates,
         "pricing_rate_code": pricing_rate_code_col,
@@ -1178,7 +1168,6 @@ def _build_cur2_table(
         "resource_tags": _resource_tags_column(hourly, tags_per_interval),
         "tags": tags_col,
     }
-    schema = cur2_schema()
     for name in schema.names:
         if name in data:
             continue

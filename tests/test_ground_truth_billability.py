@@ -94,7 +94,7 @@ def run_simulation(scenario: ScenarioConfig, output_dir: Path) -> FluxDirector:
     """Run `scenario` with CUR and ground truth observers, writing directly into `output_dir`.
 
     Follows the construction pattern documented in the module docstring of
-    tests/test_golden.py and used by tests/test_scale.py::run_scale_simulation
+    tests/test_golden.py and used by the child run in tests/test_scale.py
     -- constructing FluxDirector in Python rather than the CLI avoids the
     nested `<scenario>_<timestamp>/` run directory `cli.py` creates.
     """

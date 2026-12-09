@@ -31,6 +31,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `teaching/marketplace.yaml` scenario shows them next to an under-used Savings Plan. Runs without
   subscriptions are byte-identical.
 
+### Changed
+
+- **`make test` (and so `make all`) runs in parallel** with `pytest -n auto --dist worksteal`,
+  as `make ci` already did. It used to run the whole suite, slow tests included, in one process
+  on one core. `make test-serial` keeps the single-process run for debugging, and
+  `make test-parallel` is now an alias of `make test`. Determinism is still checked inside each
+  test (same seed, same bytes), so running in parallel does not weaken it.
+- **CUR 2.0 rendering is faster, with byte-identical output.** The `product` map column is
+  built by gathering by index instead of `pl.concat_list` over one `when/then` per attribute
+  (about 5x faster for that column, which was the largest rendering cost), and constant
+  columns are built with `pa.repeat` instead of converting a Python list per chunk.
+- **The 10K scale tests simulate once instead of twice.** The time and memory tests share one
+  run in a child process. The 2 GiB ceiling is now checked against that process's peak RSS
+  rather than `tracemalloc`, which roughly tripled the run time and could not see Arrow or
+  Polars buffers. RSS counts them, so the check is stricter than before.
+
 ### Fixed
 
 - **`docs/scenarios.md` corrections.** `modify_instance_type` only accepts a stopped instance; it

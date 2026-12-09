@@ -131,7 +131,7 @@ jobs:
         with:
           enable-cache: true
           python-version: ${{ matrix.python }}
-      - run: uv run pytest tests/ -m "not slow" -n auto -q
+      - run: uv run pytest tests/ -m "not slow" -n auto --dist worksteal -q
 
   lowest:
     name: Tests (lowest direct dependencies)
