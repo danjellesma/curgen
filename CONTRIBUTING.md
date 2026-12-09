@@ -78,14 +78,16 @@ Or individually:
 | `make lint` | `ruff check` + `ruff format --check` over `src/`, `tests/`, `scripts/` |
 | `make format` | `ruff format` — run this rather than editing formatting by hand |
 | `make typecheck` | `mypy` in strict mode over `src/curgen/` **and `scripts/`** |
-| `make test` | Full suite, serial and deterministic |
+| `make test` | Full suite, in parallel across all CPUs (pytest-xdist) |
 | `make test-fast` | Skips `slow`-marked scale tests — use this while iterating |
-| `make test-parallel` | Full suite with xdist |
+| `make test-serial` | Full suite in one process — for debugging a failure, not for the gate |
 | `make ci` | Lint, typecheck, then the fast suite under `PYTHONHASHSEED=0` and `random`, as the CI jobs do |
 | `make clean` | Remove caches |
 
-Scale tests are marked `slow`. `make test` runs everything and takes several minutes;
-`make test-fast` is a few seconds.
+Scale tests are marked `slow`. `make test` runs everything in parallel and takes a couple of
+minutes on an 8-core machine; `make test-fast` is under a minute. Running in parallel does not
+weaken the determinism checks: each one runs its scenarios twice inside a single test and
+compares bytes, and every test writes only to its own `tmp_path`.
 
 ---
 

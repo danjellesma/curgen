@@ -1,11 +1,11 @@
-.PHONY: install test test-parallel test-fast test-lowest package-check lint typecheck format clean all ci help import-pricing import-commitments-pricing docs docs-build run-example focus-check focus-validate
+.PHONY: install test test-serial test-parallel test-fast test-lowest package-check lint typecheck format clean all ci help import-pricing import-commitments-pricing docs docs-build run-example focus-check focus-validate
 
 help:
 	@echo "CURGen Development Commands"
 	@echo ""
 	@echo "  make install       - Install dependencies with uv"
-	@echo "  make test         - Run full test suite (serial, deterministic)"
-	@echo "  make test-parallel - Run full test suite in parallel"
+	@echo "  make test         - Run full test suite (parallel, one worker per CPU)"
+	@echo "  make test-serial  - Run full test suite in one process (for debugging)"
 	@echo "  make test-fast    - Run tests excluding slow scale tests (parallel)"
 	@echo "  make test-lowest  - Run the fast tests against the lowest allowed direct dependencies"
 	@echo "  make package-check - Build and check the wheel and sdist, then run the installed wheel"
@@ -26,14 +26,23 @@ help:
 install:
 	uv sync
 
+# --dist worksteal lets idle workers take queued tests from busy ones, so a
+# worker that drew a few long scenario runs does not hold up the whole suite.
+# Every test writes to its own tmp_path, and determinism is checked inside each
+# test (same seed, same bytes), so running in parallel does not weaken it.
+PYTEST_PARALLEL = -n auto --dist worksteal
+
 test:
+	uv run pytest tests/ -v $(PYTEST_PARALLEL)
+
+test-serial:
 	uv run pytest tests/ -v
 
-test-parallel:
-	uv run pytest tests/ -v -n auto
+# Kept as an alias: `make test` is now parallel.
+test-parallel: test
 
 test-fast:
-	uv run pytest tests/ -v -m "not slow" -n auto
+	uv run pytest tests/ -v -m "not slow" $(PYTEST_PARALLEL)
 
 lint:
 	uv run ruff check src/ tests/ scripts/
@@ -86,8 +95,8 @@ package-check:
 # and Python only: CI repeats the tests on Python 3.12, 3.13 and 3.14, and the wheel check on
 # Linux, macOS and Windows.
 ci: lint typecheck
-	PYTHONHASHSEED=0 uv run pytest tests/ -m "not slow" -n auto -q
-	PYTHONHASHSEED=random uv run pytest tests/ -m "not slow" -n auto -q
+	PYTHONHASHSEED=0 uv run pytest tests/ -m "not slow" $(PYTEST_PARALLEL) -q
+	PYTHONHASHSEED=random uv run pytest tests/ -m "not slow" $(PYTEST_PARALLEL) -q
 	$(MAKE) test-lowest
 	$(MAKE) package-check
 	$(MAKE) docs-build
