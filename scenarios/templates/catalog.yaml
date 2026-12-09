@@ -1,0 +1,28 @@
+# Scenario templates: starting points for `curgen new TEMPLATE [PATH]`.
+#
+# Each entry names a file in this directory. `summary` is what `curgen new` prints and what
+# docs/reference/templates.md shows. tests/test_templates.py checks that every template file
+# is listed here and every entry points at a file.
+
+templates:
+  - name: blank
+    file: blank.yaml
+    summary: "The minimum valid scenario, with every optional section ready to uncomment"
+  - name: steady_estate
+    file: steady_estate.yaml
+    summary: "An inherited estate across several services, with waste, and little change over time"
+  - name: anomaly_testbed
+    file: anomaly_testbed.yaml
+    summary: "A quiet estate with labelled incidents of different shapes, for scoring a detector"
+  - name: business_hours
+    file: business_hours.yaml
+    summary: "Weekday scale-up and scale-down plus a nightly batch job"
+  - name: organization
+    file: organization.yaml
+    summary: "A payer account with member accounts, each in its own region"
+  - name: churn
+    file: churn.yaml
+    summary: "Seeded random launches and deletions on top of a small estate"
+  - name: rightsizing
+    file: rightsizing.yaml
+    summary: "Oversized resources followed by a downsizing, for tracking savings"

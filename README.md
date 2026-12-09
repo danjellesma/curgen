@@ -52,7 +52,8 @@ curgen query <run_dir> \
 ```
 
 `curgen presets` lists the other presets, from `solo` to `enterprise`, plus workload presets such
-as `serverless`, `kubernetes` and `cost-spike`.
+as `serverless`, `kubernetes` and `cost-spike`. When none fits, `curgen new`
+lists templates you can copy and edit into your own scenario.
 
 ## What you get
 
@@ -80,6 +81,7 @@ for the full list and the 21 services covered.
 |---|---|
 | [Get started](https://github.com/danjellesma/curgen/blob/main/docs/get-started.md) | Install, first run, look at the output, query it |
 | [Presets](https://github.com/danjellesma/curgen/blob/main/docs/presets.md) | Choosing a size or workload |
+| [Run and customize a scenario](https://github.com/danjellesma/curgen/blob/main/docs/guides/running-scenarios.md) | Running scenario files, overriding a run, starting from a template |
 | [Use the data with your tool](https://github.com/danjellesma/curgen/blob/main/docs/guides/using-the-data.md) | DuckDB, Polars, pyarrow and Athena-style flows |
 | [Test anomaly detection](https://github.com/danjellesma/curgen/blob/main/docs/guides/anomaly-detection.md) | Scoring a detector against ground truth |
 | [CUR-only and FOCUS output](https://github.com/danjellesma/curgen/blob/main/docs/guides/output-options.md) | Output options and their costs |

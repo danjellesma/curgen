@@ -82,6 +82,7 @@ a longer query, keep it in a file and pass `--file analysis.sql` instead of the 
 
 ## Next steps
 
+- [Run and customize a scenario](guides/running-scenarios.md), when no preset fits
 - [Use the data with your tool](guides/using-the-data.md)
 - [Test anomaly detection](guides/anomaly-detection.md)
 - [Limitations](limitations.md), so nothing surprises you later

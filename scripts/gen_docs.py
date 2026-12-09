@@ -35,6 +35,7 @@ from curgen.director.targets import ACTION_TARGET_TYPES
 from curgen.presets import list_presets
 from curgen.scenario import VALID_ACTIONS
 from curgen.selector import VALID_SELECTOR_KEYS
+from curgen.templates import list_templates
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 OUTPUT_DIR = REPO_ROOT / "docs" / "reference"
@@ -115,6 +116,7 @@ def gen_cli() -> Path:
         "curgen presets [--json]                      # list the bundled presets",
         "curgen run    --preset <name> [options]      # simulate a bundled preset",
         "curgen run    --scenario <file> [options]    # simulate your own scenario",
+        "curgen new    [<template> [<path>]]          # list templates, or copy one to edit",
         'curgen query  <run_dir> "<sql>"              # query a finished run with DuckDB',
         "```",
         "",
@@ -138,6 +140,20 @@ def gen_cli() -> Path:
         "`curgen run --preset NAME`.",
         "",
         _table(["Flag", "Default", "Description"], _option_rows(subcommands["presets"]._actions)),  # noqa: SLF001
+        "",
+    ]
+    sections += [
+        "## `curgen new`",
+        "",
+        "With no arguments, lists the scenario templates (see [templates](templates.md)). "
+        "With a template name, copies it to `PATH` (default `TEMPLATE.yaml` in the current "
+        "directory) for you to edit, and prints the commands to validate and run it. It never "
+        "overwrites an existing file unless you pass `--force`.",
+        "",
+        _table(
+            ["Argument", "Default", "Description"],
+            _option_rows(subcommands["new"]._actions),  # noqa: SLF001
+        ),
         "",
     ]
     sections += [
@@ -165,7 +181,15 @@ def gen_cli() -> Path:
             ["Code", "Meaning"],
             [
                 ["0", "Success"],
-                ["1", "Bad scenario, unreadable pricing data, failed simulation, or failed query"],
+                [
+                    "1",
+                    "Bad scenario, unreadable pricing data, failed simulation, failed query, "
+                    "or `curgen new` could not write its file",
+                ],
+                [
+                    "2",
+                    "Bad command-line usage, or an unknown preset or template name",
+                ],
                 [
                     "3",
                     "`--strict` only: the run completed but a diagnostic fired (a scripted "
@@ -801,11 +825,31 @@ def gen_presets() -> Path:
     return _write("presets.md", "\n".join(sections))
 
 
+def gen_templates() -> Path:
+    """Render the template catalog, the same data ``curgen new`` prints."""
+    rows = [
+        [f"`{template.name}`", f"`scenarios/templates/{template.file}`", template.summary]
+        for template in list_templates()
+    ]
+    sections = [
+        "# Scenario templates",
+        "",
+        "Starting points for your own scenario. `curgen new TEMPLATE [PATH]` copies one for you "
+        "to edit; each file begins with a comment saying what it models and which keys to "
+        "change first. Every template runs cleanly under `--strict`, checked by "
+        "`tests/test_templates.py`.",
+        "",
+        _table(["Template", "File", "Start here when you want"], rows),
+    ]
+    return _write("templates.md", "\n".join(sections))
+
+
 # ------------------------------------------------------------------------------ main
 
 GENERATORS = {
     "cli.md": gen_cli,
     "presets.md": gen_presets,
+    "templates.md": gen_templates,
     "actions.md": gen_actions,
     "selectors.md": gen_selectors,
     "pricing.md": gen_pricing,

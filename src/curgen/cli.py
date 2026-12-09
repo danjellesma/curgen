@@ -40,6 +40,12 @@ from curgen.observers.focus import FocusObserver
 from curgen.observers.ground_truth import GroundTruthObserver
 from curgen.presets import PresetError, list_presets, resolve_preset
 from curgen.scenario import ScenarioValidationError, load_scenario, resolve_payer_account_ids
+from curgen.templates import (
+    TemplateError,
+    UnknownTemplateError,
+    copy_template,
+    list_templates,
+)
 
 if TYPE_CHECKING:
     from curgen.scenario import ScenarioConfig
@@ -820,6 +826,34 @@ def build_parser() -> argparse.ArgumentParser:
         help="Machine-readable output",
     )
 
+    # 'new' subcommand
+    new_parser = subparsers.add_parser(
+        "new",
+        help="Start a scenario file from a template (with no arguments, list the templates)",
+    )
+    new_parser.add_argument(
+        "template",
+        nargs="?",
+        default=None,
+        help="Template to copy; omit to list the templates",
+    )
+    new_parser.add_argument(
+        "path",
+        nargs="?",
+        default=None,
+        help="File to write (default: TEMPLATE.yaml in the current directory)",
+    )
+    new_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite PATH if it already exists",
+    )
+    new_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="List the templates as JSON (only without TEMPLATE)",
+    )
+
     # 'query' subcommand
     query_parser = subparsers.add_parser(
         "query",
@@ -853,6 +887,7 @@ def _quick_start() -> str:
     cmd = curgen_command()
     presets = f"{cmd} presets"
     run = f"{cmd} run --preset startup"
+    new = f"{cmd} new"
     width = len(run) + 2
     return f"""\
 CURGen v{VERSION} - synthetic AWS Cost and Usage Reports
@@ -860,6 +895,7 @@ CURGen v{VERSION} - synthetic AWS Cost and Usage Reports
 Quick start:
   {presets:<{width}}see the ready-made estates
   {run:<{width}}generate one (writes to ./output)
+  {new:<{width}}start your own scenario from a template
   {cmd} query ./output/<run> "SELECT product_servicecode, sum(line_item_unblended_cost)
       FROM cur2 GROUP BY 1 ORDER BY 2 DESC"
 
@@ -901,6 +937,49 @@ def print_presets(as_json: bool) -> int:
         f"Run one: {curgen_command()} run --preset NAME   "
         "(add --days N or --start YYYY-MM-DD to adjust)"
     )
+    return 0
+
+
+def print_templates(as_json: bool) -> int:
+    """Print the template catalog as a table, or as JSON."""
+    try:
+        templates = list_templates()
+    except TemplateError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    if as_json:
+        print(json.dumps([t.to_dict() for t in templates], indent=2))
+        return 0
+    if not templates:
+        print("No templates are bundled.")
+        return 0
+    name_w = max(len(t.name) for t in templates)
+    print("Scenario templates")
+    for template in templates:
+        print(f"  {template.name:<{name_w}}  {template.summary}")
+    print()
+    print(f"Copy one: {curgen_command()} new TEMPLATE [PATH]")
+    return 0
+
+
+def new_from_template(name: str, path: str | None, force: bool) -> int:
+    """Copy a template to ``path`` (default ``NAME.yaml``) and say how to run it."""
+    dest = Path(path if path is not None else f"{name}.yaml")
+    try:
+        written = copy_template(name, dest, force=force)
+    except UnknownTemplateError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 2
+    except TemplateError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    cmd = curgen_command()
+    check = f"{cmd} run --scenario {written} --dry-run"
+    run = f"{cmd} run --scenario {written} --strict"
+    width = max(len(check), len(run)) + 2
+    print(f"Wrote {written} from template '{name}'. Edit it, then:")
+    print(f"  {check:<{width}}check that it loads")
+    print(f"  {run:<{width}}run it")
     return 0
 
 
@@ -957,6 +1036,15 @@ def main(argv: list[str] | None = None) -> int:
             start=args.start,
             label=label,
         )
+
+    if args.command == "new":
+        if args.template is None:
+            if args.path is not None or args.force:
+                parser.error("new: give a TEMPLATE to copy (run 'curgen new' to list them)")
+            return print_templates(args.json)
+        if args.json:
+            parser.error("new: --json only applies when listing templates")
+        return new_from_template(args.template, args.path, args.force)
 
     if args.command == "query":
         return run_query(args.run_output_dir, args.sql, args.sql_file)

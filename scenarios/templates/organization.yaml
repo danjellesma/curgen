@@ -1,0 +1,131 @@
+# Organization (consolidated billing)
+#
+# Models:     an AWS Organization with one payer (management) account and three member
+#             accounts: Prod (us-east-1), Staging (us-west-2) and Data (eu-west-1), so
+#             the bill spans three regions. Every workload is distinguished by
+#             account, region and tags. Rows carry the payer in bill_payer_account_id
+#             and the member in line_item_usage_account_id.
+# For:        showback / chargeback by account, "who pays vs who used" joins, regional
+#             price comparison, and per-account anomaly detection.
+# Run:        uv run curgen run --scenario scenarios/templates/organization.yaml
+#
+# Customize:
+#   1. simulation.accounts[]            - add members; each needs a unique 12-digit id
+#                                         and payer_account_id pointing at the payer.
+#   2. accounts[].regions               - region names are checked only by prefix.
+#   3. account_id on a baseline entry or scripted event - which account owns it.
+#   4. baseline / scripted_events counts and types - the relative size of each account.
+#   5. tags (team, env, project)        - what cost-allocation reports group by.
+#
+# Traps:
+#   - The hierarchy is single-level: the payer cannot itself have a payer.
+#   - With no account_id, a resource goes to the FIRST declared account (here the
+#     payer, which is meant to hold nothing), so always set account_id.
+#   - New resources are placed in the account's FIRST listed region only. An account
+#     with regions: [a, b] never uses b, so to run one environment in two regions
+#     declare two accounts. (Baseline resources and events behave the same way.)
+
+scenario_name: "Organization"
+company: "Northgate Systems"
+seed: 21
+
+simulation:
+  start_date: "2024-03-01T00:00:00"
+  duration_hours: 168                 # 7 days
+  accounts:
+    - id: "540000000001"
+      name: "Payer"
+      regions: ["us-east-1"]          # bills, but runs nothing of its own
+    - id: "540000000002"
+      name: "Prod"
+      regions: ["us-east-1"]
+      payer_account_id: "540000000001"
+    - id: "540000000003"
+      name: "Staging"
+      regions: ["us-west-2"]
+      payer_account_id: "540000000001"
+    - id: "540000000004"
+      name: "Data"
+      regions: ["eu-west-1"]
+      payer_account_id: "540000000001"
+
+baseline:
+  resources:
+    # --- Prod (us-east-1): the big one ---
+    - service: ec2
+      account_id: "540000000002"
+      count: 8
+      instance_type: m5.xlarge
+      age_days: 400
+      tags: {team: platform, env: prod, project: storefront}
+    - service: rds
+      account_id: "540000000002"
+      count: 1
+      db_instance_class: db.r5.large
+      engine: postgres
+      multi_az: true
+      age_days: 400
+      tags: {team: platform, env: prod, project: storefront}
+    - service: elb
+      account_id: "540000000002"
+      count: 1
+      lb_type: application
+      age_days: 400
+      tags: {team: platform, env: prod, project: storefront}
+
+    # --- Staging ---
+    - service: ec2
+      account_id: "540000000003"
+      count: 3
+      instance_type: t3.large
+      age_days: 120
+      tags: {team: platform, env: staging, project: storefront}
+
+    # --- Data ---
+    - service: s3
+      account_id: "540000000004"
+      count: 5
+      age_days: 500
+      tags: {team: data, env: prod, project: lake}
+    - service: dynamodb
+      account_id: "540000000004"
+      count: 3
+      billing_mode: PROVISIONED
+      read_capacity_units: 40
+      write_capacity_units: 20
+      age_days: 250
+      tags: {team: data, env: prod, project: lake}
+    - service: lambda
+      account_id: "540000000004"
+      count: 15
+      runtime: python3.12
+      memory_mb: 1024
+      age_days: 100
+      tags: {team: data, env: prod, project: lake}
+
+scripted_events:
+  # Staging gets a short-lived test fleet during a release.
+  - hour: 24
+    action: launch_instances
+    account_id: "540000000003"
+    count: 4
+    instance_type: c5.xlarge
+    tags: {team: platform, env: staging, project: storefront, purpose: release-test}
+
+  # Data team starts a nightly-style compute job.
+  - hour: 48
+    action: launch_instances
+    account_id: "540000000004"
+    count: 2
+    instance_type: r5.2xlarge
+    tags: {team: data, env: prod, project: lake, purpose: backfill}
+
+  - hour: 96
+    action: terminate_instances
+    count: 4
+    selector: "tag:purpose=release-test"
+
+  - hour: 120
+    action: terminate_instances
+    count: 2
+    selector: "tag:purpose=backfill"

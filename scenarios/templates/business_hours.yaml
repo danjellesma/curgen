@@ -1,0 +1,85 @@
+# Business hours
+#
+# Models:     an always-on core plus two recurring workloads: a web tier that scales up
+#             on weekdays 08:00-18:00 and back down overnight and at weekends, and a
+#             nightly batch fleet that runs 01:00-04:00 every day. Fourteen days from a
+#             Monday, so two weekends show as visible dips in the hourly cost curve.
+# For:        testing seasonality-aware detectors, forecasting, schedule-based savings
+#             (Instance Scheduler) analysis, and "is this spike normal?" logic.
+# Run:        uv run curgen run --scenario scenarios/templates/business_hours.yaml
+#
+# Customize:
+#   1. patterns[].schedule        - "weekdays|daily|weekends HH:MM-HH:MM" for a window.
+#   2. actions_on_start.count     - fleet size during the window (and the matching
+#                                   count on actions_on_end).
+#   3. actions_on_start.instance_type - the unit cost of the scaled fleet.
+#   4. simulation.start_date      - which weekday day 0 is; weekends move with it.
+#   5. baseline.resources         - the always-on floor under the daily wave.
+#
+# Traps:
+#   - Tag what the start action creates and select by that tag in actions_on_end. That
+#     tag-then-select handshake terminates exactly that fleet and nothing else.
+#   - One-shot schedules ("daily 01:00", no end time) never emit actions_on_end, so a
+#     one-shot launch would run forever. Use a window for anything that must be torn down.
+#   - HH:MM must be zero-padded ("daily 9:00" silently compiles to nothing), and minutes
+#     are discarded: events snap to the hour.
+#   - Patterns compile into scripted_events, so --dry-run over-reports the event count
+#     and ground truth does not say an event came from a pattern.
+
+scenario_name: "Business Hours"
+company: "Tidewater Retail"
+seed: 11
+
+simulation:
+  start_date: "2024-03-04T00:00:00"   # a Monday
+  duration_hours: 336                 # 14 days
+  accounts:
+    - id: "430000000001"
+      name: "Production"
+      regions: ["us-east-1"]
+
+baseline:
+  resources:
+    - service: ec2
+      count: 2
+      instance_type: m5.large
+      age_days: 180
+      tags: {team: platform, env: prod, Name: web-core}
+    - service: rds
+      count: 1
+      db_instance_class: db.r5.large
+      engine: postgres
+      age_days: 365
+      tags: {team: platform, env: prod, Name: shop-db}
+    - service: elb
+      count: 1
+      lb_type: application
+      age_days: 365
+      tags: {team: platform, env: prod}
+
+patterns:
+  # Weekday web scale-up. Starts 08:00, ends 18:00, Monday to Friday only.
+  - name: business_hours_web
+    schedule: "weekdays 08:00-18:00"
+    actions_on_start:
+      - action: launch_instances
+        count: 6
+        instance_type: m5.large
+        tags: {team: platform, env: prod, Name: web-burst, scaling: business-hours}
+    actions_on_end:
+      - action: terminate_instances
+        count: 6
+        selector: "tag:scaling=business-hours"
+
+  # Nightly batch window, every day. A range (not "daily 01:00") so it can be torn down.
+  - name: nightly_batch
+    schedule: "daily 01:00-04:00"
+    actions_on_start:
+      - action: launch_instances
+        count: 4
+        instance_type: c5.2xlarge
+        tags: {team: data, env: prod, Name: batch, job: nightly-batch}
+    actions_on_end:
+      - action: terminate_instances
+        count: 4
+        selector: "tag:job=nightly-batch"

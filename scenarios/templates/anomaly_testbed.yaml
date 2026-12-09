@@ -1,0 +1,156 @@
+# Anomaly testbed
+#
+# Models:     a modest, steady SaaS estate with four labelled cost anomalies of different
+#             shapes and severities, so you can check what a detector finds and misses:
+#               - wrong_instance_type  step up that persists (launch of the wrong size)
+#               - forgotten_test_db    step up that persists, small and easy to miss
+#               - dynamodb_capacity_drift  cost drift on EXISTING resources, no new
+#                                      infrastructure (an update_* action)
+#               - weekend_load_test    short-lived spike, then torn down
+# For:        evaluating anomaly detectors and cost-explanation agents against a known
+#             answer key (ground_truth/anomalies.json).
+# Run:        uv run curgen run --scenario scenarios/templates/anomaly_testbed.yaml
+#
+# Customize:
+#   1. anomalies[].day / hour    - when it fires. The absolute hour is day*24+hour, and
+#                                  it must be below duration_hours.
+#   2. anomalies[].events        - what it does (any action in docs/reference/actions.md).
+#   3. anomalies[].severity      - low | medium | high | critical; a label only.
+#   4. baseline.resources        - the "normal" noise floor the anomalies sit on top of.
+#   5. expected_detection        - YOUR answer key. See the trap below.
+#
+# Traps:
+#   - cost_delta_per_hour is annotation. Nothing at run time compares it with reality, so
+#     if you change an anomaly, re-measure it. The values here were measured by
+#     differencing hourly ground-truth checkpoints with and without each anomaly;
+#     tests/test_templates.py re-checks them on every test run.
+#   - An event is visible in CUR from hour H, but in the ground-truth hourly_checkpoint
+#     record from H+1.
+#   - `count` takes the LOWEST ids among everything a selector matches, so the drift
+#     anomaly's selector is narrowed by tag and billing mode, and the spike is torn down
+#     by tag rather than by instance type.
+#   - Run with --strict: it turns an anomaly that silently did nothing into exit code 3.
+
+scenario_name: "Anomaly Testbed"
+company: "Brightwave Analytics"
+seed: 7
+
+simulation:
+  start_date: "2024-03-04T00:00:00"   # Monday; day 5 and 6 are the weekend
+  duration_hours: 336                 # 14 days
+  accounts:
+    - id: "320000000001"
+      name: "Production"
+      regions: ["us-east-1"]
+
+baseline:
+  resources:
+    - service: ec2
+      count: 6
+      instance_type: t3.large
+      age_days: 200
+      tags: {team: engineering, env: prod, Name: web}
+    - service: ec2
+      count: 3
+      instance_type: c5.large
+      age_days: 150
+      tags: {team: engineering, env: prod, Name: worker}
+    - service: rds
+      count: 1
+      db_instance_class: db.r5.large
+      engine: postgres
+      age_days: 300
+      tags: {team: engineering, env: prod, Name: primary-db}
+    - service: lambda
+      count: 10
+      runtime: python3.12
+      memory_mb: 256
+      age_days: 90
+      tags: {team: data, env: prod}
+    - service: dynamodb
+      count: 3
+      billing_mode: PROVISIONED
+      read_capacity_units: 20
+      write_capacity_units: 10
+      age_days: 120
+      tags: {team: data, env: prod}
+
+anomalies:
+  # 1. A persistent step: someone picked the wrong size. High severity, easy to see.
+  - name: wrong_instance_type
+    day: 3
+    hour: 14
+    description: "Engineer launched r5.2xlarge instead of t3.large for a web server"
+    severity: high
+    events:
+      - action: launch_instances
+        count: 2
+        instance_type: r5.2xlarge
+        tags: {team: engineering, env: prod, Name: web, launched_by: sam}
+    expected_detection:
+      cost_delta_per_hour: 1.008
+      explanation: "2x r5.2xlarge launched in place of t3.large"
+      affected_service: ec2
+      affected_team: engineering
+
+  # 2. A persistent step that is small relative to the bill: easy to miss, never cleaned up.
+  - name: forgotten_test_db
+    day: 6
+    hour: 10
+    description: "QA created a test database for a load test and never deleted it"
+    severity: low
+    events:
+      - action: create_rds_instances
+        count: 1
+        db_instance_class: db.m5.large
+        engine: postgres
+        tags: {team: qa, env: test, purpose: load-testing}
+    expected_detection:
+      cost_delta_per_hour: 0.1812
+      explanation: "1 test RDS instance (db.m5.large) left running"
+      affected_service: rds
+      affected_team: qa
+
+  # 3. Drift with no new infrastructure: capacity raised on tables that already exist.
+  #    Selector is narrowed (tag + billing mode) so `count` cannot grab another table.
+  - name: dynamodb_capacity_drift
+    day: 8
+    hour: 6
+    description: "Provisioned capacity on two analytics tables raised and never lowered"
+    severity: medium
+    events:
+      - action: update_table_capacity
+        count: 2
+        selector: "tag:team=data,tag:env=prod,billing_mode=PROVISIONED"
+        rcu: 200
+        wcu: 100
+    expected_detection:
+      cost_delta_per_hour: 0.1638
+      explanation: "2 DynamoDB tables raised from 20/10 to 200/100 provisioned capacity"
+      affected_service: dynamodb
+      affected_team: data
+
+  # 4. A short-lived spike: the anomaly launches it, the scripted event below removes it.
+  - name: weekend_load_test
+    day: 11
+    hour: 2
+    description: "A load test left six large instances running overnight"
+    severity: critical
+    events:
+      - action: launch_instances
+        count: 6
+        instance_type: c5.4xlarge
+        tags: {team: engineering, env: test, purpose: load-test}
+    expected_detection:
+      cost_delta_per_hour: 4.08
+      explanation: "6x c5.4xlarge for 8 hours, then terminated"
+      affected_service: ec2
+      affected_team: engineering
+
+scripted_events:
+  # Teardown of anomaly 4 (day 11 hour 2 + 8h = hour 274). Selecting by tag means it
+  # cannot touch the r5.2xlarge instances from anomaly 1.
+  - hour: 274
+    action: terminate_instances
+    count: 6
+    selector: "tag:purpose=load-test"

@@ -6,6 +6,7 @@
 curgen presets [--json]                      # list the bundled presets
 curgen run    --preset <name> [options]      # simulate a bundled preset
 curgen run    --scenario <file> [options]    # simulate your own scenario
+curgen new    [<template> [<path>]]          # list templates, or copy one to edit
 curgen query  <run_dir> "<sql>"              # query a finished run with DuckDB
 ```
 
@@ -41,6 +42,16 @@ Lists the bundled presets (size presets first) with the team each looks like, ap
 | `-h`, `--help` | — | show this help message and exit |
 | `--json` | off | Machine-readable output |
 
+## `curgen new`
+
+With no arguments, lists the scenario templates (see [templates](templates.md)). With a template name, copies it to `PATH` (default `TEMPLATE.yaml` in the current directory) for you to edit, and prints the commands to validate and run it. It never overwrites an existing file unless you pass `--force`.
+
+| Argument | Default | Description |
+|---|---|---|
+| `-h`, `--help` | — | show this help message and exit |
+| `--force` | off | Overwrite PATH if it already exists |
+| `--json` | off | List the templates as JSON (only without TEMPLATE) |
+
 ## `curgen query`
 
 Runs SQL over a finished run's output via DuckDB. The argument is a **run directory** — the one containing `cur2/` — not the `--output` parent, because `curgen run` creates a timestamped subdirectory per run.
@@ -57,5 +68,6 @@ Every CUR 2.0 Parquet file under `cur2/` is registered as one view named `cur2`.
 | Code | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | Bad scenario, unreadable pricing data, failed simulation, or failed query |
+| 1 | Bad scenario, unreadable pricing data, failed simulation, failed query, or `curgen new` could not write its file |
+| 2 | Bad command-line usage, or an unknown preset or template name |
 | 3 | `--strict` only: the run completed but a diagnostic fired (a scripted event matched nothing, or a price fell back to a default). Output is still written |

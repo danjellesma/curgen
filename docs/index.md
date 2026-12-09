@@ -50,6 +50,8 @@ The same seed gives the same output, so a run works as a regression fixture.
 
 - [Get started](get-started.md) takes about five minutes.
 - [Presets](presets.md) help you pick a size and workload.
+- [Run and customize a scenario](guides/running-scenarios.md) shows how to go beyond the presets,
+  starting from a template.
 - [Use the data with your tool](guides/using-the-data.md) covers loading it elsewhere.
 - [Limitations](limitations.md) lists where the output differs from a real CUR. Read it before you
   rely on the numbers.
