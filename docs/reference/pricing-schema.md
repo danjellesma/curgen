@@ -88,11 +88,12 @@ AWS offer: `AmazonEC2`.
 
 AWS offer: `AmazonEC2`.
 
-Map of instance type to its Linux on-demand price. Every type AWS sells in the region.
+Map of instance type to its Linux/Shared on-demand price plus optional per-platform rates. Every type AWS sells in the region.
 
 | Path | Required | Unit | Bounds |
 |---|---|---|---|
 | `<key>.hourly_price` | yes | USD per hour | 0 < x < 1000 |
+| `<key>.platforms.<key>.<key>` | no | USD per hour | 0 < x < 1000 |
 
 ## `ecs`
 

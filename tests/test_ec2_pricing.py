@@ -15,11 +15,13 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
+import jsonschema
 import pytest
 from pydantic import ValidationError
 
-from curgen.billing_interval import extract_billing_key
+from curgen.billing_interval import BillingInterval, extract_billing_key
 from curgen.director import FluxDirector
+from curgen.expansion import get_interval_line_items
 from curgen.models import EC2Resource, ResourceState
 from curgen.observers.cur2 import CUR2Observer
 from curgen.observers.focus import FocusObserver
@@ -471,6 +473,138 @@ class TestEC2Decomposition:
         assert len(items) == 1
         wrapper_price = pricing_loader.get_hourly_price("ec2", "us-east-1", "z99.super-mega")
         assert abs(sum_line_items(items) - wrapper_price) < 1e-9
+
+
+def _platform_loader(tmp_path: Path, ec2_region_data: dict[str, Any]) -> PricingLoader:
+    """Build a loader over a one-region snapshot with the given EC2 entries."""
+    data = {
+        "version": "2.2.0",
+        "last_updated": "2026-12-01",
+        "services": {"ec2": {REGION: ec2_region_data}},
+    }
+    path = tmp_path / "aws_pricing.json"
+    path.write_text(json.dumps(data))
+    return PricingLoader(pricing_file=path)
+
+
+class TestEC2PlatformPricing:
+    """``price_ec2`` honours per-operating-system and per-tenancy rates."""
+
+    def test_linux_shared_uses_hourly_price(self, tmp_path: Path) -> None:
+        loader = _platform_loader(tmp_path, {"m5.large": {"hourly_price": 0.096}})
+        items = loader.price_ec2(region=REGION, instance_type="m5.large")
+        assert len(items) == 1
+        assert items[0].rate == Decimal("0.096")
+        assert loader.fallbacks == []
+
+    def test_windows_shared_override(self, tmp_path: Path) -> None:
+        loader = _platform_loader(
+            tmp_path,
+            {"m5.large": {"hourly_price": 0.096, "platforms": {"Windows": {"Shared": 0.188}}}},
+        )
+        items = loader.price_ec2(
+            region=REGION,
+            instance_type="m5.large",
+            operating_system="Windows",
+            tenancy="Shared",
+        )
+        assert len(items) == 1
+        item = items[0]
+        assert item.rate == Decimal("0.188")
+        assert item.usage_type == "BoxUsage:m5.large"
+        assert item.operation == "RunInstances"
+        assert item.unit == "Hrs"
+        assert loader.fallbacks == []
+
+    def test_missing_platform_rate_falls_back_to_linux(self, tmp_path: Path) -> None:
+        loader = _platform_loader(tmp_path, {"m5.large": {"hourly_price": 0.096}})
+        items = loader.price_ec2(
+            region=REGION,
+            instance_type="m5.large",
+            operating_system="Windows",
+            tenancy="Shared",
+        )
+        assert items[0].rate == Decimal("0.096")
+        assert loader.fallbacks == [("ec2", REGION, "m5.large.platforms.Windows.Shared")]
+
+    def test_host_tenancy_always_falls_back(self, tmp_path: Path) -> None:
+        loader = _platform_loader(
+            tmp_path,
+            {
+                "m5.large": {
+                    "hourly_price": 0.096,
+                    "platforms": {"Linux": {"Shared": 0.096, "Dedicated": 0.12}},
+                }
+            },
+        )
+        items = loader.price_ec2(
+            region=REGION,
+            instance_type="m5.large",
+            operating_system="Linux",
+            tenancy="Host",
+        )
+        assert items[0].rate == Decimal("0.096")
+        assert loader.fallbacks == [("ec2", REGION, "m5.large.platforms.Linux.Host")]
+
+    def test_wrappers_accept_platform_arguments(self, tmp_path: Path) -> None:
+        loader = _platform_loader(
+            tmp_path,
+            {"m5.large": {"hourly_price": 0.096, "platforms": {"RHEL": {"Shared": 0.2}}}},
+        )
+        assert loader.get_hourly_price(
+            "ec2", REGION, "m5.large", operating_system="RHEL", tenancy="Shared"
+        ) == pytest.approx(0.2)
+        assert loader.price_hourly(
+            region=REGION,
+            instance_type="m5.large",
+            operating_system="RHEL",
+            tenancy="Shared",
+        )[0].rate == Decimal("0.2")
+
+    def test_schema_platform_shapes(self) -> None:
+        schema: dict[str, Any] = json.loads(
+            (Path(__file__).parent.parent / "pricing" / "aws_pricing.schema.json").read_text()
+        )
+        validator = jsonschema.Draft202012Validator(
+            {"$ref": "#/$defs/ec2", "$defs": schema["$defs"]}
+        )
+
+        validator.validate(
+            {
+                "m5.large": {
+                    "hourly_price": 0.096,
+                    "platforms": {"Windows": {"Shared": 0.188}, "RHEL": {"Dedicated": 0.2}},
+                }
+            }
+        )
+        with pytest.raises(jsonschema.ValidationError):
+            validator.validate(
+                {"m5.large": {"hourly_price": 0.096, "platforms": {"Linux": {"Host": 0.2}}}}
+            )
+        with pytest.raises(jsonschema.ValidationError):
+            validator.validate(
+                {"m5.large": {"hourly_price": 0.096, "platforms": {"Ubuntu": {"Shared": 0.2}}}}
+            )
+
+    def test_expansion_prices_windows_interval(self, tmp_path: Path) -> None:
+        loader = _platform_loader(
+            tmp_path,
+            {"m5.large": {"hourly_price": 0.096, "platforms": {"Windows": {"Shared": 0.188}}}},
+        )
+        interval = BillingInterval(
+            resource_id="i-windows",
+            resource_type="ec2",
+            account_id=ACCOUNT,
+            region=REGION,
+            start_time=T0,
+            end_time=datetime(2024, 1, 1, 1, tzinfo=UTC),
+            key=(ResourceState.RUNNING, ACCOUNT, REGION, "m5.large", "Windows", "Shared"),
+            is_billable=True,
+        )
+        items = get_interval_line_items(interval, loader)
+        assert len(items) == 1
+        assert items[0].rate == Decimal("0.188")
+        assert loader.fallbacks == []
 
 
 # --------------------------------------------------------------------------- #

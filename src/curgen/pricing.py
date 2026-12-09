@@ -467,19 +467,8 @@ class PricingLoader:
         service: str = "ec2",
         region: str = "us-east-1",
         instance_type: str = "m5.large",
-    ) -> list[LineItem]:
-        """Get structured line items for an EC2 instance.
-
-        Memoized per PricingLoader instance; every call returns a
-        defensive copy of the cached list.
-        """
-        return list(self._price_ec2_cache(service, region, instance_type))
-
-    def _price_ec2_uncached(
-        self,
-        service: str = "ec2",
-        region: str = "us-east-1",
-        instance_type: str = "m5.large",
+        operating_system: str = "Linux",
+        tenancy: str = "Shared",
     ) -> list[LineItem]:
         """Get structured line items for an EC2 instance.
 
@@ -487,9 +476,47 @@ class PricingLoader:
             service: The AWS service name (e.g., "ec2").
             region: The AWS region (e.g., "us-east-1").
             instance_type: The instance type (e.g., "m5.large").
+            operating_system: The instance's operating system ("Linux",
+                "Windows", "RHEL" or "SUSE"). "Linux" (the billing default)
+                uses the entry's ``hourly_price``.
+            tenancy: The instance's tenancy ("Shared", "Dedicated" or
+                "Host"). "Shared" (the billing default) uses the entry's
+                ``hourly_price``. Host tenancy is not priced per instance, so
+                it always falls back to the Linux/Shared rate.
+
+        A missing or invalid platform rate falls back to the entry's
+        Linux/Shared ``hourly_price`` and is recorded as a pricing fallback.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+        """
+        return list(
+            self._price_ec2_cache(service, region, instance_type, operating_system, tenancy)
+        )
+
+    def _price_ec2_uncached(
+        self,
+        service: str = "ec2",
+        region: str = "us-east-1",
+        instance_type: str = "m5.large",
+        operating_system: str = "Linux",
+        tenancy: str = "Shared",
+    ) -> list[LineItem]:
+        """Get structured line items for an EC2 instance.
+
+        Args:
+            service: The AWS service name (e.g., "ec2").
+            region: The AWS region (e.g., "us-east-1").
+            instance_type: The instance type (e.g., "m5.large").
+            operating_system: The instance's operating system ("Linux",
+                "Windows", "RHEL" or "SUSE").
+            tenancy: The instance's tenancy ("Shared", "Dedicated" or
+                "Host"). Host tenancy is not priced per instance.
 
         Returns:
-            List of LineItem objects for this instance.
+            List of LineItem objects for this instance. A missing or invalid
+            platform rate falls back to the Linux/Shared ``hourly_price`` and
+            records a pricing fallback.
         """
         price = DEFAULT_HOURLY_PRICE
         try:
@@ -521,6 +548,37 @@ class PricingLoader:
                 reason=f"invalid value: {e}",
             )
 
+        if (operating_system, tenancy) != ("Linux", "Shared"):
+            # Linux/Shared is hourly_price itself; every other platform is an
+            # optional override under platforms.<operating_system>.<tenancy>.
+            # Host tenancy is never published per instance, so it always misses.
+            platform_key = f"{instance_type}.platforms.{operating_system}.{tenancy}"
+            platform_reason: str | None = None
+            platform_price: float | None = None
+            try:
+                platform_found, platform_reason, platform_node = self._traverse(
+                    service,
+                    region,
+                    instance_type,
+                    "platforms",
+                    operating_system,
+                    tenancy,
+                )
+                if platform_found and platform_node is not None:
+                    platform_price = float(platform_node)
+            except (KeyError, TypeError, ValueError) as e:
+                platform_reason = f"invalid value: {e}"
+            if platform_price is None:
+                self._record_fallback(
+                    service,
+                    region,
+                    platform_key,
+                    price,
+                    reason=platform_reason,
+                )
+            else:
+                price = platform_price
+
         return [
             LineItem(
                 usage_type=regional(f"BoxUsage:{instance_type}", region),
@@ -541,24 +599,52 @@ class PricingLoader:
         service: str = "ec2",
         region: str = "us-east-1",
         instance_type: str = "m5.large",
+        operating_system: str = "Linux",
+        tenancy: str = "Shared",
     ) -> list[LineItem]:
         """Alias for price_ec2."""
-        return self.price_ec2(service=service, region=region, instance_type=instance_type)
+        return self.price_ec2(
+            service=service,
+            region=region,
+            instance_type=instance_type,
+            operating_system=operating_system,
+            tenancy=tenancy,
+        )
 
-    def get_hourly_price(self, service: str, region: str, instance_type: str) -> float:
+    def get_hourly_price(
+        self,
+        service: str,
+        region: str,
+        instance_type: str,
+        operating_system: str = "Linux",
+        tenancy: str = "Shared",
+    ) -> float:
         """Get the hourly on-demand price for an instance type.
 
         Args:
             service: The AWS service name (e.g., "ec2").
             region: The AWS region (e.g., "us-east-1").
             instance_type: The instance type (e.g., "m5.large").
+            operating_system: The instance's operating system ("Linux",
+                "Windows", "RHEL" or "SUSE"). Defaults to "Linux".
+            tenancy: The instance's tenancy ("Shared", "Dedicated" or
+                "Host"). Defaults to "Shared"; Host is not priced per
+                instance.
 
         Returns:
-            The hourly price in USD. Returns DEFAULT_HOURLY_PRICE (0.10)
-            if the instance type is not found in the pricing data.
+            The hourly price in USD. A missing platform rate falls back to
+            the Linux/Shared rate and is recorded as a pricing fallback.
+            Returns DEFAULT_HOURLY_PRICE (0.10) if the instance type is not
+            found in the pricing data.
         """
         return _sum_line_items(
-            self.price_ec2(service=service, region=region, instance_type=instance_type)
+            self.price_ec2(
+                service=service,
+                region=region,
+                instance_type=instance_type,
+                operating_system=operating_system,
+                tenancy=tenancy,
+            )
         )
 
     def has_region(self, region: str) -> bool:

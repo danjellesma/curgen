@@ -15,7 +15,10 @@ contents, including every price and the full provenance.
 - **Source:** `AWS Price List API (public on-demand offer files)`, in USD.
 - **Price type:** on-demand list prices only. No Savings Plans, Reserved, Spot (except
   where a service key explicitly models it), negotiated rates, credits or free-tier
-  subtraction. The first paid tier is exported.
+  subtraction. The first paid tier is exported. EC2 carries the Linux/Shared on-demand rate
+  in `hourly_price` plus optional per-operating-system and per-tenancy rates under
+  `platforms`; a platform rate the snapshot does not carry falls back to the Linux/Shared
+  rate and is recorded as a pricing fallback.
 - **Coverage:** every exported service covers the same 36 standard AWS regions, GovCloud
   included. `preserved_services` is empty, so nothing is carried over from an earlier
   snapshot.

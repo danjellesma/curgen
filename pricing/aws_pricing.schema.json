@@ -58,6 +58,24 @@
       "x-required": ["hourly_price"],
       "properties": {"hourly_price": {"$ref": "#/$defs/price_lt1000", "x-unit": "USD per hour"}}
     },
+    "ec2_entry": {
+      "type": "object",
+      "description": "One instance type's on-demand rates. hourly_price is the Linux/Shared rate; platforms carries optional per-operating-system and per-tenancy overrides. Host tenancy is not priced per instance.",
+      "x-required": ["hourly_price"],
+      "properties": {
+        "hourly_price": {"$ref": "#/$defs/price_lt1000", "x-unit": "USD per hour"},
+        "platforms": {
+          "description": "On-demand hourly rate per operating system and tenancy. Linux/Shared is hourly_price and is not repeated here. Host tenancy is not priced per instance.",
+          "type": "object",
+          "propertyNames": {"enum": ["Linux", "Windows", "RHEL", "SUSE"]},
+          "additionalProperties": {
+            "type": "object",
+            "propertyNames": {"enum": ["Shared", "Dedicated"]},
+            "additionalProperties": {"$ref": "#/$defs/price_lt1000", "x-unit": "USD per hour"}
+          }
+        }
+      }
+    },
     "hourly_entry_lt100": {
       "type": "object",
       "x-required": ["hourly_price"],
@@ -228,9 +246,9 @@
     },
     "ec2": {
       "type": "object",
-      "description": "Map of instance type to its Linux on-demand price. Every type AWS sells in the region.",
+      "description": "Map of instance type to its Linux/Shared on-demand price plus optional per-platform rates. Every type AWS sells in the region.",
       "propertyNames": {"pattern": "^[a-z0-9-]+\\.[a-z0-9-]+$"},
-      "additionalProperties": {"$ref": "#/$defs/hourly_entry"}
+      "additionalProperties": {"$ref": "#/$defs/ec2_entry"}
     },
     "ecs": {
       "type": "object",

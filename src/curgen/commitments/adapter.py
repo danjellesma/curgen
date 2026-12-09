@@ -437,6 +437,8 @@ def _ri_on_demand_rate_for(
             service=commitment.service,
             region=commitment.region,
             instance_type=commitment.instance_type,
+            operating_system=commitment.operating_system or "Linux",
+            tenancy=commitment.tenancy or "Shared",
         )
         return items[0].rate if items else None
     if commitment.service == "rds":
