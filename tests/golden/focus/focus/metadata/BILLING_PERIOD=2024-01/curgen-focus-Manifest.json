@@ -7,7 +7,7 @@
   "dataFiles": [
     "data/BILLING_PERIOD=2024-01/curgen-focus-v1_4.parquet"
   ],
-  "rowCount": 1048,
+  "rowCount": 788,
   "columns": [
     {
       "name": "AllocatedMethodDetails",

@@ -761,13 +761,14 @@ class TestLambdaInvocationDrivenBilling:
         assert cur_by_hour[5] == pytest.approx(rate_surge, rel=1e-6)
         assert cur_by_hour[6] == pytest.approx(rate_scaled_down, rel=1e-6)
         assert cur_by_hour[7] == pytest.approx(rate_scaled_down, rel=1e-6)
-        assert cur_by_hour[8] == pytest.approx(0.0, abs=1e-9)
-        assert cur_by_hour[9] == pytest.approx(0.0, abs=1e-9)
+        # No invocations after hour 8: AWS writes no Lambda rows for those hours.
+        assert 8 not in cur_by_hour
+        assert 9 not in cur_by_hour
 
         assert req_qty_by_hour[1] == pytest.approx(1000.0)
         assert req_qty_by_hour[3] == pytest.approx(10000.0)
         assert req_qty_by_hour[6] == pytest.approx(2000.0)
-        assert req_qty_by_hour[8] == pytest.approx(0.0)
+        assert 8 not in req_qty_by_hour
 
         # FOCUS: hourly costs must match CUR 2.0
         focus_by_hour: dict[int, float] = {}

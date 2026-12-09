@@ -56,6 +56,8 @@ CloudFront is priced by edge geography rather than region. Every region block ca
 the rates of the geography that region belongs to; the region-to-geography table, and the
 two edge cases (`mx-central-1` uses the United States rates, `ap-southeast-6` uses
 Australia), are recorded in `provenance.curation_notes`.
+CURGen's CloudFront line items carry the same geography as a `line_item_usage_type` prefix
+(`US-DataTransfer-Out-Bytes`, `EU-Requests-Tier2-HTTPS`), so a row's prefix and its rate agree.
 
 ## Refreshing the snapshot
 

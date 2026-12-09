@@ -1154,10 +1154,10 @@ def test_storage_iops_and_backup_rows_are_usage(reconciled_run: _ReconciledRun) 
             """,
         )
     }
+    # PIOPS at the gp3 baseline and backup inside the free allowance have zero
+    # usage in this scenario, so they write no rows.
     assert usage_types == {
         "RDS:Multi-AZ-GP3-Storage",
-        "RDS:Multi-AZ-GP3-PIOPS",
-        "RDS:ChargedBackupUsage",
         "ES:GP3-Storage",
     }
 

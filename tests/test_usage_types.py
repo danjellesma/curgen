@@ -79,14 +79,16 @@ def test_pricing_uses_the_region_prefix() -> None:
     assert elb[0].usage_type == "USW2-LoadBalancerUsage"
 
 
-def test_cloudfront_stays_unprefixed_until_the_geography_mapping() -> None:
-    """CloudFront is priced by edge geography, not region code (phase 3)."""
+def test_cloudfront_uses_the_edge_price_class_prefix() -> None:
+    """CloudFront usage types carry the edge-geography prefix, not the region code."""
     loader = PricingLoader()
     items = loader.price_cloudfront(
         monthly_requests=1_000_000, data_transfer_gb=100.0, region="eu-west-1"
     )
-    assert items[0].usage_type == "Requests-Tier2-HTTPS"
-    assert items[1].usage_type == "DataTransfer-Out-Bytes"
+    assert items[0].usage_type == "EU-Requests-Tier2-HTTPS"
+    assert items[0].operation == "GET"
+    assert items[1].usage_type == "EU-DataTransfer-Out-Bytes"
+    assert items[1].operation == "GET"
 
 
 # --- Phase 3: modeling exceptions -------------------------------------------------

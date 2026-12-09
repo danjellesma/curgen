@@ -33,6 +33,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **CloudFront line items use the CUR 2.0 edge-usage spelling**: `line_item_usage_type` is now
+  `US-Requests-Tier2-HTTPS` / `US-DataTransfer-Out-Bytes`, with the edge-geography prefix
+  (`US-`, `EU-`, `JP-` ...) of the rates the region uses, and `line_item_operation` is `GET`,
+  as in real CUR 2.0 data, instead of the unprefixed names with `GetDistribution`. Prices,
+  quantities and units are unchanged.
 - **`make test` (and so `make all`) runs in parallel** with `pytest -n auto --dist worksteal`,
   as `make ci` already did. It used to run the whole suite, slow tests included, in one process
   on one core. `make test-serial` keeps the single-process run for debugging, and
@@ -49,12 +54,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **EC2 on-demand is priced by operating system and tenancy** when the snapshot carries
   `platforms` rates for the instance type; otherwise the Linux/Shared rate is used and recorded
   as a pricing fallback (previously every platform was silently billed at the Linux rate).
+- **EBS line items now bill under `AmazonEC2`, as in AWS.** EBS storage, provisioned IOPS and
+  provisioned throughput rows carry `line_item_product_code = AmazonEC2` and product family
+  `Storage` (EC2 instance rows stay `Compute Instance`), so a product-code rollup no longer
+  splits EC2 spend in two. Usage types, prices and FOCUS output are unchanged.
+- **Default resource names read like a real team's**: when a scenario leaves a resource unnamed, the
+  generated name now comes from a small list of service-ish words (`payments-fn-1a2b3c`,
+  `catalog-assets-1a2b3c`, `/aws/lambda/orders-handler-1a2b3c`) instead of the generator's own
+  vocabulary (`baseline-fn-…`, `stochastic-db-…`, `waste-db-…`, `/aws/curgen/log-…`, `curgen-api-…`).
+  Only the names change: the seeded random draws are identical, so determinism is unaffected.
+- **Components with no usage write no rows.** gp3 IOPS and throughput at the free baseline, RDS
+  backup inside the free allowance, NAT Gateway bytes with no traffic, idle Lambda request rows
+  and similar zero-quantity components no longer appear as $0 rows; AWS writes no CUR row for
+  usage that did not happen. About 30% of the rows in a typical preset were such rows. Costs are
+  unchanged, and zero-cost rows that have real usage are kept.
+- **Preset account IDs look like real AWS accounts, and the multi-account workload presets have a
+  management account.** IDs in `scenarios/presets/` are now random 12-digit values instead of
+  obvious sequential ones, and `startup`, `serverless`, `kubernetes` and `data-platform` each gain
+  a dedicated management (payer) account, so their member accounts bill through one payer.
+  `small`, `cost-spike` and `ai-app` also gain their own management account.
 
 ### Fixed
 
 - **`docs/scenarios.md` corrections.** `modify_instance_type` only accepts a stopped instance; it
   does not stop and start it for you. Only an account's first region is used.
 - **Exit code 2 is now documented**: bad usage, or an unknown preset or template name.
+- **Stochastic EC2 churn skips instances that are mid-transition.** A churn draw no longer targets
+  an instance that is already stopping, so a run no longer emits a spurious `terminate_instance`
+  warning and a no-op event; such draws count as skipped.
 
 ## [0.5.0] - 2026-12-08
 

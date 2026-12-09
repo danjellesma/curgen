@@ -256,7 +256,7 @@ def get_interval_cur_metadata(
             region=interval.region,
         )
         return _IntervalCURMetadata(
-            product_code="AmazonEBS",
+            product_code="AmazonEC2",
             usage_type=f"EBS:VolumeUsage.{volume_type}",
             base_rate=rate,
             base_cost=rate,
@@ -767,6 +767,33 @@ def get_interval_cur_metadata(
 
 
 def get_interval_line_items(
+    interval: BillingInterval,
+    pricing_loader: PricingLoader,
+) -> list[LineItem]:
+    """Resolve the billable line items for an interval, dropping empty components.
+
+    The ``price_<svc>()`` methods always return every component a service can
+    bill, with zero quantity where a component does not apply: gp3 IOPS and
+    throughput at the free baseline, RDS backup storage inside the free
+    allowance, ALB capacity units with no modelled traffic. AWS writes no CUR
+    row for usage that did not happen, so a component with zero quantity (and
+    so zero cost) is dropped here, once, for every renderer (CUR 2.0, FOCUS,
+    ground truth and the commitment allocators). Zero-cost rows with real usage,
+    such as free-tier usage, are kept.
+
+    Args:
+        interval: The closed billing interval to resolve.
+        pricing_loader: Loader for AWS pricing data.
+
+    Returns:
+        The interval's line items, minus components with no usage.
+    """
+    return [
+        item for item in _priced_interval_line_items(interval, pricing_loader) if item.quantity != 0
+    ]
+
+
+def _priced_interval_line_items(
     interval: BillingInterval,
     pricing_loader: PricingLoader,
 ) -> list[LineItem]:

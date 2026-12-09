@@ -1,9 +1,9 @@
 # Preset: ai-app
 # Who: CogniVibe AI (invented), about 20 people running an AI-first SaaS product.
-# What: prod and dev accounts. Core foundation model inference via Amazon Bedrock (Nova and Claude),
-# paired with an API Gateway frontend, DynamoDB session cache, S3 document storage, and ECS/Fargate services.
-# Includes daily business-hours inference surges and a mid-month model swap from Nova 2.0 Pro to Nova 2.0 Lite
-# to optimize costs.
+# What: prod and dev accounts under one management account. Core foundation model inference via
+# Amazon Bedrock (Nova and Claude), paired with an API Gateway frontend, DynamoDB session cache,
+# S3 document storage, and ECS/Fargate services. Includes daily business-hours inference surges
+# and a mid-month model swap from Nova 2.0 Pro to Nova 2.0 Lite to optimize costs.
 
 scenario_name: "AI Application Workload Preset"
 version: "1.0"
@@ -14,20 +14,21 @@ simulation:
   start_date: "2026-10-01T00:00:00"  # a Thursday
   duration_hours: 720  # 30 days
   accounts:
-    - {id: '121000000001', name: cognivibe-prod, regions: [us-east-1]}
-    - {id: '121000000002', name: cognivibe-dev, regions: [us-east-1], payer_account_id: '121000000001'}
+    - {id: '595982294056', name: cognivibe-prod, regions: [us-east-1], payer_account_id: '561170186767'}
+    - {id: '495932028895', name: cognivibe-dev, regions: [us-east-1], payer_account_id: '561170186767'}
+    - {id: '561170186767', name: cognivibe-management, regions: [us-east-1]}
 
 # Estate that already exists when the window opens.
 baseline:
   resources:
     # Storage and DB
-    - {service: dynamodb, account_id: '121000000001', count: 4, billing_mode: PAY_PER_REQUEST, storage_gb_ddb: 80, age_days: 120, tags: {team: ai-platform, env: prod, service: conversation-history, CostCenter: CC-910}}
-    - {service: dynamodb, account_id: '121000000002', count: 2, billing_mode: PAY_PER_REQUEST, storage_gb_ddb: 10, age_days: 60, tags: {team: ai-platform, env: dev, service: conversation-history, CostCenter: CC-990}}
-    - {service: s3, account_id: '121000000001', count: 2, age_days: 180, tags: {team: ai-platform, env: prod, service: knowledge-base, CostCenter: CC-910}}
-    - {service: s3, account_id: '121000000002', count: 1, age_days: 180, tags: {team: ai-platform, env: dev, service: test-corpus, CostCenter: CC-990}}
+    - {service: dynamodb, account_id: '595982294056', count: 4, billing_mode: PAY_PER_REQUEST, storage_gb_ddb: 80, age_days: 120, tags: {team: ai-platform, env: prod, service: conversation-history, CostCenter: CC-910}}
+    - {service: dynamodb, account_id: '495932028895', count: 2, billing_mode: PAY_PER_REQUEST, storage_gb_ddb: 10, age_days: 60, tags: {team: ai-platform, env: dev, service: conversation-history, CostCenter: CC-990}}
+    - {service: s3, account_id: '595982294056', count: 2, age_days: 180, tags: {team: ai-platform, env: prod, service: knowledge-base, CostCenter: CC-910}}
+    - {service: s3, account_id: '495932028895', count: 1, age_days: 180, tags: {team: ai-platform, env: dev, service: test-corpus, CostCenter: CC-990}}
     # Compute backing services
-    - {service: lambda, account_id: '121000000001', count: 20, runtime: python3.12, memory_mb: 1024, age_days: 90, tags: {team: ai-platform, env: prod, service: embedding-pipeline, CostCenter: CC-910}}
-    - {service: lambda, account_id: '121000000002', count: 10, runtime: python3.12, memory_mb: 512, age_days: 60, tags: {team: ai-platform, env: dev, service: test-functions, CostCenter: CC-990}}
+    - {service: lambda, account_id: '595982294056', count: 20, runtime: python3.12, memory_mb: 1024, age_days: 90, tags: {team: ai-platform, env: prod, service: embedding-pipeline, CostCenter: CC-910}}
+    - {service: lambda, account_id: '495932028895', count: 10, runtime: python3.12, memory_mb: 512, age_days: 60, tags: {team: ai-platform, env: dev, service: test-functions, CostCenter: CC-990}}
 
 # Business hours rhythm: token inference spikes during business hours on weekdays.
 patterns:
@@ -47,15 +48,15 @@ scripted_events:
   - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:service=test-corpus', storage_gb: 200}
 
   # API Gateway fronting the assistant
-  - {hour: 0, action: create_api_gateways, account_id: '121000000001', count: 2, api_type: REST, monthly_requests: 30000000, api_name: ai-api-prod, tags: {team: ai-platform, env: prod, service: ai-gateway, CostCenter: CC-910}}
-  - {hour: 0, action: create_api_gateways, account_id: '121000000002', count: 1, api_type: HTTP, monthly_requests: 2000000, api_name: ai-api-dev, tags: {team: ai-platform, env: dev, service: ai-gateway, CostCenter: CC-990}}
+  - {hour: 0, action: create_api_gateways, account_id: '595982294056', count: 2, api_type: REST, monthly_requests: 30000000, api_name: ai-api-prod, tags: {team: ai-platform, env: prod, service: ai-gateway, CostCenter: CC-910}}
+  - {hour: 0, action: create_api_gateways, account_id: '495932028895', count: 1, api_type: HTTP, monthly_requests: 2000000, api_name: ai-api-dev, tags: {team: ai-platform, env: dev, service: ai-gateway, CostCenter: CC-990}}
 
   # Core Bedrock inference endpoints (Prod)
-  - {hour: 0, action: create_bedrock_endpoints, account_id: '121000000001', count: 1, endpoint_name: prod-assistant-primary, provider: Amazon, model_id: "Nova 2.0 Pro", tier: standard, hourly_input_tokens: 2000000, hourly_output_tokens: 400000, tags: {team: ai-platform, env: prod, service: primary-chat, CostCenter: CC-910}}
-  - {hour: 0, action: create_bedrock_endpoints, account_id: '121000000001', count: 1, endpoint_name: prod-search-embed, provider: Amazon, model_id: "Nova 2.0 Lite", tier: standard, hourly_input_tokens: 1000000, hourly_output_tokens: 200000, tags: {team: ai-platform, env: prod, service: rag-search, CostCenter: CC-910}}
+  - {hour: 0, action: create_bedrock_endpoints, account_id: '595982294056', count: 1, endpoint_name: prod-assistant-primary, provider: Amazon, model_id: "Nova 2.0 Pro", tier: standard, hourly_input_tokens: 2000000, hourly_output_tokens: 400000, tags: {team: ai-platform, env: prod, service: primary-chat, CostCenter: CC-910}}
+  - {hour: 0, action: create_bedrock_endpoints, account_id: '595982294056', count: 1, endpoint_name: prod-search-embed, provider: Amazon, model_id: "Nova 2.0 Lite", tier: standard, hourly_input_tokens: 1000000, hourly_output_tokens: 200000, tags: {team: ai-platform, env: prod, service: rag-search, CostCenter: CC-910}}
 
   # Bedrock inference endpoints (Dev)
-  - {hour: 0, action: create_bedrock_endpoints, account_id: '121000000002', count: 1, endpoint_name: dev-eval-endpoint, provider: Anthropic, model_id: "Claude 3 Haiku", tier: standard, hourly_input_tokens: 300000, hourly_output_tokens: 60000, tags: {team: ai-platform, env: dev, service: eval-pipeline, CostCenter: CC-990}}
+  - {hour: 0, action: create_bedrock_endpoints, account_id: '495932028895', count: 1, endpoint_name: dev-eval-endpoint, provider: Anthropic, model_id: "Claude 3 Haiku", tier: standard, hourly_input_tokens: 300000, hourly_output_tokens: 60000, tags: {team: ai-platform, env: dev, service: eval-pipeline, CostCenter: CC-990}}
 
   # Day 15 (Hour 360): Optimization - model swap from Nova 2.0 Pro to Nova 2.0 Lite with caching
   - {hour: 360, action: update_bedrock_endpoints, selector: 'endpoint_name=prod-assistant-primary', provider: Amazon, model_id: "Nova 2.0 Lite", hourly_cache_read_tokens: 500000}

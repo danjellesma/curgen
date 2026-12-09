@@ -124,15 +124,18 @@ _DEFAULT_LOCATION_TYPE = "AWS Region"
 #: ``line_item_availability_zone`` null for regional and global products, so
 #: this set decides where the simulated zone (always ``a``) is emitted.
 _ZONAL_PRODUCT_CODES = frozenset(
-    {"AmazonEC2", "AmazonEBS", "AmazonRDS", "AmazonElastiCache", "AmazonES", "AmazonRedshift"}
+    {"AmazonEC2", "AmazonRDS", "AmazonElastiCache", "AmazonES", "AmazonRedshift"}
 )
 
 #: CUR 2.0 ``product_product_family`` labels for the simulated products. These
 #: are display categories that group spend the way AWS's family field does; no
-#: consumer is expected to parse their exact wording.
+#: consumer is expected to parse their exact wording. ``AmazonEC2`` covers EC2
+#: instances, EBS storage and NAT Gateways under one product code, so its
+#: family is disambiguated by usage type in
+#: :func:`_with_derived_product_columns` (``EBS:`` -> Storage, ``NatGateway``
+#: -> NAT Gateway) on top of the ``Compute Instance`` default below.
 _PRODUCT_FAMILY_BY_PRODUCT_CODE: dict[str, str] = {
     "AmazonEC2": "Compute Instance",
-    "AmazonEBS": "Storage",
     "AWSELB": "Load Balancer",
     "AWSLambda": "Lambda",
     "AmazonDynamoDB": "Database",
@@ -877,7 +880,9 @@ def _with_derived_product_columns(
         The frame with the derived columns added.
     """
     family = (
-        pl.when(
+        pl.when(pl.col("usage_type").str.contains("EBS:", literal=True))
+        .then(pl.lit("Storage"))
+        .when(
             (pl.col("product_code") == "AmazonEC2")
             & pl.col("usage_type").str.starts_with("NatGateway")
         )
