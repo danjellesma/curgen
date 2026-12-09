@@ -1,9 +1,9 @@
 # Preset: ai-app
 # Who: CogniVibe AI (invented), about 20 people running an AI-first SaaS product.
-# What: prod and dev accounts. Core foundation model inference via Amazon Bedrock (Nova and Claude),
-# paired with an API Gateway frontend, DynamoDB session cache, S3 document storage, and ECS/Fargate services.
-# Includes daily business-hours inference surges and a mid-month model swap from Nova 2.0 Pro to Nova 2.0 Lite
-# to optimize costs.
+# What: prod and dev accounts under one management account. Core foundation model inference via
+# Amazon Bedrock (Nova and Claude), paired with an API Gateway frontend, DynamoDB session cache,
+# S3 document storage, and ECS/Fargate services. Includes daily business-hours inference surges
+# and a mid-month model swap from Nova 2.0 Pro to Nova 2.0 Lite to optimize costs.
 
 scenario_name: "AI Application Workload Preset"
 version: "1.0"
@@ -14,8 +14,9 @@ simulation:
   start_date: "2026-10-01T00:00:00"  # a Thursday
   duration_hours: 720  # 30 days
   accounts:
-    - {id: '595982294056', name: cognivibe-prod, regions: [us-east-1]}
-    - {id: '495932028895', name: cognivibe-dev, regions: [us-east-1], payer_account_id: '595982294056'}
+    - {id: '595982294056', name: cognivibe-prod, regions: [us-east-1], payer_account_id: '561170186767'}
+    - {id: '495932028895', name: cognivibe-dev, regions: [us-east-1], payer_account_id: '561170186767'}
+    - {id: '561170186767', name: cognivibe-management, regions: [us-east-1]}
 
 # Estate that already exists when the window opens.
 baseline:

@@ -72,6 +72,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   management account.** IDs in `scenarios/presets/` are now random 12-digit values instead of
   obvious sequential ones, and `startup`, `serverless`, `kubernetes` and `data-platform` each gain
   a dedicated management (payer) account, so their member accounts bill through one payer.
+  `small`, `cost-spike` and `ai-app` also gain their own management account.
 
 ### Fixed
 

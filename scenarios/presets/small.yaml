@@ -1,9 +1,10 @@
 # Preset: small
 # Who: Tinderloft Systems (invented), about 50 people, three product teams.
-# What: dev and prod accounts in us-east-1 under one payer. Three team stacks in prod, a thinner
-# dev copy, a shared data store, a CDN and meaningful NAT traffic. Business-hours scale-out,
-# nightly batch, weekend dev shutdown, and a day-18 migration of orders onto a larger database.
-# Waste includes idle dev RDS. Tagged by team/env/service/CostCenter, with some untagged leftovers.
+# What: dev and prod accounts in us-east-1 under one management account. Three team stacks in
+# prod, a thinner dev copy, a shared data store, a CDN and meaningful NAT traffic.
+# Business-hours scale-out, nightly batch, weekend dev shutdown, and a day-18 migration of orders
+# onto a larger database. Waste includes idle dev RDS. Tagged by team/env/service/CostCenter, with
+# some untagged leftovers.
 
 scenario_name: "Small Company Preset"
 version: "1.0"
@@ -14,8 +15,9 @@ simulation:
   start_date: "2026-10-01T00:00:00"  # a Thursday
   duration_hours: 720  # 30 days
   accounts:
-    - {id: '518599455849', name: tinderloft-prod, regions: [us-east-1]}
-    - {id: '474580674540', name: tinderloft-dev, regions: [us-east-1], payer_account_id: '518599455849'}
+    - {id: '518599455849', name: tinderloft-prod, regions: [us-east-1], payer_account_id: '943049402790'}
+    - {id: '474580674540', name: tinderloft-dev, regions: [us-east-1], payer_account_id: '943049402790'}
+    - {id: '943049402790', name: tinderloft-management, regions: [us-east-1]}
 
 # Estate that already exists when the window opens.
 baseline:

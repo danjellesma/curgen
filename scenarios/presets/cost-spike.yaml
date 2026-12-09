@@ -1,9 +1,10 @@
 # Preset: cost-spike
 # Who: Fennelworks (invented), about 50 people. A normal small company with an answer key.
-# What: dev and prod accounts on a steady rhythm, plus four labelled anomalies in
-# ground_truth/anomalies.json: a forgotten load-test fleet (never removed), a runaway scale-up
-# (removed after three days), a forgotten database, and a NAT traffic loop (fixed after two days).
-# A day-11 deploy and the business-hours rhythm are ordinary changes a detector should not flag.
+# What: dev and prod accounts under one management account, on a steady rhythm, plus four
+# labelled anomalies in ground_truth/anomalies.json: a forgotten load-test fleet (never removed),
+# a runaway scale-up (removed after three days), a forgotten database, and a NAT traffic loop
+# (fixed after two days). A day-11 deploy and the business-hours rhythm are ordinary changes a
+# detector should not flag.
 
 scenario_name: "Cost Spike Workload Preset"
 version: "1.0"
@@ -14,8 +15,9 @@ simulation:
   start_date: "2026-10-01T00:00:00"  # a Thursday
   duration_hours: 720  # 30 days
   accounts:
-    - {id: '372942125525', name: fennelworks-prod, regions: [us-east-1]}
-    - {id: '390977432632', name: fennelworks-dev, regions: [us-east-1], payer_account_id: '372942125525'}
+    - {id: '372942125525', name: fennelworks-prod, regions: [us-east-1], payer_account_id: '876394657915'}
+    - {id: '390977432632', name: fennelworks-dev, regions: [us-east-1], payer_account_id: '876394657915'}
+    - {id: '876394657915', name: fennelworks-management, regions: [us-east-1]}
 
 # Estate that already exists when the window opens.
 baseline:
