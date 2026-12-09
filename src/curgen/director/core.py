@@ -1821,6 +1821,17 @@ class FluxDirector(
                                 filtered.append(r)
                     candidates = filtered
 
+                # Only consider resources the action can actually act on. A
+                # previous churn draw may have left a resource STOPPING/PENDING
+                # (e.g. terminate schedules TERMINATED 10-30s later), and the
+                # next event at the same instant would otherwise re-select it.
+                accepted_states = {
+                    "terminate": (ResourceState.RUNNING, ResourceState.STOPPED),
+                    "stop": (ResourceState.RUNNING,),
+                    "start": (ResourceState.STOPPED,),
+                }[event.action]
+                candidates = [r for r in candidates if r.state in accepted_states]
+
                 if not candidates:
                     self.stochastic_skipped += 1
                     logger.debug(

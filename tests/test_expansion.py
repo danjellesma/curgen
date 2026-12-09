@@ -537,7 +537,7 @@ class TestIntervalCURMetadataNoneKeySlots:
 
         meta = get_interval_cur_metadata(interval, loader)
 
-        assert meta.product_code == "AmazonEBS"
+        assert meta.product_code == "AmazonEC2"
         assert meta.volume_type == "gp2"
         assert meta.base_rate > 0
 

@@ -49,12 +49,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **EC2 on-demand is priced by operating system and tenancy** when the snapshot carries
   `platforms` rates for the instance type; otherwise the Linux/Shared rate is used and recorded
   as a pricing fallback (previously every platform was silently billed at the Linux rate).
+- **EBS line items now bill under `AmazonEC2`, as in AWS.** EBS storage, provisioned IOPS and
+  provisioned throughput rows carry `line_item_product_code = AmazonEC2` and product family
+  `Storage` (EC2 instance rows stay `Compute Instance`), so a product-code rollup no longer
+  splits EC2 spend in two. Usage types, prices and FOCUS output are unchanged.
 
 ### Fixed
 
 - **`docs/scenarios.md` corrections.** `modify_instance_type` only accepts a stopped instance; it
   does not stop and start it for you. Only an account's first region is used.
 - **Exit code 2 is now documented**: bad usage, or an unknown preset or template name.
+- **Stochastic EC2 churn skips instances that are mid-transition.** A churn draw no longer targets
+  an instance that is already stopping, so a run no longer emits a spurious `terminate_instance`
+  warning and a no-op event; such draws count as skipped.
 
 ## [0.5.0] - 2026-12-08
 

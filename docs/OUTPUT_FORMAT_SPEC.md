@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.10
+**Version:** 3.11
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.11 | 2026-12-09 | EBS storage, IOPS and throughput line items bill under `AmazonEC2`, as in AWS, instead of a separate, non-AWS EBS product code; they keep product family `Storage` while EC2 instance rows stay `Compute Instance`. Usage types, prices and FOCUS output are unchanged. |
 | 3.10 | 2026-12-08 | AWS Marketplace subscriptions (`marketplace_subscriptions:` in the scenario). CUR 2.0 bills them under `bill_billing_entity = "AWS Marketplace"` with the seller as `line_item_legal_entity` and adds a `product_name` key to their `product` map; FOCUS renders them with the seller as `ServiceProviderName`; Ground Truth adds `marketplace_subscription` state changes, the `marketplace_charge` record type and the `marketplace_cost` checkpoint field. A run without subscriptions is unchanged. |
 | 3.9 | 2026-12-07 | FOCUS v1.4 is no longer experimental. It stays opt-in (`--focus`), and its contract now covers the populated columns, the four commitment charge shapes and reconciliation with CUR 2.0. What it does not model is listed in [Known gaps](#known-gaps). No output change. |
 | 3.8 | 2026-12-07 | Reserved Instances and Savings Plans are simulated end to end. CUR 2.0 now populates 101 of 131 pinned columns (all `reservation_*`, `savings_plan_*` and `pricing_*` columns) and emits the commitment line-item types; FOCUS v1.4 now populates 55 of 65, with the four commitment charge shapes; Ground Truth adds eight cost/coverage fields to `hourly_checkpoint` and the `commitment_purchase` / `commitment_expiration` record types. |
@@ -196,7 +197,7 @@ Pinned `type` strings map to pyarrow types as follows (see `src/curgen/schemas.p
 
 **Tag map keys.** CUR 2.0 prefixes tag keys by source. `resource_tags` uses `user_` — for example a resource tag `Environment=prod` is `resource_tags.user_Environment` — and the combined `tags` column repeats it as `resourceTags/Environment`. Underscore-prefixed simulator tags are filtered out of both. `cost_category` is out of scope, so `resource_tags` and `tags` are the only tag-shaped columns.
 
-**Derived identifiers.** `product_sku`, `product_instanceSKU`, `pricing_rate_code` and `pricing_rate_id` are stable hashes of the fields AWS documents (a SKU is `ProductCode + UsageType + Operation`), not AWS's own identifiers. `product_product_family` values are CURGen's display labels for each simulated service. The `product` map carries matching keys: `sku`, `servicecode`, `location`, `locationType`, `operation`, `usagetype`, `pricingUnit`, `productFamily`, `instanceFamily`, `instanceSKU`, plus the service attributes (`instanceType`, `volumeType`, `loadbalancerType`, `memory`, `billingMode`). Marketplace rows add `product_name` (see [AWS Marketplace line items](#aws-marketplace-line-items)).
+**Derived identifiers.** `product_sku`, `product_instanceSKU`, `pricing_rate_code` and `pricing_rate_id` are stable hashes of the fields AWS documents (a SKU is `ProductCode + UsageType + Operation`), not AWS's own identifiers. `product_product_family` values are CURGen's display labels for each simulated service (`Storage` for EBS rows, which bill under `AmazonEC2`, and `Compute Instance` for EC2 instance rows). The `product` map carries matching keys: `sku`, `servicecode`, `location`, `locationType`, `operation`, `usagetype`, `pricingUnit`, `productFamily`, `instanceFamily`, `instanceSKU`, plus the service attributes (`instanceType`, `volumeType`, `loadbalancerType`, `memory`, `billingMode`). Marketplace rows add `product_name` (see [AWS Marketplace line items](#aws-marketplace-line-items)).
 
 `line_item_availability_zone` is populated only for zonal products (EC2 including NAT Gateway, EBS, RDS, ElastiCache, OpenSearch and Redshift) and follows the simulator's fixed `a` zone; regional and global products leave it null. The instance fields (`product_instance_type`, `product_instance_family`, `product_instanceSKU`) are likewise populated only where the product has an instance type.
 
@@ -213,7 +214,7 @@ From `src/curgen/parquet_writer.py` (`DEFAULT_COMPRESSION`, `DEFAULT_ZSTD_LEVEL`
 | Service | ProductCode |
 |---------|-------------|
 | EC2 | `AmazonEC2` |
-| EBS | `AmazonEBS` |
+| EBS | `AmazonEC2` (usage types `EBS:...`, product family `Storage`) |
 | ELB | `AWSELB` |
 | Lambda | `AWSLambda` |
 | DynamoDB | `AmazonDynamoDB` |
@@ -235,6 +236,8 @@ From `src/curgen/parquet_writer.py` (`DEFAULT_COMPRESSION`, `DEFAULT_ZSTD_LEVEL`
 | Bedrock | `AmazonBedrock` |
 
 Source: `product_code=` assignments in `src/curgen/expansion.py`. AWS Marketplace rows carry the listing's own product code instead (see [AWS Marketplace line items](#aws-marketplace-line-items)).
+
+EBS is not an AWS product code. AWS bills EBS storage, provisioned IOPS and provisioned throughput under `AmazonEC2`, and CURGen does the same, so a `line_item_product_code` rollup shows a single EC2 figure. Those rows keep product family `Storage`, while EC2 instance rows are `Compute Instance`.
 
 ### Usage Type Examples (`line_item_usage_type`)
 - EC2: `BoxUsage:m5.large`

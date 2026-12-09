@@ -64,7 +64,7 @@ __all__ = [
 #: with CUR 2.0's ``_ZONAL_PRODUCT_CODES`` so both renderers assign the same
 #: ``availability_zone`` to the same usage, which RI scope matching depends on.
 ZONAL_PRODUCT_CODES: frozenset[str] = frozenset(
-    {"AmazonEC2", "AmazonEBS", "AmazonRDS", "AmazonElastiCache", "AmazonES", "AmazonRedshift"}
+    {"AmazonEC2", "AmazonRDS", "AmazonElastiCache", "AmazonES", "AmazonRedshift"}
 )
 
 #: CUR usage-type prefixes each RI service encodes its instance type in.

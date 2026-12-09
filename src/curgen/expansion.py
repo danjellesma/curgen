@@ -256,7 +256,7 @@ def get_interval_cur_metadata(
             region=interval.region,
         )
         return _IntervalCURMetadata(
-            product_code="AmazonEBS",
+            product_code="AmazonEC2",
             usage_type=f"EBS:VolumeUsage.{volume_type}",
             base_rate=rate,
             base_cost=rate,

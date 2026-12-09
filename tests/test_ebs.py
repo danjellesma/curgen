@@ -432,9 +432,48 @@ class TestEBSObservers:
         # Check CUR2 output
         table = read_cur2_table(output_dir)
         assert table.num_rows > 0
-        assert set(table.column("line_item_product_code").to_pylist()) == {"AmazonEBS"}
+        assert set(table.column("line_item_product_code").to_pylist()) == {"AmazonEC2"}
         product_maps = table.column("product").to_pylist()
         assert any(dict(m).get("volumeType") == "gp3" for m in product_maps)
+
+    def test_ebs_rows_bill_under_amazon_ec2(
+        self,
+        simple_scenario: ScenarioConfig,
+        output_dir: Path,
+    ) -> None:
+        """EBS bills under AmazonEC2 with product family Storage, as in AWS (#53a)."""
+        director = FluxDirector(scenario=simple_scenario, output_dir=output_dir)
+        cur_observer = CUR2Observer(
+            output_dir=output_dir,
+            world_state=director.world,
+            pricing_loader=director.pricing_loader,
+            interval_ledger=director.interval_ledger,
+            scenario=simple_scenario,
+        )
+        director.add_observer(cur_observer)
+
+        director.create_volume(
+            volume_type="gp3",
+            size_gb=100,
+            account_id="123456789012",
+            region="us-east-1",
+        )
+
+        director.env.process(director._hour_tick_process())
+        director.env.run(until=2 * 3600)
+        director.close_billing_intervals(simple_scenario.simulation.start_date + timedelta(hours=2))
+        cur_observer.finalize()
+
+        table = read_cur2_table(output_dir)
+        ebs_rows = [row for row in table.to_pylist() if "EBS:" in row["line_item_usage_type"]]
+        assert ebs_rows
+        for row in ebs_rows:
+            assert row["line_item_product_code"] == "AmazonEC2"
+            assert row["product_servicecode"] == "AmazonEC2"
+            assert row["product_product_family"] == "Storage"
+            product_map = dict(row["product"])
+            assert product_map["servicecode"] == "AmazonEC2"
+            assert product_map["productFamily"] == "Storage"
 
     def test_ground_truth_ebs_cost_tracking(
         self,

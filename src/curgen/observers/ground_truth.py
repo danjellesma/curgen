@@ -70,7 +70,7 @@ from curgen.world import WorldState
 #: Availability Zone. Mirrors the set CUR 2.0 uses, so ground truth's
 #: commitment allocation sees exactly the rows the bill does.
 _ZONAL_PRODUCT_CODES = frozenset(
-    {"AmazonEC2", "AmazonEBS", "AmazonRDS", "AmazonElastiCache", "AmazonES", "AmazonRedshift"}
+    {"AmazonEC2", "AmazonRDS", "AmazonElastiCache", "AmazonES", "AmazonRedshift"}
 )
 
 
