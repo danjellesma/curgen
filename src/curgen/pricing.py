@@ -40,6 +40,68 @@ DEFAULT_HOURLY_PRICE = 0.10
 DEFAULT_BEDROCK_INPUT_PRICE = 1.0  # USD per million tokens
 DEFAULT_BEDROCK_OUTPUT_PRICE = 3.0  # USD per million tokens
 
+#: CloudFront's CUR 2.0 usage types carry the edge-geography prefix rather than
+#: the AWS region code (``US-DataTransfer-Out-Bytes``, ``EU-Requests-Tier2-HTTPS``).
+#: The region-to-geography table matches the one recorded in
+#: ``pricing/aws_pricing.json`` ``provenance.curation_notes``, which the CloudFront
+#: rates already follow, so a row's prefix and its rate agree. ``regional()``
+#: would wrongly emit the region's short code.
+_CLOUDFRONT_EDGE_PREFIX_BY_REGION: dict[str, str] = {
+    **dict.fromkeys(
+        (
+            "us-east-1",
+            "us-east-2",
+            "us-west-1",
+            "us-west-2",
+            "us-gov-east-1",
+            "us-gov-west-1",
+            "mx-central-1",
+        ),
+        "US",
+    ),
+    **dict.fromkeys(("ca-central-1", "ca-west-1"), "CA"),
+    **dict.fromkeys(
+        (
+            "eu-central-1",
+            "eu-central-2",
+            "eu-north-1",
+            "eu-south-1",
+            "eu-south-2",
+            "eu-west-1",
+            "eu-west-2",
+            "eu-west-3",
+        ),
+        "EU",
+    ),
+    **dict.fromkeys(("il-central-1", "me-central-1", "me-south-1"), "ME"),
+    "af-south-1": "ZA",
+    "sa-east-1": "SA",
+    **dict.fromkeys(("ap-northeast-1", "ap-northeast-3"), "JP"),
+    **dict.fromkeys(("ap-south-1", "ap-south-2"), "IN"),
+    **dict.fromkeys(("ap-southeast-2", "ap-southeast-4", "ap-southeast-6"), "AU"),
+    **dict.fromkeys(
+        (
+            "ap-east-1",
+            "ap-east-2",
+            "ap-northeast-2",
+            "ap-southeast-1",
+            "ap-southeast-3",
+            "ap-southeast-5",
+            "ap-southeast-7",
+        ),
+        "AP",
+    ),
+}
+
+
+def _cloudfront_edge_prefix(region: str) -> str:
+    """Return the CloudFront edge-geography usage-type prefix for ``region``.
+
+    Unknown regions fall back to ``US``, the geography CloudFront pricing also
+    falls back to.
+    """
+    return _CLOUDFRONT_EDGE_PREFIX_BY_REGION.get(region, "US")
+
 
 #: Ordered substring rules mapping CUR/AWS usage-type spelling to a
 #: vendor-neutral FOCUS meter label. Matching is case-insensitive, so region
@@ -3557,8 +3619,8 @@ class PricingLoader:
         hourly_requests = Decimal(str(monthly_requests)) / HOURS_PER_MONTH
         per_request_rate = Decimal(str(requests_per_10000)) / Decimal("10000")
         return LineItem(
-            usage_type="Requests-Tier2-HTTPS",
-            operation="GetDistribution",
+            usage_type=f"{_cloudfront_edge_prefix(region)}-Requests-Tier2-HTTPS",
+            operation="GET",
             unit="Requests",
             quantity=hourly_requests,
             rate=per_request_rate,
@@ -3590,8 +3652,8 @@ class PricingLoader:
             hourly_gb = Decimal("0")
             rate = Decimal("0")
         return LineItem(
-            usage_type="DataTransfer-Out-Bytes",
-            operation="GetDistribution",
+            usage_type=f"{_cloudfront_edge_prefix(region)}-DataTransfer-Out-Bytes",
+            operation="GET",
             unit="GB",
             quantity=hourly_gb,
             rate=rate,

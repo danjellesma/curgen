@@ -33,6 +33,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **CloudFront line items use the CUR 2.0 edge-usage spelling**: `line_item_usage_type` is now
+  `US-Requests-Tier2-HTTPS` / `US-DataTransfer-Out-Bytes`, with the edge-geography prefix
+  (`US-`, `EU-`, `JP-` ...) of the rates the region uses, and `line_item_operation` is `GET`, as in real CUR 2.0 data, instead of the unprefixed
+  names with `GetDistribution`. Prices, quantities and units are unchanged.
 - **`make test` (and so `make all`) runs in parallel** with `pytest -n auto --dist worksteal`,
   as `make ci` already did. It used to run the whole suite, slow tests included, in one process
   on one core. `make test-serial` keeps the single-process run for debugging, and

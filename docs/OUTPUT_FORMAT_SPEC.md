@@ -251,7 +251,9 @@ EBS is not an AWS product code. AWS bills EBS storage, provisioned IOPS and prov
 - S3: `TimedStorage-ByteHrs` (storage; each class has its own base name, for example
   `TimedStorage-SIA-ByteHrs`, and the `product` map carries `storageClass`),
   `Requests-Tier1` / `Requests-Tier2` (requests), `DataTransfer-Out-Bytes` (transfer)
-- CloudFront: `Requests-Tier2-HTTPS` / `DataTransfer-Out-Bytes`
+- CloudFront: `US-Requests-Tier2-HTTPS` / `US-DataTransfer-Out-Bytes` (the prefix is the
+  edge geography whose rates apply, such as `US-` or `EU-`, not an AWS region code; both rows
+  use `line_item_operation = "GET"`)
 - KMS: `KMS-Keys` / `KMS-Requests` / `KMS-Requests-Asymmetric`
 - Secrets Manager: `AWSSecretsManager-Secrets` / `AWSSecretsManagerAPIRequest`
 - CloudWatch Logs: `DataProcessing-Bytes` / `TimedStorage-ByteHrs`

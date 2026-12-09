@@ -1220,7 +1220,7 @@ class TestCloudFrontObservers:
         )
         # Data transfer is an hourly-equivalent quantity, not the monthly total
         # repeated on every row.
-        assert usage["DataTransfer-Out-Bytes"] == pytest.approx(100.0 / 730.0)
+        assert usage["US-DataTransfer-Out-Bytes"] == pytest.approx(100.0 / 730.0)
 
     def test_cur_disabled_distribution_not_billed(
         self,
@@ -1614,12 +1614,14 @@ class TestCloudFrontPriceDecomposition:
             assert item.cost == item.quantity * item.rate
 
         requests = items[0]
-        assert requests.usage_type == "Requests-Tier2-HTTPS"
+        assert requests.usage_type == "US-Requests-Tier2-HTTPS"
+        assert requests.operation == "GET"
         assert requests.unit == "Requests"
         assert float(requests.cost) > 0
 
         transfer = items[1]
-        assert transfer.usage_type == "DataTransfer-Out-Bytes"
+        assert transfer.usage_type == "US-DataTransfer-Out-Bytes"
+        assert transfer.operation == "GET"
         assert transfer.unit == "GB"
         assert float(transfer.quantity) == 500.0 / 730.0
         assert float(transfer.cost) > 0

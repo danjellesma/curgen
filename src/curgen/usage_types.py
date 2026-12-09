@@ -9,8 +9,10 @@ and usually leaves us-east-1 unprefixed. Three services are different:
 * Bedrock usage types already carry the exporter's prefix and must not be
   prefixed again.
 
-CloudFront is priced by edge geography rather than region code; its base names
-are aligned but the geography prefix is deferred.
+CloudFront is priced by edge geography rather than region code: its usage types
+carry the edge-geography prefix (``US-``, ``EU-``, ``JP-`` ...) for the geography
+the region's CloudFront rates come from; see
+``curgen.pricing._CLOUDFRONT_EDGE_PREFIX_BY_REGION``.
 
 The prefix table was derived from the AWS Price List ``usagetype`` and
 ``regionCode`` pairs for the 36 standard regions in ``pricing/aws_pricing.json``.
