@@ -1,6 +1,6 @@
 {
   "totals": {
-    "rows": 1048,
+    "rows": 788,
     "distinct_resource_ids": 13,
     "BilledCost": "548.9629452110",
     "EffectiveCost": "83.2820246606",
@@ -43,7 +43,7 @@
     {
       "service": "Amazon Relational Database Service",
       "date": "2024-01-01",
-      "rows": 94,
+      "rows": 48,
       "distinct_resource_ids": 2,
       "BilledCost": "13.5623287681",
       "EffectiveCost": "6.9636986305"
@@ -51,7 +51,7 @@
     {
       "service": "Amazon Relational Database Service",
       "date": "2024-01-02",
-      "rows": 96,
+      "rows": 48,
       "distinct_resource_ids": 1,
       "BilledCost": "0.3780821928",
       "EffectiveCost": "6.9794520552"
@@ -59,7 +59,7 @@
     {
       "service": "Amazon Relational Database Service",
       "date": "2024-01-03",
-      "rows": 140,
+      "rows": 70,
       "distinct_resource_ids": 2,
       "BilledCost": "6.0513698645",
       "EffectiveCost": "12.6527397269"
@@ -67,7 +67,7 @@
     {
       "service": "Amazon Relational Database Service",
       "date": "2024-01-04",
-      "rows": 192,
+      "rows": 96,
       "distinct_resource_ids": 2,
       "BilledCost": "12.7561643856",
       "EffectiveCost": "19.3575342480"
@@ -96,7 +96,7 @@
       "category": "Usage",
       "frequency": "Usage-Based",
       "commitment_status": "(none)",
-      "rows": 554,
+      "rows": 294,
       "distinct_resource_ids": 6,
       "BilledCost": "34.6429452110",
       "EffectiveCost": "34.6429452110"
@@ -143,35 +143,35 @@
     },
     {
       "column": "AvailabilityZone",
-      "non_null_rows": 1043
+      "non_null_rows": 783
     },
     {
       "column": "BilledCost",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "BillingAccountId",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "BillingAccountName",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "BillingAccountType",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "BillingCurrency",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "BillingPeriodEnd",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "BillingPeriodStart",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "CapacityReservationId",
@@ -183,7 +183,7 @@
     },
     {
       "column": "ChargeCategory",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "ChargeClass",
@@ -191,19 +191,19 @@
     },
     {
       "column": "ChargeDescription",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "ChargeFrequency",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "ChargePeriodEnd",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "ChargePeriodStart",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "CommitmentDiscountCategory",
@@ -239,11 +239,11 @@
     },
     {
       "column": "ConsumedQuantity",
-      "non_null_rows": 1041
+      "non_null_rows": 781
     },
     {
       "column": "ConsumedUnit",
-      "non_null_rows": 1041
+      "non_null_rows": 781
     },
     {
       "column": "ContractApplied",
@@ -251,135 +251,135 @@
     },
     {
       "column": "ContractedCost",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "ContractedUnitPrice",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "EffectiveCost",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "HostProviderName",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "InvoiceDetailId",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "InvoiceId",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "InvoiceIssuerName",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "ListCost",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "ListUnitPrice",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "PricingCategory",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "PricingCurrency",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "PricingCurrencyContractedUnitPrice",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "PricingCurrencyEffectiveCost",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "PricingCurrencyListUnitPrice",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "PricingQuantity",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "PricingUnit",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "RegionId",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "RegionName",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "ResourceId",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "ResourceName",
-      "non_null_rows": 527
+      "non_null_rows": 267
     },
     {
       "column": "ResourceType",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "ServiceCategory",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "ServiceName",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "ServiceProviderName",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "ServiceSubcategory",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "SkuId",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "SkuMeter",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "SkuPriceDetails",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "SkuPriceId",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "SubAccountId",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "SubAccountName",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "SubAccountType",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     },
     {
       "column": "Tags",
-      "non_null_rows": 1048
+      "non_null_rows": 788
     }
   ],
   "tag_key_counts": [
@@ -393,11 +393,11 @@
     },
     {
       "key": "Environment",
-      "rows": 1041
+      "rows": 781
     },
     {
       "key": "Workload",
-      "rows": 1041
+      "rows": 781
     }
   ]
 }

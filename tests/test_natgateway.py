@@ -971,8 +971,9 @@ class TestNATGatewayCUR2Observer:
         self._finalize(tmp_path, world_state, pricing_loader, sample_scenario, ledger)
 
         table = read_cur2_table(tmp_path)
-        # NAT Gateway decomposes into 2 line items (Hours + BytesProcessed, P4-B).
-        assert table.num_rows == 2
+        # NAT Gateway decomposes into Hours + BytesProcessed (P4-B); with no data
+        # processed only the Hours row is billed.
+        assert table.num_rows == 1
         expected_rate = pricing_loader.get_natgateway_hourly_price(
             data_processed_gb=0.0, region="us-east-1"
         )
@@ -981,7 +982,6 @@ class TestNATGatewayCUR2Observer:
         )
         assert set(table.column("line_item_usage_type").to_pylist()) == {
             "NatGateway-Hours",
-            "NatGateway-Bytes",
         }
 
     def test_cur_nat_gateway_with_data_processing(

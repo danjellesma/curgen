@@ -63,6 +63,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `catalog-assets-1a2b3c`, `/aws/lambda/orders-handler-1a2b3c`) instead of the generator's own
   vocabulary (`baseline-fn-…`, `stochastic-db-…`, `waste-db-…`, `/aws/curgen/log-…`, `curgen-api-…`).
   Only the names change: the seeded random draws are identical, so determinism is unaffected.
+- **Components with no usage write no rows.** gp3 IOPS and throughput at the free baseline, RDS
+  backup inside the free allowance, NAT Gateway bytes with no traffic, idle Lambda request rows
+  and similar zero-quantity components no longer appear as $0 rows; AWS writes no CUR row for
+  usage that did not happen. About 30% of the rows in a typical preset were such rows. Costs are
+  unchanged, and zero-cost rows that have real usage are kept.
 - **Preset account IDs look like real AWS accounts, and the multi-account workload presets have a
   management account.** IDs in `scenarios/presets/` are now random 12-digit values instead of
   obvious sequential ones, and `startup`, `serverless`, `kubernetes` and `data-platform` each gain

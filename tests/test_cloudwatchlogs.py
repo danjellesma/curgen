@@ -1009,7 +1009,7 @@ class TestCloudWatchLogsObservers:
         pricing_loader: PricingLoader,
         sample_scenario: ScenarioConfig,
     ) -> None:
-        """Test CUR 2.0 observer bills a zero-usage log group at zero cost, not zero rows."""
+        """A log group with no stored or ingested bytes writes no CUR 2.0 rows, as in AWS."""
         start = datetime(2024, 1, 15, 0, 0, 0)
         end = datetime(2024, 1, 15, 1, 0, 0)
         log_group = CloudWatchLogsResource(
@@ -1039,13 +1039,9 @@ class TestCloudWatchLogsObservers:
         ).finalize()
 
         table = read_cur2_table(tmp_path)
-        # CW Logs decomposes into 2 line items (Storage + Ingestion, P4-F);
-        # both are zero-cost when stored/ingested bytes are zero.
-        assert table.num_rows == 2
-        assert table.column("line_item_unblended_cost").to_pylist() == [
-            pytest.approx(0.0),
-            pytest.approx(0.0),
-        ]
+        # Both components (Storage + Ingestion) have zero quantity, and AWS writes
+        # no row for usage that did not happen.
+        assert table.num_rows == 0
 
     def test_ground_truth_cloudwatchlogs_cost_change(
         self, tmp_path: Path, world_state: WorldState, pricing_loader: PricingLoader
