@@ -690,10 +690,15 @@ class TestPricingLookupMemoization:
         original = PricingLoader._price_ec2_uncached
 
         def counting(
-            loader: PricingLoader, service: str, region: str, instance_type: str
+            loader: PricingLoader,
+            service: str,
+            region: str,
+            instance_type: str,
+            operating_system: str = "Linux",
+            tenancy: str = "Shared",
         ) -> list[LineItem]:
             calls.append((service, region, instance_type))
-            return original(loader, service, region, instance_type)
+            return original(loader, service, region, instance_type, operating_system, tenancy)
 
         monkeypatch.setattr(PricingLoader, "_price_ec2_uncached", counting)
         loader = PricingLoader(pricing_file=PRICING_PATH)

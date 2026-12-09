@@ -61,6 +61,10 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   out of date as AWS changes prices. The [pricing reference](reference/pricing.md) shows the
   effective date, every price, and region coverage. A new snapshot replaces the old one through
   `make import-pricing`, which validates it first.
+- **EC2 on-demand prices are per operating system and tenancy when the snapshot carries them.**
+  `hourly_price` is the Linux/Shared rate; Windows, RHEL, SUSE and Dedicated rates live under
+  `platforms`. A platform rate the snapshot does not carry falls back to the Linux/Shared rate
+  and is recorded as a pricing fallback. Dedicated Host tenancy is not priced per host.
 - **A few prices have no published source.** Examples are S3 Deep Archive storage, ECS Fargate
   Spot, SNS FIFO in GovCloud and some SQL Server EE classes. They are listed in the snapshot's
   `provenance.omitted`, fall back to documented defaults, and are recorded in the run manifest.

@@ -192,10 +192,16 @@ def get_interval_cur_metadata(
 
     if svc == "ec2":
         instance_type = str(key[3]) if len(key) > 3 else "m5.large"
+        # EC2 billing keys carry the platform at slots 4 and 5 (WP-16); every
+        # other service's key is shorter, so it keeps the shared defaults.
+        operating_system = str(key[4]) if len(key) > 4 else "Linux"
+        tenancy = str(key[5]) if len(key) > 5 else "Shared"
         rate = pricing_loader.get_hourly_price(
             service="ec2",
             region=interval.region,
             instance_type=instance_type,
+            operating_system=operating_system,
+            tenancy=tenancy,
         )
         return _IntervalCURMetadata(
             product_code="AmazonEC2",
@@ -793,7 +799,16 @@ def get_interval_line_items(
 
     if svc == "ec2":
         instance_type = str(key[3]) if len(key) > 3 else "m5.large"
-        return pricing_loader.price_ec2(region=interval.region, instance_type=instance_type)
+        # EC2 billing keys carry the platform at slots 4 and 5 (WP-16); every
+        # other service's key is shorter, so it keeps the shared defaults.
+        operating_system = str(key[4]) if len(key) > 4 else "Linux"
+        tenancy = str(key[5]) if len(key) > 5 else "Shared"
+        return pricing_loader.price_ec2(
+            region=interval.region,
+            instance_type=instance_type,
+            operating_system=operating_system,
+            tenancy=tenancy,
+        )
 
     if svc == "elb":
         lb_type = str(key[3]) if len(key) > 3 else "application"

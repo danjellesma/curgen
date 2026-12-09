@@ -46,6 +46,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   run in a child process. The 2 GiB ceiling is now checked against that process's peak RSS
   rather than `tracemalloc`, which roughly tripled the run time and could not see Arrow or
   Polars buffers. RSS counts them, so the check is stricter than before.
+- **EC2 on-demand is priced by operating system and tenancy** when the snapshot carries
+  `platforms` rates for the instance type; otherwise the Linux/Shared rate is used and recorded
+  as a pricing fallback (previously every platform was silently billed at the Linux rate).
 
 ### Fixed
 

@@ -69,9 +69,13 @@ def _code_lookups() -> list[Lookup]:
         if isinstance(service, ast.Constant):
             found.append((node.lineno, node.func.attr, service.value, segments))
         else:
-            # get_hourly_price(service, region, instance_type): only ever called for ec2
-            # (expansion.py, and the EKS node-group fallback).
-            assert node.func.attr == "_traverse" and segments == (VAR, "hourly_price"), (
+            # get_hourly_price(service, region, instance_type[, operating_system,
+            # tenancy]): only ever called for ec2 (expansion.py, and the EKS
+            # node-group fallback). The platform lookup is EC2-only too.
+            assert node.func.attr == "_traverse" and segments in (
+                (VAR, "hourly_price"),
+                (VAR, "platforms", VAR, VAR),
+            ), (
                 f"pricing.py:{node.lineno}: new lookup with a non-literal service; "
                 "teach this test which services it serves"
             )

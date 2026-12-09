@@ -261,6 +261,8 @@ class GroundTruthObserver(Observer):
                     service="ec2",
                     region=resource.region,
                     instance_type=resource.instance_type,
+                    operating_system=resource.operating_system,
+                    tenancy=resource.tenancy,
                 )
             )
         if isinstance(resource, ELBResource):
