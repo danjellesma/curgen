@@ -66,8 +66,8 @@ as `serverless`, `kubernetes` and `cost-spike`.
 ## Limitations
 
 EC2, RDS, ElastiCache, OpenSearch and Redshift Reserved Instances and Compute/EC2-Instance Savings Plans
-are modelled; EDP/private discounts, convertible RI exchanges, EC2 Spot, credits, refunds and tax are
-not. Prices are a dated snapshot, not live. FOCUS v1.4 output is opt-in and leaves null the
+are modelled, as are hourly and monthly AWS Marketplace subscriptions; EDP/private discounts,
+convertible RI exchanges, EC2 Spot, credits, refunds and tax are not. Prices are a dated snapshot, not live. FOCUS v1.4 output is opt-in and leaves null the
 columns for features CURGen does not model (split cost allocation, capacity reservations,
 contracts, corrections); see its
 [known gaps](https://github.com/danjellesma/curgen/blob/main/docs/OUTPUT_FORMAT_SPEC.md#known-gaps).

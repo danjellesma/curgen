@@ -30,6 +30,11 @@ from curgen.commitments.models import CommitmentLedger, ReservedInstanceCommitme
 from curgen.commitments.pricing import CommitmentPricingProvider
 from curgen.commitments.records import HourlyUsageRow
 from curgen.expansion import get_interval_cur_metadata, get_interval_line_items
+from curgen.marketplace import (
+    MARKETPLACE_BILLING_ENTITY,
+    MarketplacePricing,
+    MarketplaceSubscription,
+)
 from curgen.models import (
     APIGatewayResource,
     BedrockResource,
@@ -118,6 +123,7 @@ class GroundTruthObserver(Observer):
         *,
         payer_account_ids: Mapping[str, str] | None = None,
         commitment_pricing: CommitmentPricingProvider | None = None,
+        marketplace_subscriptions: Sequence[MarketplaceSubscription] = (),
     ) -> None:
         """Initialize the GroundTruthObserver.
 
@@ -135,6 +141,11 @@ class GroundTruthObserver(Observer):
                 rates. Built lazily on first use only when the ledger is
                 non-empty, so a scenario without commitments never touches
                 the commitment pricing artifact.
+            marketplace_subscriptions: The scenario's resolved AWS
+                Marketplace subscriptions (see
+                :func:`curgen.marketplace.resolve_marketplace_subscriptions`).
+                Hourly fees count towards each checkpoint's total; starts,
+                cancellations and monthly fees are recorded as events.
         """
         super().__init__(output_dir, world_state)
         self.pricing_loader = pricing_loader
@@ -162,6 +173,27 @@ class GroundTruthObserver(Observer):
         # `_billed_cost_delta` for why per-event deltas cannot be derived from
         # the state transition alone.
         self._billed_cost: dict[str, float] = {}
+        self._marketplace = tuple(marketplace_subscriptions)
+        # Hour start -> the Marketplace events that happen on that boundary,
+        # in emission order: starts, then monthly charges, then cancellations.
+        self._marketplace_schedule: dict[datetime, list[tuple[str, MarketplaceSubscription]]] = {}
+        for subscription in self._marketplace:
+            if subscription.start_time >= subscription.end_time:
+                continue
+            self._marketplace_schedule.setdefault(subscription.start_time, []).append(
+                ("start", subscription)
+            )
+        for subscription in self._marketplace:
+            if subscription.pricing is MarketplacePricing.MONTHLY:
+                for charge in subscription.charges():
+                    self._marketplace_schedule.setdefault(charge.start, []).append(
+                        ("charge", subscription)
+                    )
+        for subscription in self._marketplace:
+            if subscription.start_time < subscription.end_time:
+                self._marketplace_schedule.setdefault(subscription.end_time, []).append(
+                    ("cancel", subscription)
+                )
 
     def _get_output_path(self, timestamp: datetime) -> Path:
         """Get the output file path for a given timestamp.
@@ -766,9 +798,10 @@ class GroundTruthObserver(Observer):
             timestamp: The simulation time at the hour boundary.
         """
         self._ensure_file_for_date(timestamp)
+        marketplace_cost = self._record_marketplace_events(timestamp)
 
         if self.commitment_ledger.is_empty:
-            total_expected_cost = self._calculate_total_expected_cost()
+            total_expected_cost = self._calculate_total_expected_cost() + marketplace_cost
             cost_delta_from_previous = total_expected_cost - self.previous_hour_cost
             active_resources = len(self.world_state.get_active_resources())
 
@@ -781,6 +814,8 @@ class GroundTruthObserver(Observer):
                 "cost_delta_from_previous_hour": cost_delta_from_previous,
                 "changes_this_hour": self.changes_this_hour,
             }
+            if self._marketplace:
+                record["marketplace_cost"] = marketplace_cost
 
             self._write_record(record)
 
@@ -803,7 +838,9 @@ class GroundTruthObserver(Observer):
                 self.on_commitment_event("commitment_expiration", commitment, timestamp)
 
         summary = self._commitment_aware_summary(hour_start, hour_end)
-        total_expected_cost = float(summary.total_amortized_cost)
+        # Marketplace charges never touch a commitment, so they add to every
+        # total alike and leave the savings, utilization and coverage alone.
+        total_expected_cost = float(summary.total_amortized_cost) + marketplace_cost
         cost_delta_from_previous = total_expected_cost - self.previous_hour_cost
         active_resources = len(self.world_state.get_active_resources())
 
@@ -815,21 +852,81 @@ class GroundTruthObserver(Observer):
             "total_expected_cost": total_expected_cost,
             "cost_delta_from_previous_hour": cost_delta_from_previous,
             "changes_this_hour": self.changes_this_hour,
-            "total_on_demand_cost": float(summary.total_on_demand_cost),
+            "total_on_demand_cost": float(summary.total_on_demand_cost) + marketplace_cost,
             "total_amortized_cost": total_expected_cost,
-            "total_billed_cost": float(summary.total_billed_cost),
+            "total_billed_cost": float(summary.total_billed_cost) + marketplace_cost,
             "commitment_savings": float(summary.commitment_savings),
             "ri_utilization_pct": _optional_float(summary.ri_utilization_pct),
             "sp_utilization_pct": _optional_float(summary.sp_utilization_pct),
             "ri_coverage_pct": _optional_float(summary.ri_coverage_pct),
             "sp_coverage_pct": _optional_float(summary.sp_coverage_pct),
         }
+        if self._marketplace:
+            record["marketplace_cost"] = marketplace_cost
 
         self._write_record(record)
 
         # Update tracking for next hour
         self.previous_hour_cost = total_expected_cost
         self.changes_this_hour = 0
+
+    def _record_marketplace_events(self, timestamp: datetime) -> float:
+        """Record the Marketplace events on this hour boundary; return the hour's run rate.
+
+        A subscription that starts or is cancelled is a ``state_change`` whose
+        ``cost_delta`` is its hourly fee (zero for a monthly subscription), so
+        the answer key's per-event deltas keep integrating to the checkpoint
+        totals. A monthly fee is a ``marketplace_charge`` event: a one-off
+        charge, not a change in the hourly run rate.
+
+        Args:
+            timestamp: The hour boundary.
+
+        Returns:
+            The hourly Marketplace cost of the hour starting at ``timestamp``.
+        """
+        if not self._marketplace:
+            return 0.0
+        hour_start = self._ensure_utc(timestamp)
+        for kind, subscription in self._marketplace_schedule.get(hour_start, ()):
+            hourly_fee = (
+                float(subscription.fee)
+                if subscription.pricing is MarketplacePricing.HOURLY
+                else 0.0
+            )
+            record: dict[str, object] = {
+                "timestamp": timestamp.isoformat(),
+                "event_type": "marketplace_charge" if kind == "charge" else "state_change",
+                "resource_id": subscription.agreement_id,
+                "resource_type": "marketplace_subscription",
+            }
+            if kind == "charge":
+                record["line_item_type"] = "Fee"
+                record["amount"] = float(subscription.fee)
+            else:
+                started = kind == "start"
+                record["previous_state"] = "pending" if started else "active"
+                record["new_state"] = "active" if started else "cancelled"
+                record["cost_delta"] = hourly_fee if started else -hourly_fee
+            record.update(
+                {
+                    "cause": "marketplace_subscription",
+                    "subscription_name": subscription.name,
+                    "billing_entity": MARKETPLACE_BILLING_ENTITY,
+                    "product_code": subscription.product_code,
+                    "product_name": subscription.product_name,
+                    "seller": subscription.seller,
+                    "account_id": subscription.account_id,
+                    "region": subscription.region,
+                    "pricing": subscription.pricing.value,
+                    "fee": float(subscription.fee),
+                }
+            )
+            self._write_record(record)
+            self.changes_this_hour += 1
+        return sum(
+            float(subscription.hourly_cost(hour_start)) for subscription in self._marketplace
+        )
 
     def on_commitment_event(
         self,

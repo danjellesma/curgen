@@ -84,6 +84,12 @@ from curgen.hourly import (
     rechunk,
     window_width,
 )
+from curgen.marketplace import (
+    MARKETPLACE_BILLING_ENTITY,
+    MARKETPLACE_SERVICE,
+    MarketplaceSubscription,
+    resolve_marketplace_subscriptions,
+)
 from curgen.observers.base import Observer
 from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, write_batches
 from curgen.scenario import resolve_payer_account_ids
@@ -593,6 +599,8 @@ _PRODUCT_MAP_FIELDS: tuple[tuple[str, str], ...] = (
     ("storageClass", "product_storage_class"),
     ("memory", "memory_size"),
     ("billingMode", "billing_mode"),
+    # Only Marketplace runs carry this column; see :func:`_product_map_column`.
+    ("product_name", "product_name"),
 )
 
 
@@ -675,13 +683,14 @@ def _product_map_column(hourly: pl.DataFrame) -> pa.Array[Any]:
     Returns:
         The ``product`` column as a ``map<string, string>`` pyarrow array.
     """
+    # A field whose source column the chunk lacks is skipped: ``product_name`` is only added
+    # when the run has Marketplace subscriptions.
+    fields = [(key, source) for key, source in _PRODUCT_MAP_FIELDS if source in hourly.columns]
     key_lists = [
-        pl.when(pl.col(source) != "").then(pl.lit(key)).otherwise(None)
-        for key, source in _PRODUCT_MAP_FIELDS
+        pl.when(pl.col(source) != "").then(pl.lit(key)).otherwise(None) for key, source in fields
     ]
     value_lists = [
-        pl.when(pl.col(source) != "").then(pl.col(source)).otherwise(None)
-        for _, source in _PRODUCT_MAP_FIELDS
+        pl.when(pl.col(source) != "").then(pl.col(source)).otherwise(None) for _, source in fields
     ]
     out = hourly.select(
         keys=pl.concat_list(key_lists).list.drop_nulls(),
@@ -968,6 +977,7 @@ def _build_cur2_table(
     billing_period: tuple[datetime, datetime],
     invoice_id: str,
     row_offset: int = 0,
+    marketplace_products: Mapping[str, tuple[str, str]] | None = None,
 ) -> pa.Table:
     """Assemble a slice of hourly rows into a pyarrow table with the pinned schema.
 
@@ -996,6 +1006,10 @@ def _build_cur2_table(
         row_offset: Number of rows already emitted in prior chunks, so
             ``identity_line_item_id`` continues ``1..n`` across the whole
             file rather than restarting at 1 for each chunk.
+        marketplace_products: Marketplace product code -> ``(seller, product
+            name)``. Rows with one of these codes bill under the AWS
+            Marketplace entity with the seller as legal entity. Empty or
+            ``None`` for a run without Marketplace subscriptions.
 
     Returns:
         A pyarrow table with exactly the pinned CUR 2.0 schema; columns this
@@ -1017,6 +1031,26 @@ def _build_cur2_table(
         else _formatted_rate_column(hourly["public_on_demand_rate"].to_arrow())
     )
     hourly = _with_derived_product_columns(hourly, rates)
+    billing_entities: Any = [_DEFAULT_BILLING_ENTITY] * n
+    legal_entities: Any = [_DEFAULT_LEGAL_ENTITY] * n
+    if marketplace_products:
+        sellers = {code: seller for code, (seller, _) in marketplace_products.items()}
+        names = {code: name for code, (_, name) in marketplace_products.items()}
+        hourly = hourly.with_columns(
+            product_name=pl.col("product_code").replace_strict(
+                names, default="", return_dtype=pl.String
+            )
+        )
+        entities = hourly.select(
+            billing_entity=pl.when(pl.col("product_code").is_in(sorted(sellers)))
+            .then(pl.lit(MARKETPLACE_BILLING_ENTITY))
+            .otherwise(pl.lit(_DEFAULT_BILLING_ENTITY)),
+            legal_entity=pl.col("product_code").replace_strict(
+                sellers, default=_DEFAULT_LEGAL_ENTITY, return_dtype=pl.String
+            ),
+        )
+        billing_entities = entities["billing_entity"].to_arrow().cast(pa.string())
+        legal_entities = entities["legal_entity"].to_arrow().cast(pa.string())
     # Commitment fee rows belong to no resource; POLARS needs a non-null value
     # to sort deterministically, so they carry ``""`` and CUR renders that as a
     # null resource ID, as AWS does for fee line items.
@@ -1093,7 +1127,7 @@ def _build_cur2_table(
 
     data: dict[str, Any] = {
         "bill_bill_type": [_DEFAULT_BILL_TYPE] * n,
-        "bill_billing_entity": [_DEFAULT_BILLING_ENTITY] * n,
+        "bill_billing_entity": billing_entities,
         "bill_billing_period_end_date": [period_end] * n,
         "bill_billing_period_start_date": [period_start] * n,
         "bill_invoice_id": [invoice_id] * n,
@@ -1106,7 +1140,7 @@ def _build_cur2_table(
         "line_item_blended_cost": cost_array,
         "line_item_blended_rate": rates,
         "line_item_currency_code": [_DEFAULT_CURRENCY] * n,
-        "line_item_legal_entity": [_DEFAULT_LEGAL_ENTITY] * n,
+        "line_item_legal_entity": legal_entities,
         "line_item_line_item_type": line_item_types,
         "line_item_net_unblended_cost": cost_array,
         "line_item_net_unblended_rate": rates,
@@ -1175,6 +1209,7 @@ def _iter_cur2_tables(
     invoice_id: str,
     row_offset: int = 0,
     chunk_size: int = _RENDER_CHUNK_ROWS,
+    marketplace_products: Mapping[str, tuple[str, str]] | None = None,
 ) -> Iterator[pa.Table]:
     """Lazily build one pyarrow table per chunk of hourly rows.
 
@@ -1200,6 +1235,8 @@ def _iter_cur2_tables(
             ``identity_line_item_id`` is unique across the whole run.
         chunk_size: Rows per rendered table; must divide the writer's
             row-group size.
+        marketplace_products: Marketplace product code -> ``(seller, product
+            name)``; see :func:`_build_cur2_table`.
 
     Yields:
         One pyarrow table per chunk, in row order. Yields nothing when there
@@ -1218,6 +1255,7 @@ def _iter_cur2_tables(
             billing_period=billing_period,
             invoice_id=invoice_id,
             row_offset=offset,
+            marketplace_products=marketplace_products,
         )
         offset += chunk.height
 
@@ -1748,6 +1786,78 @@ def _daily_commitment_rows(frame: pl.DataFrame, tag_set_of: Mapping[int, int]) -
     return combined.sort(sort_key, nulls_last=False, maintain_order=True)
 
 
+def _marketplace_usage_items(
+    subscription: MarketplaceSubscription, interval_idx: int
+) -> list[_IntervalUsage]:
+    """Express one Marketplace subscription as interval usage records.
+
+    An hourly subscription is one interval billing ``fee`` every hour it is
+    active, so it expands, rolls up and sorts exactly like resource usage. A
+    monthly subscription is one single-hour ``Fee`` interval per charge. The
+    synthetic ``interval_idx`` carries the subscription's tags.
+
+    Args:
+        subscription: The resolved subscription.
+        interval_idx: Its synthetic interval index, past every real interval.
+
+    Returns:
+        The subscription's usage records.
+    """
+    fee = float(subscription.fee)
+    windows = (
+        [(subscription.start_time, subscription.end_time)]
+        if subscription.line_item_type == "Usage"
+        else [(charge.start, charge.end) for charge in subscription.charges()]
+    )
+    return [
+        _IntervalUsage(
+            resource_id="",
+            account_id=subscription.account_id,
+            region=subscription.region,
+            start_time=start,
+            end_time=end,
+            product_code=subscription.product_code,
+            usage_type=subscription.usage_type,
+            operation=subscription.operation,
+            quantity=1.0,
+            rate=fee,
+            pricing_unit=subscription.pricing_unit,
+            hourly_cost=fee,
+            instance_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+            lb_type="",
+            interval_idx=interval_idx,
+            line_item_type=subscription.line_item_type,
+            public_on_demand_cost=fee,
+            public_on_demand_rate=fee,
+            service=MARKETPLACE_SERVICE,
+        )
+        for start, end in windows
+        if start < end
+    ]
+
+
+def _as_commitment_rows(frame: pl.DataFrame) -> pl.DataFrame:
+    """Give rows that bypass commitment allocation the commitment block's schema.
+
+    Marketplace rows are never offered to the allocator; this pads them with
+    the allocation-only and commitment columns (all null or neutral) so they
+    concatenate with the allocated rows of the same window.
+    """
+    schema = _commitment_row_schema()
+    frame = frame.with_columns(
+        service=pl.lit(MARKETPLACE_SERVICE),
+        is_spot=pl.lit(False),
+        availability_zone=pl.lit(None, dtype=pl.String),
+    )
+    return frame.select(
+        (pl.col(name) if name in frame.columns else pl.lit(None)).cast(dtype).alias(name)
+        for name, dtype in schema.items()
+    )
+
+
 def _hourly_usage_rows(
     frame: pl.DataFrame,
     *,
@@ -1819,6 +1929,9 @@ class _CommitmentRenderContext:
     #: key ``tag_set``. The day rollup groups on it so a mid-day tag change
     #: stays two rows; ``interval_idx`` values with no entry (fee rows) get -1.
     tag_set_of: dict[int, int]
+    #: Marketplace product codes. Their rows skip allocation: AWS never applies
+    #: Reserved Instances or Savings Plans to Marketplace charges.
+    marketplace_codes: tuple[str, ...] = ()
 
 
 class CUR2Observer(Observer):
@@ -1895,6 +2008,12 @@ class CUR2Observer(Observer):
         self._payer_account_ids: dict[str, str] = resolve_payer_account_ids(
             scenario.simulation.accounts
         )
+        self._marketplace = resolve_marketplace_subscriptions(scenario)
+        #: Marketplace product code -> (seller, product name), for rendering.
+        self._marketplace_products: dict[str, tuple[str, str]] = {
+            subscription.product_code: (subscription.seller, subscription.product_name)
+            for subscription in self._marketplace
+        }
 
     def invoice_id(self, period_start: datetime) -> str:
         """Deterministic invoice ID for one billing period (see :func:`invoice_id_for`).
@@ -1994,6 +2113,13 @@ class CUR2Observer(Observer):
         tags_by_interval: dict[int, tuple[tuple[str, str], ...]] = {
             idx: interval.tags for idx, interval in enumerate(intervals)
         }
+        # Marketplace subscriptions take the synthetic interval indices right
+        # after the ledger's, so their rows expand, roll up and carry tags
+        # through the same path as resource usage.
+        for offset, subscription in enumerate(self._marketplace):
+            marketplace_idx = len(intervals) + offset
+            tags_by_interval[marketplace_idx] = subscription.tags
+            usage.extend(_marketplace_usage_items(subscription, marketplace_idx))
         # Intervals with equal tags share an ID, so a daily rollup can merge
         # them (a stop/start leaves the tags alone) yet split on a tag change.
         tag_set_ids: dict[tuple[tuple[str, str], ...], int] = {}
@@ -2012,7 +2138,7 @@ class CUR2Observer(Observer):
         commitment_context: _CommitmentRenderContext | None = None
         if not self.commitment_ledger.is_empty:
             fee_tag_index: dict[str, int] = {}
-            next_index = len(intervals)
+            next_index = len(intervals) + len(self._marketplace)
             for commitment in self.commitment_ledger.commitments:
                 if commitment.tags:
                     tags_by_interval[next_index] = tuple(sorted(commitment.tags.items()))
@@ -2032,6 +2158,7 @@ class CUR2Observer(Observer):
                 billing_period=period,
                 invoice_id=self.invoice_id(period[0]),
                 row_offset=rows_written,
+                marketplace_products=self._marketplace_products,
             )
             rows_written += self._write_period(period, tables)
 
@@ -2096,6 +2223,7 @@ class CUR2Observer(Observer):
             multi_az_by_interval=multi_az_by_interval,
             fee_tag_index=fee_tag_index,
             tag_set_of=dict(tag_set_of),
+            marketplace_codes=tuple(sorted(self._marketplace_products)),
         )
 
     def _period_rows(
@@ -2192,6 +2320,11 @@ class CUR2Observer(Observer):
                 _iter_hourly_windows(anchored, window_start, window_end, window_end - window_start),
                 None,
             )
+            marketplace_rows: pl.DataFrame | None = None
+            if frame is not None and context.marketplace_codes:
+                is_marketplace = pl.col("product_code").is_in(context.marketplace_codes)
+                marketplace_rows = frame.filter(is_marketplace)
+                frame = frame.filter(~is_marketplace)
             hourly_rows = (
                 []
                 if frame is None
@@ -2215,11 +2348,16 @@ class CUR2Observer(Observer):
                 ri_accumulator=accumulator,
                 ri_od_rates=context.ri_od_rates,
             )
-            return _commitment_row_frame(
+            rows = _commitment_row_frame(
                 result.allocated_rows,
                 [*result.sp_recurring_fee_rows, *result.upfront_fee_rows],
                 product_meta_by_interval=context.product_meta_by_interval,
                 fee_tag_index=context.fee_tag_index,
+            )
+            if marketplace_rows is None or marketplace_rows.height == 0:
+                return rows
+            return pl.concat([rows, _as_commitment_rows(marketplace_rows)]).sort(
+                _COMMITMENT_SORT_KEY, nulls_last=False, maintain_order=True
             )
 
         cutoff = self._hourly_cutoff

@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.9
+**Version:** 3.10
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.10 | 2026-12-08 | AWS Marketplace subscriptions (`marketplace_subscriptions:` in the scenario). CUR 2.0 bills them under `bill_billing_entity = "AWS Marketplace"` with the seller as `line_item_legal_entity` and adds a `product_name` key to their `product` map; FOCUS renders them with the seller as `ServiceProviderName`; Ground Truth adds `marketplace_subscription` state changes, the `marketplace_charge` record type and the `marketplace_cost` checkpoint field. A run without subscriptions is unchanged. |
 | 3.9 | 2026-12-07 | FOCUS v1.4 is no longer experimental. It stays opt-in (`--focus`), and its contract now covers the populated columns, the four commitment charge shapes and reconciliation with CUR 2.0. What it does not model is listed in [Known gaps](#known-gaps). No output change. |
 | 3.8 | 2026-12-07 | Reserved Instances and Savings Plans are simulated end to end. CUR 2.0 now populates 101 of 131 pinned columns (all `reservation_*`, `savings_plan_*` and `pricing_*` columns) and emits the commitment line-item types; FOCUS v1.4 now populates 55 of 65, with the four commitment charge shapes; Ground Truth adds eight cost/coverage fields to `hourly_checkpoint` and the `commitment_purchase` / `commitment_expiration` record types. |
 | 3.7 | 2026-12-06 | FOCUS v1.4 is now streamed and partitioned by calendar month like CUR 2.0 (`focus/data/BILLING_PERIOD=...` + per-month manifest); the single-file layout is retired; `curgen query` globs all partitions into the `focus` view; FOCUS remains hourly. |
@@ -162,6 +163,23 @@ CUR 2.0 populates **101 of the 131** pinned columns. The other 30 are present as
 
 **No commitments.** A run with an empty commitment ledger keeps every row `Usage` and is byte-identical to a run produced before commitment simulation existed.
 
+### AWS Marketplace line items
+
+A scenario's `marketplace_subscriptions` (see [Scenarios](scenarios.md#marketplace_subscriptions)) bill third-party software bought through AWS Marketplace. Their rows differ from AWS's own:
+
+| Column | Marketplace value |
+|---|---|
+| `bill_billing_entity` | `AWS Marketplace` (every other row is `AWS`) |
+| `line_item_legal_entity` | The seller of record, for example `Acme Monitoring, Inc.` |
+| `line_item_product_code`, `product_servicecode` | The listing's product code: the scenario's `product_code`, or a stable 25-character code derived from the seller and product name |
+| `product` map | Gains a `product_name` key holding the listing's title. AWS rows never carry it |
+| `line_item_line_item_type` | `Usage` for an hourly subscription (one row per active hour); `Fee` for a monthly subscription (one row when it starts, then one at 00:00 UTC on the first of every later month it is active) |
+| `line_item_usage_type` | `MP:SoftwareUsage-Hrs` (hourly) or `MP:MonthlySubscription` (monthly) unless the scenario overrides it. These spellings are CURGen's; real listings name their own dimensions |
+| `pricing_unit` | `Hrs` or `Mo` |
+| `line_item_resource_id` | Null |
+
+A monthly `Fee` row spans the hour it is charged in and belongs to that hour's billing period. No Reserved Instance or Savings Plan ever covers a Marketplace row, even when a plan has unused commitment in that hour: the rows are never offered to the allocator, so they stay `Usage` or `Fee` at their full price, with `pricing_public_on_demand_cost` equal to `line_item_unblended_cost` and every `reservation_*` and `savings_plan_*` column null. Under `--fidelity aggregated`, hourly Marketplace usage rolls up to daily rows like any other `Usage`; `Fee` rows are never merged.
+
 Pinned `type` strings map to pyarrow types as follows (see `src/curgen/schemas.py` module docstring):
 
 | Pinned type | pyarrow type |
@@ -178,7 +196,7 @@ Pinned `type` strings map to pyarrow types as follows (see `src/curgen/schemas.p
 
 **Tag map keys.** CUR 2.0 prefixes tag keys by source. `resource_tags` uses `user_` — for example a resource tag `Environment=prod` is `resource_tags.user_Environment` — and the combined `tags` column repeats it as `resourceTags/Environment`. Underscore-prefixed simulator tags are filtered out of both. `cost_category` is out of scope, so `resource_tags` and `tags` are the only tag-shaped columns.
 
-**Derived identifiers.** `product_sku`, `product_instanceSKU`, `pricing_rate_code` and `pricing_rate_id` are stable hashes of the fields AWS documents (a SKU is `ProductCode + UsageType + Operation`), not AWS's own identifiers. `product_product_family` values are CURGen's display labels for each simulated service. The `product` map carries matching keys: `sku`, `servicecode`, `location`, `locationType`, `operation`, `usagetype`, `pricingUnit`, `productFamily`, `instanceFamily`, `instanceSKU`, plus the service attributes (`instanceType`, `volumeType`, `loadbalancerType`, `memory`, `billingMode`).
+**Derived identifiers.** `product_sku`, `product_instanceSKU`, `pricing_rate_code` and `pricing_rate_id` are stable hashes of the fields AWS documents (a SKU is `ProductCode + UsageType + Operation`), not AWS's own identifiers. `product_product_family` values are CURGen's display labels for each simulated service. The `product` map carries matching keys: `sku`, `servicecode`, `location`, `locationType`, `operation`, `usagetype`, `pricingUnit`, `productFamily`, `instanceFamily`, `instanceSKU`, plus the service attributes (`instanceType`, `volumeType`, `loadbalancerType`, `memory`, `billingMode`). Marketplace rows add `product_name` (see [AWS Marketplace line items](#aws-marketplace-line-items)).
 
 `line_item_availability_zone` is populated only for zonal products (EC2 including NAT Gateway, EBS, RDS, ElastiCache, OpenSearch and Redshift) and follows the simulator's fixed `a` zone; regional and global products leave it null. The instance fields (`product_instance_type`, `product_instance_family`, `product_instanceSKU`) are likewise populated only where the product has an instance type.
 
@@ -216,7 +234,7 @@ From `src/curgen/parquet_writer.py` (`DEFAULT_COMPRESSION`, `DEFAULT_ZSTD_LEVEL`
 | Secrets Manager | `AWSSecretsManager` |
 | Bedrock | `AmazonBedrock` |
 
-Source: `product_code=` assignments in `src/curgen/expansion.py`.
+Source: `product_code=` assignments in `src/curgen/expansion.py`. AWS Marketplace rows carry the listing's own product code instead (see [AWS Marketplace line items](#aws-marketplace-line-items)).
 
 ### Usage Type Examples (`line_item_usage_type`)
 - EC2: `BoxUsage:m5.large`
@@ -315,6 +333,17 @@ A commitment-aware run renders up to four row shapes from the same ledger CUR us
 
 The three cost bases reconcile over a billing period: `SUM(BilledCost)` is the invoiced cash, `SUM(EffectiveCost)` the amortized cost, and `SUM(ListCost)` the public On-Demand cost — each equal to the corresponding CUR 2.0 total.
 
+### Marketplace charges
+
+Each CUR 2.0 [Marketplace line item](#aws-marketplace-line-items) has one FOCUS row, written after the billing period's other rows:
+
+| Subscription | `ChargeCategory` | `ChargeFrequency` | `PricingUnit` | `ConsumedQuantity` |
+|---|---|---|---|---|
+| Hourly | `Usage` | `Usage-Based` | `Hours` | `1` |
+| Monthly | `Purchase` | `Recurring` | `Months` | null |
+
+`ServiceProviderName` is the seller and `ServiceName` the listing's product name, with `ServiceCategory` `Other` and `ServiceSubcategory` `Other (Other)`. `InvoiceIssuerName` stays `Amazon Web Services, Inc.`, because AWS invoices Marketplace purchases. `HostProviderName` is null, since CURGen does not know where a seller runs its product. No commitment applies, so `BilledCost`, `EffectiveCost`, `ListCost` and `ContractedCost` are all the charged amount. Unlike a commitment purchase, a Marketplace `Purchase` row is not amortized, so its `EffectiveCost` is not zero. A run with subscriptions appends an AWS Marketplace section to the FOCUS README.
+
 ### Known gaps
 
 FOCUS output is complete for what CURGen simulates. Everything below follows from a feature CURGen does not simulate.
@@ -389,7 +418,7 @@ ground_truth/ground_truth_{YYYY-MM-DD}.jsonl
 
 ### Record Types
 
-Every record except the commitment lifecycle records (`commitment_purchase`, `commitment_expiration`; see below) shares this envelope: `timestamp` (ISO 8601, no `Z`), `event_type`, `resource_id`,
+Every record except the commitment lifecycle records (`commitment_purchase`, `commitment_expiration`) and `marketplace_charge` (see below) shares this envelope: `timestamp` (ISO 8601, no `Z`), `event_type`, `resource_id`,
 `resource_type`, `cost_delta`, `cause`. `resource_type` is **the AWS service type** — `"ec2"`,
 `"ebs"`, `"lambda"`, `"elb"`, `"rds"`, `"s3"` — *not* a per-resource model name. There is no
 `"ec2_instance"`; match on `"ec2"`.
@@ -512,6 +541,35 @@ Reserved Instance records add `service`, `region`, `instance_type`, `count`, `sc
 `EC2InstanceSavingsPlans`), `hourly_commitment` (a decimal string), `region` and
 `instance_type_family`. Expirations are deduplicated: a commitment expired by script and again by
 the term-end scan reports one `commitment_expiration` record, not two.
+
+**Marketplace Events:** a scenario with `marketplace_subscriptions` adds three things.
+
+- A subscription's start and cancellation are `state_change` records with `resource_type` `marketplace_subscription`, `resource_id` its agreement ID (`agmt-...`), states `pending` → `active` → `cancelled`, and `cause` `marketplace_subscription`. `cost_delta` is the hourly fee for an hourly subscription and `0.0` for a monthly one. A subscription still active when the run ends has no cancellation record.
+- Every monthly fee is a `marketplace_charge` record with `line_item_type` `Fee` and the charged `amount`. It has no `cost_delta`: a fee is a one-off charge, not a change in the hourly run rate.
+- Every `hourly_checkpoint` gains `marketplace_cost`, the hourly Marketplace fees for that hour. They are included in `total_expected_cost` and, with commitments, in `total_on_demand_cost`, `total_amortized_cost` and `total_billed_cost`. They leave `commitment_savings` and the utilization and coverage percentages unchanged.
+
+All Marketplace records also carry `subscription_name`, `billing_entity`, `product_code`, `product_name`, `seller`, `account_id`, `region`, `pricing` (`hourly` or `monthly`) and `fee`:
+
+```json
+{
+  "timestamp": "2024-02-01T00:00:00",
+  "event_type": "marketplace_charge",
+  "resource_id": "agmt-wksk8rnhzj1hiapqtdw1nda91",
+  "resource_type": "marketplace_subscription",
+  "line_item_type": "Fee",
+  "amount": 1200.0,
+  "cause": "marketplace_subscription",
+  "subscription_name": "vulnerability-scanner",
+  "billing_entity": "AWS Marketplace",
+  "product_code": "jecnedlq6a45iil7tin2bgz7q",
+  "product_name": "Example Vulnerability Scanner",
+  "seller": "Example Security LLC",
+  "account_id": "200000000000",
+  "region": "us-east-1",
+  "pricing": "monthly",
+  "fee": 1200.0
+}
+```
 
 ### Service-Specific Fields
 

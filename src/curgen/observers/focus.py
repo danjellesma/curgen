@@ -120,6 +120,13 @@ from curgen.hourly import (
     rechunk,
     window_width,
 )
+from curgen.marketplace import (
+    MarketplaceCharge,
+    MarketplacePricing,
+    MarketplaceSubscription,
+    marketplace_charges,
+    resolve_marketplace_subscriptions,
+)
 from curgen.observers.base import Observer
 from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, write_batches
 from curgen.scenario import ACCOUNT_TYPE_STANDALONE, resolve_accounts
@@ -186,6 +193,10 @@ _SAVINGS_PLAN_SERVICE = FocusServiceInfo("AWS Savings Plans", "Compute", "Other 
 #: ``SkuMeter`` labels for the two commitment families' non-usage charges.
 _METER_RESERVED_INSTANCE = "Reserved Instance"
 _METER_SAVINGS_PLAN = "Savings Plan"
+_METER_MARKETPLACE_USAGE = "Software Usage"
+_METER_MARKETPLACE_SUBSCRIPTION = "Software Subscription"
+_MARKETPLACE_SERVICE_CATEGORY = "Other"
+_MARKETPLACE_SERVICE_SUBCATEGORY = "Other (Other)"
 
 #: ``decimal128(20, 10)`` is the pinned FOCUS money type, so every emitted cost
 #: and quantity is quantized to ten decimal places -- the same rounding
@@ -840,18 +851,40 @@ def _iter_focus_tables(
         offset += chunk.height
 
 
-def write_focus_thinness_readme(output_dir: Path, *, has_commitments: bool = False) -> Path:
+_FOCUS_MARKETPLACE_README = """
+## AWS Marketplace
+
+This run also bills AWS Marketplace subscriptions, and the statements above
+describe AWS's own charges only. Marketplace rows have `ServiceProviderName`
+set to the seller, `ServiceName` set to the listing's product name,
+`InvoiceIssuerName` set to AWS, and a null `HostProviderName` (CURGen does not
+know where a seller hosts its product). Hourly subscriptions are `Usage` rows
+with `ChargeFrequency == "Usage-Based"`; monthly subscriptions are `Purchase`
+rows with `ChargeFrequency == "Recurring"` and a null `ConsumedQuantity`.
+
+No commitment or discount ever applies to a Marketplace charge, so on every
+Marketplace row, `Purchase` rows included,
+`EffectiveCost == BilledCost == ContractedCost == ListCost`: a Marketplace fee
+is not amortized.
+"""
+
+
+def write_focus_thinness_readme(
+    output_dir: Path, *, has_commitments: bool = False, has_marketplace: bool = False
+) -> Path:
     """Write the FOCUS caveat statement alongside the FOCUS output.
 
     A commitment-free run gets the original D-E thinness caveat verbatim, so
     existing fixtures and consumers see byte-identical text. A run that
     modelled Reserved Instances or Savings Plans gets the commitment-aware
     statement instead, which documents the four charge shapes actually present
-    and the features that remain out of scope.
+    and the features that remain out of scope. A run with AWS Marketplace
+    subscriptions gets a Marketplace section appended to either statement.
 
     Args:
         output_dir: The FOCUS output directory (``<run>/focus``).
         has_commitments: Whether the run's commitment ledger was non-empty.
+        has_marketplace: Whether the run declared Marketplace subscriptions.
 
     Returns:
         The path of the written README file.
@@ -859,6 +892,8 @@ def write_focus_thinness_readme(output_dir: Path, *, has_commitments: bool = Fal
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / _FOCUS_README_FILENAME
     text = _FOCUS_COMMITMENT_README if has_commitments else _FOCUS_THINNESS_README
+    if has_marketplace:
+        text += _FOCUS_MARKETPLACE_README
     path.write_text(text, encoding="utf-8")
     return path
 
@@ -1567,6 +1602,83 @@ def _monthly_ri_purchase_rows(
     return rows
 
 
+def _marketplace_row_values(
+    charge: MarketplaceCharge, *, accounts: Mapping[str, ResolvedAccount]
+) -> dict[str, Any]:
+    """Render one AWS Marketplace charge as a FOCUS row.
+
+    The seller is the service provider; AWS issues the invoice. An hourly
+    subscription's charge is ``Usage``; a monthly fee is a recurring
+    ``Purchase``. No commitment or discount applies, so every cost metric is
+    the charged amount.
+
+    Args:
+        charge: One hour of an hourly subscription, or one monthly fee.
+        accounts: Resolved scenario accounts.
+
+    Returns:
+        The row's FOCUS column values.
+    """
+    subscription = charge.subscription
+    hourly = subscription.pricing is MarketplacePricing.HOURLY
+    meter = _METER_MARKETPLACE_USAGE if hourly else _METER_MARKETPLACE_SUBSCRIPTION
+    unit = "Hours" if hourly else "Months"
+    service = FocusServiceInfo(
+        subscription.product_name,
+        _MARKETPLACE_SERVICE_CATEGORY,
+        _MARKETPLACE_SERVICE_SUBCATEGORY,
+    )
+    attributes = {"product_code": subscription.product_code, "seller": subscription.seller}
+    identity = _SkuIdentity(
+        sku_id=_stable_sku_id(service.name, meter, attributes),
+        sku_meter=meter,
+        sku_details=_sku_price_details(meter, attributes),
+    )
+    amount = _quantize(charge.amount)
+    quantity = _quantize(Decimal(1))
+    values: dict[str, Any] = {
+        **_focus_identity_columns(
+            account_id=subscription.account_id,
+            region=subscription.region,
+            availability_zone=None,
+            service=service,
+            resource_id=None,
+            resource_name=None,
+            resource_type=None,
+            tags=subscription.tags,
+            accounts=accounts,
+        ),
+        **_sku_columns(identity, region=subscription.region, unit=unit, rate=amount),
+        "HostProviderName": None,
+        "ServiceProviderName": subscription.seller,
+        "ChargeCategory": _CHARGE_CATEGORY_USAGE if hourly else _CHARGE_CATEGORY_PURCHASE,
+        "ChargeDescription": charge_description(
+            service_name=service.name,
+            meter=meter,
+            region_name=focus_region_name(subscription.region),
+        ),
+        "ChargeFrequency": _FREQUENCY_USAGE_BASED if hourly else _FREQUENCY_RECURRING,
+        "ChargePeriodStart": charge.start,
+        "ChargePeriodEnd": charge.end,
+        "PricingCategory": _DEFAULT_PRICING_CATEGORY,
+        "PricingUnit": unit,
+        "PricingQuantity": quantity,
+        "ListUnitPrice": amount,
+        "PricingCurrencyListUnitPrice": amount,
+        "ListCost": amount,
+        "ContractedUnitPrice": amount,
+        "PricingCurrencyContractedUnitPrice": amount,
+        "ContractedCost": amount,
+        "BilledCost": amount,
+        "EffectiveCost": amount,
+        "PricingCurrencyEffectiveCost": amount,
+    }
+    if hourly:
+        values["ConsumedQuantity"] = quantity
+        values["ConsumedUnit"] = unit
+    return values
+
+
 def _build_commitment_focus_table(
     rows: Sequence[dict[str, Any]],
     *,
@@ -1668,6 +1780,9 @@ class FocusObserver(Observer):
         self._payer_account_ids: dict[str, str] = {
             account_id: resolved.payer_id for account_id, resolved in self._accounts.items()
         }
+        self._marketplace: tuple[MarketplaceSubscription, ...] = resolve_marketplace_subscriptions(
+            scenario
+        )
 
     def invoice_id(self, period_start: datetime) -> str:
         """Deterministic invoice ID for one billing period, the same one CUR 2.0 uses.
@@ -1782,9 +1897,11 @@ class FocusObserver(Observer):
                     invoice_id=self.invoice_id(period[0]),
                     row_offset=0,
                 )
-                self._write_period(period, tables)
+                self._write_period(period, self._with_marketplace_rows(period, tables))
 
-            write_focus_thinness_readme(self.output_dir / _FOCUS_OUTPUT_DIRNAME)
+            write_focus_thinness_readme(
+                self.output_dir / _FOCUS_OUTPUT_DIRNAME, has_marketplace=bool(self._marketplace)
+            )
             return
 
         context = self._build_commitment_context(intervals)
@@ -1797,9 +1914,49 @@ class FocusObserver(Observer):
                 tags_by_interval=tags_by_interval,
                 resources=resources_by_id,
             )
-            self._write_period(period, tables)
+            self._write_period(period, self._with_marketplace_rows(period, tables))
 
-        write_focus_thinness_readme(self.output_dir / _FOCUS_OUTPUT_DIRNAME, has_commitments=True)
+        write_focus_thinness_readme(
+            self.output_dir / _FOCUS_OUTPUT_DIRNAME,
+            has_commitments=True,
+            has_marketplace=bool(self._marketplace),
+        )
+
+    def _with_marketplace_rows(
+        self, period: tuple[datetime, datetime], tables: Iterable[pa.Table]
+    ) -> Iterator[pa.Table]:
+        """Yield a period's tables, then its AWS Marketplace rows as one more table.
+
+        Marketplace charges never pass through commitment allocation, so they
+        are rendered after the period's usage and commitment rows, numbered
+        on from them. A run without subscriptions passes ``tables`` through.
+
+        Args:
+            period: The billing period's ``(start, exclusive end)``.
+            tables: The period's other tables, in row order.
+
+        Yields:
+            The period's tables, then the Marketplace table if it has rows.
+        """
+        row_offset = 0
+        for table in tables:
+            row_offset += table.num_rows
+            yield table
+        if not self._marketplace:
+            return
+        start = max(_ensure_utc(period[0]), self._sim_start)
+        end = min(_ensure_utc(period[1]), self._sim_end)
+        rows = [
+            _marketplace_row_values(charge, accounts=self._accounts)
+            for charge in marketplace_charges(self._marketplace, start, end)
+        ]
+        if rows:
+            yield _build_commitment_focus_table(
+                rows,
+                billing_period=period,
+                invoice_id=self.invoice_id(period[0]),
+                row_offset=row_offset,
+            )
 
     def _build_commitment_context(
         self, intervals: Sequence[BillingInterval]

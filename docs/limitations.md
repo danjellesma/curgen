@@ -19,7 +19,14 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   and ground truth, including cross-account sharing, expiry, EC2 OS and
   tenancy matching, and daily aggregation. **Not modelled:** EDP/private discounts
   (`net != non-net`), convertible RI exchanges, capacity reservations, split cost allocation,
-  DynamoDB reserved capacity, EC2 Spot, credits, refunds, tax and Marketplace line items.
+  DynamoDB reserved capacity, EC2 Spot, credits, refunds and tax.
+- **AWS Marketplace subscriptions are flat fees.** A scenario can declare hourly or monthly
+  Marketplace subscriptions, billed under `bill_billing_entity = "AWS Marketplace"` with the
+  seller as legal entity and never covered by a commitment. Each one is a single fixed fee:
+  usage-metered dimensions, annual or multi-year contracts, proration, private offers, free trials
+  and Marketplace AMI software charges tied to an EC2 instance are not modelled. Their default usage
+  types and product codes are CURGen's own spellings. See
+  [AWS Marketplace line items](OUTPUT_FORMAT_SPEC.md#aws-marketplace-line-items).
 - **`line_item_line_item_type` is `Usage` for on-demand usage, plus the commitment line-item
   types.** That covers `Fee`, `RIFee`, `DiscountedUsage` and the `SavingsPlan*` rows.
 - **Usage types are region-prefixed.** Outside us-east-1, `line_item_usage_type` carries the
