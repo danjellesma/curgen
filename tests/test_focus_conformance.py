@@ -1,4 +1,4 @@
-"""FOCUS v1.4 conformance tests for the target state of ``curgen run --focus``.
+"""FOCUS conformance tests for the target state of ``curgen run --focus``.
 
 Phase 0.2: these checks encode the
 allowed-value enums and the cross-column invariants from section 4.3 of the
@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from curgen.schemas import focus_v1_4_schema
+from curgen.schemas import focus_schema
 from tests.focus_helpers import (
     SCENARIOS,
     FocusDataset,
@@ -202,13 +202,14 @@ def _usage_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 class TestPinnedSchema:
-    """The emitted Parquet still has exactly the pinned 65 columns, in order."""
+    """The emitted Parquet has exactly the default (v1.5) pinned 69 columns, in order."""
 
     def test_emitted_columns_match_pinned_names_and_order(
         self, datasets: dict[str, FocusDataset]
     ) -> None:
-        pinned = focus_v1_4_schema()
-        assert len(pinned) == 65
+        pinned = focus_schema()
+        assert len(pinned) == 69
+        assert pinned.names == focus_schema("1.5").names
         for name, dataset in datasets.items():
             assert dataset.column_names == pinned.names, name
 

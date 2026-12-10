@@ -48,7 +48,7 @@ target schema (e.g. :func:`curgen.schemas.cur2_schema`).
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
@@ -63,8 +63,10 @@ __all__ = [
     "DEFAULT_ROW_GROUP_SIZE",
     "DEFAULT_ZSTD_LEVEL",
     "ParquetCompression",
+    "ParquetTarget",
     "ParquetWriteSettings",
     "write_batches",
+    "write_batches_many",
     "write_lazyframe",
     "write_parquet",
 ]
@@ -146,6 +148,35 @@ def _pyarrow_compression(compression: ParquetCompression) -> _PyarrowCompression
     if compression == "uncompressed":
         return "none"
     return compression
+
+
+def _open_writer(path: Path, schema: pa.Schema, settings: ParquetWriteSettings) -> pq.ParquetWriter:
+    """Open a pyarrow Parquet writer with the shared tuning settings."""
+    return pq.ParquetWriter(
+        path,
+        schema,
+        compression=_pyarrow_compression(settings.compression),
+        compression_level=settings.compression_level,
+        # pyarrow-stubs types use_dictionary as bool only; pyarrow itself
+        # accepts a column-name list to dictionary-encode a subset (used
+        # and tested here via _resolve_dictionary_columns).
+        use_dictionary=_resolve_dictionary_columns(settings, schema),  # type: ignore[arg-type]
+        version="2.6",
+        write_statistics=True,
+    )
+
+
+@dataclass(frozen=True)
+class ParquetTarget:
+    """One output file of a multi-target write.
+
+    Attributes:
+        path: Destination Parquet file path.
+        schema: Exact target schema for this file.
+    """
+
+    path: Path
+    schema: pa.Schema
 
 
 def _resolve_dictionary_columns(settings: ParquetWriteSettings, schema: pa.Schema) -> list[str]:
@@ -253,18 +284,7 @@ def write_batches(
     if mkdir:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
 
-    writer = pq.ParquetWriter(
-        path,
-        schema,
-        compression=_pyarrow_compression(resolved.compression),
-        compression_level=resolved.compression_level,
-        # pyarrow-stubs types use_dictionary as bool only; pyarrow itself
-        # accepts a column-name list to dictionary-encode a subset (used
-        # and tested here via _resolve_dictionary_columns).
-        use_dictionary=_resolve_dictionary_columns(resolved, schema),  # type: ignore[arg-type]
-        version="2.6",
-        write_statistics=True,
-    )
+    writer = _open_writer(Path(path), schema, resolved)
     buffer: list[pa.Table] = []
     buffered_rows = 0
     try:
@@ -280,6 +300,77 @@ def write_batches(
             writer.write_table(pa.concat_tables(buffer), row_group_size=resolved.row_group_size)
     finally:
         writer.close()
+
+
+def write_batches_many(
+    batches: Iterable[Mapping[str, pa.RecordBatch | pa.Table]],
+    targets: Mapping[str, ParquetTarget],
+    *,
+    settings: ParquetWriteSettings | None = None,
+    mkdir: bool = False,
+) -> None:
+    """Stream one chunk at a time to several Parquet files with fixed row-group sizes.
+
+    Each item of ``batches`` is a mapping from target name to that target's
+    slice of the chunk, already carrying the target's columns and schema. The
+    tables are coerced and buffered independently per target, so the writer
+    reuses the same row-group, compression and dictionary-encoding rules as
+    :func:`write_batches`. Peak memory is bounded by one incoming chunk plus at
+    most one pending row group per target.
+
+    Args:
+        batches: Iterable of ``{target_name: record batch or table}``. Every
+            mapping must name exactly the keys of ``targets``.
+        targets: Target name to :class:`ParquetTarget` (path and schema).
+        settings: Tuned write settings; defaults to :class:`ParquetWriteSettings`.
+        mkdir: Create each target's parent directory if missing.
+
+    Raises:
+        ValueError: If a batch mapping's keys differ from ``targets``, if a
+            batch's column names/order do not match its target schema, if its
+            types are not castable, or if an explicit ``dictionary_columns``
+            entry is unknown.
+    """
+    resolved = settings if settings is not None else ParquetWriteSettings()
+    if not targets:
+        return
+    expected = set(targets)
+    writers: dict[str, pq.ParquetWriter] = {}
+    buffers: dict[str, list[pa.Table]] = {name: [] for name in targets}
+    buffered_rows: dict[str, int] = dict.fromkeys(targets, 0)
+    try:
+        for name, target in targets.items():
+            path = Path(target.path)
+            if mkdir:
+                path.parent.mkdir(parents=True, exist_ok=True)
+            writers[name] = _open_writer(path, target.schema, resolved)
+        for batch in batches:
+            if set(batch) != expected:
+                raise ValueError(
+                    "Multi-target batch keys do not match the targets "
+                    f"(missing: {sorted(expected - set(batch))}, "
+                    f"unknown: {sorted(set(batch) - expected)})"
+                )
+            for name, target in targets.items():
+                table = _coerce_table(batch[name], target.schema)
+                buffers[name].append(table)
+                buffered_rows[name] += table.num_rows
+                if buffered_rows[name] >= resolved.row_group_size:
+                    writers[name].write_table(
+                        pa.concat_tables(buffers[name]),
+                        row_group_size=resolved.row_group_size,
+                    )
+                    buffers[name] = []
+                    buffered_rows[name] = 0
+        for name in targets:
+            if buffers[name]:
+                writers[name].write_table(
+                    pa.concat_tables(buffers[name]),
+                    row_group_size=resolved.row_group_size,
+                )
+    finally:
+        for writer in writers.values():
+            writer.close()
 
 
 def write_lazyframe(

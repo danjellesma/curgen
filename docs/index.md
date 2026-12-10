@@ -42,7 +42,7 @@ curgen query <run_dir> \
 | CUR 2.0 Parquet | One zstd file per calendar month, in the AWS export layout, using the real column names |
 | Ground truth | JSONL records of every cost change, plus labelled anomalies when the scenario defines them |
 | `manifest.json` | Run metadata and diagnostics |
-| FOCUS v1.4 Parquet | Optional, with `--focus` |
+| FOCUS Parquet | Optional, with `--focus`. v1.5 by default, v1.4 selectable |
 
 The same seed gives the same output, so a run works as a regression fixture.
 

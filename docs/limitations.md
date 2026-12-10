@@ -15,8 +15,8 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
 
 - **Reserved Instances and Savings Plans are modelled across compute, database and analytics.**
   EC2, RDS (including Multi-AZ 2x normalization), ElastiCache (Redis and Memcached), OpenSearch
-  and Redshift RIs plus Compute and EC2 Instance Savings Plans appear in CUR 2.0, FOCUS v1.4
-  and ground truth, including cross-account sharing, expiry, EC2 OS and
+  and Redshift RIs plus Compute and EC2 Instance Savings Plans appear in CUR 2.0, FOCUS (1.4 and
+  1.5) and ground truth, including cross-account sharing, expiry, EC2 OS and
   tenancy matching, and daily aggregation. **Not modelled:** EDP/private discounts
   (`net != non-net`), convertible RI exchanges, capacity reservations, split cost allocation,
   DynamoDB reserved capacity, EC2 Spot, credits, refunds and tax.
@@ -100,7 +100,9 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
 
 - **Aggregated output mixes daily and hourly rows in one file.** AWS exports use one granularity.
   See [Daily aggregation](OUTPUT_FORMAT_SPEC.md#daily-aggregation).
-- **FOCUS is opt-in and always hourly.** It ignores `--fidelity aggregated`. The columns for
+- **FOCUS is opt-in and always hourly.** It ignores `--fidelity aggregated`. Two spec versions are
+  supported, 1.4 (65 columns: 55 populated, 10 null) and 1.5 (69 columns: 55 populated, 14 null),
+  with 1.5 the default; `--focus-version` selects others and is repeatable. The columns for
   features CURGen does not model (split cost allocation, capacity reservations, contracts,
   corrections) are present but null. It emits no tax, credit, refund or adjustment rows, and its
   service names follow the resource rather than the AWS product code. See

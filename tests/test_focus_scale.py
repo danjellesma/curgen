@@ -1,4 +1,4 @@
-"""Slow scale test for the streamed, monthly-partitioned FOCUS v1.4 renderer.
+"""Slow scale test for the streamed, monthly-partitioned FOCUS renderer.
 
 Runs ``scenarios/scale/10k_resources.yaml`` with ``--focus --fidelity full
 --no-ground-truth`` and checks the Phase 2 output contract: one FOCUS data file
@@ -20,11 +20,16 @@ from pathlib import Path
 import pytest
 
 from curgen.cur2_files import read_cur2_table
-from curgen.focus_files import focus_parquet_files, read_focus_table
+from curgen.focus_files import (
+    focus_filename,
+    focus_parquet_files,
+    manifest_filename,
+    read_focus_table,
+)
 
 PROJECT_ROOT = Path(__file__).parent.parent
 SCALE_SCENARIO = PROJECT_ROOT / "scenarios" / "scale" / "10k_resources.yaml"
-LEGACY_FOCUS_FILE = "curgen-focus-v1_4.parquet"
+DEFAULT_FOCUS_FILE = focus_filename("1.5")
 
 
 @pytest.fixture(scope="module")
@@ -69,12 +74,12 @@ class TestFocusAtScale:
     def test_writes_only_monthly_partitions(self, scale_run: Path) -> None:
         files = focus_parquet_files(scale_run)
         assert files, "10K FOCUS run wrote no Parquet files"
-        assert not (scale_run / "focus" / LEGACY_FOCUS_FILE).exists()
+        assert not (scale_run / "focus" / focus_filename("1.4")).exists()
 
         for path in files:
             relative = path.relative_to(scale_run)
             assert relative.parts[:2] == ("focus", "data"), relative
-            assert relative.name == LEGACY_FOCUS_FILE, relative
+            assert relative.name == DEFAULT_FOCUS_FILE, relative
             assert relative.parts[2].startswith("BILLING_PERIOD="), relative
             month = path.parent.name.removeprefix("BILLING_PERIOD=")
             assert len(month) == 7 and month[4] == "-", month
@@ -83,14 +88,12 @@ class TestFocusAtScale:
         files = focus_parquet_files(scale_run)
         for path in files:
             partition = path.parent.name
-            manifest_path = (
-                scale_run / "focus" / "metadata" / partition / "curgen-focus-Manifest.json"
-            )
+            manifest_path = scale_run / "focus" / "metadata" / partition / manifest_filename("1.5")
             assert manifest_path.is_file(), manifest_path
             manifest = json.loads(manifest_path.read_text())
             assert manifest["exportName"] == "curgen-focus"
             assert manifest["dataFiles"] == [
-                f"data/{partition}/{LEGACY_FOCUS_FILE}",
+                f"data/{partition}/{DEFAULT_FOCUS_FILE}",
             ]
 
     def test_rows_and_cost_reconcile_with_cur(self, scale_run: Path) -> None:

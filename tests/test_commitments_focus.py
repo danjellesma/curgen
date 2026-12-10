@@ -1,9 +1,9 @@
-"""FOCUS v1.4 commitment rendering (WP-11).
+"""FOCUS commitment rendering (WP-11).
 
 The commitment engine (:mod:`curgen.commitments`) allocates hourly usage through
 Reserved Instances, then Savings Plans, then public On-Demand. This module
 verifies the FOCUS renderer of that allocation: the four charge shapes FOCUS
-v1.4 asks a commitment-aware data generator for, the three-basis reconciliation
+asks a commitment-aware data generator for, the three-basis reconciliation
 against CUR 2.0, and the engineering invariants that keep the renderer
 vendor-neutral (decision D0) and its zero-commitment output unchanged.
 
@@ -48,7 +48,7 @@ from curgen.observers.focus import (
     write_focus_thinness_readme,
 )
 from curgen.scenario import ScenarioConfig
-from curgen.schemas import focus_v1_4_schema
+from curgen.schemas import focus_schema
 
 PROJECT_ROOT = Path(__file__).parent.parent
 FOCUS_SOURCE = PROJECT_ROOT / "src" / "curgen" / "observers" / "focus.py"
@@ -100,7 +100,12 @@ def _scenario(
     )
 
 
-def _run(tmp_path: Path, scenario: ScenarioConfig, name: str = "run") -> Path:
+def _run(
+    tmp_path: Path,
+    scenario: ScenarioConfig,
+    name: str = "run",
+    versions: list[str] | None = None,
+) -> Path:
     """Run a director with CUR 2.0 and FOCUS observers over one world."""
     out = tmp_path / name
     director = FluxDirector(scenario=scenario, output_dir=out)
@@ -122,6 +127,7 @@ def _run(tmp_path: Path, scenario: ScenarioConfig, name: str = "run") -> Path:
             director.interval_ledger,
             scenario,
             commitment_ledger=director.commitment_ledger,
+            versions=versions,
         )
     )
     director.run()
@@ -335,7 +341,8 @@ class TestReservedInstanceRendering:
         out = _run(tmp_path, scenario)
 
         table = read_focus_table(out)
-        assert table.schema.equals(focus_v1_4_schema(), check_metadata=False)
+        assert table.schema.equals(focus_schema(), check_metadata=False)
+        assert table.schema.equals(focus_schema("1.5"), check_metadata=False)
         _assert_three_basis_reconciles(out)
 
         shapes = {
@@ -786,7 +793,7 @@ class TestZeroCommitmentFastPath:
                 assert row[column] is None, column
 
         readme = (out / "focus" / "README.md").read_text(encoding="utf-8")
-        assert readme == _FOCUS_THINNESS_README
+        assert readme == _FOCUS_THINNESS_README.format(versions="v1.5")
         assert "commitment-aware" not in readme
 
     def test_commitment_run_writes_the_commitment_readme(self, tmp_path: Path) -> None:
@@ -805,8 +812,8 @@ class TestZeroCommitmentFastPath:
         assert "out of scope" in readme
 
     def test_write_focus_thinness_readme_defaults_to_the_thin_caveat(self, tmp_path: Path) -> None:
-        path = write_focus_thinness_readme(tmp_path)
-        assert path.read_text(encoding="utf-8") == _FOCUS_THINNESS_README
+        path = write_focus_thinness_readme(tmp_path, ["1.5"])
+        assert path.read_text(encoding="utf-8") == _FOCUS_THINNESS_README.format(versions="v1.5")
 
     def test_fast_path_never_reaches_commitment_pricing_or_allocation(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -820,7 +827,9 @@ class TestZeroCommitmentFastPath:
         monkeypatch.setattr("curgen.observers.focus.allocate_window", explode)
 
         out = _run(tmp_path, _scenario(duration_hours=2, events=[_launch(count=1)]))
-        assert (out / "focus" / "README.md").read_text(encoding="utf-8") == _FOCUS_THINNESS_README
+        assert (out / "focus" / "README.md").read_text(encoding="utf-8") == (
+            _FOCUS_THINNESS_README.format(versions="v1.5")
+        )
 
 
 class TestDecisionD0:
@@ -969,6 +978,7 @@ class TestFocusValidatorOnCommitments:
                 ],
                 events=[_launch(count=2)],
             ),
+            versions=["1.4"],
         )
         failing: set[str] = set()
         passed = 0

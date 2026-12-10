@@ -1,4 +1,4 @@
-"""pyarrow schemas for CUR 2.0 and FOCUS v1.4, generated from the pinned columns.
+"""pyarrow schemas for CUR 2.0 and FOCUS (v1.4 / v1.5), generated from the pinned columns.
 
 The column
 dictionaries pinned in ``schemas/*.json`` are the authoritative spec.
@@ -8,7 +8,7 @@ column name appears as a literal in this module. Renderers query the built
 populate; out-of-scope columns remain in the schema (CUR 2.0 consumers expect
 the full data dictionary) but may be left null.
 
-FOCUS v1.4 records additionally carry the specification's requirement level
+FOCUS records additionally carry the specification's requirement level
 (``Mandatory``, ``Conditional``, ``Recommended`` or ``Optional``) in an optional
 ``level`` key. It is metadata only — it does not affect the built schema — and it
 is optional so that ``schemas/cur2_columns.json``, which has no such notion, stays
@@ -62,6 +62,19 @@ from curgen import data
 # data. Kept module-level under their original names for existing importers.
 CUR2_COLUMNS_JSON = data.CUR2_COLUMNS_JSON
 FOCUS_V1_4_COLUMNS_JSON = data.FOCUS_V1_4_COLUMNS_JSON
+FOCUS_V1_5_COLUMNS_JSON = data.FOCUS_V1_5_COLUMNS_JSON
+
+#: Pinned FOCUS columns files, keyed by spec version, in canonical order.
+FOCUS_COLUMNS_JSON: dict[str, Path] = {
+    "1.4": FOCUS_V1_4_COLUMNS_JSON,
+    "1.5": FOCUS_V1_5_COLUMNS_JSON,
+}
+
+#: FOCUS spec versions this package can emit, in canonical order.
+SUPPORTED_FOCUS_VERSIONS: tuple[str, ...] = tuple(FOCUS_COLUMNS_JSON)
+
+#: The FOCUS version emitted unless a scenario or CLI flag selects another.
+LATEST_FOCUS_VERSION = "1.5"
 
 _REQUIRED_KEYS: tuple[str, ...] = (
     "column_name",
@@ -251,13 +264,35 @@ def cur2_schema() -> pa.Schema:
     return _schema_for(CUR2_COLUMNS_JSON.resolve())
 
 
-def focus_v1_4_schema() -> pa.Schema:
-    """Return the FOCUS v1.4 schema built from ``schemas/focus_v1_4_columns.json``.
+def _focus_columns_json(version: str) -> Path:
+    """Return the pinned columns file for a FOCUS spec version.
+
+    Raises:
+        ValueError: If ``version`` is not a supported FOCUS version.
+    """
+    try:
+        return FOCUS_COLUMNS_JSON[version]
+    except KeyError:
+        raise ValueError(
+            f"Unknown FOCUS version {version!r}; supported versions: "
+            f"{', '.join(SUPPORTED_FOCUS_VERSIONS)}"
+        ) from None
+
+
+def focus_schema(version: str = LATEST_FOCUS_VERSION) -> pa.Schema:
+    """Return a FOCUS schema built from that version's pinned columns file.
+
+    Args:
+        version: FOCUS spec version, one of :data:`SUPPORTED_FOCUS_VERSIONS`.
+            Defaults to :data:`LATEST_FOCUS_VERSION`.
 
     Returns:
-        One field per pinned FOCUS v1.4 column, in pinned order.
+        One field per pinned column for that version, in pinned order.
+
+    Raises:
+        ValueError: If ``version`` is not a supported FOCUS version.
     """
-    return _schema_for(FOCUS_V1_4_COLUMNS_JSON.resolve())
+    return _schema_for(_focus_columns_json(version).resolve())
 
 
 def cur2_in_scope_columns() -> tuple[str, ...]:
@@ -269,13 +304,20 @@ def cur2_in_scope_columns() -> tuple[str, ...]:
     return _in_scope_for(CUR2_COLUMNS_JSON.resolve())
 
 
-def focus_v1_4_in_scope_columns() -> tuple[str, ...]:
-    """Return the in-scope FOCUS v1.4 column names in pinned order.
+def focus_in_scope_columns(version: str = LATEST_FOCUS_VERSION) -> tuple[str, ...]:
+    """Return the in-scope FOCUS column names for a spec version, in pinned order.
+
+    Args:
+        version: FOCUS spec version, one of :data:`SUPPORTED_FOCUS_VERSIONS`.
+            Defaults to :data:`LATEST_FOCUS_VERSION`.
 
     Returns:
-        Names of FOCUS v1.4 columns renderers are expected to populate.
+        Names of FOCUS columns renderers are expected to populate.
+
+    Raises:
+        ValueError: If ``version`` is not a supported FOCUS version.
     """
-    return _in_scope_for(FOCUS_V1_4_COLUMNS_JSON.resolve())
+    return _in_scope_for(_focus_columns_json(version).resolve())
 
 
 def column_levels(path: str | Path) -> dict[str, str]:
@@ -293,13 +335,20 @@ def column_levels(path: str | Path) -> dict[str, str]:
     return dict(_levels_for(Path(path).resolve()))
 
 
-def focus_v1_4_levels() -> dict[str, str]:
-    """Return ``column_name -> FOCUS v1.4 requirement level`` in pinned order.
+def focus_levels(version: str = LATEST_FOCUS_VERSION) -> dict[str, str]:
+    """Return ``column_name -> FOCUS requirement level`` for a spec version.
 
     Cached through :func:`_levels_for`; the returned dict is a fresh copy, so
     callers cannot corrupt the cache.
 
+    Args:
+        version: FOCUS spec version, one of :data:`SUPPORTED_FOCUS_VERSIONS`.
+            Defaults to :data:`LATEST_FOCUS_VERSION`.
+
     Returns:
-        A mapping from FOCUS v1.4 column name to one of :data:`COLUMN_LEVELS`.
+        A mapping from FOCUS column name to one of :data:`COLUMN_LEVELS`.
+
+    Raises:
+        ValueError: If ``version`` is not a supported FOCUS version.
     """
-    return column_levels(FOCUS_V1_4_COLUMNS_JSON)
+    return column_levels(_focus_columns_json(version))

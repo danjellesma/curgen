@@ -1,7 +1,10 @@
-"""FOCUS v1.4 renderer observer.
+"""FOCUS renderer observer.
 
-Renders the billing-interval ledger into FOCUS v1.4-shaped Parquet
-using the pinned schema built from ``schemas/focus_v1_4_columns.json``. FOCUS
+Renders the billing-interval ledger into FOCUS-shaped Parquet for one or more
+supported spec versions (v1.4 and v1.5), using the pinned schemas built from
+``schemas/focus_v1_4_columns.json`` and ``schemas/focus_v1_5_columns.json``.
+Every requested version is projected from the same expanded ledger, so asking
+for more versions adds files, never different numbers. FOCUS
 (FinOps Open Cost and Usage Specification) is a
 vendor-neutral spec, not a reshuffling of CUR: this renderer must never
 read ``usage_type`` or ``operation`` — those are AWS/CUR vocabulary. It gets
@@ -105,7 +108,7 @@ from curgen.expansion import (
     get_interval_focus_metadata,
     get_interval_line_items,
 )
-from curgen.focus_files import FOCUS_DIRNAME
+from curgen.focus_files import FOCUS_DIRNAME, focus_filename, manifest_filename
 from curgen.focus_metadata import (
     FocusServiceInfo,
     focus_availability_zone,
@@ -128,9 +131,9 @@ from curgen.marketplace import (
     resolve_marketplace_subscriptions,
 )
 from curgen.observers.base import Observer
-from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, write_batches
-from curgen.scenario import ACCOUNT_TYPE_STANDALONE, resolve_accounts
-from curgen.schemas import focus_v1_4_schema
+from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, ParquetTarget, write_batches_many
+from curgen.scenario import ACCOUNT_TYPE_STANDALONE, normalize_focus_versions, resolve_accounts
+from curgen.schemas import SUPPORTED_FOCUS_VERSIONS, focus_schema
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -143,10 +146,11 @@ if TYPE_CHECKING:
 _FOCUS_OUTPUT_DIRNAME = FOCUS_DIRNAME
 #: FOCUS calls this the export name: it prefixes data files and manifests.
 _EXPORT_NAME = "curgen-focus"
-#: One data file per calendar-month billing period.
-_DATA_FILENAME = "curgen-focus-v1_4.parquet"
-_MANIFEST_FILENAME = "curgen-focus-Manifest.json"
 _FOCUS_README_FILENAME = "README.md"
+#: The spec version the renderer always builds first. Every populated column is
+#: in every supported version, so each requested version is projected from this
+#: one table; the older version is also the schema with the fewest columns.
+_RENDER_BASE_VERSION = SUPPORTED_FOCUS_VERSIONS[0]
 _DEFAULT_CURRENCY = "USD"
 _DEFAULT_CHARGE_CATEGORY = "Usage"
 _DEFAULT_CHARGE_FREQUENCY = "Usage-Based"
@@ -228,9 +232,9 @@ _SKU_HASH_LENGTH = 16
 _NON_FUNCTIONAL_ATTRIBUTE_FRAGMENTS = ("price", "rate", "unit", "cost")
 
 _FOCUS_THINNESS_README = """\
-# FOCUS v1.4 output — thinness caveat
+# FOCUS {versions} output — thinness caveat
 
-This dataset is a **thin but conformant** FOCUS v1.4 projection. CURGen does
+This dataset is a **thin but conformant** FOCUS {versions} projection. CURGen does
 not model reservations, savings plans, negotiated discounts, or amortized
 prepaid commitments. As a direct consequence, on every row in this dataset:
 
@@ -246,9 +250,9 @@ as evidence of full FOCUS feature coverage.
 """
 
 _FOCUS_COMMITMENT_README = """\
-# FOCUS v1.4 output — commitment-aware caveat
+# FOCUS {versions} output — commitment-aware caveat
 
-This dataset is a **conformant** FOCUS v1.4 projection. CURGen models AWS
+This dataset is a **conformant** FOCUS {versions} projection. CURGen models AWS
 Reserved Instances and Savings Plans, so `ChargeCategory` carries two values and
 the cost metrics deliberately diverge:
 
@@ -677,8 +681,8 @@ def _build_focus_table(
             each rendered chunk.
 
     Returns:
-        A pyarrow table with exactly the pinned FOCUS v1.4 schema; columns
-        this renderer does not populate are null.
+        A pyarrow table with exactly the render base version's pinned schema;
+        columns this renderer does not populate are null.
     """
     n = hourly.height
     hourly_costs = hourly["hourly_cost"].to_list()
@@ -808,7 +812,7 @@ def _build_focus_table(
             for idx in interval_idxs
         ],
     }
-    schema = focus_v1_4_schema()
+    schema = focus_schema(_RENDER_BASE_VERSION)
     for field in schema:
         if field.name not in data:
             data[field.name] = pa.nulls(n, type=field.type)
@@ -860,6 +864,71 @@ def _iter_focus_tables(
         offset += chunk.height
 
 
+def _project_focus_table(table: pa.Table, version: str) -> pa.Table:
+    """Project a rendered FOCUS table into one spec version's pinned schema.
+
+    Every column the renderer populates exists in every supported version, so a
+    version projection only has to select that version's columns in pinned
+    order and append typed nulls for columns it adds. The four Conditional
+    columns FOCUS v1.5 adds are therefore present and always null.
+
+    Args:
+        table: A table built with the render base version's schema.
+        version: FOCUS spec version, one of
+            :data:`curgen.schemas.SUPPORTED_FOCUS_VERSIONS`.
+
+    Returns:
+        A table with exactly ``version``'s pinned schema and the same row count
+        and values for the columns both schemas share.
+    """
+    schema = focus_schema(version)
+    if table.schema.names == schema.names:
+        return table
+    by_name = {field.name: table.column(field.name) for field in table.schema}
+    arrays = [
+        by_name[field.name].cast(field.type)
+        if field.name in by_name
+        else pa.nulls(table.num_rows, type=field.type)
+        for field in schema
+    ]
+    return pa.Table.from_arrays(arrays, schema=schema)
+
+
+def _write_period_tables(
+    focus_dir: Path, partition: str, tables: Iterable[pa.Table], versions: Sequence[str]
+) -> dict[str, tuple[Path, int]]:
+    """Write one period's chunks to every requested version, once through ``tables``.
+
+    Args:
+        focus_dir: The run's ``focus/`` directory.
+        partition: The billing period partition name (``BILLING_PERIOD=YYYY-MM``).
+        tables: Rendered chunks in row order. Consumed exactly once.
+        versions: FOCUS spec versions to write.
+
+    Returns:
+        Version to ``(data path, row count)`` for the files written.
+    """
+    targets = {
+        version: ParquetTarget(
+            path=focus_dir / "data" / partition / focus_filename(version),
+            schema=focus_schema(version),
+        )
+        for version in versions
+    }
+    projected = (
+        {version: _project_focus_table(table, version) for version in versions} for table in tables
+    )
+    write_batches_many(projected, targets, mkdir=True)
+
+    written: dict[str, tuple[Path, int]] = {}
+    for version, target in targets.items():
+        written[version] = (
+            target.path,
+            pq.ParquetFile(target.path).metadata.num_rows,
+        )
+    return written
+
+
 _FOCUS_MARKETPLACE_README = """
 ## AWS Marketplace
 
@@ -879,7 +948,11 @@ is not amortized.
 
 
 def write_focus_thinness_readme(
-    output_dir: Path, *, has_commitments: bool = False, has_marketplace: bool = False
+    output_dir: Path,
+    versions: Sequence[str],
+    *,
+    has_commitments: bool = False,
+    has_marketplace: bool = False,
 ) -> Path:
     """Write the FOCUS caveat statement alongside the FOCUS output.
 
@@ -889,9 +962,12 @@ def write_focus_thinness_readme(
     statement instead, which documents the four charge shapes actually present
     and the features that remain out of scope. A run with AWS Marketplace
     subscriptions gets a Marketplace section appended to either statement.
+    The caveat names every spec version written, so a reader knows what the
+    neighbouring Parquet files contain.
 
     Args:
         output_dir: The FOCUS output directory (``<run>/focus``).
+        versions: The FOCUS spec versions written in this directory.
         has_commitments: Whether the run's commitment ledger was non-empty.
         has_marketplace: Whether the run declared Marketplace subscriptions.
 
@@ -900,7 +976,9 @@ def write_focus_thinness_readme(
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / _FOCUS_README_FILENAME
-    text = _FOCUS_COMMITMENT_README if has_commitments else _FOCUS_THINNESS_README
+    versions_text = " and ".join(f"v{version}" for version in versions)
+    template = _FOCUS_COMMITMENT_README if has_commitments else _FOCUS_THINNESS_README
+    text = template.format(versions=versions_text)
     if has_marketplace:
         text += _FOCUS_MARKETPLACE_README
     path.write_text(text, encoding="utf-8")
@@ -1705,9 +1783,9 @@ def _build_commitment_focus_table(
             ``InvoiceDetailId`` keeps counting across blocks.
 
     Returns:
-        A pyarrow table with exactly the pinned FOCUS v1.4 schema.
+        A pyarrow table with exactly the render base version's pinned schema.
     """
-    schema = focus_v1_4_schema()
+    schema = focus_schema(_RENDER_BASE_VERSION)
     n = len(rows)
     period_start = _ensure_utc(billing_period[0])
     period_end = _ensure_utc(billing_period[1])
@@ -1727,12 +1805,16 @@ def _build_commitment_focus_table(
 
 
 class FocusObserver(Observer):
-    """Observer that renders the billing-interval ledger into FOCUS v1.4 Parquet.
+    """Observer that renders the billing-interval ledger into FOCUS Parquet.
 
     Ledger-driven like :class:`~curgen.observers.cur2.CUR2Observer`: no
     per-event work, all rendering happens in :meth:`finalize` from the
     director's closed, billable intervals. Must never read ``usage_type`` or
     ``operation`` — see :func:`curgen.expansion.get_interval_focus_metadata`.
+
+    One Parquet file is written per requested FOCUS spec version, all projected
+    from the same expanded ledger, so adding a version adds files but never a
+    second allocator or render pass.
 
     Attributes:
         output_dir: Directory where the FOCUS output will be written.
@@ -1742,6 +1824,7 @@ class FocusObserver(Observer):
         commitment_ledger: The director's Reserved Instances and Savings Plans.
         commitment_pricing: Optional provider of published commitment rates;
             built lazily at finalize only when the ledger is non-empty.
+        versions: The FOCUS spec versions this observer writes, canonical order.
     """
 
     def __init__(
@@ -1753,6 +1836,7 @@ class FocusObserver(Observer):
         scenario: ScenarioConfig,
         commitment_ledger: CommitmentLedger | None = None,
         commitment_pricing: CommitmentPricingProvider | None = None,
+        versions: Sequence[str] | None = None,
     ) -> None:
         """Initialize the FOCUS observer.
 
@@ -1771,12 +1855,21 @@ class FocusObserver(Observer):
                 When omitted, one is created lazily at finalize time, and only
                 if the commitment ledger is non-empty, so a commitment-free run
                 never touches the commitment pricing artifact.
+            versions: FOCUS spec versions to write. ``None`` (the default)
+                uses ``scenario.output.focus_versions``. Validated once here so
+                a file is never written under an unsupported version.
+
+        Raises:
+            ValueError: If ``versions`` is empty or names an unsupported
+                version.
         """
         super().__init__(output_dir, world_state)
         self.pricing_loader = pricing_loader
         self.interval_ledger = interval_ledger
         self.commitment_ledger = commitment_ledger or CommitmentLedger()
         self._commitment_pricing = commitment_pricing
+        requested = list(versions if versions is not None else scenario.output.focus_versions)
+        self.versions: tuple[str, ...] = tuple(normalize_focus_versions(requested))
         self._seed = scenario.seed
         sim_start = _ensure_utc(scenario.simulation.start_date)
         sim_end = sim_start + timedelta(hours=scenario.simulation.duration_hours)
@@ -1846,16 +1939,17 @@ class FocusObserver(Observer):
         """
 
     def finalize(self) -> None:
-        """Render all closed billable intervals, one Parquet file per billing period.
+        """Render all closed billable intervals, one file per version per period.
 
         Expands the ledger's closed intervals into hourly rows (FOCUS always
         stays hourly, even when CUR 2.0 rolls older usage up), decorates them
-        with bill/charge/service columns, and writes each calendar month's
-        rows, with the full pinned FOCUS v1.4 schema, to
-        ``focus/data/BILLING_PERIOD=YYYY-MM/`` plus a manifest under
+        with bill/charge/service columns, and writes each calendar month's rows
+        to ``focus/data/BILLING_PERIOD=YYYY-MM/`` plus a manifest under
         ``focus/metadata/BILLING_PERIOD=YYYY-MM/``. A row belongs to the month
         its charge starts in. Every month the run touches gets a file, empty
-        or not. The caveat README is written once alongside the partitions.
+        or not, and every requested spec version gets its own file and
+        manifest from the same rendered chunk. The caveat README is written
+        once alongside the partitions and names the versions written.
 
         An empty commitment ledger takes the on-demand-only fast path, which is
         byte-for-byte what this renderer emitted before commitments existed:
@@ -1909,7 +2003,9 @@ class FocusObserver(Observer):
                 self._write_period(period, self._with_marketplace_rows(period, tables))
 
             write_focus_thinness_readme(
-                self.output_dir / _FOCUS_OUTPUT_DIRNAME, has_marketplace=bool(self._marketplace)
+                self.output_dir / _FOCUS_OUTPUT_DIRNAME,
+                self.versions,
+                has_marketplace=bool(self._marketplace),
             )
             return
 
@@ -1927,6 +2023,7 @@ class FocusObserver(Observer):
 
         write_focus_thinness_readme(
             self.output_dir / _FOCUS_OUTPUT_DIRNAME,
+            self.versions,
             has_commitments=True,
             has_marketplace=bool(self._marketplace),
         )
@@ -2076,36 +2173,40 @@ class FocusObserver(Observer):
             )
 
     def _write_period(self, period: tuple[datetime, datetime], tables: Iterable[pa.Table]) -> None:
-        """Write one billing period's data file and manifest.
+        """Write one billing period's data files and manifests, one per version.
 
-        Routes through :func:`curgen.parquet_writer.write_batches` so the
-        pinned schema (including its timestamp types) is written exactly and
-        the benchmarked settings apply. ``tables`` is consumed lazily, so at
-        most one rendered chunk is resident at a time.
+        Routes through :func:`curgen.parquet_writer.write_batches_many` so the
+        pinned schemas (including their timestamp types) are written exactly,
+        the benchmarked settings apply, and every version is fed from the same
+        pass over ``tables``. ``tables`` is consumed lazily, so at most one
+        rendered chunk plus one pending row group per version is resident at a
+        time.
 
         Args:
             period: The billing period's ``(start, exclusive end)``.
-            tables: Tables with the full pinned FOCUS v1.4 schema, in row
-                order. May be empty, in which case a schema-only file and a
-                zero-row manifest are written, exactly as CUR 2.0 does.
+            tables: Tables with the render base version's FOCUS schema, in row
+                order. May be empty, in which case schema-only files and
+                zero-row manifests are written for every version, exactly as
+                CUR 2.0 does.
         """
         focus_dir = self.output_dir / _FOCUS_OUTPUT_DIRNAME
         partition = billing_period_partition(period[0])
-        data_path = focus_dir / "data" / partition / _DATA_FILENAME
-        schema = focus_v1_4_schema()
-        write_batches(tables, data_path, schema=schema, mkdir=True)
-        row_count = pq.ParquetFile(data_path).metadata.num_rows
+        written = _write_period_tables(focus_dir, partition, tables, self.versions)
 
-        manifest = {
-            "exportName": _EXPORT_NAME,
-            "billingPeriod": {
-                "start": period[0].strftime(ISO_FORMAT),
-                "end": period[1].strftime(ISO_FORMAT),
-            },
-            "dataFiles": [data_path.relative_to(focus_dir).as_posix()],
-            "rowCount": row_count,
-            "columns": [{"name": field.name, "type": str(field.type)} for field in schema],
-        }
-        manifest_path = focus_dir / "metadata" / partition / _MANIFEST_FILENAME
-        manifest_path.parent.mkdir(parents=True, exist_ok=True)
-        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+        for version in self.versions:
+            data_path, row_count = written[version]
+            manifest = {
+                "exportName": _EXPORT_NAME,
+                "billingPeriod": {
+                    "start": period[0].strftime(ISO_FORMAT),
+                    "end": period[1].strftime(ISO_FORMAT),
+                },
+                "dataFiles": [data_path.relative_to(focus_dir).as_posix()],
+                "rowCount": row_count,
+                "columns": [
+                    {"name": field.name, "type": str(field.type)} for field in focus_schema(version)
+                ],
+            }
+            manifest_path = focus_dir / "metadata" / partition / manifest_filename(version)
+            manifest_path.parent.mkdir(parents=True, exist_ok=True)
+            manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")

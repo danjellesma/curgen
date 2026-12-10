@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -28,6 +29,7 @@ from curgen.commitments.models import (
 from curgen.commitments.normalization import parse_instance_family_and_size
 from curgen.data import data_root
 from curgen.marketplace import MarketplaceSubscriptionConfig
+from curgen.schemas import LATEST_FOCUS_VERSION, SUPPORTED_FOCUS_VERSIONS
 from curgen.selector import validate_selector_string
 
 logger = logging.getLogger(__name__)
@@ -788,6 +790,39 @@ class CUROutputConfig(BaseModel):
     hourly_window_days: int = Field(default=7, ge=1, le=30)
 
 
+def normalize_focus_versions(versions: Sequence[str]) -> list[str]:
+    """Validate and canonicalise FOCUS spec versions.
+
+    Duplicates are removed and the result is returned in canonical order
+    (``"1.4"`` before ``"1.5"``), so a caller can assign the result straight to
+    :attr:`OutputConfig.focus_versions` without repeating the rules. Pydantic
+    runs the same rules on construction; this helper exists for the CLI, whose
+    attribute assignments bypass validation.
+
+    Args:
+        versions: Requested FOCUS spec versions.
+
+    Returns:
+        The requested versions, deduplicated and in canonical order.
+
+    Raises:
+        ValueError: If the list is empty or names an unsupported version.
+    """
+    requested = list(versions)
+    supported = ", ".join(SUPPORTED_FOCUS_VERSIONS)
+    if not requested:
+        raise ValueError(
+            f"output.focus_versions must name at least one FOCUS version; supported: {supported}"
+        )
+    unknown = [version for version in requested if version not in SUPPORTED_FOCUS_VERSIONS]
+    if unknown:
+        raise ValueError(
+            f"Unknown FOCUS version(s) {', '.join(repr(version) for version in unknown)}; "
+            f"supported: {supported}"
+        )
+    return [version for version in SUPPORTED_FOCUS_VERSIONS if version in requested]
+
+
 class OutputConfig(BaseModel):
     """Configuration for all output formats.
 
@@ -800,10 +835,15 @@ class OutputConfig(BaseModel):
             vs 7.00s (~27% of runtime) on scenarios/scale/10k_resources.yaml.
             CUR output is unaffected -- it is rendered from the interval
             ledger, not from ground truth.
-        focus_enabled: Whether to also emit FOCUS v1.4 Parquet under
-            ``focus/``. Off by default; ``--focus`` / ``--no-focus`` override it.
-            Rendered from the same interval ledger as CUR, so it never changes
-            CUR output.
+        focus_enabled: Whether to also emit FOCUS Parquet under ``focus/``. Off
+            by default; ``--focus`` / ``--no-focus`` override it. Rendered from
+            the same interval ledger as CUR, so it never changes CUR output.
+        focus_versions: FOCUS spec versions to write, deduplicated and in
+            canonical order (``"1.4"`` before ``"1.5"``). Defaults to
+            ``["1.5"]`` (the latest supported version); name more than one to
+            emit several files from a single run. Has no effect unless
+            ``focus_enabled`` is true. ``--focus-version`` on ``curgen run``
+            sets this list after loading the scenario.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -811,6 +851,16 @@ class OutputConfig(BaseModel):
     cur: CUROutputConfig = Field(default_factory=CUROutputConfig)
     ground_truth_enabled: bool = True
     focus_enabled: bool = False
+    focus_versions: list[str] = Field(
+        default_factory=lambda: [LATEST_FOCUS_VERSION],
+        description="FOCUS spec versions to write when FOCUS output is enabled",
+    )
+
+    @field_validator("focus_versions")
+    @classmethod
+    def validate_focus_versions(cls, v: list[str]) -> list[str]:
+        """Reject empty/unknown versions, deduplicate, and return canonical order."""
+        return normalize_focus_versions(v)
 
 
 class StochasticInstanceTypeWeight(BaseModel):

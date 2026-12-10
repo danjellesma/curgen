@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.11
+**Version:** 3.13
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.13 | 2026-12-10 | FOCUS output is version-selectable: spec versions 1.4 and 1.5, with 1.5 the default, via `--focus-version` / `output.focus_versions`. One file and one manifest per requested version, sharing the existing monthly partition directories; a run may write either or both from one ledger expansion. `curgen query` gains `focus_v1_4` / `focus_v1_5` views and points `focus` at the highest version present. Default FOCUS filenames now carry `v1_5`; `curgen-focus-v1_4.parquet` is written only when 1.4 is requested. |
 | 3.12 | 2026-12-09 | `line_item_line_item_description` is populated on every CUR 2.0 row, not only commitment rows. Usage rows carry an AWS-style description built from the row's rate, unit and product attributes (`$0.096 per On Demand Linux m5.large Instance Hour`); commitment rows keep their own text. EC2 instance hours carry AWS's platform operation code (`RunInstances:0002` for Windows, `RunInstances:0010` RHEL, `RunInstances:000g` SUSE). Costs and row counts are unchanged. |
 | 3.11 | 2026-12-09 | EBS storage, IOPS and throughput line items bill under `AmazonEC2`, as in AWS, instead of a separate, non-AWS EBS product code; they keep product family `Storage` while EC2 instance rows stay `Compute Instance`. Usage types, prices and FOCUS output are unchanged. |
 | 3.10 | 2026-12-08 | AWS Marketplace subscriptions (`marketplace_subscriptions:` in the scenario). CUR 2.0 bills them under `bill_billing_entity = "AWS Marketplace"` with the seller as `line_item_legal_entity` and adds a `product_name` key to their `product` map; FOCUS renders them with the seller as `ServiceProviderName`; Ground Truth adds `marketplace_subscription` state changes, the `marketplace_charge` record type and the `marketplace_cost` checkpoint field. A run without subscriptions is unchanged. |
@@ -45,9 +46,11 @@ so successive runs accumulate side by side. Every path in this document, and the
 │       └── curgen-cur2-Manifest.json
 ├── focus/                             # only with --focus (§1b)
 │   ├── data/BILLING_PERIOD={YYYY-MM}/
-│   │   └── curgen-focus-v1_4.parquet   # one per calendar month the run touches
+│   │   ├── curgen-focus-v1_4.parquet   # only when 1.4 is requested
+│   │   └── curgen-focus-v1_5.parquet   # the default; one file per version per month
 │   ├── metadata/BILLING_PERIOD={YYYY-MM}/
-│   │   └── curgen-focus-Manifest.json
+│   │   ├── curgen-focus-Manifest-v1_4.json
+│   │   └── curgen-focus-Manifest-v1_5.json
 │   └── README.md
 ├── ground_truth/                      # unless --no-ground-truth
 │   ├── ground_truth_{YYYY-MM-DD}.jsonl
@@ -292,7 +295,7 @@ The bundled CLI is the intended way to query a run without loading it into panda
 curgen query <run_output_dir> "SELECT line_item_product_code, SUM(line_item_unblended_cost) FROM cur2 GROUP BY 1"
 ```
 
-This registers every `cur2/data/**/*.parquet` file as one DuckDB view named `cur2` (and, when the run wrote FOCUS output — see §1b — a `focus` view too). Raw pyarrow also works directly:
+This registers every `cur2/data/**/*.parquet` file as one DuckDB view named `cur2` (and, when the run wrote FOCUS output — see §1b — a `focus` view over the highest version written, plus `focus_v1_4`/`focus_v1_5` for each file present). Raw pyarrow also works directly:
 
 ```python
 import pyarrow.parquet as pq
@@ -310,11 +313,20 @@ df = table.to_pandas()
 
 ---
 
-## 1b. FOCUS v1.4 (opt-in: `--focus`)
+## 1b. FOCUS v1.4 / v1.5 (opt-in: `--focus`)
 
-CURGen also renders FOCUS v1.4 through `FocusObserver` (`src/curgen/observers/focus.py`). It is a supported, opt-in output: every column of the pinned schema (`schemas/focus_v1_4_columns.json`) is present, and the columns for features CURGen does not model are present-but-null. The [schema reference](reference/schema.md#focus-v14-65-columns) lists every column and whether it is populated; [Known gaps](#known-gaps) explains why each null column is null. It is built by `curgen.schemas.focus_v1_4_schema()`. Like `CUR2Observer`, it is ledger-driven: rendering happens once, in `finalize()`, one calendar month at a time. Within a month it expands one window of hours at a time and streams Arrow chunks to that month's file, so no step holds the whole run's rows in memory.
+CURGen also renders FOCUS through `FocusObserver` (`src/curgen/observers/focus.py`). It is a supported, opt-in output. Two spec versions are available, **1.4** and **1.5**, and **1.5 is the default**. Each has its own pinned schema under `schemas/focus_v1_*_columns.json`, built by `curgen.schemas.focus_schema(version)` and listed in `curgen.schemas.SUPPORTED_FOCUS_VERSIONS`. Every pinned column is present in the Parquet file; the columns for features CURGen does not model are present-but-null. The [schema reference](reference/schema.md) lists every column and whether it is populated; [Known gaps](#known-gaps) explains why each null column is null.
 
-It is **off by default**. Turn it on with `curgen run --focus` or with `output.focus_enabled: true` in the scenario; `--no-focus` forces it off. It renders from the same interval ledger as CUR 2.0, so:
+| Version | Columns | In scope | Present-but-null | Data file | Manifest |
+|---|---|---|---|---|---|
+| 1.4 | 65 | 55 | 10 | `curgen-focus-v1_4.parquet` | `curgen-focus-Manifest-v1_4.json` |
+| 1.5 | 69 | 55 | 14 | `curgen-focus-v1_5.parquet` | `curgen-focus-Manifest-v1_5.json` |
+
+v1.5 is v1.4 plus four `Conditional` columns CURGen does not populate: `AllocatedServiceName`, `CredentialId`, `PrincipalId` and `RequesterDetails`. There is no official changelog for the 1.5 column list yet, so the delta was established by diffing the published v1.4 and v1.5 column lists.
+
+Like `CUR2Observer`, it is ledger-driven: rendering happens once, in `finalize()`, one calendar month at a time. Within a month it expands one window of hours at a time and streams Arrow chunks to that month's file, so no step holds the whole run's rows in memory. That ledger expansion and any commitment allocation happen **once per period, however many versions are requested**. Each rendered chunk is then projected into every requested version: one more Arrow table build and one more file write per version, but no second pass over the ledger.
+
+It is **off by default**. Turn it on with `curgen run --focus` or with `output.focus_enabled: true` in the scenario; `--no-focus` forces it off. Choose versions with the repeatable `--focus-version VERSION` flag or with `output.focus_versions` (a list; default `["1.5"]`, canonical order `1.4` then `1.5`). `--focus-version` implies `--focus`, and an explicit `--no-focus` still wins. `--focus-version 1.4 --focus-version 1.5` writes both files, plus both manifests, in every month's partition. It renders from the same interval ledger as CUR 2.0, so:
 
 - **CUR is unaffected.** Turning FOCUS on never changes a CUR byte.
 - **Costs agree.** FOCUS renders from the same ledger as CUR 2.0, and each cost basis (`BilledCost`, `EffectiveCost`, `ListCost`) reconciles to the corresponding CUR total over a billing period (see Commitment charges).
@@ -354,12 +366,13 @@ Each CUR 2.0 [Marketplace line item](#aws-marketplace-line-items) has one FOCUS 
 
 FOCUS output is complete for what CURGen simulates. Everything below follows from a feature CURGen does not simulate.
 
-**Present-but-null columns.** Each one is null because the feature it describes is not modelled. For the `Conditional` columns, null is what FOCUS v1.4 requires when a charge does not involve that feature.
+**Present-but-null columns.** Each one is null because the feature it describes is not modelled. For the `Conditional` columns, null is what FOCUS requires when a charge does not involve that feature.
 
 | Columns | Null because |
 |---|---|
 | `ChargeClass` | CURGen emits no corrections to a closed billing period. FOCUS requires `ChargeClass` to be null on every row that is not a correction, so this column is conformant, not missing. |
-| `AllocatedMethodId`, `AllocatedMethodDetails`, `AllocatedResourceId`, `AllocatedResourceName`, `AllocatedTags` | Split cost allocation (for example, shared EKS/ECS cluster cost split across workloads) is not modelled. |
+| `AllocatedMethodId`, `AllocatedMethodDetails`, `AllocatedResourceId`, `AllocatedResourceName`, `AllocatedTags`, and (1.5 only) `AllocatedServiceName` | Split cost allocation (for example, shared EKS/ECS cluster cost split across workloads) is not modelled. |
+| `CredentialId`, `PrincipalId`, `RequesterDetails` (1.5 only) | CURGen does not model request credentials, IAM principals or request-context properties. |
 | `CapacityReservationId`, `CapacityReservationStatus` | Capacity reservations are not modelled. |
 | `ContractApplied` | Contract commitments (EDP and private pricing) are not modelled. |
 | `CommitmentProgramEligibilityDetails` | Not populated. CURGen does not publish which commitment programs each usage row is eligible for, even though the Reserved Instances and Savings Plans it does model are applied correctly. |
@@ -368,9 +381,9 @@ FOCUS output is complete for what CURGen simulates. Everything below follows fro
 
 **Service identity.** `ServiceName`, `ServiceCategory` and `ServiceSubcategory` describe the service a user would recognize, keyed by resource type. EBS volumes are `Amazon Elastic Block Store`, NAT Gateways are `Amazon Virtual Private Cloud`, and EKS node groups are `Amazon Elastic Kubernetes Service`, even though AWS bills all three under the `AmazonEC2` product code, as CURGen's CUR 2.0 output does. Join on `SkuId` or `ResourceId` to match CUR 2.0 rows, not on the service name.
 
-**Validation.** The upstream `focus-validator` (run by `make focus-validate`) passes except for two rules in its 1.4 rule set that ask for `PublisherName` and `ProviderName`. Neither is part of the 65-column FOCUS v1.4 Cost and Usage dataset. The validator pins older DuckDB and Polars versions than CURGen uses, so it runs in an isolated `uvx` environment.
+**Validation.** The upstream `focus-validator` (run by `make focus-validate`) targets the 1.4 rule set and passes except for two rules that ask for `PublisherName` and `ProviderName`. Neither is part of the 65-column FOCUS v1.4 or 69-column v1.5 Cost and Usage dataset. The validator pins older DuckDB and Polars versions than CURGen uses, so it runs in an isolated `uvx` environment; it validates the v1.4 file, so run with `--focus-version 1.4` for that check.
 
-**Spec version.** The output targets FOCUS v1.4. Migrating to v1.5 or later is a separate spec upgrade.
+**Spec version.** The output defaults to FOCUS v1.5, with v1.4 selectable. Both target the Cost and Usage dataset; the v1.5 delta is the four Conditional columns listed above, all left null.
 
 ### Path pattern
 
@@ -379,31 +392,33 @@ FOCUS is partitioned by calendar month in the same shape as CUR 2.0:
 ```
 focus/
 ├── data/BILLING_PERIOD={YYYY-MM}/
-│   └── curgen-focus-v1_4.parquet      # one per calendar month the run touches
+│   ├── curgen-focus-v1_4.parquet      # only when 1.4 is requested
+│   └── curgen-focus-v1_5.parquet      # only when 1.5 is requested (the default)
 ├── metadata/BILLING_PERIOD={YYYY-MM}/
-│   └── curgen-focus-Manifest.json
-└── README.md
+│   ├── curgen-focus-Manifest-v1_4.json
+│   └── curgen-focus-Manifest-v1_5.json
+└── README.md                          # names the version(s) written
 ```
 
-There is one partition per calendar month that the simulation window `[start, end)` overlaps, even if no usage falls in it. A row belongs to the month its `ChargePeriodStart` falls in; rows are hourly and months start on the hour, so no row spans two months. `BillingPeriodStart` / `BillingPeriodEnd` are the full calendar month (first of the month 00:00 UTC to the first of the next month), even when the run covers only part of it. `InvoiceId` is `curgen-<seed>-<YYYYMM>`, one invoice per month, and `InvoiceDetailId` is unique within an invoice.
+There is one partition per calendar month that the simulation window `[start, end)` overlaps, even if no usage falls in it, and one data file plus one manifest per requested version inside that partition. A row belongs to the month its `ChargePeriodStart` falls in; rows are hourly and months start on the hour, so no row spans two months. `BillingPeriodStart` / `BillingPeriodEnd` are the full calendar month (first of the month 00:00 UTC to the first of the next month), even when the run covers only part of it. `InvoiceId` is `curgen-<seed>-<YYYYMM>`, one invoice per month, and `InvoiceDetailId` is unique within an invoice.
 
-Each `curgen-focus-Manifest.json` holds:
+Each `curgen-focus-Manifest-v<version>.json` holds:
 
 | Field | Meaning |
 |---|---|
 | `exportName` | `"curgen-focus"` |
 | `billingPeriod` | `{"start", "end"}`: the month's bounds, ISO 8601 UTC |
-| `dataFiles` | that month's data files, relative to `focus/` |
-| `rowCount` | the total rows in `dataFiles` |
-| `columns` | `[{"name", "type"}]` for every column, in pinned order |
+| `dataFiles` | that month's data file for this version, relative to `focus/` |
+| `rowCount` | the total rows in `dataFiles` for this version |
+| `columns` | `[{"name", "type"}]` for every column of this version, in pinned order |
 
 As with CUR 2.0, a `BILLING_PERIOD=` directory is read as a hive partition by default; pass `partitioning=None` (pyarrow) or `hive_partitioning=false` (DuckDB) if you need exactly the pinned schema. `curgen query` already does.
 
 All three agreements are asserted in `tests/test_cli_focus.py`; the partition layout and CUR reconciliation at scale are asserted in `tests/test_focus_scale.py`.
 
-`focus/README.md` carries a caveat that any consumer must read before trusting a passing FOCUS validator, and it differs by run. A **commitment-free** run gets the thinness caveat: with no reservations or Savings Plans, every row has `EffectiveCost == BilledCost == ContractedCost == ListCost` and `ChargeCategory == "Usage"`. A **commitment-aware** run gets the commitment caveat instead, describing the four charge shapes above and the ways `BilledCost`, `EffectiveCost` and `ListCost` diverge. Either way, a green validator proves schema, structural and commitment-discount conformance only: negotiated discounts (EDP), credits, refunds, tax, capacity reservations and split cost allocation remain out of scope.
+`focus/README.md` carries a caveat that any consumer must read before trusting a passing FOCUS validator, and it differs by run. A **commitment-free** run gets the thinness caveat: with no reservations or Savings Plans, every row has `EffectiveCost == BilledCost == ContractedCost == ListCost` and `ChargeCategory == "Usage"`. A **commitment-aware** run gets the commitment caveat instead, describing the four charge shapes above and the ways `BilledCost`, `EffectiveCost` and `ListCost` diverge. Either way the README names every version written in that run, and a green validator proves schema, structural and commitment-discount conformance only: negotiated discounts (EDP), credits, refunds, tax, capacity reservations and split cost allocation remain out of scope.
 
-`curgen query` (§1, above) registers every `focus/data/**/*.parquet` file as one DuckDB view named `focus` whenever the run wrote FOCUS output.
+`curgen query` (§1, above) registers a versioned DuckDB view for each FOCUS version present — `focus_v1_4` and/or `focus_v1_5` — across all of that version's monthly partitions, plus a `focus` view over the **highest version present** (1.5 if it was written, otherwise 1.4).
 
 ---
 

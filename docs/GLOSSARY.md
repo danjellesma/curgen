@@ -23,10 +23,13 @@ present in the file but may be null, and some in-scope columns are not yet popul
 
 ### FOCUS
 FinOps Cost and Reporting Specification — a vendor-neutral, emerging alternative to CUR. CURGen's
-FOCUS output is opt-in; the [schema reference](reference/schema.md#focus-v14-65-columns) shows which
-columns it populates. `FocusObserver` renders
-it when you pass `curgen run --focus` (or set `output.focus_enabled`), into monthly partitions under
-`focus/`. `curgen query` then exposes a `focus` view.
+FOCUS output is opt-in; the [schema reference](reference/schema.md) shows which columns it
+populates. Two spec versions are supported, 1.4 (65 columns, 55 populated) and 1.5 (69 columns, 55
+populated), with 1.5 the default. `FocusObserver` renders one or more selected versions when you
+pass `curgen run --focus` (or set `output.focus_enabled`), into monthly partitions under `focus/`;
+`--focus-version 1.4` (repeatable) or `output.focus_versions` selects others. `curgen query` then
+exposes a `focus` view onto the highest version present, plus `focus_v1_4` / `focus_v1_5` for
+whichever files exist.
 
 ### Ground truth / answer key
 The **expected-cost record** of a run: for every resource transition, what it cost and why, and for

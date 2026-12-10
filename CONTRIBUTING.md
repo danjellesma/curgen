@@ -139,7 +139,7 @@ Observers are read-only subscribers with four callbacks: `on_state_change`, `on_
 |---|---|---|
 | `CUR2Observer` | `observers/cur2.py` | `cur2/data/BILLING_PERIOD=YYYY-MM/` (one file per month) |
 | `GroundTruthObserver` | `observers/ground_truth.py` | `ground_truth/*.jsonl`, `anomalies.json` |
-| `FocusObserver` | `observers/focus.py` | `focus/data/BILLING_PERIOD=YYYY-MM/` (one file per month) — opt-in: written only when `--focus` or `output.focus_enabled` is set, so a default `curgen run` produces no `focus/` directory. |
+| `FocusObserver` | `observers/focus.py` | `focus/data/BILLING_PERIOD=YYYY-MM/` and `focus/metadata/BILLING_PERIOD=YYYY-MM/` (one data file and manifest per month, per requested spec version) — experimental and opt-in: written only when `--focus` (or `--focus-version`) or `output.focus_enabled` is set, so a default `curgen run` produces no `focus/` directory. |
 
 ### World state
 
@@ -158,6 +158,30 @@ observer expands the whole closed-interval ledger into hourly rows in one pass.
 This is the central optimization: polling every resource every hour is O(resources × hours),
 whereas intervals are O(changes). `_record_billing_change` is the single chokepoint — if you
 add a priced attribute, route it through there.
+
+### Adding a FOCUS spec version
+
+1. **`schemas/focus_v1_<x>_columns.json`** — every column in the published spec order, each with
+   `column_name`, `type`, `nullable`, `in_scope`, `group` and `description`. Copy the previous
+   version's file and diff it against the new spec rather than hand-typing it. A version that only
+   adds columns is a small diff; say so if the difference was established by hand because the spec
+   has no changelog.
+2. **Register it** in `curgen/data.py` (`FOCUS_V1_<x>_COLUMNS_JSON`, plus `missing_data()`) and
+   `curgen/schemas.py` (`FOCUS_COLUMNS_JSON`, which derives `SUPPORTED_FOCUS_VERSIONS`; bump
+   `LATEST_FOCUS_VERSION` only if the new version is the intended default).
+3. **`pyproject.toml`** — add the JSON to the wheel force-include, or the installed package cannot
+   read it.
+4. **`scripts/gen_docs.py`** — add it to `SCHEMA_PATHS`, then run
+   `uv run python scripts/gen_docs.py`.
+5. **Tests** — extend schema conformance (every version, and the delta between adjacent versions),
+   the observer (each file matches its pinned schema, with identical rows and costs across
+   versions), the CLI (`--focus-version` and the `curgen query` views) and packaging.
+6. **Docs that carry counts** — README, `docs/OUTPUT_FORMAT_SPEC.md` §1b and its version-history
+   row, `docs/guides/output-options.md`, `docs/GLOSSARY.md`, `docs/limitations.md`, CHANGELOG.
+
+Pinned files are the source of truth (decision D-B), so the JSON diff is the review artefact. If
+the new version becomes the default, say so in the CHANGELOG and note that default filenames
+change.
 
 ### Known-false behaviour
 

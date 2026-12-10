@@ -138,6 +138,10 @@
       "non_null_rows": 0
     },
     {
+      "column": "AllocatedServiceName",
+      "non_null_rows": 0
+    },
+    {
       "column": "AllocatedTags",
       "non_null_rows": 0
     },
@@ -258,6 +262,10 @@
       "non_null_rows": 788
     },
     {
+      "column": "CredentialId",
+      "non_null_rows": 0
+    },
+    {
       "column": "EffectiveCost",
       "non_null_rows": 788
     },
@@ -314,12 +322,20 @@
       "non_null_rows": 788
     },
     {
+      "column": "PrincipalId",
+      "non_null_rows": 0
+    },
+    {
       "column": "RegionId",
       "non_null_rows": 788
     },
     {
       "column": "RegionName",
       "non_null_rows": 788
+    },
+    {
+      "column": "RequesterDetails",
+      "non_null_rows": 0
     },
     {
       "column": "ResourceId",

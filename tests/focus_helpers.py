@@ -1,9 +1,10 @@
-"""Shared helpers for the FOCUS v1.4 conformance and column-coverage suites.
+"""Shared helpers for the FOCUS conformance and column-coverage suites.
 
 Both suites describe the post-Phase-1 target state and run the same scenario matrix through
 ``curgen run --focus`` in a subprocess, exactly as ``tests/test_cli_focus.py``
 does. Keeping the runner here avoids duplicating the subprocess contract (and
-the output-path conventions) across the two modules.
+the output-path conventions) across the two modules. A plain ``--focus`` writes
+the latest spec version, v1.5.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ import pyarrow as pa
 from curgen.focus_files import focus_parquet_files, read_focus_table
 
 PROJECT_ROOT = Path(__file__).parent.parent
-FOCUS_FILENAME = "curgen-focus-v1_4.parquet"
+FOCUS_FILENAME = "curgen-focus-v1_5.parquet"
 
 FULL_LIFECYCLE_SCENARIO = PROJECT_ROOT / "scenarios" / "teaching" / "full_lifecycle_test.yaml"
 CONSOLIDATED_BILLING_SCENARIO = (
@@ -45,12 +46,13 @@ class FocusDataset:
         return self.table.schema.names
 
 
-def run_focus_scenario(scenario: Path, output_dir: Path) -> Path:
+def run_focus_scenario(scenario: Path, output_dir: Path, *extra: str) -> Path:
     """Run one scenario with ``--focus`` and return the timestamped run directory.
 
     Args:
         scenario: Scenario YAML to simulate.
         output_dir: Directory that receives the timestamped run directory.
+        *extra: Extra CLI arguments, e.g. ``--focus-version 1.4``.
 
     Returns:
         The single run directory created under ``output_dir``.
@@ -67,6 +69,7 @@ def run_focus_scenario(scenario: Path, output_dir: Path) -> Path:
             str(output_dir),
             "--no-ground-truth",
             "--focus",
+            *extra,
         ],
         capture_output=True,
         text=True,

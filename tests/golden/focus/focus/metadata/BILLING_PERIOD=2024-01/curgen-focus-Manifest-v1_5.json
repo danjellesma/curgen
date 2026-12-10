@@ -5,7 +5,7 @@
     "end": "2024-02-01T00:00:00Z"
   },
   "dataFiles": [
-    "data/BILLING_PERIOD=2024-01/curgen-focus-v1_4.parquet"
+    "data/BILLING_PERIOD=2024-01/curgen-focus-v1_5.parquet"
   ],
   "rowCount": 788,
   "columns": [
@@ -23,6 +23,10 @@
     },
     {
       "name": "AllocatedResourceName",
+      "type": "string"
+    },
+    {
+      "name": "AllocatedServiceName",
       "type": "string"
     },
     {
@@ -146,6 +150,10 @@
       "type": "decimal128(20, 10)"
     },
     {
+      "name": "CredentialId",
+      "type": "string"
+    },
+    {
       "name": "EffectiveCost",
       "type": "decimal128(20, 10)"
     },
@@ -202,11 +210,19 @@
       "type": "string"
     },
     {
+      "name": "PrincipalId",
+      "type": "string"
+    },
+    {
       "name": "RegionId",
       "type": "string"
     },
     {
       "name": "RegionName",
+      "type": "string"
+    },
+    {
+      "name": "RequesterDetails",
       "type": "string"
     },
     {

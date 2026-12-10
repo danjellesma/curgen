@@ -44,6 +44,7 @@ PRICING_SCHEMA_PATH = REPO_ROOT / "pricing" / "aws_pricing.schema.json"
 SCHEMA_PATHS = {
     "CUR 2.0": REPO_ROOT / "schemas" / "cur2_columns.json",
     "FOCUS v1.4": REPO_ROOT / "schemas" / "focus_v1_4_columns.json",
+    "FOCUS v1.5": REPO_ROOT / "schemas" / "focus_v1_5_columns.json",
 }
 
 BANNER = "<!-- GENERATED FILE -- do not edit. Run `uv run python scripts/gen_docs.py`. -->"
@@ -169,8 +170,9 @@ def gen_cli() -> Path:
         ),  # noqa: SLF001
         "",
         "Every CUR 2.0 Parquet file under `cur2/` is registered as one view named `cur2`. "
-        "A `focus` view is also registered when the run wrote FOCUS output "
-        "(`curgen run --focus`, or `output.focus_enabled: true`).",
+        "When the run wrote FOCUS output (`curgen run --focus` or `--focus-version`, or "
+        "`output.focus_enabled: true`), `focus` points at the highest version present and "
+        "`focus_v1_4` / `focus_v1_5` views cover each file the run actually wrote.",
         "",
     ]
 
@@ -647,9 +649,10 @@ def gen_schema() -> Path:
     sections = [
         "# Schema Reference",
         "",
-        "Generated from `schemas/cur2_columns.json` and `schemas/focus_v1_4_columns.json`, which "
-        "are the pinned source of truth: `curgen.schemas` builds its pyarrow schemas from these "
-        "files rather than hand-deriving them in code.",
+        "Generated from `schemas/cur2_columns.json`, `schemas/focus_v1_4_columns.json` and "
+        "`schemas/focus_v1_5_columns.json`, which are the pinned source of truth: "
+        "`curgen.schemas` builds its pyarrow schemas from these files rather than "
+        "hand-deriving them in code.",
         "",
         "Every pinned column is written to the Parquet output, in this order. Columns CURGen does "
         "not populate today are still present and correctly typed, but always `null` — a CUR 2.0 "
@@ -657,11 +660,11 @@ def gen_schema() -> Path:
         "**not populated today**, not unsupported: the column ships in the schema and a later "
         "change may start filling it.",
         "",
-        "FOCUS v1.4 columns also carry the specification's requirement level — `Mandatory`, "
-        "`Conditional`, `Recommended` or `Optional` — as `level` metadata in "
-        "`schemas/focus_v1_4_columns.json`. It is spec metadata only: it does not change the "
-        "Parquet schema, which is identical whether or not a record declares a level. CUR 2.0 has "
-        "no equivalent notion, so its table has no Level column.",
+        "FOCUS columns also carry the specification's requirement level — `Mandatory`, "
+        "`Conditional`, `Recommended` or `Optional` — as `level` metadata in each "
+        "`schemas/focus_v1_*_columns.json` file. It is spec metadata only: it does not change "
+        "the Parquet schema, which is identical whether or not a record declares a level. "
+        "CUR 2.0 has no equivalent notion, so its table has no Level column.",
         "",
     ]
 

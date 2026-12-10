@@ -23,20 +23,40 @@ monthly. FOCUS renders the same commitments.
 
 ## FOCUS
 
-[FOCUS](https://focus.finops.org/) is a vendor-neutral billing format. CURGen can write v1.4
-alongside CUR 2.0:
+[FOCUS](https://focus.finops.org/) is a vendor-neutral billing format. CURGen can write v1.4 and
+v1.5 alongside CUR 2.0. `--focus` writes **v1.5** (the latest, 69 columns) by default:
 
 ```bash
 curgen run --preset startup --focus
 ```
 
-This adds a `focus/` directory and a `focus` view for `curgen query`:
+Pin the older version for tooling that has not caught up with `--focus-version`:
+
+```bash
+curgen run --preset startup --focus-version 1.4
+```
+
+The flag is repeatable, and both files come from one ledger expansion, so you can write both:
+
+```bash
+curgen run --preset startup --focus-version 1.4 --focus-version 1.5
+```
+
+`--focus-version` implies `--focus`; `--no-focus` still turns FOCUS off. In a scenario, set
+`output.focus_versions: ["1.4", "1.5"]` instead (it needs `output.focus_enabled: true`; the
+default is `["1.5"]`).
+
+This adds a `focus/` directory with `curgen-focus-v1_5.parquet` (or `curgen-focus-v1_4.parquet` for
+the pinned version) in each monthly partition, and a `focus` view for `curgen query`:
 
 ```bash
 curgen query <run_dir> \
     "SELECT ServiceName, ROUND(SUM(BilledCost), 2) AS cost
      FROM focus GROUP BY 1 ORDER BY 2 DESC LIMIT 5"
 ```
+
+The `focus` view points at the highest version present; `focus_v1_4` and `focus_v1_5` pin one
+explicitly when both files exist.
 
 The FOCUS columns are in the [schema reference](../reference/schema.md).
 
@@ -46,22 +66,25 @@ changes a CUR byte.
 ### FOCUS limits
 
 - **It is partitioned by month and streams like CUR.** Output is written one calendar month at a
-  time to `focus/data/BILLING_PERIOD=YYYY-MM/curgen-focus-v1_4.parquet`, with a per-month
-  manifest under `focus/metadata/`, and `curgen query` exposes every partition as one `focus`
-  view. The renderer expands a window of hours at a time, so peak memory no longer scales with
+  time to `focus/data/BILLING_PERIOD=YYYY-MM/curgen-focus-v1_5.parquet` (default), with a
+  per-month manifest under `focus/metadata/`, and `curgen query` exposes each version's
+  partitions as `focus_v1_4` / `focus_v1_5` plus a `focus` view over the highest. The renderer expands a window of hours at a time, so peak memory no longer scales with
   the whole run; [Benchmarks](../benchmarks.md#focus-cost) has a measurement. The remaining cost
   is CPU and output size, not memory.
 - **It is always hourly**, and it ignores `--fidelity aggregated`.
+- **Asking for more versions costs more files, not another pass.** The ledger is expanded (and any
+  commitment allocation run) once per period; each requested version then adds one Arrow table
+  build and one file write, and both files carry identical rows and costs.
 - **A passing FOCUS validator only proves the structure is right.** On a commitment-free run,
   `EffectiveCost`, `BilledCost`, `ContractedCost` and `ListCost` are equal on every row, and every
   `ChargeCategory` is `Usage`. A run with commitments carries `Usage` and `Purchase` charges,
   `Standard` and `Committed` pricing categories, `Used` and `Unused` commitment statuses, and its
   three cost bases reconcile to the CUR 2.0 totals. EDP, credits, refunds, tax, capacity
   reservations and split cost allocation remain out of scope; their columns are present but null.
-  Each run writes a `focus/README.md` that repeats this, and
+  Each run writes a `focus/README.md` that repeats this and names the version(s) written, and
   [Known gaps](../OUTPUT_FORMAT_SPEC.md#known-gaps) has the full list.
 - **It is off by default.** FOCUS adds CPU time and output size to every run, and most CURGen
   users only need CUR 2.0, so it stays opt-in.
 
-See [the FOCUS section](../OUTPUT_FORMAT_SPEC.md#1b-focus-v14-opt-in-focus) of the output spec for
-details.
+See [the FOCUS section](../OUTPUT_FORMAT_SPEC.md#1b-focus-v14-v15-opt-in-focus) of the output
+spec for details.

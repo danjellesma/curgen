@@ -62,13 +62,14 @@ lists templates you can copy and edit into your own scenario.
 | `cur2/` | CUR 2.0 Parquet in the AWS export layout, one file per calendar month |
 | `ground_truth/` | The answer key: every cost change, plus labelled anomalies when the scenario defines them |
 | `manifest.json` | Run metadata and diagnostics |
-| `focus/` | FOCUS v1.4 Parquet in monthly partitions — only with `--focus` |
+| `focus/` | FOCUS v1.4 or v1.5 Parquet in monthly partitions (default v1.5) — only with `--focus` |
 
 ## Limitations
 
 EC2, RDS, ElastiCache, OpenSearch and Redshift Reserved Instances and Compute/EC2-Instance Savings Plans
 are modelled, as are hourly and monthly AWS Marketplace subscriptions; EDP/private discounts,
-convertible RI exchanges, EC2 Spot, credits, refunds and tax are not. Prices are a dated snapshot, not live. FOCUS v1.4 output is opt-in and leaves null the
+convertible RI exchanges, EC2 Spot, credits, refunds and tax are not. Prices are a dated snapshot, not live. FOCUS output is opt-in and defaults to v1.5 (69 columns; v1.4 with 65 is still selectable with
+`--focus-version 1.4`). It leaves null the
 columns for features CURGen does not model (split cost allocation, capacity reservations,
 contracts, corrections); see its
 [known gaps](https://github.com/danjellesma/curgen/blob/main/docs/OUTPUT_FORMAT_SPEC.md#known-gaps).

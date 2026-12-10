@@ -4,6 +4,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from curgen.scenario import (
     AccountConfig,
@@ -12,6 +13,7 @@ from curgen.scenario import (
     ScenarioConfig,
     SimulationConfig,
     load_scenario,
+    normalize_focus_versions,
 )
 
 
@@ -91,6 +93,42 @@ class TestOutputConfig:
         )
 
         assert scenario.output.cur.aggregation_enabled is False
+
+
+class TestFocusVersionConfig:
+    """FOCUS output versions are validated, deduplicated and canonically ordered."""
+
+    def test_defaults_to_latest(self) -> None:
+        """No explicit versions means the latest supported version."""
+        assert OutputConfig().focus_versions == ["1.5"]
+
+    def test_unknown_version_rejected(self) -> None:
+        """An unsupported version fails at load time and names the supported set."""
+        with pytest.raises(ValidationError, match="supported: 1.4, 1.5"):
+            OutputConfig(focus_versions=["1.3"])
+
+    def test_empty_list_rejected(self) -> None:
+        """An empty list is not a valid request: no version would be written."""
+        with pytest.raises(ValidationError, match="at least one FOCUS version"):
+            OutputConfig(focus_versions=[])
+
+    def test_duplicates_removed_and_order_canonicalised(self) -> None:
+        """Duplicates collapse and 1.4 comes before 1.5 regardless of input order."""
+        config = OutputConfig(focus_versions=["1.5", "1.4", "1.5"])
+        assert config.focus_versions == ["1.4", "1.5"]
+
+    def test_normalizer_is_reusable_after_assignment(self) -> None:
+        """The module-level helper applies the same rules to CLI overrides."""
+        assert normalize_focus_versions(["1.5", "1.4", "1.4"]) == ["1.4", "1.5"]
+        with pytest.raises(ValueError, match="supported: 1.4, 1.5"):
+            normalize_focus_versions(["1.6"])
+        with pytest.raises(ValueError, match="at least one FOCUS version"):
+            normalize_focus_versions([])
+
+    def test_focus_versions_are_ignored_unless_focus_is_enabled(self) -> None:
+        """A list without focus_enabled does not turn FOCUS output on."""
+        config = OutputConfig(focus_versions=["1.4"])
+        assert config.focus_enabled is False
 
 
 class TestCUROutputConfig:

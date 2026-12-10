@@ -108,7 +108,9 @@ def _failure_message(summary: str, rule_ids: frozenset[str], output: str) -> str
 def focus_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Run the golden scenario once and return its first FOCUS partition file."""
     output_dir = tmp_path_factory.mktemp("focus-validator")
-    run_dir = run_focus_scenario(FULL_LIFECYCLE_SCENARIO, output_dir)
+    # The upstream validator pins the 1.4 rule set, so validate the 1.4 file
+    # even though the default output version is 1.5.
+    run_dir = run_focus_scenario(FULL_LIFECYCLE_SCENARIO, output_dir, "--focus-version", "1.4")
     files = focus_parquet_files(run_dir)
     # The full-lifecycle fixture is one calendar month, so there is exactly one
     # partition; validating it validates the whole FOCUS output.

@@ -3,7 +3,7 @@
 Phase 1: service identity, region
 display names, the zonal/regional split and the unit mapping live in
 :mod:`curgen.focus_metadata` so the renderer and the conformance suite share one
-source of truth. These tests pin that source of truth to FOCUS v1.4's allowed
+source of truth. These tests pin that source of truth to FOCUS's allowed
 values and to the actual contents of the price snapshot and the pricing code.
 """
 
