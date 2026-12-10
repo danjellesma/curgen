@@ -33,6 +33,7 @@ from curgen.scenario import (
     ScenarioValidationError,
     load_scenario,
 )
+from curgen.zones import resolve_availability_zone
 
 SIM_START = datetime(2024, 1, 1, 0, 0, 0)
 ACCOUNT_ID = "123456789012"
@@ -505,6 +506,17 @@ def _commitment_identifiers(director: FluxDirector) -> list[tuple[str, str, str]
     ]
 
 
+def _resource_placements(director: FluxDirector) -> list[tuple[str, str | None]]:
+    """(resource_id, seed-derived availability zone) for every resource, sorted."""
+    return sorted(
+        (
+            resource.id,
+            resolve_availability_zone(resource.id, resource.region, resource.availability_zone),
+        )
+        for resource in director.world.get_all_resources()
+    )
+
+
 class TestCommitmentDeterminism:
     def test_same_seed_reproduces_identifiers(self, tmp_path: Path) -> None:
         first = _director(
@@ -559,3 +571,41 @@ class TestCommitmentDeterminism:
         empty.run()
         assert omitted.commitment_ledger.is_empty
         assert empty.commitment_ledger.is_empty
+
+    def test_commitment_does_not_shift_resource_stream(self, tmp_path: Path) -> None:
+        """A commitment purchase must not perturb later resource IDs or zones.
+
+        Resource IDs draw from ``world.random`` and their seed-derived
+        Availability Zones derive from the resource ID, so a commitment that
+        consumed ``world.random`` state would shift every resource launched
+        after it. Commitment IDs now draw from ``world.commitment_random``, so
+        the same scenario runs byte-identically with and without a commitment
+        purchase before the resource launches.
+        """
+        events = [
+            {"hour": 1, "action": "launch_instances", "instance_type": "m5.large", "count": 3}
+        ]
+        commitments = [
+            {"type": "reserved_instance", "region": "us-east-1", "instance_type": "m5.large"},
+            {"type": "savings_plan", "hourly_commitment": "1"},
+        ]
+
+        with_commitments = _director(
+            tmp_path,
+            commitments=commitments,
+            scripted_events=events,
+            output_name="with",
+        )
+        without_commitments = _director(
+            tmp_path,
+            scripted_events=events,
+            output_name="without",
+        )
+        with_commitments.run()
+        without_commitments.run()
+
+        with_placements = _resource_placements(with_commitments)
+        without_placements = _resource_placements(without_commitments)
+
+        assert len(with_placements) == 3
+        assert with_placements == without_placements

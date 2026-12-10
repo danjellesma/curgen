@@ -25,6 +25,11 @@ class WorldState:
         resources: Dictionary of resources keyed by resource ID.
         current_time: Current simulation time.
         random: Seeded random number generator for deterministic simulation.
+        commitment_random: Independent seeded RNG used only for commitment
+            identifiers. Seeded separately from ``random`` so that purchasing
+            or removing a commitment never shifts the resource stream: later
+            resource IDs and their seed-derived Availability Zones stay
+            byte-identical.
     """
 
     def __init__(self, seed: int) -> None:
@@ -37,6 +42,11 @@ class WorldState:
         self.resources: dict[str, Resource] = {}
         self.current_time: datetime = datetime.min
         self.random: Random = Random(seed)
+        # Dedicated RNG for commitment identifiers, seeded separately from
+        # `random` so that purchasing or removing a commitment never perturbs
+        # the resource stream (see the class docstring). A string seed is
+        # deterministic across runs in CPython.
+        self.commitment_random: Random = Random(f"{seed}:commitments")
         # Zone pinned by an enclosing `pinned_availability_zone` block, applied to
         # resources added inside it that carry no zone of their own.
         self._pinned_availability_zone: str | None = None

@@ -9,8 +9,9 @@ set up in FluxDirector.__init__.
 Commitments are registered in ``self.commitment_ledger`` with an explicit
 ``start_time``; no SimPy process is scheduled, so registering a baseline
 commitment cannot perturb the simulation's event ordering. Identifiers are
-drawn from ``self.world.random`` so a scenario replays its commitment IDs
-exactly.
+drawn from ``self.world.commitment_random``, a dedicated RNG seeded separately
+from ``self.world.random``, so a scenario replays its commitment IDs exactly
+while purchasing (or removing) a commitment never shifts the resource stream.
 """
 
 from __future__ import annotations
@@ -102,8 +103,8 @@ class CommitmentDirectorMixin(DirectorCoreMixin):
         start = start_time or self._get_simulation_time()
         end = start + timedelta(hours=duration_hours or term.hours)
 
-        commitment_id = generate_ri_id(self.world.random)
-        subscription_id = generate_subscription_id(self.world.random)
+        commitment_id = generate_ri_id(self.world.commitment_random)
+        subscription_id = generate_subscription_id(self.world.commitment_random)
         arn = build_ri_arn(service, region, account_id, commitment_id)
 
         commitment = ReservedInstanceCommitment(
@@ -183,7 +184,7 @@ class CommitmentDirectorMixin(DirectorCoreMixin):
         start = start_time or self._get_simulation_time()
         end = start + timedelta(hours=duration_hours or term.hours)
 
-        commitment_id = generate_sp_id(self.world.random)
+        commitment_id = generate_sp_id(self.world.commitment_random)
         arn = build_sp_arn(account_id, commitment_id)
 
         commitment = SavingsPlanCommitment(
@@ -237,8 +238,10 @@ class CommitmentDirectorMixin(DirectorCoreMixin):
         scheduled -- the commitment is simply registered with an explicit
         ``start_time`` -- so this cannot perturb event ordering.
 
-        The zero-commitment path returns before any ``world.random`` draw, so
-        scenarios without commitments keep a byte-identical random stream.
+        Commitments draw only from ``world.commitment_random``, never
+        ``world.random``, so a scenario's resource stream is byte-identical
+        with or without commitments. The zero-commitment path returns before
+        any draw.
         """
         if not self.scenario.commitments:
             return

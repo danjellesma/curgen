@@ -202,6 +202,10 @@ that threatens it as a bug, not a trade-off.
 
 - `world.random = Random(scenario.seed)`. The stochastic planner gets its **own**
   `Random(seed + 1)`, so adding stochastic configuration does not shift scripted-event randomness.
+- Commitment identifiers draw from their **own** seeded RNG,
+  `world.commitment_random = Random(f"{seed}:commitments")`, never `world.random`, so purchasing
+  or removing a commitment never shifts the resource stream (resource IDs and their seed-derived
+  Availability Zones).
 - The hour-tick SimPy process **must be registered before the stochastic process** in
   `director.run()`. Reordering them changes event interleaving and breaks reproducibility.
 - New randomness must draw from those generators — never `random.*` at module level, never
