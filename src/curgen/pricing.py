@@ -244,6 +244,14 @@ sum_line_items = _sum_line_items
 _EBS_IOPS_BILLED = frozenset({"gp3", "io1", "io2"})
 _EBS_THROUGHPUT_BILLED = frozenset({"gp3"})
 
+#: CUR ``line_item_operation`` for an EC2 instance hour, per operating system.
+EC2_OPERATION_BY_OS: dict[str, str] = {
+    "Linux": "RunInstances",
+    "Windows": "RunInstances:0002",
+    "RHEL": "RunInstances:0010",
+    "SUSE": "RunInstances:000g",
+}
+
 
 def _billed_ebs_items(items: list[LineItem], volume_type: str) -> list[LineItem]:
     """Keep the storage item plus the IOPS/throughput items the volume type bills.
@@ -548,6 +556,8 @@ class PricingLoader:
 
         A missing or invalid platform rate falls back to the entry's
         Linux/Shared ``hourly_price`` and is recorded as a pricing fallback.
+        The operation code follows the operating system (``RunInstances:0002``
+        for Windows, for example), as AWS bills it.
 
         Memoized per PricingLoader instance; every call returns a
         defensive copy of the cached list.
@@ -644,7 +654,7 @@ class PricingLoader:
         return [
             LineItem(
                 usage_type=regional(f"BoxUsage:{instance_type}", region),
-                operation="RunInstances",
+                operation=EC2_OPERATION_BY_OS.get(operating_system, "RunInstances"),
                 unit="Hrs",
                 quantity=Decimal("1"),
                 rate=Decimal(str(price)),

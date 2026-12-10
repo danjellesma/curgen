@@ -73,6 +73,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   obvious sequential ones, and `startup`, `serverless`, `kubernetes` and `data-platform` each gain
   a dedicated management (payer) account, so their member accounts bill through one payer.
   `small`, `cost-spike` and `ai-app` also gain their own management account.
+- **EC2 instance hours carry the platform operation code.** `line_item_operation` is
+  `RunInstances:0002` for Windows, `RunInstances:0010` for RHEL and `RunInstances:000g` for SUSE,
+  as AWS bills them; Linux is unchanged at `RunInstances`, so bundled scenarios do not change.
 
 ### Fixed
 
