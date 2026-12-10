@@ -14,8 +14,10 @@
 #      eight units and leave the large entirely on-demand; the deterministic
 #      allocation covers the lower instance ID first.)
 #   2. Zonal RIs only cover the exact instance type in the exact Availability
-#      Zone. The simulated EC2 rows are emitted in `<region>a`, so the zonal
-#      c5.large reservation in us-east-1a covers only c5 instances.
+#      Zone. The c5 launch events below pin `availability_zone: us-east-1a`, so
+#      the zonal c5.large reservation in us-east-1a covers the instances it is
+#      meant to cover even though unpinned resources spread across the region's
+#      zones.
 #   3. An All Upfront purchase made mid-run emits a single one-time `Fee` row in
 #      the purchase hour; the recurring/amortized money is carried by `RIFee`.
 #   4. Expiring a reservation mid-run drops coverage and raises the on-demand
@@ -91,7 +93,7 @@ commitments:
       Commitment: "regional-ri"
 
   # Zonal RI: 2 x c5.large in us-east-1a, No Upfront.
-  # The simulated EC2 rows carry <region>a, so this covers both c5.large
+  # The c5 launch events below pin us-east-1a, so this covers both c5.large
   # instances until it is expired at hour 72.
   - type: reserved_instance
     name: "ri-zonal-c5"
@@ -162,6 +164,7 @@ scripted_events:
     action: launch_instances
     count: 2
     instance_type: c5.large
+    availability_zone: us-east-1a
     tags:
       Environment: "production"
       Workload: "batch"
@@ -248,6 +251,7 @@ scripted_events:
     action: launch_instances
     count: 1
     instance_type: c5.large
+    availability_zone: us-east-1a
     tags:
       Environment: "production"
       Workload: "batch"

@@ -75,6 +75,7 @@ from curgen.scenario import (
 from curgen.selector import select_resources
 from curgen.stochastic import StochasticEvent, StochasticPlanner
 from curgen.world import WorldState
+from curgen.zones import validate_availability_zone
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -674,1036 +675,1047 @@ class FluxDirector(
         Handles all supported event actions: launch_instances, terminate_instances,
         stop_instances, start_instances, and modify_tags.
 
+        An event that names an ``availability_zone`` places every resource it creates
+        in that zone (see :meth:`curgen.world.WorldState.pinned_availability_zone`);
+        the zone must belong to the region the event resolves to. Actions that create
+        nothing are unaffected.
+
         Args:
             event: The scripted event to execute.
+
+        Raises:
+            ValueError: If ``event.availability_zone`` is not a zone of the event's
+                region.
         """
         # Resolve target account for this event (defaults to the first account)
         account, region = self._resolve_placement(event.account_id)
-        account_id = account.id
 
-        if event.action == "launch_instances":
-            count = event.count or 1
-            instance_type = event.instance_type or "t3.micro"
-            tags = event.tags or {}
+        zone = event.availability_zone
+        if zone is not None:
+            # purchase_reserved_instance honours its own `region:` field, so a zonal
+            # RI there is checked against that region rather than the account's.
+            zone_region = region
+            if event.action == "purchase_reserved_instance" and event.region:
+                zone_region = event.region
+            try:
+                validate_availability_zone(zone, zone_region)
+            except ValueError as exc:
+                raise ValueError(
+                    f"scripted event at hour {event.hour} (action={event.action}): {exc}"
+                ) from exc
 
-            for _ in range(count):
-                self.launch_instance(
-                    instance_type=instance_type,
-                    account_id=account_id,
-                    region=region,
-                    tags=tags,
-                    operating_system=event.operating_system or "Linux",
-                    tenancy=event.tenancy or "Shared",
-                )
+        with self.world.pinned_availability_zone(zone):
+            account_id = account.id
 
-        elif event.action == "terminate_instances":
-            count = self._resolve_terminate_count(event)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.terminate_instance(resource.id)
-                self._record_refusal(event, resource, applied)
+            if event.action == "launch_instances":
+                count = event.count or 1
+                instance_type = event.instance_type or "t3.micro"
+                tags = event.tags or {}
 
-        elif event.action == "stop_instances":
-            count = event.count or 1
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.stop_instance(resource.id)
-                self._record_refusal(event, resource, applied)
-
-        elif event.action == "start_instances":
-            count = event.count or 1
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.start_instance(resource.id)
-                self._record_refusal(event, resource, applied)
-
-        elif event.action == "modify_tags":
-            count = event.count or 1
-            tags = event.tags or {}
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.modify_tags(resource.id, tags)
-                self._record_refusal(event, resource, applied)
-
-        elif event.action == "modify_instance_type":
-            count = event.count or 1
-            new_instance_type = event.new_instance_type
-            if new_instance_type is None:
-                return
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.modify_instance_type(resource.id, new_instance_type)
-                self._record_refusal(event, resource, applied)
-
-        elif event.action == "create_load_balancers":
-            count = event.count or 1
-            lb_type = getattr(event, "lb_type", None) or "application"
-            scheme = getattr(event, "scheme", None) or "internet-facing"
-            tags = event.tags or {}
-
-            for _ in range(count):
-                self.create_load_balancer(
-                    lb_type=lb_type,
-                    scheme=scheme,
-                    account_id=account_id,
-                    region=region,
-                    tags=tags,
-                )
-
-        elif event.action == "delete_load_balancers":
-            count = self._resolve_terminate_count(event)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.delete_load_balancer(resource.id)
-                self._record_refusal(event, resource, applied)
-
-        elif event.action == "update_load_balancers":
-            count = event.count or 1
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.update_load_balancer(resource.id, lcu_hours=event.lcu_hours)
-                self._record_refusal(event, resource, applied)
-
-        elif event.action == "create_volumes":
-            count = event.count or 1
-            volume_type: EBSVolumeType = getattr(event, "volume_type", None) or "gp3"
-            size_gb = getattr(event, "size_gb", None) or 100
-            iops = getattr(event, "iops", None)
-            throughput = getattr(event, "throughput", None)
-            tags = event.tags or {}
-
-            for _ in range(count):
-                self.create_volume(
-                    volume_type=volume_type,
-                    size_gb=size_gb,
-                    account_id=account_id,
-                    region=region,
-                    tags=tags,
-                    iops=iops,
-                    throughput=throughput,
-                )
-
-        elif event.action == "delete_volumes":
-            count = self._resolve_terminate_count(event)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.delete_volume(resource.id)
-                self._record_refusal(event, resource, applied)
-
-        elif event.action == "attach_volumes":
-            count = event.count or 1
-            # Select available volumes
-            selected_volumes = self._select_for_event(event, count)
-            # Get running instances to attach to
-            running_instances = [
-                r
-                for r in self.world.get_resources_by_state(ResourceState.RUNNING)
-                if isinstance(r, EC2Resource)
-            ]
-            # Attach volumes to instances (round-robin). With no running
-            # instance there is nothing to attach to, which is a refusal too.
-            for i, volume in enumerate(selected_volumes):
-                applied = False
-                if running_instances:
-                    instance = running_instances[i % len(running_instances)]
-                    applied = self.attach_volume(volume.id, instance.id)
-                self._record_refusal(event, volume, applied)
-
-        elif event.action == "detach_volumes":
-            count = event.count or 1
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.detach_volume(resource.id)
-                self._record_refusal(event, resource, applied)
-
-        elif event.action == "modify_volumes":
-            count = event.count or 1
-            new_size_gb = getattr(event, "new_size_gb", None) or getattr(event, "size_gb", None)
-            new_iops = getattr(event, "iops", None)
-            new_throughput = getattr(event, "throughput", None)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.modify_volume(
-                    resource.id,
-                    new_size_gb=new_size_gb,
-                    new_iops=new_iops,
-                    new_throughput=new_throughput,
-                )
-                self._record_refusal(event, resource, applied)
-
-        elif event.action == "create_functions":
-            count = event.count or 1
-            runtime = getattr(event, "runtime", None) or "python3.12"
-            memory_mb = getattr(event, "memory_mb", None) or 128
-            timeout_seconds = getattr(event, "timeout_seconds", None) or 3
-            handler = getattr(event, "handler", None) or "index.handler"
-            invocations_per_hour = getattr(event, "invocations_per_hour", None)
-            if invocations_per_hour is None:
-                invocations_per_hour = 1000
-            avg_duration_ms = getattr(event, "avg_duration_ms", None)
-            if avg_duration_ms is None:
-                avg_duration_ms = 100
-            tags = event.tags or {}
-
-            for _ in range(count):
-                self.create_function(
-                    function_name=self._generate_function_name(),
-                    runtime=runtime,
-                    memory_mb=memory_mb,
-                    timeout_seconds=timeout_seconds,
-                    account_id=account_id,
-                    region=region,
-                    tags=tags,
-                    handler=handler,
-                    invocations_per_hour=invocations_per_hour,
-                    avg_duration_ms=avg_duration_ms,
-                )
-
-        elif event.action == "delete_functions":
-            count = self._resolve_terminate_count(event)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.delete_function(resource.id)
-                self._record_refusal(event, resource, applied)
-
-        elif event.action == "invoke_functions":
-            invocations = getattr(event, "invocations_per_hour", None)
-            if invocations is None:
-                invocations = getattr(event, "invocation_count", None)
-            avg_duration_ms = getattr(event, "avg_duration_ms", None)
-            if invocations is None and avg_duration_ms is None:
-                invocations = 1000
-            selected = self._select_for_event(event, event.count or 1)
-            for resource in selected:
-                applied = self.invoke_function(
-                    resource.id,
-                    count=invocations,
-                    avg_duration_ms=avg_duration_ms,
-                )
-                self._record_refusal(event, resource, applied)
-
-        elif event.action == "create_tables":
-            count = event.count or 1
-            billing_mode = getattr(event, "billing_mode", None) or "PROVISIONED"
-            rcu = getattr(event, "rcu", None) or 5
-            wcu = getattr(event, "wcu", None) or 5
-            table_class = getattr(event, "table_class", None) or "STANDARD"
-            storage_gb = getattr(event, "storage_gb", None) or 1.0
-            tags = event.tags or {}
-
-            for _ in range(count):
-                self.create_table(
-                    table_name=self._generate_table_name(),
-                    billing_mode=billing_mode,
-                    account_id=account_id,
-                    region=region,
-                    tags=tags,
-                    rcu=rcu,
-                    wcu=wcu,
-                    table_class=table_class,
-                    storage_gb=storage_gb,
-                )
-
-        elif event.action == "delete_tables":
-            count = self._resolve_terminate_count(event)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.delete_table(resource.id)
-                self._record_refusal(event, resource, applied)
-
-        elif event.action == "update_table_capacity":
-            count = event.count or 1
-            rcu = getattr(event, "rcu", None)
-            wcu = getattr(event, "wcu", None)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.update_table_capacity(resource.id, rcu=rcu, wcu=wcu)
-                self._record_refusal(event, resource, applied)
-
-        # RDS actions
-        elif event.action == "create_rds_instances":
-            count = event.count or 1
-            db_instance_class = getattr(event, "db_instance_class", None) or "db.t3.medium"
-            db_engine = getattr(event, "engine", None) or "mysql"
-            engine_version = getattr(event, "engine_version", None) or "8.0"
-            allocated_storage = getattr(event, "allocated_storage", None) or 20
-            storage_type = getattr(event, "storage_type", None) or "gp2"
-            multi_az = getattr(event, "multi_az", None) or False
-            tags = event.tags or {}
-
-            for _ in range(count):
-                self.create_rds_instance(
-                    db_instance_identifier=self._generate_rds_instance_identifier(),
-                    db_instance_class=db_instance_class,
-                    engine=db_engine,
-                    engine_version=engine_version,
-                    allocated_storage=allocated_storage,
-                    storage_type=storage_type,
-                    multi_az=multi_az,
-                    account_id=account_id,
-                    region=region,
-                    tags=tags,
-                )
-
-        elif event.action == "delete_rds_instances":
-            count = self._resolve_terminate_count(event)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.delete_rds_instance(resource.id)
-                self._record_refusal(event, resource, applied)
-
-        elif event.action == "stop_rds_instances":
-            count = event.count or 1
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.stop_rds_instance(resource.id)
-                self._record_refusal(event, resource, applied)
-
-        elif event.action == "start_rds_instances":
-            count = event.count or 1
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.start_rds_instance(resource.id)
-                self._record_refusal(event, resource, applied)
-
-        # EKS actions
-        elif event.action == "create_eks_clusters":
-            count = event.count or 1
-            cluster_name = getattr(event, "cluster_name", None)
-            kubernetes_version = getattr(event, "kubernetes_version", None) or "1.29"
-            tags = event.tags or {}
-
-            for _ in range(count):
-                self.create_eks_cluster(
-                    cluster_name=cluster_name or self._generate_eks_cluster_name(),
-                    kubernetes_version=kubernetes_version,
-                    account_id=account_id,
-                    region=region,
-                    tags=tags,
-                )
-
-        elif event.action == "delete_eks_clusters":
-            count = self._resolve_terminate_count(event)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.delete_eks_cluster(resource.id)
-                self._record_refusal(event, resource, applied)
-
-        elif event.action == "create_eks_nodegroups":
-            count = event.count or 1
-            cluster_name = getattr(event, "cluster_name", None)
-            nodegroup_name = getattr(event, "nodegroup_name", None)
-            instance_types = getattr(event, "instance_types", None) or ["t3.medium"]
-            desired_size = getattr(event, "desired_size", None) or 2
-            min_size = getattr(event, "min_size", None) or 1
-            max_size = getattr(event, "max_size", None) or 3
-            disk_size = getattr(event, "disk_size", None) or 20
-            tags = event.tags or {}
-
-            # Find cluster if not specified
-            if not cluster_name:
-                eks_clusters = [
-                    r for r in self.world.resources.values() if isinstance(r, EKSClusterResource)
-                ]
-                if eks_clusters:
-                    cluster_name = eks_clusters[0].cluster_name
-
-            if cluster_name:
                 for _ in range(count):
-                    self.create_eks_nodegroup(
-                        cluster_name=cluster_name,
-                        nodegroup_name=nodegroup_name or self._generate_eks_nodegroup_name(),
-                        instance_types=instance_types
-                        if isinstance(instance_types, list)
-                        else [instance_types],
+                    self.launch_instance(
+                        instance_type=instance_type,
+                        account_id=account_id,
+                        region=region,
+                        tags=tags,
+                        operating_system=event.operating_system or "Linux",
+                        tenancy=event.tenancy or "Shared",
+                    )
+
+            elif event.action == "terminate_instances":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.terminate_instance(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "stop_instances":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.stop_instance(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "start_instances":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.start_instance(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "modify_tags":
+                count = event.count or 1
+                tags = event.tags or {}
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.modify_tags(resource.id, tags)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "modify_instance_type":
+                count = event.count or 1
+                new_instance_type = event.new_instance_type
+                if new_instance_type is None:
+                    return
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.modify_instance_type(resource.id, new_instance_type)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "create_load_balancers":
+                count = event.count or 1
+                lb_type = getattr(event, "lb_type", None) or "application"
+                scheme = getattr(event, "scheme", None) or "internet-facing"
+                tags = event.tags or {}
+
+                for _ in range(count):
+                    self.create_load_balancer(
+                        lb_type=lb_type,
+                        scheme=scheme,
+                        account_id=account_id,
+                        region=region,
+                        tags=tags,
+                    )
+
+            elif event.action == "delete_load_balancers":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_load_balancer(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "update_load_balancers":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_load_balancer(resource.id, lcu_hours=event.lcu_hours)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "create_volumes":
+                count = event.count or 1
+                volume_type: EBSVolumeType = getattr(event, "volume_type", None) or "gp3"
+                size_gb = getattr(event, "size_gb", None) or 100
+                iops = getattr(event, "iops", None)
+                throughput = getattr(event, "throughput", None)
+                tags = event.tags or {}
+
+                for _ in range(count):
+                    self.create_volume(
+                        volume_type=volume_type,
+                        size_gb=size_gb,
+                        account_id=account_id,
+                        region=region,
+                        tags=tags,
+                        iops=iops,
+                        throughput=throughput,
+                    )
+
+            elif event.action == "delete_volumes":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_volume(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "attach_volumes":
+                count = event.count or 1
+                # Select available volumes
+                selected_volumes = self._select_for_event(event, count)
+                # Get running instances to attach to
+                running_instances = [
+                    r
+                    for r in self.world.get_resources_by_state(ResourceState.RUNNING)
+                    if isinstance(r, EC2Resource)
+                ]
+                # Attach volumes to instances (round-robin). With no running
+                # instance there is nothing to attach to, which is a refusal too.
+                for i, volume in enumerate(selected_volumes):
+                    applied = False
+                    if running_instances:
+                        instance = running_instances[i % len(running_instances)]
+                        applied = self.attach_volume(volume.id, instance.id)
+                    self._record_refusal(event, volume, applied)
+
+            elif event.action == "detach_volumes":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.detach_volume(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "modify_volumes":
+                count = event.count or 1
+                new_size_gb = getattr(event, "new_size_gb", None) or getattr(event, "size_gb", None)
+                new_iops = getattr(event, "iops", None)
+                new_throughput = getattr(event, "throughput", None)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.modify_volume(
+                        resource.id,
+                        new_size_gb=new_size_gb,
+                        new_iops=new_iops,
+                        new_throughput=new_throughput,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "create_functions":
+                count = event.count or 1
+                runtime = getattr(event, "runtime", None) or "python3.12"
+                memory_mb = getattr(event, "memory_mb", None) or 128
+                timeout_seconds = getattr(event, "timeout_seconds", None) or 3
+                handler = getattr(event, "handler", None) or "index.handler"
+                invocations_per_hour = getattr(event, "invocations_per_hour", None)
+                if invocations_per_hour is None:
+                    invocations_per_hour = 1000
+                avg_duration_ms = getattr(event, "avg_duration_ms", None)
+                if avg_duration_ms is None:
+                    avg_duration_ms = 100
+                tags = event.tags or {}
+
+                for _ in range(count):
+                    self.create_function(
+                        function_name=self._generate_function_name(),
+                        runtime=runtime,
+                        memory_mb=memory_mb,
+                        timeout_seconds=timeout_seconds,
+                        account_id=account_id,
+                        region=region,
+                        tags=tags,
+                        handler=handler,
+                        invocations_per_hour=invocations_per_hour,
+                        avg_duration_ms=avg_duration_ms,
+                    )
+
+            elif event.action == "delete_functions":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_function(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "invoke_functions":
+                invocations = getattr(event, "invocations_per_hour", None)
+                if invocations is None:
+                    invocations = getattr(event, "invocation_count", None)
+                avg_duration_ms = getattr(event, "avg_duration_ms", None)
+                if invocations is None and avg_duration_ms is None:
+                    invocations = 1000
+                selected = self._select_for_event(event, event.count or 1)
+                for resource in selected:
+                    applied = self.invoke_function(
+                        resource.id,
+                        count=invocations,
+                        avg_duration_ms=avg_duration_ms,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "create_tables":
+                count = event.count or 1
+                billing_mode = getattr(event, "billing_mode", None) or "PROVISIONED"
+                rcu = getattr(event, "rcu", None) or 5
+                wcu = getattr(event, "wcu", None) or 5
+                table_class = getattr(event, "table_class", None) or "STANDARD"
+                storage_gb = getattr(event, "storage_gb", None) or 1.0
+                tags = event.tags or {}
+
+                for _ in range(count):
+                    self.create_table(
+                        table_name=self._generate_table_name(),
+                        billing_mode=billing_mode,
+                        account_id=account_id,
+                        region=region,
+                        tags=tags,
+                        rcu=rcu,
+                        wcu=wcu,
+                        table_class=table_class,
+                        storage_gb=storage_gb,
+                    )
+
+            elif event.action == "delete_tables":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_table(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "update_table_capacity":
+                count = event.count or 1
+                rcu = getattr(event, "rcu", None)
+                wcu = getattr(event, "wcu", None)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_table_capacity(resource.id, rcu=rcu, wcu=wcu)
+                    self._record_refusal(event, resource, applied)
+
+            # RDS actions
+            elif event.action == "create_rds_instances":
+                count = event.count or 1
+                db_instance_class = getattr(event, "db_instance_class", None) or "db.t3.medium"
+                db_engine = getattr(event, "engine", None) or "mysql"
+                engine_version = getattr(event, "engine_version", None) or "8.0"
+                allocated_storage = getattr(event, "allocated_storage", None) or 20
+                storage_type = getattr(event, "storage_type", None) or "gp2"
+                multi_az = getattr(event, "multi_az", None) or False
+                tags = event.tags or {}
+
+                for _ in range(count):
+                    self.create_rds_instance(
+                        db_instance_identifier=self._generate_rds_instance_identifier(),
+                        db_instance_class=db_instance_class,
+                        engine=db_engine,
+                        engine_version=engine_version,
+                        allocated_storage=allocated_storage,
+                        storage_type=storage_type,
+                        multi_az=multi_az,
+                        account_id=account_id,
+                        region=region,
+                        tags=tags,
+                    )
+
+            elif event.action == "delete_rds_instances":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_rds_instance(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "stop_rds_instances":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.stop_rds_instance(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "start_rds_instances":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.start_rds_instance(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            # EKS actions
+            elif event.action == "create_eks_clusters":
+                count = event.count or 1
+                cluster_name = getattr(event, "cluster_name", None)
+                kubernetes_version = getattr(event, "kubernetes_version", None) or "1.29"
+                tags = event.tags or {}
+
+                for _ in range(count):
+                    self.create_eks_cluster(
+                        cluster_name=cluster_name or self._generate_eks_cluster_name(),
+                        kubernetes_version=kubernetes_version,
+                        account_id=account_id,
+                        region=region,
+                        tags=tags,
+                    )
+
+            elif event.action == "delete_eks_clusters":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_eks_cluster(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "create_eks_nodegroups":
+                count = event.count or 1
+                cluster_name = getattr(event, "cluster_name", None)
+                nodegroup_name = getattr(event, "nodegroup_name", None)
+                instance_types = getattr(event, "instance_types", None) or ["t3.medium"]
+                desired_size = getattr(event, "desired_size", None) or 2
+                min_size = getattr(event, "min_size", None) or 1
+                max_size = getattr(event, "max_size", None) or 3
+                disk_size = getattr(event, "disk_size", None) or 20
+                tags = event.tags or {}
+
+                # Find cluster if not specified
+                if not cluster_name:
+                    eks_clusters = [
+                        r
+                        for r in self.world.resources.values()
+                        if isinstance(r, EKSClusterResource)
+                    ]
+                    if eks_clusters:
+                        cluster_name = eks_clusters[0].cluster_name
+
+                if cluster_name:
+                    for _ in range(count):
+                        self.create_eks_nodegroup(
+                            cluster_name=cluster_name,
+                            nodegroup_name=nodegroup_name or self._generate_eks_nodegroup_name(),
+                            instance_types=instance_types
+                            if isinstance(instance_types, list)
+                            else [instance_types],
+                            desired_size=desired_size,
+                            min_size=min_size,
+                            max_size=max_size,
+                            disk_size=disk_size,
+                            account_id=account_id,
+                            region=region,
+                            tags=tags,
+                        )
+
+            elif event.action == "delete_eks_nodegroups":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_eks_nodegroup(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "scale_eks_nodegroups":
+                count = event.count or 1
+                desired_size = getattr(event, "desired_size", None)
+                min_size = getattr(event, "min_size", None)
+                max_size = getattr(event, "max_size", None)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.scale_eks_nodegroup(
+                        resource.id,
                         desired_size=desired_size,
                         min_size=min_size,
                         max_size=max_size,
-                        disk_size=disk_size,
-                        account_id=account_id,
-                        region=region,
-                        tags=tags,
                     )
+                    self._record_refusal(event, resource, applied)
 
-        elif event.action == "delete_eks_nodegroups":
-            count = self._resolve_terminate_count(event)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.delete_eks_nodegroup(resource.id)
-                self._record_refusal(event, resource, applied)
+            # ECS actions
+            elif event.action == "create_ecs_clusters":
+                count = event.count or 1
+                cluster_name = getattr(event, "cluster_name", None)
+                tags = event.tags or {}
 
-        elif event.action == "scale_eks_nodegroups":
-            count = event.count or 1
-            desired_size = getattr(event, "desired_size", None)
-            min_size = getattr(event, "min_size", None)
-            max_size = getattr(event, "max_size", None)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.scale_eks_nodegroup(
-                    resource.id,
-                    desired_size=desired_size,
-                    min_size=min_size,
-                    max_size=max_size,
-                )
-                self._record_refusal(event, resource, applied)
-
-        # ECS actions
-        elif event.action == "create_ecs_clusters":
-            count = event.count or 1
-            cluster_name = getattr(event, "cluster_name", None)
-            tags = event.tags or {}
-
-            for _ in range(count):
-                # A single explicit cluster_name is used as-is. With count > 1 it
-                # is treated as a base name and suffixed per instance (same
-                # base-name-or-generate idiom as every other create_* dispatcher
-                # in this file) so a batch create can't mint colliding ARNs -
-                # AWS cluster names must be unique per account+region.
-                resolved_cluster_name = (
-                    self._generate_ecs_cluster_name(cluster_name)
-                    if cluster_name and count > 1
-                    else cluster_name or self._generate_ecs_cluster_name()
-                )
-                self.create_ecs_cluster(
-                    cluster_name=resolved_cluster_name,
-                    account_id=account_id,
-                    region=region,
-                    tags=tags,
-                )
-
-        elif event.action == "delete_ecs_clusters":
-            count = self._resolve_terminate_count(event)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.delete_ecs_cluster(resource.id)
-                self._record_refusal(event, resource, applied)
-
-        elif event.action == "create_ecs_services":
-            count = event.count or 1
-            cluster_name = getattr(event, "cluster_name", None)
-            service_name = getattr(event, "service_name", None)
-            task_definition = getattr(event, "task_definition", None) or "app-task:1"
-            desired_count = getattr(event, "desired_size", None) or 1
-            launch_type = getattr(event, "launch_type", None) or "FARGATE"
-            cpu = getattr(event, "cpu", None) or "256"
-            memory = getattr(event, "memory", None) or "512"
-            tags = event.tags or {}
-
-            # Find cluster if not specified
-            if not cluster_name:
-                ecs_clusters = [
-                    r for r in self.world.resources.values() if isinstance(r, ECSClusterResource)
-                ]
-                if ecs_clusters:
-                    cluster_name = ecs_clusters[0].cluster_name
-
-            if cluster_name:
                 for _ in range(count):
-                    # A single explicit service_name is used as-is (the common
-                    # case of naming one specific service). With count > 1 it is
-                    # treated as a base name and suffixed per instance, same as
-                    # every other base-name-or-generate helper in this file, so a
-                    # batch create doesn't mint colliding ARNs - AWS requires
-                    # service names to be unique per (cluster, ACTIVE service).
-                    resolved_service_name = (
-                        self._generate_ecs_service_name(service_name)
-                        if service_name and count > 1
-                        else service_name or self._generate_ecs_service_name()
+                    # A single explicit cluster_name is used as-is. With count > 1 it
+                    # is treated as a base name and suffixed per instance (same
+                    # base-name-or-generate idiom as every other create_* dispatcher
+                    # in this file) so a batch create can't mint colliding ARNs -
+                    # AWS cluster names must be unique per account+region.
+                    resolved_cluster_name = (
+                        self._generate_ecs_cluster_name(cluster_name)
+                        if cluster_name and count > 1
+                        else cluster_name or self._generate_ecs_cluster_name()
                     )
-                    self.create_ecs_service(
-                        cluster_name=cluster_name,
-                        service_name=resolved_service_name,
-                        task_definition=task_definition,
-                        desired_count=desired_count,
-                        launch_type=launch_type,
-                        cpu=cpu,
-                        memory=memory,
+                    self.create_ecs_cluster(
+                        cluster_name=resolved_cluster_name,
                         account_id=account_id,
                         region=region,
                         tags=tags,
                     )
 
-        elif event.action == "delete_ecs_services":
-            count = self._resolve_terminate_count(event)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.delete_ecs_service(resource.id)
-                self._record_refusal(event, resource, applied)
+            elif event.action == "delete_ecs_clusters":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_ecs_cluster(resource.id)
+                    self._record_refusal(event, resource, applied)
 
-        elif event.action == "update_ecs_services":
-            count = event.count or 1
-            desired_count = getattr(event, "desired_size", None)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.update_ecs_service(resource.id, desired_count=desired_count)
-                self._record_refusal(event, resource, applied)
+            elif event.action == "create_ecs_services":
+                count = event.count or 1
+                cluster_name = getattr(event, "cluster_name", None)
+                service_name = getattr(event, "service_name", None)
+                task_definition = getattr(event, "task_definition", None) or "app-task:1"
+                desired_count = getattr(event, "desired_size", None) or 1
+                launch_type = getattr(event, "launch_type", None) or "FARGATE"
+                cpu = getattr(event, "cpu", None) or "256"
+                memory = getattr(event, "memory", None) or "512"
+                tags = event.tags or {}
 
-        elif event.action == "run_ecs_tasks":
-            count = event.count or 1
-            cluster_name = getattr(event, "cluster_name", None)
-            task_definition = getattr(event, "task_definition", None) or "app-task:1"
-            launch_type = getattr(event, "launch_type", None) or "FARGATE"
-            cpu = getattr(event, "cpu", None) or "256"
-            memory = getattr(event, "memory", None) or "512"
-            tags = event.tags or {}
+                # Find cluster if not specified
+                if not cluster_name:
+                    ecs_clusters = [
+                        r
+                        for r in self.world.resources.values()
+                        if isinstance(r, ECSClusterResource)
+                    ]
+                    if ecs_clusters:
+                        cluster_name = ecs_clusters[0].cluster_name
 
-            # Find cluster if not specified
-            if not cluster_name:
-                ecs_clusters = [
-                    r for r in self.world.resources.values() if isinstance(r, ECSClusterResource)
-                ]
-                if ecs_clusters:
-                    cluster_name = ecs_clusters[0].cluster_name
+                if cluster_name:
+                    for _ in range(count):
+                        # A single explicit service_name is used as-is (the common
+                        # case of naming one specific service). With count > 1 it is
+                        # treated as a base name and suffixed per instance, same as
+                        # every other base-name-or-generate helper in this file, so a
+                        # batch create doesn't mint colliding ARNs - AWS requires
+                        # service names to be unique per (cluster, ACTIVE service).
+                        resolved_service_name = (
+                            self._generate_ecs_service_name(service_name)
+                            if service_name and count > 1
+                            else service_name or self._generate_ecs_service_name()
+                        )
+                        self.create_ecs_service(
+                            cluster_name=cluster_name,
+                            service_name=resolved_service_name,
+                            task_definition=task_definition,
+                            desired_count=desired_count,
+                            launch_type=launch_type,
+                            cpu=cpu,
+                            memory=memory,
+                            account_id=account_id,
+                            region=region,
+                            tags=tags,
+                        )
 
-            if cluster_name:
+            elif event.action == "delete_ecs_services":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_ecs_service(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "update_ecs_services":
+                count = event.count or 1
+                desired_count = getattr(event, "desired_size", None)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_ecs_service(resource.id, desired_count=desired_count)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "run_ecs_tasks":
+                count = event.count or 1
+                cluster_name = getattr(event, "cluster_name", None)
+                task_definition = getattr(event, "task_definition", None) or "app-task:1"
+                launch_type = getattr(event, "launch_type", None) or "FARGATE"
+                cpu = getattr(event, "cpu", None) or "256"
+                memory = getattr(event, "memory", None) or "512"
+                tags = event.tags or {}
+
+                # Find cluster if not specified
+                if not cluster_name:
+                    ecs_clusters = [
+                        r
+                        for r in self.world.resources.values()
+                        if isinstance(r, ECSClusterResource)
+                    ]
+                    if ecs_clusters:
+                        cluster_name = ecs_clusters[0].cluster_name
+
+                if cluster_name:
+                    for _ in range(count):
+                        self.run_ecs_task(
+                            cluster_name=cluster_name,
+                            task_definition=task_definition,
+                            launch_type=launch_type,
+                            cpu=cpu,
+                            memory=memory,
+                            account_id=account_id,
+                            region=region,
+                            tags=tags,
+                        )
+
+            elif event.action == "stop_ecs_tasks":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.stop_ecs_task(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            # ElastiCache actions
+            elif event.action == "create_elasticache_clusters":
+                count = event.count or 1
+                engine = getattr(event, "engine", None) or "redis"
+                node_type = getattr(event, "node_type", None) or "cache.t3.micro"
+                num_cache_nodes = getattr(event, "num_cache_nodes", None) or 1
+                engine_version = getattr(event, "engine_version", None) or "7.0"
+                tags = event.tags or {}
+
                 for _ in range(count):
-                    self.run_ecs_task(
-                        cluster_name=cluster_name,
-                        task_definition=task_definition,
-                        launch_type=launch_type,
-                        cpu=cpu,
-                        memory=memory,
+                    cluster_id = self._generate_elasticache_cluster_id()
+                    self.create_elasticache_cluster(
+                        cluster_id=cluster_id,
+                        engine=engine,
+                        node_type=node_type,
                         account_id=account_id,
                         region=region,
+                        num_cache_nodes=num_cache_nodes,
+                        engine_version=engine_version,
                         tags=tags,
                     )
 
-        elif event.action == "stop_ecs_tasks":
-            count = event.count or 1
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.stop_ecs_task(resource.id)
-                self._record_refusal(event, resource, applied)
+            elif event.action == "delete_elasticache_clusters":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_elasticache_cluster(resource.id)
+                    self._record_refusal(event, resource, applied)
 
-        # ElastiCache actions
-        elif event.action == "create_elasticache_clusters":
-            count = event.count or 1
-            engine = getattr(event, "engine", None) or "redis"
-            node_type = getattr(event, "node_type", None) or "cache.t3.micro"
-            num_cache_nodes = getattr(event, "num_cache_nodes", None) or 1
-            engine_version = getattr(event, "engine_version", None) or "7.0"
-            tags = event.tags or {}
+            elif event.action == "modify_elasticache_clusters":
+                count = event.count or 1
+                num_cache_nodes = getattr(event, "num_cache_nodes", None)
+                node_type = getattr(event, "node_type", None)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.modify_elasticache_cluster(
+                        resource.id,
+                        num_cache_nodes=num_cache_nodes,
+                        node_type=node_type,
+                    )
+                    self._record_refusal(event, resource, applied)
 
-            for _ in range(count):
-                cluster_id = self._generate_elasticache_cluster_id()
-                self.create_elasticache_cluster(
-                    cluster_id=cluster_id,
-                    engine=engine,
-                    node_type=node_type,
-                    account_id=account_id,
-                    region=region,
-                    num_cache_nodes=num_cache_nodes,
-                    engine_version=engine_version,
-                    tags=tags,
-                )
+            # OpenSearch actions
+            elif event.action == "create_opensearch_domains":
+                count = event.count or 1
+                domain_name = getattr(event, "domain_name", None)
+                engine_version = getattr(event, "engine_version", None) or "OpenSearch_2.11"
+                instance_type = getattr(event, "instance_type", None) or "m5.large.search"
+                instance_count = getattr(event, "instance_count", None) or 2
+                ebs_volume_size = getattr(event, "ebs_volume_size", None) or 100
+                ebs_volume_type = getattr(event, "ebs_volume_type", None) or "gp3"
+                dedicated_master_enabled = getattr(event, "dedicated_master_enabled", None) or False
+                dedicated_master_type = getattr(event, "dedicated_master_type", None)
+                dedicated_master_count = getattr(event, "dedicated_master_count", None) or 0
+                tags = event.tags or {}
 
-        elif event.action == "delete_elasticache_clusters":
-            count = self._resolve_terminate_count(event)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.delete_elasticache_cluster(resource.id)
-                self._record_refusal(event, resource, applied)
+                for _ in range(count):
+                    self.create_opensearch_domain(
+                        domain_name=domain_name or self._generate_opensearch_domain_name(),
+                        engine_version=engine_version,
+                        instance_type=instance_type,
+                        instance_count=instance_count,
+                        account_id=account_id,
+                        region=region,
+                        tags=tags,
+                        dedicated_master_enabled=dedicated_master_enabled,
+                        dedicated_master_type=dedicated_master_type,
+                        dedicated_master_count=dedicated_master_count,
+                        ebs_enabled=True,
+                        ebs_volume_type=ebs_volume_type,
+                        ebs_volume_size=ebs_volume_size,
+                    )
 
-        elif event.action == "modify_elasticache_clusters":
-            count = event.count or 1
-            num_cache_nodes = getattr(event, "num_cache_nodes", None)
-            node_type = getattr(event, "node_type", None)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.modify_elasticache_cluster(
-                    resource.id,
-                    num_cache_nodes=num_cache_nodes,
-                    node_type=node_type,
-                )
-                self._record_refusal(event, resource, applied)
+            elif event.action == "delete_opensearch_domains":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_opensearch_domain(resource.id)
+                    self._record_refusal(event, resource, applied)
 
-        # OpenSearch actions
-        elif event.action == "create_opensearch_domains":
-            count = event.count or 1
-            domain_name = getattr(event, "domain_name", None)
-            engine_version = getattr(event, "engine_version", None) or "OpenSearch_2.11"
-            instance_type = getattr(event, "instance_type", None) or "m5.large.search"
-            instance_count = getattr(event, "instance_count", None) or 2
-            ebs_volume_size = getattr(event, "ebs_volume_size", None) or 100
-            ebs_volume_type = getattr(event, "ebs_volume_type", None) or "gp3"
-            dedicated_master_enabled = getattr(event, "dedicated_master_enabled", None) or False
-            dedicated_master_type = getattr(event, "dedicated_master_type", None)
-            dedicated_master_count = getattr(event, "dedicated_master_count", None) or 0
-            tags = event.tags or {}
+            elif event.action == "update_opensearch_domains":
+                count = event.count or 1
+                update_instance_type: str | None = getattr(event, "instance_type", None)
+                update_instance_count: int | None = getattr(event, "instance_count", None)
+                update_ebs_volume_size: int | None = getattr(event, "ebs_volume_size", None)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_opensearch_domain(
+                        resource.id,
+                        instance_type=update_instance_type,
+                        instance_count=update_instance_count,
+                        ebs_volume_size=update_ebs_volume_size,
+                    )
+                    self._record_refusal(event, resource, applied)
 
-            for _ in range(count):
-                self.create_opensearch_domain(
-                    domain_name=domain_name or self._generate_opensearch_domain_name(),
-                    engine_version=engine_version,
-                    instance_type=instance_type,
-                    instance_count=instance_count,
-                    account_id=account_id,
-                    region=region,
-                    tags=tags,
-                    dedicated_master_enabled=dedicated_master_enabled,
-                    dedicated_master_type=dedicated_master_type,
-                    dedicated_master_count=dedicated_master_count,
-                    ebs_enabled=True,
-                    ebs_volume_type=ebs_volume_type,
-                    ebs_volume_size=ebs_volume_size,
-                )
+            # S3 actions
+            elif event.action == "create_s3_buckets":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                for _ in range(count):
+                    self.create_s3_bucket(
+                        bucket_name=event.bucket_name
+                        or friendly_name(self.world.random.randint(100000, 999999), "bucket"),
+                        account_id=account.id,
+                        region=region,
+                        tags=event.tags or {},
+                        storage_class=event.storage_class or "STANDARD",
+                        versioning_enabled=event.versioning_enabled or False,
+                        encryption_enabled=event.encryption_enabled or False,
+                    )
 
-        elif event.action == "delete_opensearch_domains":
-            count = self._resolve_terminate_count(event)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.delete_opensearch_domain(resource.id)
-                self._record_refusal(event, resource, applied)
+            elif event.action == "delete_s3_buckets":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_s3_bucket(resource.id)
+                    self._record_refusal(event, resource, applied)
 
-        elif event.action == "update_opensearch_domains":
-            count = event.count or 1
-            update_instance_type: str | None = getattr(event, "instance_type", None)
-            update_instance_count: int | None = getattr(event, "instance_count", None)
-            update_ebs_volume_size: int | None = getattr(event, "ebs_volume_size", None)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.update_opensearch_domain(
-                    resource.id,
-                    instance_type=update_instance_type,
-                    instance_count=update_instance_count,
-                    ebs_volume_size=update_ebs_volume_size,
-                )
-                self._record_refusal(event, resource, applied)
+            elif event.action == "update_s3_bucket_storage":
+                count = event.count or 1
+                storage_bytes = (event.storage_gb or 100) * 1_073_741_824  # Convert GB to bytes
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_s3_bucket_storage(
+                        resource.id,
+                        storage_bytes=storage_bytes,
+                        storage_class=event.storage_class,
+                    )
+                    self._record_refusal(event, resource, applied)
 
-        # S3 actions
-        elif event.action == "create_s3_buckets":
-            count = event.count or 1
-            account, region = self._resolve_placement(event.account_id)
-            for _ in range(count):
-                self.create_s3_bucket(
-                    bucket_name=event.bucket_name
-                    or friendly_name(self.world.random.randint(100000, 999999), "bucket"),
-                    account_id=account.id,
-                    region=region,
-                    tags=event.tags or {},
-                    storage_class=event.storage_class or "STANDARD",
-                    versioning_enabled=event.versioning_enabled or False,
-                    encryption_enabled=event.encryption_enabled or False,
-                )
+            # SQS actions
+            elif event.action == "create_sqs_queues":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                for _ in range(count):
+                    self.create_sqs_queue(
+                        queue_name=event.queue_name
+                        or friendly_name(self.world.random.randint(100000, 999999), "queue"),
+                        account_id=account.id,
+                        region=region,
+                        tags=event.tags or {},
+                        fifo_queue=event.fifo_queue or False,
+                        message_retention_seconds=event.message_retention_seconds or 345600,
+                        visibility_timeout_seconds=event.visibility_timeout or 30,
+                    )
 
-        elif event.action == "delete_s3_buckets":
-            count = self._resolve_terminate_count(event)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.delete_s3_bucket(resource.id)
-                self._record_refusal(event, resource, applied)
+            elif event.action == "delete_sqs_queues":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_sqs_queue(resource.id)
+                    self._record_refusal(event, resource, applied)
 
-        elif event.action == "update_s3_bucket_storage":
-            count = event.count or 1
-            storage_bytes = (event.storage_gb or 100) * 1_073_741_824  # Convert GB to bytes
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.update_s3_bucket_storage(
-                    resource.id,
-                    storage_bytes=storage_bytes,
-                    storage_class=event.storage_class,
-                )
-                self._record_refusal(event, resource, applied)
+            elif event.action == "update_sqs_queues":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_sqs_queue(
+                        resource.id, monthly_requests=event.monthly_requests
+                    )
+                    self._record_refusal(event, resource, applied)
 
-        # SQS actions
-        elif event.action == "create_sqs_queues":
-            count = event.count or 1
-            account, region = self._resolve_placement(event.account_id)
-            for _ in range(count):
-                self.create_sqs_queue(
-                    queue_name=event.queue_name
-                    or friendly_name(self.world.random.randint(100000, 999999), "queue"),
-                    account_id=account.id,
-                    region=region,
-                    tags=event.tags or {},
-                    fifo_queue=event.fifo_queue or False,
-                    message_retention_seconds=event.message_retention_seconds or 345600,
-                    visibility_timeout_seconds=event.visibility_timeout or 30,
-                )
+            # SNS actions
+            elif event.action == "create_sns_topics":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                for _ in range(count):
+                    self.create_sns_topic(
+                        topic_name=event.topic_name
+                        or friendly_name(self.world.random.randint(100000, 999999), "topic"),
+                        account_id=account.id,
+                        region=region,
+                        tags=event.tags or {},
+                        fifo_topic=event.fifo_topic or False,
+                    )
 
-        elif event.action == "delete_sqs_queues":
-            count = self._resolve_terminate_count(event)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.delete_sqs_queue(resource.id)
-                self._record_refusal(event, resource, applied)
+            elif event.action == "delete_sns_topics":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_sns_topic(resource.id)
+                    self._record_refusal(event, resource, applied)
 
-        elif event.action == "update_sqs_queues":
-            count = event.count or 1
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.update_sqs_queue(
-                    resource.id, monthly_requests=event.monthly_requests
-                )
-                self._record_refusal(event, resource, applied)
+            elif event.action == "update_sns_topics":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_sns_topic(
+                        resource.id,
+                        monthly_notifications=event.monthly_notifications,
+                    )
+                    self._record_refusal(event, resource, applied)
 
-        # SNS actions
-        elif event.action == "create_sns_topics":
-            count = event.count or 1
-            account, region = self._resolve_placement(event.account_id)
-            for _ in range(count):
-                self.create_sns_topic(
-                    topic_name=event.topic_name
-                    or friendly_name(self.world.random.randint(100000, 999999), "topic"),
-                    account_id=account.id,
-                    region=region,
-                    tags=event.tags or {},
-                    fifo_topic=event.fifo_topic or False,
-                )
+            # NAT Gateway actions
+            elif event.action == "create_nat_gateways":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                for _ in range(count):
+                    self.create_nat_gateway(
+                        account_id=account.id,
+                        region=region,
+                        subnet_id=event.subnet_id
+                        or f"subnet-{self.world.random.randint(100000, 999999):x}",
+                        connectivity_type=cast(
+                            Literal["public", "private"], event.connectivity_type or "public"
+                        ),
+                        tags=event.tags or {},
+                    )
 
-        elif event.action == "delete_sns_topics":
-            count = self._resolve_terminate_count(event)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.delete_sns_topic(resource.id)
-                self._record_refusal(event, resource, applied)
+            elif event.action == "delete_nat_gateways":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_nat_gateway(resource.id)
+                    self._record_refusal(event, resource, applied)
 
-        elif event.action == "update_sns_topics":
-            count = event.count or 1
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.update_sns_topic(
-                    resource.id,
-                    monthly_notifications=event.monthly_notifications,
-                )
-                self._record_refusal(event, resource, applied)
+            elif event.action == "update_nat_gateways":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_nat_gateway(
+                        resource.id, data_processed_gb=event.data_transfer_gb
+                    )
+                    self._record_refusal(event, resource, applied)
 
-        # NAT Gateway actions
-        elif event.action == "create_nat_gateways":
-            count = event.count or 1
-            account, region = self._resolve_placement(event.account_id)
-            for _ in range(count):
-                self.create_nat_gateway(
-                    account_id=account.id,
-                    region=region,
-                    subnet_id=event.subnet_id
-                    or f"subnet-{self.world.random.randint(100000, 999999):x}",
-                    connectivity_type=cast(
-                        Literal["public", "private"], event.connectivity_type or "public"
-                    ),
-                    tags=event.tags or {},
-                )
+            # CloudWatch Logs actions
+            elif event.action == "create_log_groups":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                for _ in range(count):
+                    self.create_log_group(
+                        log_group_name=event.log_group_name
+                        or friendly_name(self.world.random.randint(100000, 999999), "log-group"),
+                        account_id=account.id,
+                        region=region,
+                        tags=event.tags or {},
+                        retention_days=event.retention_days,
+                        stored_bytes=event.stored_bytes or 0,
+                        ingested_bytes_per_month=event.ingested_bytes_per_month or 0,
+                    )
 
-        elif event.action == "delete_nat_gateways":
-            count = self._resolve_terminate_count(event)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.delete_nat_gateway(resource.id)
-                self._record_refusal(event, resource, applied)
+            elif event.action == "delete_log_groups":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_log_group(resource.id)
+                    self._record_refusal(event, resource, applied)
 
-        elif event.action == "update_nat_gateways":
-            count = event.count or 1
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.update_nat_gateway(
-                    resource.id, data_processed_gb=event.data_transfer_gb
-                )
-                self._record_refusal(event, resource, applied)
+            elif event.action == "update_log_group_retention":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_log_group_retention(
+                        resource.id, retention_days=event.retention_days or 30
+                    )
+                    self._record_refusal(event, resource, applied)
 
-        # CloudWatch Logs actions
-        elif event.action == "create_log_groups":
-            count = event.count or 1
-            account, region = self._resolve_placement(event.account_id)
-            for _ in range(count):
-                self.create_log_group(
-                    log_group_name=event.log_group_name
-                    or friendly_name(self.world.random.randint(100000, 999999), "log-group"),
-                    account_id=account.id,
-                    region=region,
-                    tags=event.tags or {},
-                    retention_days=event.retention_days,
-                    stored_bytes=event.stored_bytes or 0,
-                    ingested_bytes_per_month=event.ingested_bytes_per_month or 0,
-                )
+            # API Gateway actions
+            elif event.action == "create_api_gateways":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                for _ in range(count):
+                    self.create_api_gateway(
+                        api_type=cast(
+                            Literal["REST", "HTTP", "WEBSOCKET"], event.api_type or "REST"
+                        ),
+                        account_id=account.id,
+                        region=region,
+                        tags=event.tags or {},
+                        name=event.api_name
+                        or friendly_name(self.world.random.randint(100000, 999999), "api"),
+                        endpoint_type=cast(
+                            Literal["REGIONAL", "EDGE", "PRIVATE"],
+                            event.endpoint_type or "REGIONAL",
+                        ),
+                        monthly_requests=event.monthly_requests or 1000000,
+                    )
 
-        elif event.action == "delete_log_groups":
-            count = self._resolve_terminate_count(event)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.delete_log_group(resource.id)
-                self._record_refusal(event, resource, applied)
+            elif event.action == "delete_api_gateways":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_api_gateway(resource.id)
+                    self._record_refusal(event, resource, applied)
 
-        elif event.action == "update_log_group_retention":
-            count = event.count or 1
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.update_log_group_retention(
-                    resource.id, retention_days=event.retention_days or 30
-                )
-                self._record_refusal(event, resource, applied)
+            elif event.action == "update_api_gateways":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_api_gateway(
+                        resource.id,
+                        monthly_requests=event.monthly_requests,
+                    )
+                    self._record_refusal(event, resource, applied)
 
-        # API Gateway actions
-        elif event.action == "create_api_gateways":
-            count = event.count or 1
-            account, region = self._resolve_placement(event.account_id)
-            for _ in range(count):
-                self.create_api_gateway(
-                    api_type=cast(Literal["REST", "HTTP", "WEBSOCKET"], event.api_type or "REST"),
-                    account_id=account.id,
-                    region=region,
-                    tags=event.tags or {},
-                    name=event.api_name
-                    or friendly_name(self.world.random.randint(100000, 999999), "api"),
-                    endpoint_type=cast(
-                        Literal["REGIONAL", "EDGE", "PRIVATE"], event.endpoint_type or "REGIONAL"
-                    ),
-                    monthly_requests=event.monthly_requests or 1000000,
-                )
+            # CloudFront actions
+            elif event.action == "create_cloudfront_distributions":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                for _ in range(count):
+                    self.create_cloudfront_distribution(
+                        account_id=account.id,
+                        region=region,
+                        origin_domain=event.origin_domain
+                        or f"origin-{self.world.random.randint(100000, 999999)}.example.com",
+                        price_class=cast(
+                            Literal["PriceClass_All", "PriceClass_200", "PriceClass_100"],
+                            event.price_class or "PriceClass_All",
+                        ),
+                        data_transfer_gb=event.data_transfer_gb or 100.0,
+                        tags=event.tags or {},
+                    )
 
-        elif event.action == "delete_api_gateways":
-            count = self._resolve_terminate_count(event)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.delete_api_gateway(resource.id)
-                self._record_refusal(event, resource, applied)
+            elif event.action == "delete_cloudfront_distributions":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_cloudfront_distribution(resource.id)
+                    self._record_refusal(event, resource, applied)
 
-        elif event.action == "update_api_gateways":
-            count = event.count or 1
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.update_api_gateway(
-                    resource.id,
-                    monthly_requests=event.monthly_requests,
-                )
-                self._record_refusal(event, resource, applied)
+            elif event.action == "disable_cloudfront_distributions":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.disable_cloudfront_distribution(resource.id)
+                    self._record_refusal(event, resource, applied)
 
-        # CloudFront actions
-        elif event.action == "create_cloudfront_distributions":
-            count = event.count or 1
-            account, region = self._resolve_placement(event.account_id)
-            for _ in range(count):
-                self.create_cloudfront_distribution(
-                    account_id=account.id,
-                    region=region,
-                    origin_domain=event.origin_domain
-                    or f"origin-{self.world.random.randint(100000, 999999)}.example.com",
-                    price_class=cast(
-                        Literal["PriceClass_All", "PriceClass_200", "PriceClass_100"],
-                        event.price_class or "PriceClass_All",
-                    ),
-                    data_transfer_gb=event.data_transfer_gb or 100.0,
-                    tags=event.tags or {},
-                )
+            # Secrets Manager actions
+            elif event.action == "create_secrets":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                for _ in range(count):
+                    self.create_secret(
+                        secret_name=event.secret_name
+                        or friendly_name(self.world.random.randint(100000, 999999), "secret"),
+                        account_id=account.id,
+                        region=region,
+                        tags=event.tags or {},
+                        rotation_enabled=event.rotation_enabled or False,
+                        monthly_api_calls=event.monthly_api_calls or 10000,
+                    )
 
-        elif event.action == "delete_cloudfront_distributions":
-            count = self._resolve_terminate_count(event)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.delete_cloudfront_distribution(resource.id)
-                self._record_refusal(event, resource, applied)
+            elif event.action == "delete_secrets":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_secret(resource.id)
+                    self._record_refusal(event, resource, applied)
 
-        elif event.action == "disable_cloudfront_distributions":
-            count = event.count or 1
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.disable_cloudfront_distribution(resource.id)
-                self._record_refusal(event, resource, applied)
+            elif event.action == "update_secrets":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_secret(
+                        resource.id, monthly_api_calls=event.monthly_api_calls
+                    )
+                    self._record_refusal(event, resource, applied)
 
-        # Secrets Manager actions
-        elif event.action == "create_secrets":
-            count = event.count or 1
-            account, region = self._resolve_placement(event.account_id)
-            for _ in range(count):
-                self.create_secret(
-                    secret_name=event.secret_name
-                    or friendly_name(self.world.random.randint(100000, 999999), "secret"),
-                    account_id=account.id,
-                    region=region,
-                    tags=event.tags or {},
-                    rotation_enabled=event.rotation_enabled or False,
-                    monthly_api_calls=event.monthly_api_calls or 10000,
-                )
+            # KMS actions
+            elif event.action == "create_kms_keys":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                for _ in range(count):
+                    self.create_kms_key(
+                        account_id=account.id,
+                        region=region,
+                        tags=event.tags or {},
+                        key_spec=cast(
+                            Literal["SYMMETRIC_DEFAULT", "RSA_2048", "RSA_4096", "ECC_NIST_P256"],
+                            event.key_spec or "SYMMETRIC_DEFAULT",
+                        ),
+                        key_usage=cast(
+                            Literal["ENCRYPT_DECRYPT", "SIGN_VERIFY"],
+                            event.key_usage or "ENCRYPT_DECRYPT",
+                        ),
+                    )
 
-        elif event.action == "delete_secrets":
-            count = self._resolve_terminate_count(event)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.delete_secret(resource.id)
-                self._record_refusal(event, resource, applied)
+            elif event.action == "delete_kms_keys":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_kms_key(
+                        resource.id, pending_window_days=event.pending_window_days or 30
+                    )
+                    self._record_refusal(event, resource, applied)
 
-        elif event.action == "update_secrets":
-            count = event.count or 1
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.update_secret(resource.id, monthly_api_calls=event.monthly_api_calls)
-                self._record_refusal(event, resource, applied)
+            elif event.action == "cancel_kms_key_deletions":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.cancel_kms_key_deletion(resource.id)
+                    self._record_refusal(event, resource, applied)
 
-        # KMS actions
-        elif event.action == "create_kms_keys":
-            count = event.count or 1
-            account, region = self._resolve_placement(event.account_id)
-            for _ in range(count):
-                self.create_kms_key(
-                    account_id=account.id,
-                    region=region,
-                    tags=event.tags or {},
-                    key_spec=cast(
-                        Literal["SYMMETRIC_DEFAULT", "RSA_2048", "RSA_4096", "ECC_NIST_P256"],
-                        event.key_spec or "SYMMETRIC_DEFAULT",
-                    ),
-                    key_usage=cast(
-                        Literal["ENCRYPT_DECRYPT", "SIGN_VERIFY"],
-                        event.key_usage or "ENCRYPT_DECRYPT",
-                    ),
-                )
+            # Amazon Bedrock actions
+            elif event.action == "create_bedrock_endpoints":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                for _ in range(count):
+                    endpoint_name = getattr(event, "endpoint_name", None) or friendly_name(
+                        self.world.random.randint(100000, 999999), "bedrock"
+                    )
+                    provider = getattr(event, "provider", None) or "Amazon"
+                    model_id = (
+                        getattr(event, "model_id", None)
+                        or getattr(event, "model", None)
+                        or "Nova 2.0 Lite"
+                    )
+                    tier = str(getattr(event, "tier", None) or "standard")
+                    raw_in = getattr(event, "hourly_input_tokens", None)
+                    hourly_in = int(raw_in) if raw_in is not None else 100000
+                    raw_out = getattr(event, "hourly_output_tokens", None)
+                    hourly_out = int(raw_out) if raw_out is not None else 20000
+                    raw_cr = getattr(event, "hourly_cache_read_tokens", None)
+                    hourly_cr = int(raw_cr) if raw_cr is not None else 0
+                    raw_cw = getattr(event, "hourly_cache_write_tokens", None)
+                    hourly_cw = int(raw_cw) if raw_cw is not None else 0
+                    self.create_bedrock_endpoint(
+                        endpoint_name=endpoint_name,
+                        account_id=account.id,
+                        region=region,
+                        provider=provider,
+                        model_id=model_id,
+                        tier=tier,
+                        hourly_input_tokens=hourly_in,
+                        hourly_output_tokens=hourly_out,
+                        hourly_cache_read_tokens=hourly_cr,
+                        hourly_cache_write_tokens=hourly_cw,
+                        tags=event.tags or {},
+                    )
 
-        elif event.action == "delete_kms_keys":
-            count = self._resolve_terminate_count(event)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.delete_kms_key(
-                    resource.id, pending_window_days=event.pending_window_days or 30
-                )
-                self._record_refusal(event, resource, applied)
+            elif event.action == "delete_bedrock_endpoints":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_bedrock_endpoint(resource.id)
+                    self._record_refusal(event, resource, applied)
 
-        elif event.action == "cancel_kms_key_deletions":
-            count = event.count or 1
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.cancel_kms_key_deletion(resource.id)
-                self._record_refusal(event, resource, applied)
+            elif event.action == "update_bedrock_endpoints":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                model_val = getattr(event, "model_id", None) or getattr(event, "model", None)
+                for resource in selected:
+                    applied = self.update_bedrock_endpoint(
+                        resource.id,
+                        provider=getattr(event, "provider", None),
+                        model_id=model_val,
+                        tier=getattr(event, "tier", None),
+                        hourly_input_tokens=getattr(event, "hourly_input_tokens", None),
+                        hourly_output_tokens=getattr(event, "hourly_output_tokens", None),
+                        hourly_cache_read_tokens=getattr(event, "hourly_cache_read_tokens", None),
+                        hourly_cache_write_tokens=getattr(event, "hourly_cache_write_tokens", None),
+                    )
+                    self._record_refusal(event, resource, applied)
 
-        # Amazon Bedrock actions
-        elif event.action == "create_bedrock_endpoints":
-            count = event.count or 1
-            account, region = self._resolve_placement(event.account_id)
-            for _ in range(count):
-                endpoint_name = getattr(event, "endpoint_name", None) or friendly_name(
-                    self.world.random.randint(100000, 999999), "bedrock"
-                )
-                provider = getattr(event, "provider", None) or "Amazon"
-                model_id = (
-                    getattr(event, "model_id", None)
-                    or getattr(event, "model", None)
-                    or "Nova 2.0 Lite"
-                )
-                tier = str(getattr(event, "tier", None) or "standard")
-                raw_in = getattr(event, "hourly_input_tokens", None)
-                hourly_in = int(raw_in) if raw_in is not None else 100000
-                raw_out = getattr(event, "hourly_output_tokens", None)
-                hourly_out = int(raw_out) if raw_out is not None else 20000
-                raw_cr = getattr(event, "hourly_cache_read_tokens", None)
-                hourly_cr = int(raw_cr) if raw_cr is not None else 0
-                raw_cw = getattr(event, "hourly_cache_write_tokens", None)
-                hourly_cw = int(raw_cw) if raw_cw is not None else 0
-                self.create_bedrock_endpoint(
-                    endpoint_name=endpoint_name,
-                    account_id=account.id,
-                    region=region,
-                    provider=provider,
-                    model_id=model_id,
-                    tier=tier,
-                    hourly_input_tokens=hourly_in,
-                    hourly_output_tokens=hourly_out,
-                    hourly_cache_read_tokens=hourly_cr,
-                    hourly_cache_write_tokens=hourly_cw,
-                    tags=event.tags or {},
-                )
+            # Redshift actions
+            elif event.action == "create_redshift_clusters":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                for _ in range(count):
+                    self.create_redshift_cluster(
+                        cluster_identifier=friendly_name(
+                            self.world.random.randint(100000, 999999), "redshift"
+                        ),
+                        node_type=event.node_type or "dc2.large",
+                        number_of_nodes=event.number_of_nodes or 2,
+                        account_id=account.id,
+                        region=region,
+                        tags=event.tags or {},
+                    )
 
-        elif event.action == "delete_bedrock_endpoints":
-            count = self._resolve_terminate_count(event)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.delete_bedrock_endpoint(resource.id)
-                self._record_refusal(event, resource, applied)
+            elif event.action == "delete_redshift_clusters":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_redshift_cluster(resource.id)
+                    self._record_refusal(event, resource, applied)
 
-        elif event.action == "update_bedrock_endpoints":
-            count = event.count or 1
-            selected = self._select_for_event(event, count)
-            model_val = getattr(event, "model_id", None) or getattr(event, "model", None)
-            for resource in selected:
-                applied = self.update_bedrock_endpoint(
-                    resource.id,
-                    provider=getattr(event, "provider", None),
-                    model_id=model_val,
-                    tier=getattr(event, "tier", None),
-                    hourly_input_tokens=getattr(event, "hourly_input_tokens", None),
-                    hourly_output_tokens=getattr(event, "hourly_output_tokens", None),
-                    hourly_cache_read_tokens=getattr(event, "hourly_cache_read_tokens", None),
-                    hourly_cache_write_tokens=getattr(event, "hourly_cache_write_tokens", None),
-                )
-                self._record_refusal(event, resource, applied)
+            elif event.action == "pause_redshift_clusters":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.pause_redshift_cluster(resource.id)
+                    self._record_refusal(event, resource, applied)
 
-        # Redshift actions
-        elif event.action == "create_redshift_clusters":
-            count = event.count or 1
-            account, region = self._resolve_placement(event.account_id)
-            for _ in range(count):
-                self.create_redshift_cluster(
-                    cluster_identifier=friendly_name(
-                        self.world.random.randint(100000, 999999), "redshift"
-                    ),
-                    node_type=event.node_type or "dc2.large",
-                    number_of_nodes=event.number_of_nodes or 2,
-                    account_id=account.id,
-                    region=region,
-                    tags=event.tags or {},
-                )
+            elif event.action == "resume_redshift_clusters":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.resume_redshift_cluster(resource.id)
+                    self._record_refusal(event, resource, applied)
 
-        elif event.action == "delete_redshift_clusters":
-            count = self._resolve_terminate_count(event)
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.delete_redshift_cluster(resource.id)
-                self._record_refusal(event, resource, applied)
-
-        elif event.action == "pause_redshift_clusters":
-            count = event.count or 1
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.pause_redshift_cluster(resource.id)
-                self._record_refusal(event, resource, applied)
-
-        elif event.action == "resume_redshift_clusters":
-            count = event.count or 1
-            selected = self._select_for_event(event, count)
-            for resource in selected:
-                applied = self.resume_redshift_cluster(resource.id)
-                self._record_refusal(event, resource, applied)
-
-        # Commitment actions
-        elif event.action == "purchase_reserved_instance":
-            self.purchase_reserved_instance(
-                service=event.service or "ec2",
-                region=event.region or region,
-                instance_type=event.instance_type or "m5.large",
-                count=event.count or 1,
-                owner_account_id=account_id,
-                name=event.name,
-                scope=event.scope or RIScope.REGION,
-                availability_zone=event.availability_zone,
-                operating_system=event.operating_system,
-                tenancy=event.tenancy,
-                engine=event.engine,
-                deployment_option=event.deployment_option,
-                offering_class=event.offering_class or RIOfferingClass.STANDARD,
-                term=event.term or CommitmentTerm.ONE_YEAR,
-                payment_option=event.payment_option or PaymentOption.NO_UPFRONT,
-                duration_hours=event.duration_hours,
-                sharing_enabled=event.sharing_enabled
-                if event.sharing_enabled is not None
-                else True,
-                discount_rate=event.discount_rate,
-                effective_rate=event.effective_rate,
-                tags=event.tags or {},
-            )
-
-        elif event.action == "purchase_savings_plan":
-            if event.hourly_commitment is None:
-                logger.warning(
-                    "purchase_savings_plan at hour %d has no hourly_commitment; skipping",
-                    event.hour,
-                )
-            else:
-                self.purchase_savings_plan(
-                    hourly_commitment=event.hourly_commitment,
+            # Commitment actions
+            elif event.action == "purchase_reserved_instance":
+                self.purchase_reserved_instance(
+                    service=event.service or "ec2",
+                    region=event.region or region,
+                    instance_type=event.instance_type or "m5.large",
+                    count=event.count or 1,
                     owner_account_id=account_id,
                     name=event.name,
-                    offering_type=event.offering_type or SavingsPlanOfferingType.COMPUTE,
+                    scope=event.scope or RIScope.REGION,
+                    availability_zone=event.availability_zone,
+                    operating_system=event.operating_system,
+                    tenancy=event.tenancy,
+                    engine=event.engine,
+                    deployment_option=event.deployment_option,
+                    offering_class=event.offering_class or RIOfferingClass.STANDARD,
                     term=event.term or CommitmentTerm.ONE_YEAR,
                     payment_option=event.payment_option or PaymentOption.NO_UPFRONT,
-                    region=event.region,
-                    instance_type_family=event.instance_type_family,
                     duration_hours=event.duration_hours,
                     sharing_enabled=event.sharing_enabled
                     if event.sharing_enabled is not None
@@ -1713,22 +1725,47 @@ class FluxDirector(
                     tags=event.tags or {},
                 )
 
-        elif event.action == "expire_commitment":
-            identifier = event.commitment_id or event.name
-            if identifier is None:
-                logger.warning(
-                    "expire_commitment at hour %d has no commitment_id or name; skipping",
-                    event.hour,
-                )
-            elif not self.expire_commitment(identifier, self._get_simulation_time()):
-                logger.warning(
-                    "expire_commitment at hour %d could not expire %r: unknown identifier "
-                    "or timestamp outside its open interval",
-                    event.hour,
-                    identifier,
-                )
+            elif event.action == "purchase_savings_plan":
+                if event.hourly_commitment is None:
+                    logger.warning(
+                        "purchase_savings_plan at hour %d has no hourly_commitment; skipping",
+                        event.hour,
+                    )
+                else:
+                    self.purchase_savings_plan(
+                        hourly_commitment=event.hourly_commitment,
+                        owner_account_id=account_id,
+                        name=event.name,
+                        offering_type=event.offering_type or SavingsPlanOfferingType.COMPUTE,
+                        term=event.term or CommitmentTerm.ONE_YEAR,
+                        payment_option=event.payment_option or PaymentOption.NO_UPFRONT,
+                        region=event.region,
+                        instance_type_family=event.instance_type_family,
+                        duration_hours=event.duration_hours,
+                        sharing_enabled=event.sharing_enabled
+                        if event.sharing_enabled is not None
+                        else True,
+                        discount_rate=event.discount_rate,
+                        effective_rate=event.effective_rate,
+                        tags=event.tags or {},
+                    )
 
-        self.total_events_executed += 1
+            elif event.action == "expire_commitment":
+                identifier = event.commitment_id or event.name
+                if identifier is None:
+                    logger.warning(
+                        "expire_commitment at hour %d has no commitment_id or name; skipping",
+                        event.hour,
+                    )
+                elif not self.expire_commitment(identifier, self._get_simulation_time()):
+                    logger.warning(
+                        "expire_commitment at hour %d could not expire %r: unknown identifier "
+                        "or timestamp outside its open interval",
+                        event.hour,
+                        identifier,
+                    )
+
+            self.total_events_executed += 1
 
     def _execute_scripted_events(self, hour: int) -> None:
         """Execute all scripted events scheduled for the given hour.
@@ -2039,10 +2076,20 @@ class FluxDirector(
                     )
                     account, region = self._resolve_placement(res_config.account_id)
 
-                    for _ in range(res_config.count):
-                        self._create_single_baseline_resource(
-                            res_config, account, region, created_at
-                        )
+                    zone = res_config.availability_zone
+                    if zone is not None:
+                        try:
+                            validate_availability_zone(zone, region)
+                        except ValueError as exc:
+                            raise ValueError(
+                                f"baseline resource group (service={res_config.service!r}): {exc}"
+                            ) from exc
+
+                    with self.world.pinned_availability_zone(zone):
+                        for _ in range(res_config.count):
+                            self._create_single_baseline_resource(
+                                res_config, account, region, created_at
+                            )
 
                 # Create waste pattern resources
                 for waste_config in self.scenario.baseline.waste:

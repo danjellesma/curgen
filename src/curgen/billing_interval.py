@@ -813,6 +813,9 @@ class BillingInterval:
             interval (see :func:`customer_tags_key`). Carried alongside
             ``key`` rather than folded into it -- tags do not affect price,
             only which cost-allocation bucket a CUR/FOCUS row lands in.
+        availability_zone: The resource's scenario-pinned zone, or ``None`` when the
+            zone is derived from the resource ID. Resolve it with
+            :func:`curgen.zones.resolve_availability_zone`.
     """
 
     resource_id: str
@@ -824,6 +827,7 @@ class BillingInterval:
     key: tuple[Any, ...]
     is_billable: bool
     tags: tuple[tuple[str, str], ...] = ()
+    availability_zone: str | None = None
 
     @property
     def duration_hours(self) -> float:
@@ -843,6 +847,7 @@ class ActiveInterval:
     key: tuple[Any, ...]
     is_billable: bool
     tags: tuple[tuple[str, str], ...] = ()
+    availability_zone: str | None = None
 
     @property
     def end_time(self) -> None:
@@ -866,6 +871,7 @@ class ActiveInterval:
             key=self.key,
             is_billable=self.is_billable,
             tags=self.tags,
+            availability_zone=self.availability_zone,
         )
 
 
@@ -932,6 +938,7 @@ class IntervalLedger:
                 key=current_key,
                 is_billable=billable,
                 tags=current_tags,
+                availability_zone=resource.availability_zone,
             )
             return closed
         else:
@@ -944,6 +951,7 @@ class IntervalLedger:
                 key=current_key,
                 is_billable=billable,
                 tags=current_tags,
+                availability_zone=resource.availability_zone,
             )
             return None
 

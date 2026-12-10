@@ -65,6 +65,7 @@ from curgen.models import (
 from curgen.observers.base import Observer
 from curgen.pricing import PricingLoader, sum_line_items
 from curgen.world import WorldState
+from curgen.zones import resolve_availability_zone
 
 #: AWS product codes whose usage is zonal; their hourly rows carry an
 #: Availability Zone. Mirrors the set CUR 2.0 uses, so ground truth's
@@ -621,11 +622,14 @@ class GroundTruthObserver(Observer):
                 end_time=hour_end,
                 key=extract_billing_key(resource),
                 is_billable=True,
+                availability_zone=resource.availability_zone,
             )
             meta = get_interval_cur_metadata(interval, self.pricing_loader)
             region = interval.region
             availability_zone = (
-                f"{region}a" if meta.product_code in _ZONAL_PRODUCT_CODES and region else None
+                resolve_availability_zone(resource.id, region, resource.availability_zone)
+                if meta.product_code in _ZONAL_PRODUCT_CODES and region
+                else None
             )
             # EC2 billing keys carry the platform at slots 4 and 5 (WP-16); every
             # other service keeps the neutral defaults the allocator ignores.

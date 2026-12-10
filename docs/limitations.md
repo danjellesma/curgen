@@ -47,9 +47,15 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
 - **SKUs, rate IDs and product families are synthetic.** `product_sku`, `product_instanceSKU`,
   `pricing_rate_code` and `pricing_rate_id` are stable hashes of the fields AWS documents, not
   AWS's own identifiers, and `product_product_family` is a CURGen display label.
-- **Availability zones are fixed.** Zonal products bill in `<region>a`; regional and global
-  products leave `line_item_availability_zone` null. The instance fields are populated only for
-  products that have an instance type.
+- **Availability zones spread across the region; inter-AZ traffic is not modelled.** Zonal
+  products bill in a real zone of their region, chosen from the resource ID, so the placement is
+  fixed by the seed and spreads resources across the region's zones; a scenario can pin one zone
+  per baseline resource group or scripted launch. Regional and global products leave
+  `line_item_availability_zone` null. Data transfer between zones is not priced separately — every
+  zone bills at its region's rates. Zone names are the ones an account sees, not physical zone
+  IDs: AWS maps each account's `us-east-1a` to a different physical zone, so two accounts' `a`
+  zones are not the same hardware. The instance fields are populated only for products that have
+  an instance type.
 - **Line item descriptions are generated, not AWS's own text.** Every row's
   `line_item_line_item_description` follows AWS's wording (`$0.096 per On Demand Linux m5.large
   Instance Hour`), built from the row's rate, unit and product attributes. Tiered rates are not

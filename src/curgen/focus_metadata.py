@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from curgen.zones import resolve_availability_zone
+
 
 @dataclass(frozen=True)
 class FocusServiceInfo:
@@ -171,23 +173,35 @@ ZONAL_RESOURCE_TYPES: frozenset[str] = frozenset(
 )
 
 
-def focus_availability_zone(resource_type: str, region: str) -> str | None:
+def focus_availability_zone(
+    resource_type: str, region: str, resource_id: str, pinned: str | None = None
+) -> str | None:
     """Return the FOCUS ``AvailabilityZone`` for a resource, if zonal.
 
-    The simulator does not model per-AZ placement, so every zonal resource
-    deterministically reports the region's ``a`` zone.
+    The simulator derives a per-resource zone from the resource ID (so a
+    region's resources spread across its real zones), unless the scenario pins
+    the resource's zone. Both cases resolve through
+    :func:`curgen.zones.resolve_availability_zone`, the shared oracle, so
+    FOCUS, CUR 2.0, ground truth and commitment allocation agree on a
+    resource's zone -- which is what lets a zonal Reservation match the same
+    usage in every renderer.
 
     Args:
-        resource_type: A ``Resource.resource_type`` value.
-        region: The resource's AWS region code.
+        resource_type: A ``Resource.resource_type`` value. Only zonal types
+            carry a zone; regional and global types get ``None``.
+        region: The resource's AWS region code. An empty region has no zone.
+        resource_id: The resource's ID; selects the seed-derived zone when no
+            zone is pinned.
+        pinned: The scenario-pinned zone for this resource, or ``None`` to
+            derive the zone from ``resource_id``.
 
     Returns:
-        ``"<region>a"`` for a zonal resource type, else ``None`` (FOCUS leaves
+        The resolved zone for a zonal resource type, else ``None`` (FOCUS leaves
         ``AvailabilityZone`` null for regional and global services).
     """
     key = resource_type.lower().replace("-", "_")
     if key in ZONAL_RESOURCE_TYPES:
-        return f"{region}a"
+        return resolve_availability_zone(resource_id, region, pinned)
     return None
 
 

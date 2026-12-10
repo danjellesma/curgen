@@ -281,6 +281,7 @@ _INTERVAL_USAGE_DTYPE: dict[str, Any] = {
     "resource_id": pl.String,
     "account_id": pl.String,
     "region": pl.String,
+    "availability_zone_pin": pl.String,
     "start_time": pl.Datetime("us", "UTC"),
     "end_time": pl.Datetime("us", "UTC"),
     "service_name": pl.String,
@@ -336,6 +337,9 @@ class _IntervalUsage:
             hourly row can be traced back to the interval's tags (see
             :mod:`curgen.observers.cur2` for why a resource-id lookup is
             wrong: one resource can carry different tags across intervals).
+        availability_zone_pin: The scenario-pinned Availability Zone, or
+            ``None`` when the zone is derived from the resource ID via
+            :func:`curgen.zones.resolve_availability_zone`.
     """
 
     resource_id: str
@@ -357,6 +361,7 @@ class _IntervalUsage:
     sku_price_id: str
     sku_details: str
     interval_idx: int
+    availability_zone_pin: str | None = None
 
 
 def _ensure_utc(timestamp: datetime) -> datetime:
@@ -581,6 +586,7 @@ def _interval_usage_items(
                 sku_price_id=_stable_sku_price_id(sku_id, interval.region, unit, item.rate),
                 sku_details=_sku_price_details(sku_meter, item.product_attributes),
                 interval_idx=interval_idx,
+                availability_zone_pin=interval.availability_zone,
             )
         )
     return items
@@ -701,9 +707,12 @@ def _build_focus_table(
     resource_types = [str(v) for v in hourly["resource_type"].to_list()]
     region_codes = [str(v) for v in hourly["region"].to_list()]
     region_names = [focus_region_name(region) for region in region_codes]
+    availability_zone_pins = hourly["availability_zone_pin"].to_list()
     availability_zones = [
-        focus_availability_zone(resource_type, region)
-        for resource_type, region in zip(resource_types, region_codes, strict=True)
+        focus_availability_zone(resource_type, region, resource_id, pinned)
+        for resource_type, region, resource_id, pinned in zip(
+            resource_types, region_codes, resource_ids, availability_zone_pins, strict=True
+        )
     ]
     service_names = [str(v) for v in hourly["service_name"].to_list()]
     service_categories = [str(v) for v in hourly["service_category"].to_list()]

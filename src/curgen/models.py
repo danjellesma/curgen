@@ -81,6 +81,8 @@ class Resource(BaseModel):
         state: Current lifecycle state of the resource.
         created_at: Timestamp when the resource was created.
         tags: Dictionary of resource tags for cost attribution.
+        availability_zone: Scenario-pinned Availability Zone, or ``None`` to derive the
+            zone from the resource ID (see :mod:`curgen.zones`).
     """
 
     id: str = Field(..., description="Unique resource identifier")
@@ -90,6 +92,9 @@ class Resource(BaseModel):
     state: ResourceState = Field(..., description="Current resource state")
     created_at: datetime = Field(..., description="Resource creation timestamp")
     tags: dict[str, str] = Field(default_factory=dict, description="Resource tags")
+    availability_zone: str | None = Field(
+        default=None, description="Scenario-pinned Availability Zone (None derives it)"
+    )
 
 
 class StateTransition(BaseModel):

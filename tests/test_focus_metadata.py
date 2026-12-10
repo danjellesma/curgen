@@ -30,6 +30,7 @@ from curgen.focus_metadata import (
 )
 from curgen.models import EC2Resource, ResourceState
 from curgen.pricing import PricingLoader
+from curgen.zones import region_availability_zones, resolve_availability_zone
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PRICING_JSON = REPO_ROOT / "pricing" / "aws_pricing.json"
@@ -293,14 +294,23 @@ class TestRegionDisplayNames:
 class TestAvailabilityZone:
     """AvailabilityZone is non-null exactly for zonal resource types."""
 
-    def test_zonal_types_use_the_region_suffix(self) -> None:
-        """Every zonal type reports the region's 'a' zone."""
+    def test_zonal_types_resolve_the_resource_zone(self) -> None:
+        """Every zonal type reports the zone the shared resolver picks."""
         assert (
             frozenset({"ec2", "ebs", "rds", "elasticache", "opensearch", "redshift", "natgateway"})
             == ZONAL_RESOURCE_TYPES
         )
         for resource_type in ZONAL_RESOURCE_TYPES:
-            assert focus_availability_zone(resource_type, "us-west-2") == "us-west-2a"
+            zone = focus_availability_zone(resource_type, "us-west-2", "i-test-1")
+            assert zone == resolve_availability_zone("i-test-1", "us-west-2", None)
+            assert zone in region_availability_zones("us-west-2")
+
+    def test_a_pinned_zone_wins_over_the_derived_zone(self) -> None:
+        """A scenario pin overrides the resource-ID-derived zone."""
+        derived = focus_availability_zone("ec2", "us-west-2", "i-test-1")
+        assert derived is not None
+        other = next(z for z in region_availability_zones("us-west-2") if z != derived)
+        assert focus_availability_zone("ec2", "us-west-2", "i-test-1", pinned=other) == other
 
     @pytest.mark.parametrize(
         "resource_type",
@@ -308,7 +318,7 @@ class TestAvailabilityZone:
     )
     def test_regional_and_global_types_have_no_zone(self, resource_type: str) -> None:
         """Regional/global services leave AvailabilityZone null."""
-        assert focus_availability_zone(resource_type, "us-west-2") is None
+        assert focus_availability_zone(resource_type, "us-west-2", "i-test-1") is None
 
 
 class TestUnitMapping:
