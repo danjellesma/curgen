@@ -84,6 +84,7 @@ from curgen.hourly import (
     rechunk,
     window_width,
 )
+from curgen.line_item_descriptions import describe_usage
 from curgen.marketplace import (
     MARKETPLACE_BILLING_ENTITY,
     MARKETPLACE_SERVICE,
@@ -858,6 +859,82 @@ def _hashed_id_column(
     return cast("pl.Series", pl.from_arrow(pc.take(mapped, encoded.indices)))
 
 
+#: Separator for the description key; it never occurs in a CUR attribute.
+_DESCRIPTION_KEY_SEPARATOR = "\x1f"
+
+
+def _line_item_description_column(hourly: pl.DataFrame) -> pa.Array[Any]:
+    """Build ``line_item_line_item_description`` for a chunk of usage rows.
+
+    :func:`curgen.line_item_descriptions.describe_usage` is pure but
+    Python-level, so this computes a description once per distinct combination
+    of the attributes it reads -- the key columns are concatenated,
+    dictionary-encoded, and only the unique values are passed to Python -- then
+    gathers the results back by dictionary index. A multi-million-row run
+    therefore costs one call per distinct combination (dozens to hundreds)
+    rather than one per row, and no per-row Python loop is involved.
+
+    Commitment rows keep the text ``_allocated_row_dict`` / ``_fee_row_dict``
+    already set: the generated array is coalesced underneath the existing
+    column, so RI and Savings Plan wording is never overwritten. ``rate`` is
+    rendered with Polars' shortest round-trip float repr and parsed back with
+    :func:`float`, which recovers the identical float rather than an
+    approximation.
+
+    Args:
+        hourly: A rendered chunk, after :func:`_with_derived_product_columns`
+            (which adds ``product_storage_class``) and after the optional
+            Marketplace ``product_name`` column is added.
+
+    Returns:
+        A ``string`` array with one description per row, ready for
+        :func:`pyarrow.Table.from_pydict`.
+    """
+    product_name = pl.col("product_name") if "product_name" in hourly.columns else pl.lit("")
+    key = hourly.select(
+        pl.concat_str(
+            [
+                pl.col("product_code").fill_null(""),
+                pl.col("usage_type").fill_null(""),
+                pl.col("operation").fill_null(""),
+                pl.col("pricing_unit").fill_null(""),
+                pl.col("rate").cast(pl.String).fill_null(""),
+                pl.col("region").fill_null(""),
+                pl.col("instance_type").fill_null(""),
+                pl.col("lb_type").fill_null(""),
+                pl.col("product_storage_class").fill_null(""),
+                product_name.fill_null(""),
+            ],
+            separator=_DESCRIPTION_KEY_SEPARATOR,
+        ).alias("__description_key")
+    )["__description_key"]
+    encoded = cast("pa.DictionaryArray[Any, Any]", pc.dictionary_encode(key.to_arrow()))
+    descriptions: list[str] = []
+    # Every key column is null-filled first, so no dictionary value is null.
+    for value in cast("list[str]", encoded.dictionary.to_pylist()):
+        parts = value.split(_DESCRIPTION_KEY_SEPARATOR)
+        descriptions.append(
+            describe_usage(
+                product_code=parts[0],
+                usage_type=parts[1],
+                operation=parts[2],
+                pricing_unit=parts[3],
+                rate=float(parts[4]),
+                region=parts[5],
+                instance_type=parts[6],
+                lb_type=parts[7],
+                storage_class=parts[8],
+                product_name=parts[9],
+            )
+        )
+    mapped = pa.array(descriptions, type=pa.string())
+    generated = pc.take(mapped, encoded.indices)
+    if "line_item_line_item_description" not in hourly.columns:
+        return cast("pa.Array[Any]", generated)
+    existing = hourly["line_item_line_item_description"].to_arrow().cast(pa.string())
+    return cast("pa.Array[Any]", pc.coalesce(existing, generated))
+
+
 def _with_derived_product_columns(
     hourly: pl.DataFrame, formatted_rates: pa.Array[Any]
 ) -> pl.DataFrame:
@@ -1136,6 +1213,7 @@ def _build_cur2_table(
         "line_item_blended_rate": rates,
         "line_item_currency_code": _constant("line_item_currency_code", _DEFAULT_CURRENCY),
         "line_item_legal_entity": legal_entities,
+        "line_item_line_item_description": _line_item_description_column(hourly),
         "line_item_line_item_type": line_item_types,
         "line_item_net_unblended_cost": cost_array,
         "line_item_net_unblended_rate": rates,

@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Every CUR 2.0 row has a `line_item_line_item_description`**
+  ([#25](https://github.com/danjellesma/curgen/issues/25)). Usage rows carry an AWS-style
+  description built from the row's rate, unit and product attributes, such as
+  `$0.096 per On Demand Linux m5.large Instance Hour` or `$0.08 per GB-month of General Purpose
+  SSD (gp3) provisioned storage - US East (N. Virginia)`; before, only commitment rows had one.
+  Commitment rows keep their text. Descriptions are computed once per distinct rate and usage
+  type in each rendered chunk, not per row. Costs and row counts are unchanged.
 - **Seven scenario templates in `scenarios/templates/`**: `blank`, `steady_estate`,
   `anomaly_testbed`, `business_hours`, `organization`, `churn` and `rightsizing`. Each is a
   commented starting point saying what it models and which keys to change first. Every one runs

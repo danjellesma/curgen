@@ -1,0 +1,615 @@
+"""Tests for the AWS-style CUR 2.0 line item descriptions.
+
+Every wording rule in :mod:`curgen.line_item_descriptions` gets at least one
+case, including the region-prefixed usage types AWS emits (``USW2-``, ``EU-``,
+``USE1-`` and the full region name KMS uses) and the rows that fall back to the
+Marketplace or generic wording.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from curgen.line_item_descriptions import describe_usage, format_rate
+
+
+@pytest.mark.parametrize(
+    ("rate", "scale", "expected"),
+    [
+        (0.096, 1, "$0.096"),
+        (0.08, 1, "$0.08"),
+        (0.0, 1, "$0.00"),
+        (0.0000166667, 1, "$0.0000166667"),
+        (0.0000002, 1_000_000, "$0.20"),
+        (32.7726, 1, "$32.7726"),
+        (1.0, 1, "$1.00"),
+        (0.000003, 1000, "$0.003"),
+    ],
+)
+def test_format_rate(rate: float, scale: int, expected: str) -> None:
+    assert format_rate(rate, scale) == expected
+
+
+def _case(
+    product_code: str,
+    usage_type: str,
+    rate: float,
+    expected: str,
+    *,
+    operation: str = "RunInstances",
+    pricing_unit: str = "Hrs",
+    region: str = "us-east-1",
+    **extra: str,
+) -> tuple[dict[str, Any], str]:
+    """Build one ``describe_usage`` keyword-argument dict and its expectation."""
+    kwargs: dict[str, Any] = {
+        "product_code": product_code,
+        "usage_type": usage_type,
+        "operation": operation,
+        "pricing_unit": pricing_unit,
+        "rate": rate,
+        "region": region,
+        **extra,
+    }
+    return kwargs, expected
+
+
+_CASES: list[tuple[dict[str, Any], str]] = [
+    # AmazonEC2 - On Demand instance hours, one case per operating system.
+    _case(
+        "AmazonEC2",
+        "USW2-BoxUsage:m6i.4xlarge",
+        0.096,
+        "$0.096 per On Demand Linux m6i.4xlarge Instance Hour",
+        region="us-west-2",
+    ),
+    _case(
+        "AmazonEC2",
+        "USE2-BoxUsage:m5.large",
+        0.192,
+        "$0.192 per On Demand Windows m5.large Instance Hour",
+        operation="RunInstances:0002",
+        region="us-east-2",
+    ),
+    _case(
+        "AmazonEC2",
+        "USE2-BoxUsage:c6i.xlarge",
+        0.17,
+        "$0.17 per On Demand RHEL c6i.xlarge Instance Hour",
+        operation="RunInstances:0010",
+        region="us-east-2",
+    ),
+    _case(
+        "AmazonEC2",
+        "EU-BoxUsage:t3.medium",
+        0.0416,
+        "$0.0416 per On Demand SUSE t3.medium Instance Hour",
+        operation="RunInstances:000g",
+        region="eu-west-1",
+    ),
+    _case(
+        "AmazonEC2",
+        "BoxUsage:m5.large",
+        0.096,
+        "$0.096 per On Demand Linux m5.large Instance Hour",
+        operation="RunInstances:00g0",
+    ),
+    _case(
+        "AmazonEC2",
+        "BoxUsage",
+        0.096,
+        "$0.096 per On Demand Linux Instance Hour",
+    ),
+    _case(
+        "AmazonEC2",
+        "USE1-DedicatedUsage:m5.xlarge",
+        0.276,
+        "$0.276 per Dedicated Usage Windows m5.xlarge Instance Hour",
+        operation="RunInstances:0002",
+    ),
+    _case(
+        "AmazonEC2",
+        "USW2-SpotUsage:m5.large",
+        0.0321,
+        "$0.0321 per Spot Linux m5.large Instance Hour",
+        region="us-west-2",
+    ),
+    # AmazonEC2 - EBS storage, IOPS, throughput and snapshots.
+    _case(
+        "AmazonEC2",
+        "USE1-EBS:VolumeUsage.gp3",
+        0.08,
+        "$0.08 per GB-month of General Purpose SSD (gp3) provisioned storage "
+        "- US East (N. Virginia)",
+    ),
+    _case(
+        "AmazonEC2",
+        "EBS:VolumeUsage",
+        0.05,
+        "$0.05 per GB-month of Magnetic provisioned storage - US East (N. Virginia)",
+    ),
+    _case(
+        "AmazonEC2",
+        "USE2-EBS:VolumeUsage.piops",
+        0.125,
+        "$0.125 per GB-month of Provisioned IOPS SSD (io1) provisioned storage - US East (Ohio)",
+        region="us-east-2",
+    ),
+    _case(
+        "AmazonEC2",
+        "EBS:VolumeUsage.xyz",
+        0.07,
+        "$0.07 per GB-month of xyz provisioned storage - US East (N. Virginia)",
+    ),
+    _case(
+        "AmazonEC2",
+        "EBS:VolumeP-IOPS.gp3",
+        0.005,
+        "$0.005 per IOPS-month of General Purpose SSD (gp3) provisioned IOPS "
+        "- US East (N. Virginia)",
+    ),
+    _case(
+        "AmazonEC2",
+        "EBS:VolumeP-Throughput.gp3",
+        0.04,
+        "$0.04 per GiBps-month of General Purpose SSD (gp3) provisioned throughput "
+        "- US East (N. Virginia)",
+    ),
+    _case(
+        "AmazonEC2",
+        "EBS:SnapshotUsage",
+        0.05,
+        "$0.05 per GB-month of snapshot data stored - US East (N. Virginia)",
+    ),
+    # AmazonEC2 - NAT Gateway.
+    _case(
+        "AmazonEC2",
+        "USE1-NatGateway-Hours",
+        0.045,
+        "$0.045 per NAT Gateway Hour",
+    ),
+    _case(
+        "AmazonEC2",
+        "USE1-NatGateway-Bytes",
+        0.045,
+        "$0.045 per GB Data Processed by NAT Gateways",
+    ),
+    # AWSELB.
+    _case(
+        "AWSELB",
+        "USE2-LoadBalancerUsage",
+        0.0225,
+        "$0.0225 per Application LoadBalancer-hour (or partial hour)",
+        lb_type="application",
+        region="us-east-2",
+    ),
+    _case(
+        "AWSELB",
+        "LoadBalancerUsage",
+        0.025,
+        "$0.025 per LoadBalancer-hour (or partial hour)",
+        lb_type="classic",
+    ),
+    _case(
+        "AWSELB",
+        "LCUUsage",
+        0.008,
+        "$0.008 per used Application load balancer capacity unit-hour (or partial hour)",
+    ),
+    _case(
+        "AWSELB",
+        "NLCUUsage",
+        0.006,
+        "$0.006 per used Network load balancer capacity unit-hour (or partial hour)",
+    ),
+    _case(
+        "AWSELB",
+        "GLCUUsage",
+        0.004,
+        "$0.004 per used Gateway load balancer capacity unit-hour (or partial hour)",
+    ),
+    # AmazonRDS - instances, backups, storage and provisioned IOPS.
+    _case(
+        "AmazonRDS",
+        "USE1-InstanceUsage:db.m5.large",
+        0.24,
+        "$0.24 per RDS db.m5.large Single-AZ instance hour (or partial hour)",
+    ),
+    _case(
+        "AmazonRDS",
+        "USW2-Multi-AZUsage:db.m5.large",
+        0.48,
+        "$0.48 per RDS db.m5.large Multi-AZ instance hour (or partial hour)",
+        region="us-west-2",
+    ),
+    _case(
+        "AmazonRDS",
+        "RDS:ChargedBackupUsage",
+        0.095,
+        "$0.095 per GB-month of backup storage exceeding free allocation - US East (N. Virginia)",
+    ),
+    _case(
+        "AmazonRDS",
+        "USE1-RDS:GP3-Storage",
+        0.115,
+        "$0.115 per GB-month of provisioned gp3 storage",
+    ),
+    _case(
+        "AmazonRDS",
+        "RDS:Multi-AZ-GP3-Storage",
+        0.23,
+        "$0.23 per GB-month of provisioned gp3 storage for Multi-AZ deployments",
+    ),
+    _case(
+        "AmazonRDS",
+        "RDS:PIOPS-Storage-IO2",
+        0.125,
+        "$0.125 per GB-month of provisioned io2 storage",
+    ),
+    _case(
+        "AmazonRDS",
+        "RDS:GP3-PIOPS",
+        0.02,
+        "$0.02 per IOPS-month of provisioned gp3 IOPS",
+    ),
+    _case(
+        "AmazonRDS",
+        "RDS:Multi-AZ-IO2-PIOPS",
+        0.25,
+        "$0.25 per IOPS-month of provisioned io2 IOPS for Multi-AZ deployments",
+    ),
+    # AmazonElastiCache.
+    _case(
+        "AmazonElastiCache",
+        "EU-NodeUsage:cache.r6g.large",
+        0.156,
+        "$0.156 per cache.r6g.large node-hour (or partial hour)",
+        region="eu-west-1",
+    ),
+    # AmazonRedshift.
+    _case(
+        "AmazonRedshift",
+        "USE1-Node:ra3.4xlarge",
+        1.086,
+        "$1.086 per ra3.4xlarge node-hour (or partial hour)",
+    ),
+    # AmazonES.
+    _case(
+        "AmazonES",
+        "USE1-ESInstance:m5.large.search",
+        0.167,
+        "$0.167 per m5.large.search instance hour (or partial hour)",
+    ),
+    _case(
+        "AmazonES",
+        "ES:GP3-Storage",
+        0.122,
+        "$0.122 per GB-month of gp3 storage",
+    ),
+    _case(
+        "AmazonES",
+        "ES:PIOPS-Storage",
+        0.135,
+        "$0.135 per GB-month of Provisioned IOPS storage",
+    ),
+    # AmazonEKS.
+    _case(
+        "AmazonEKS",
+        "AmazonEKS-Hours:perCluster",
+        0.10,
+        "$0.10 per hour per Amazon EKS cluster",
+    ),
+    # AmazonECS.
+    _case(
+        "AmazonECS",
+        "USE1-Fargate-vCPU-Hours:perCPU",
+        0.04048,
+        "$0.04048 per vCPU-hour for AWS Fargate",
+    ),
+    _case(
+        "AmazonECS",
+        "USE1-Fargate-GB-Hours",
+        0.004445,
+        "$0.004445 per GB-hour for AWS Fargate",
+    ),
+    _case(
+        "AmazonECS",
+        "USE1-Fargate-EphemeralStorage-GB-Hours",
+        0.000111,
+        "$0.000111 per GB-hour of ephemeral storage for AWS Fargate",
+    ),
+    # AWSLambda.
+    _case(
+        "AWSLambda",
+        "USE1-Lambda-GB-Second",
+        0.0000166667,
+        "$0.0000166667 per GB-second for AWS Lambda compute - US East (N. Virginia)",
+    ),
+    _case(
+        "AWSLambda",
+        "Request",
+        0.0000002,
+        "$0.20 per 1M requests for AWS Lambda - US East (N. Virginia)",
+    ),
+    # AmazonS3.
+    _case(
+        "AmazonS3",
+        "USE1-TimedStorage-INT-FA-ByteHrs",
+        0.023,
+        "$0.023 per GB-month of Intelligent-Tiering storage - US East (N. Virginia)",
+        storage_class="Intelligent-Tiering",
+    ),
+    _case(
+        "AmazonS3",
+        "Requests-Tier1",
+        0.000005,
+        "$0.005 per 1,000 PUT, COPY, POST, or LIST requests",
+        pricing_unit="Requests",
+    ),
+    _case(
+        "AmazonS3",
+        "Requests-Tier2",
+        0.0000004,
+        "$0.0004 per 1,000 GET and all other requests",
+        pricing_unit="Requests",
+    ),
+    _case(
+        "AmazonS3",
+        "USE1-DataTransfer-Out-Bytes",
+        0.09,
+        "$0.09 per GB data transfer out to the internet - US East (N. Virginia)",
+        pricing_unit="GB",
+    ),
+    # AmazonDynamoDB.
+    _case(
+        "AmazonDynamoDB",
+        "ReadCapacityUnit-Hrs",
+        0.00013,
+        "$0.00013 per hour for a provisioned read capacity unit",
+    ),
+    _case(
+        "AmazonDynamoDB",
+        "WriteCapacityUnit-Hrs",
+        0.000065,
+        "$0.000065 per hour for a provisioned write capacity unit",
+    ),
+    _case(
+        "AmazonDynamoDB",
+        "ReadRequestUnits",
+        0.00000025,
+        "$0.25 per million read request units",
+        pricing_unit="ReadRequestUnits",
+    ),
+    _case(
+        "AmazonDynamoDB",
+        "WriteRequestUnits",
+        0.000000125,
+        "$0.125 per million write request units",
+        pricing_unit="WriteRequestUnits",
+    ),
+    _case(
+        "AmazonDynamoDB",
+        "TimedStorage-ByteHrs",
+        0.25,
+        "$0.25 per GB-Mo of table storage",
+        pricing_unit="GB-Mo",
+    ),
+    # AmazonCloudWatch.
+    _case(
+        "AmazonCloudWatch",
+        "USE1-DataProcessing-Bytes",
+        0.50,
+        "$0.50 per GB of log data ingested",
+        pricing_unit="GB",
+    ),
+    _case(
+        "AmazonCloudWatch",
+        "TimedStorage-ByteHrs",
+        0.03,
+        "$0.03 per GB-month of log data stored",
+        pricing_unit="GB-Mo",
+    ),
+    # AmazonCloudFront - the geography comes from the edge prefix, when present.
+    _case(
+        "AmazonCloudFront",
+        "EU-DataTransfer-Out-Bytes",
+        0.085,
+        "$0.085 per GB data transfer out - Europe & Israel",
+        pricing_unit="GB",
+        region="eu-west-1",
+    ),
+    _case(
+        "AmazonCloudFront",
+        "DataTransfer-Out-Bytes",
+        0.085,
+        "$0.085 per GB data transfer out",
+        pricing_unit="GB",
+    ),
+    _case(
+        "AmazonCloudFront",
+        "US-Requests-Tier1",
+        0.00000075,
+        "$0.0075 per 10,000 HTTP requests - United States, Mexico, & Canada",
+        pricing_unit="Requests",
+    ),
+    _case(
+        "AmazonCloudFront",
+        "AP-Requests-Tier2-HTTPS",
+        0.0000012,
+        "$0.012 per 10,000 HTTPS requests - Asia Pacific",
+        pricing_unit="Requests",
+        region="ap-southeast-1",
+    ),
+    # AWSKMS - the region prefix is the full region name.
+    _case(
+        "AWSKMS",
+        "us-east-1-KMS-Keys",
+        0.000137,
+        "$0.000137 per hour per customer managed KMS key - US East (N. Virginia)",
+    ),
+    _case(
+        "AWSKMS",
+        "ap-southeast-2-KMS-Requests",
+        0.0000003,
+        "$0.003 per 10,000 requests - Asia Pacific (Sydney)",
+        pricing_unit="Requests",
+        region="ap-southeast-2",
+    ),
+    # AWSSecretsManager.
+    _case(
+        "AWSSecretsManager",
+        "USE1-AWSSecretsManager-Secrets",
+        0.000548,
+        "$0.000548 per secret per hour",
+    ),
+    _case(
+        "AWSSecretsManager",
+        "USE1-AWSSecretsManagerAPIRequest",
+        0.000005,
+        "$0.05 per 10,000 API requests",
+        pricing_unit="Requests",
+    ),
+    # AWSQueueService.
+    _case(
+        "AWSQueueService",
+        "Requests-RBP",
+        0.0000004,
+        "$0.40 per 1,000,000 Amazon SQS standard queue requests",
+        pricing_unit="Requests",
+    ),
+    _case(
+        "AWSQueueService",
+        "Requests-FIFO-RBP",
+        0.0000004,
+        "$0.40 per 1,000,000 Amazon SQS FIFO queue requests",
+        pricing_unit="Requests",
+    ),
+    # AmazonSNS.
+    _case(
+        "AmazonSNS",
+        "Requests-Tier1",
+        0.0000005,
+        "$0.50 per 1,000,000 Amazon SNS API requests",
+        pricing_unit="Requests",
+    ),
+    _case(
+        "AmazonSNS",
+        "F-Request-Tier1",
+        0.0000005,
+        "$0.50 per 1,000,000 Amazon SNS FIFO API requests",
+        pricing_unit="Requests",
+    ),
+    # AmazonApiGateway.
+    _case(
+        "AmazonApiGateway",
+        "USE1-ApiGatewayRequest",
+        0.0000035,
+        "$3.50 per million REST API requests",
+        pricing_unit="Requests",
+    ),
+    _case(
+        "AmazonApiGateway",
+        "USE1-ApiGatewayHttpRequest",
+        0.0000035,
+        "$3.50 per million HTTP API requests",
+        pricing_unit="Requests",
+    ),
+    _case(
+        "AmazonApiGateway",
+        "USE1-ApiGatewayMessage",
+        0.000001,
+        "$1.00 per million WebSocket messages",
+        pricing_unit="Messages",
+    ),
+    _case(
+        "AmazonApiGateway",
+        "USE1-ApiGatewayMinute",
+        0.00000025,
+        "$0.25 per million WebSocket connection minutes",
+        pricing_unit="Minutes",
+    ),
+    # AmazonBedrock - the model name comes from ``instance_type``.
+    _case(
+        "AmazonBedrock",
+        "USE1-MP:USE1_OutputTokenCount-Units",
+        0.003,
+        "$3.00 per 1K output tokens for anthropic.claude-3-5-sonnet",
+        instance_type="anthropic.claude-3-5-sonnet",
+        pricing_unit="1K tokens",
+    ),
+    _case(
+        "AmazonBedrock",
+        "USE1-MP:USE1_InputTokenCount-Units",
+        0.00265,
+        "$2.65 per 1K input tokens for meta.llama3-70b-instruct-v1:0",
+        instance_type="meta.llama3-70b-instruct-v1:0",
+        pricing_unit="1K tokens",
+    ),
+    # Marketplace - opaque product code plus a listing name.
+    _case(
+        "a1b2c3d4e5f6g7h8i9j0k1l2m",
+        "MP:MonthlySubscription",
+        29.0,
+        "$29.00 per month for Acme Observability Pro",
+        pricing_unit="Mo",
+        product_name="Acme Observability Pro",
+    ),
+    _case(
+        "x9y8z7w6v5",
+        "USE1-MP:SoftwareUsage-Hrs",
+        0.0123,
+        "$0.0123 per hour for Example Vulnerability Scanner",
+        product_name="Example Vulnerability Scanner",
+    ),
+    # Fallbacks - an unknown product code and an unrecognised usage type.
+    _case(
+        "MarsTelemetry",
+        "MarsTelemetry-Requests",
+        0.123,
+        "$0.123 per Requests for MarsTelemetry-Requests - mars-north-1",
+        pricing_unit="Requests",
+        region="mars-north-1",
+    ),
+    _case(
+        "AmazonEC2",
+        "SomeUnsupportedUsage",
+        0.05,
+        "$0.05 per Hrs for SomeUnsupportedUsage - US East (N. Virginia)",
+    ),
+    _case(
+        "AmazonEC2",
+        "EBS:VolumeUsage.gp3",
+        0.08,
+        "$0.08 per GB-month of General Purpose SSD (gp3) provisioned storage - mars-north-1",
+        region="mars-north-1",
+    ),
+]
+
+_CASE_IDS = [f"{kwargs['product_code']}-{kwargs['usage_type']}" for kwargs, _expected in _CASES]
+
+
+@pytest.mark.parametrize(("kwargs", "expected"), _CASES, ids=_CASE_IDS)
+def test_describe_usage(kwargs: dict[str, Any], expected: str) -> None:
+    assert describe_usage(**kwargs) == expected
+
+
+def test_describe_usage_is_cached() -> None:
+    """A repeated identical call is served from the LRU cache (a single hit)."""
+    assert hasattr(describe_usage, "cache_info")
+    describe_usage.cache_clear()
+    kwargs = {
+        "product_code": "AmazonEC2",
+        "usage_type": "USW2-BoxUsage:m6i.4xlarge",
+        "operation": "RunInstances",
+        "pricing_unit": "Hrs",
+        "rate": 0.096,
+        "region": "us-west-2",
+    }
+    first = describe_usage(**kwargs)
+    second = describe_usage(**kwargs)
+    assert first == second
+    info = describe_usage.cache_info()
+    assert info.hits == 1
+    assert info.misses == 1
