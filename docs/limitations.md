@@ -38,8 +38,7 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   `discount_*` family, the `split_line_item_*` columns (split cost allocation), the
   `capacity_reservation_*` columns, `line_item_tax_type`, `line_item_user_identifier`,
   `line_item_iam_principal`, `cost_category`, `product_comment`, the `product_fee_*` family and
-  the `product_from_*`/`product_to_*` families. `line_item_line_item_description` is populated
-  only on commitment rows. `schemas/cur2_columns.json` marks those columns `in_scope: false`; the
+  the `product_from_*`/`product_to_*` families. `schemas/cur2_columns.json` marks those columns `in_scope: false`; the
   [schema reference](reference/schema.md) lists what is in scope.
 - **Tag maps use the CUR 2.0 key prefixes.** `resource_tags` keys are `user_`-prefixed (for
   example `user_Environment`), and the combined `tags` column mirrors them with `resourceTags/`
@@ -51,9 +50,11 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
 - **Availability zones are fixed.** Zonal products bill in `<region>a`; regional and global
   products leave `line_item_availability_zone` null. The instance fields are populated only for
   products that have an instance type.
-- **Usage is modelled per resource, not per request.** Per-request line items are not modelled, so
-  a consumer that groups by `line_item_line_item_description` sees one bucket for ordinary usage
-  (the column is populated only on commitment rows).
+- **Line item descriptions are generated, not AWS's own text.** Every row's
+  `line_item_line_item_description` follows AWS's wording (`$0.096 per On Demand Linux m5.large
+  Instance Hour`), built from the row's rate, unit and product attributes. Tiered rates are not
+  named by tier (AWS writes `first 10 TB / month`), and exact AWS phrasing differs for some
+  services, so match descriptions by pattern, not by literal string.
 
 ## Pricing
 

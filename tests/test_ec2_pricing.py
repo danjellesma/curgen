@@ -512,9 +512,32 @@ class TestEC2PlatformPricing:
         item = items[0]
         assert item.rate == Decimal("0.188")
         assert item.usage_type == "BoxUsage:m5.large"
-        assert item.operation == "RunInstances"
+        assert item.operation == "RunInstances:0002"
         assert item.unit == "Hrs"
         assert loader.fallbacks == []
+
+    @pytest.mark.parametrize(
+        ("operating_system", "expected_operation"),
+        [
+            ("Linux", "RunInstances"),
+            ("Windows", "RunInstances:0002"),
+            ("RHEL", "RunInstances:0010"),
+            ("SUSE", "RunInstances:000g"),
+        ],
+    )
+    def test_operation_follows_operating_system(
+        self, tmp_path: Path, operating_system: str, expected_operation: str
+    ) -> None:
+        """The instance hour carries AWS's platform-specific operation code."""
+        loader = _platform_loader(tmp_path, {"m5.large": {"hourly_price": 0.096}})
+        items = loader.price_ec2(
+            region=REGION,
+            instance_type="m5.large",
+            operating_system=operating_system,
+            tenancy="Shared",
+        )
+        assert len(items) == 1
+        assert items[0].operation == expected_operation
 
     def test_missing_platform_rate_falls_back_to_linux(self, tmp_path: Path) -> None:
         loader = _platform_loader(tmp_path, {"m5.large": {"hourly_price": 0.096}})

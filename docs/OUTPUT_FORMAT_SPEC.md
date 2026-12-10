@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.12 | 2026-12-09 | `line_item_line_item_description` is populated on every CUR 2.0 row, not only commitment rows. Usage rows carry an AWS-style description built from the row's rate, unit and product attributes (`$0.096 per On Demand Linux m5.large Instance Hour`); commitment rows keep their own text. EC2 instance hours carry AWS's platform operation code (`RunInstances:0002` for Windows, `RunInstances:0010` RHEL, `RunInstances:000g` SUSE). Costs and row counts are unchanged. |
 | 3.11 | 2026-12-09 | EBS storage, IOPS and throughput line items bill under `AmazonEC2`, as in AWS, instead of a separate, non-AWS EBS product code; they keep product family `Storage` while EC2 instance rows stay `Compute Instance`. Usage types, prices and FOCUS output are unchanged. |
 | 3.10 | 2026-12-08 | AWS Marketplace subscriptions (`marketplace_subscriptions:` in the scenario). CUR 2.0 bills them under `bill_billing_entity = "AWS Marketplace"` with the seller as `line_item_legal_entity` and adds a `product_name` key to their `product` map; FOCUS renders them with the seller as `ServiceProviderName`; Ground Truth adds `marketplace_subscription` state changes, the `marketplace_charge` record type and the `marketplace_cost` checkpoint field. A run without subscriptions is unchanged. |
 | 3.9 | 2026-12-07 | FOCUS v1.4 is no longer experimental. It stays opt-in (`--focus`), and its contract now covers the populated columns, the four commitment charge shapes and reconciliation with CUR 2.0. What it does not model is listed in [Known gaps](#known-gaps). No output change. |
@@ -126,7 +127,7 @@ CUR 2.0 populates **101 of the 131** pinned columns. The other 30 are present as
 |---|---|---|
 | `bill_*` | 8 / 8 | Invoice, billing period, payer account |
 | `identity_*` | 2 / 2 | Line item ID, time interval |
-| `line_item_*` | 22 / 25 | Cost, rate, usage, resource ID, product code, usage type, availability zone, legal entity, and the commitment-related fields (line item type, normalization factor, normalized usage). `iam_principal`, `tax_type` and `user_identifier` are out of scope |
+| `line_item_*` | 22 / 25 | Cost, rate, usage, resource ID, product code, usage type, availability zone, legal entity, an AWS-style description on every row, and the commitment-related fields (line item type, normalization factor, normalized usage). `iam_principal`, `tax_type` and `user_identifier` are out of scope |
 | `pricing_*` | 10 / 10 | Rate, unit, term, rate code/ID, public On-Demand cost and rate, purchase option, offering class, lease term |
 | `product_*` (+ `product` map) | 13 / 22 | Service code, region, location, SKU, instance family/type, operation, unit, product family, attributes map. Fee, comment and data-transfer from/to fields are out of scope |
 | `reservation_*` | 27 / 27 | Reservation identity, term, units, effective and amortized cost, unused recurring and amortized-upfront fees |
