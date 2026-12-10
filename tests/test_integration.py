@@ -181,6 +181,34 @@ class TestOutputFilesExist:
         assert manifest["duration_hours"] == scenario.simulation.duration_hours
         assert manifest["total_events_executed"] == 5
 
+        # The output block is additive and reports the effective defaults for a
+        # direct FluxDirector construction (no CLI overrides applied).
+        assert manifest["output"] == {
+            "ground_truth_enabled": True,
+            "cur": {
+                "aggregation_enabled": False,
+                "hourly_window_days": 7,
+                "compression": "zstd",
+            },
+            "focus_enabled": False,
+            "focus_versions": [],
+            "focus_files": [],
+        }
+        # No existing key was renamed or removed.
+        assert set(manifest) == {
+            "scenario_path",
+            "seed",
+            "version",
+            "start_time",
+            "end_time",
+            "duration_hours",
+            "total_resources_created",
+            "total_events_executed",
+            "output",
+            "expected_cost_changes",
+            "diagnostics",
+        }
+
 
 class TestDeterminism:
     """Test that simulations with the same seed produce identical output."""

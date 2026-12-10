@@ -509,8 +509,10 @@ class TestGoldenDataset:
         actual_manifest = actual_output_dir / "manifest.json"
 
         # Ignore fields that may legitimately change between runs
-        # (scenario_path may have different absolute paths, for example)
-        ignore_fields = ["scenario_path"]
+        # (scenario_path may have different absolute paths, for example) and the
+        # additive `output` block, which the golden fixture predates; the block is
+        # covered by tests/test_integration.py and tests/test_cli.py instead.
+        ignore_fields = ["scenario_path", "output"]
 
         errors = compare_manifest_files(
             expected_manifest,

@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Manifest records the run's output configuration
+
+- **`manifest.json` gains an additive `output` block**
+  ([#42](https://github.com/danjellesma/curgen/issues/42)) recording the effective
+  `ground_truth_enabled`, `cur` (`aggregation_enabled`, `hourly_window_days`, `compression`) and
+  `focus_enabled` settings after CLI overrides, the `focus_versions` actually written (empty when
+  FOCUS is off, even though the scenario config keeps `["1.5"]`), and the sorted run-relative
+  `focus_files`. Consumers no longer need to glob `focus/data/BILLING_PERIOD=*/*.parquet` to tell
+  whether `focus/` exists or which spec versions it holds. No existing manifest key is renamed or
+  removed, so current consumers are unaffected.
+
 ### CUR compression is now configurable
 
 - **`output.cur.compression` now selects the Parquet codec, and the codec appears in the CUR 2.0

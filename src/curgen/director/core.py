@@ -42,6 +42,7 @@ from curgen.commitments.models import (
     SavingsPlanOfferingType,
 )
 from curgen.director.targets import ACTION_TARGET_TYPES
+from curgen.focus_files import focus_parquet_files
 from curgen.models import (
     DynamoDBResource,
     EBSResource,
@@ -459,7 +460,8 @@ class DirectorCoreMixin:
 
         Creates a manifest file in the output directory containing details
         about the simulation run including scenario path, seed, version,
-        timing information, and expected cost changes from scripted events.
+        timing information, expected cost changes from scripted events, and the
+        output configuration that was actually in effect.
         """
         start_time = self.scenario.simulation.start_date
         end_time = start_time + timedelta(hours=self.total_hours)
@@ -491,6 +493,31 @@ class DirectorCoreMixin:
             for event in self.scenario.scripted_events
         ]
 
+        output_config = self.scenario.output
+        output_block: dict[str, Any] = {
+            "ground_truth_enabled": output_config.ground_truth_enabled,
+            "cur": {
+                "aggregation_enabled": output_config.cur.aggregation_enabled,
+                "hourly_window_days": output_config.cur.hourly_window_days,
+                "compression": output_config.cur.compression,
+            },
+            "focus_enabled": output_config.focus_enabled,
+            # The config keeps ["1.5"] even under --no-focus; report the versions
+            # actually written, which is none when FOCUS output is off.
+            "focus_versions": (
+                list(output_config.focus_versions) if output_config.focus_enabled else []
+            ),
+            "focus_files": [],
+        }
+        if output_config.focus_enabled:
+            # Every observer has finalized by now, so these files are on disk. A
+            # direct-API run that enables FOCUS in the scenario without attaching
+            # FocusObserver honestly reports no files here.
+            output_block["focus_files"] = [
+                path.relative_to(self.output_dir).as_posix()
+                for path in focus_parquet_files(self.output_dir)
+            ]
+
         manifest: dict[str, Any] = {
             "scenario_path": self.scenario_path,
             "seed": self.scenario.seed,
@@ -500,6 +527,10 @@ class DirectorCoreMixin:
             "duration_hours": self.total_hours,
             "total_resources_created": self.total_resources_created,
             "total_events_executed": self.total_events_executed,
+            # The effective output configuration after CLI overrides. `curgen run`
+            # mutates the loaded scenario before constructing the director, so these
+            # are the values this run actually used, not the scenario file's raw ones.
+            "output": output_block,
             "expected_cost_changes": expected_cost_changes,
             # Everything that silently changed or dropped behaviour in this run.
             # Empty lists mean the scenario ran exactly as written.

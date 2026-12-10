@@ -15,6 +15,7 @@ import pytest
 
 from curgen import __version__
 from curgen.cur2_files import cur2_parquet_files
+from curgen.focus_files import focus_filename, focus_parquet_files
 
 # Get the project root for scenario paths
 PROJECT_ROOT = Path(__file__).parent.parent
@@ -395,3 +396,156 @@ class TestCLIOptInObservers:
             return int(row[0]), float(row[1] or 0.0)
 
         assert summarize(with_dir) == summarize(without_dir)
+
+
+class TestManifestOutputBlock:
+    """The manifest's ``output`` block records the effective output configuration."""
+
+    @pytest.fixture
+    def scenario_path(self) -> str:
+        """Get path to a test scenario."""
+        path = SCENARIOS_DIR / "simple_lifecycle.yaml"
+        if not path.exists():
+            pytest.skip("Test scenario not found")
+        return str(path)
+
+    def _run(self, scenario_path: str, output_dir: Path, *extra: str) -> Path:
+        """Run the CLI and assert it succeeded; return the run directory."""
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "curgen.cli",
+                "run",
+                "--scenario",
+                scenario_path,
+                "--output",
+                str(output_dir),
+                *extra,
+            ],
+            capture_output=True,
+            text=True,
+            cwd=PROJECT_ROOT,
+        )
+        assert result.returncode == 0, result.stderr
+        subdirs = [d for d in output_dir.iterdir() if d.is_dir()]
+        assert len(subdirs) == 1, f"Expected 1 run directory, found {len(subdirs)}"
+        return subdirs[0]
+
+    def _manifest(self, run_dir: Path) -> dict:
+        return json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+
+    def _focus_files(self, run_dir: Path) -> list[str]:
+        """FOCUS files as sorted run-relative POSIX paths, straight from disk."""
+        return [path.relative_to(run_dir).as_posix() for path in focus_parquet_files(run_dir)]
+
+    def test_default_run_records_effective_defaults(
+        self, scenario_path: str, tmp_path: Path
+    ) -> None:
+        """A default run reports the config defaults, with no FOCUS output."""
+        run_dir = self._run(scenario_path, tmp_path)
+        output = self._manifest(run_dir)["output"]
+
+        assert output == {
+            "ground_truth_enabled": True,
+            "cur": {
+                "aggregation_enabled": False,
+                "hourly_window_days": 7,
+                "compression": "zstd",
+            },
+            "focus_enabled": False,
+            "focus_versions": [],
+            "focus_files": [],
+        }
+
+    def test_no_ground_truth_is_recorded(self, scenario_path: str, tmp_path: Path) -> None:
+        """--no-ground-truth flips the manifest flag without touching anything else."""
+        run_dir = self._run(scenario_path, tmp_path, "--no-ground-truth")
+        output = self._manifest(run_dir)["output"]
+
+        assert output["ground_truth_enabled"] is False
+        assert output["focus_enabled"] is False
+        assert output["focus_versions"] == []
+        assert output["focus_files"] == []
+
+    def test_fidelity_aggregated_is_recorded(self, scenario_path: str, tmp_path: Path) -> None:
+        """--fidelity aggregated is reflected in cur, with the configured window."""
+        run_dir = self._run(scenario_path, tmp_path, "--fidelity", "aggregated")
+        output = self._manifest(run_dir)["output"]
+
+        assert output["cur"] == {
+            "aggregation_enabled": True,
+            "hourly_window_days": 7,
+            "compression": "zstd",
+        }
+
+    def test_focus_is_recorded_with_default_version(
+        self, scenario_path: str, tmp_path: Path
+    ) -> None:
+        """--focus records the version written and the files it wrote."""
+        run_dir = self._run(scenario_path, tmp_path, "--focus")
+        output = self._manifest(run_dir)["output"]
+
+        assert output["focus_enabled"] is True
+        assert output["focus_versions"] == ["1.5"]
+        assert output["focus_files"] == self._focus_files(run_dir)
+        assert output["focus_files"], "a focused run should list its FOCUS parquet files"
+        assert all((run_dir / path).is_file() for path in output["focus_files"])
+        assert all(Path(path).name == focus_filename("1.5") for path in output["focus_files"])
+
+    def test_focus_version_implies_focus(self, scenario_path: str, tmp_path: Path) -> None:
+        """--focus-version 1.4 alone turns FOCUS on and records that version."""
+        run_dir = self._run(scenario_path, tmp_path, "--focus-version", "1.4")
+        output = self._manifest(run_dir)["output"]
+
+        assert output["focus_enabled"] is True
+        assert output["focus_versions"] == ["1.4"]
+        assert output["focus_files"] == self._focus_files(run_dir)
+        assert all(Path(path).name == focus_filename("1.4") for path in output["focus_files"])
+
+    def test_multiple_focus_versions_are_canonical(
+        self, scenario_path: str, tmp_path: Path
+    ) -> None:
+        """Repeated --focus-version values are reported once each, in canonical order."""
+        run_dir = self._run(
+            scenario_path, tmp_path, "--focus-version", "1.5", "--focus-version", "1.4"
+        )
+        output = self._manifest(run_dir)["output"]
+
+        assert output["focus_enabled"] is True
+        assert output["focus_versions"] == ["1.4", "1.5"]
+        files = output["focus_files"]
+        assert files == self._focus_files(run_dir)
+        assert files == sorted(files)
+        assert all((run_dir / path).is_file() for path in files)
+        partitions = {Path(path).parent for path in files}
+        for version in ("1.4", "1.5"):
+            per_version = [path for path in files if Path(path).name == focus_filename(version)]
+            assert per_version, f"expected files for version {version}"
+            assert {Path(path).parent for path in per_version} == partitions
+
+    def test_no_focus_wins_over_focus_version(self, scenario_path: str, tmp_path: Path) -> None:
+        """--no-focus still disables FOCUS, so the manifest reports no versions or files."""
+        run_dir = self._run(scenario_path, tmp_path, "--focus-version", "1.4", "--no-focus")
+        output = self._manifest(run_dir)["output"]
+
+        assert output["focus_enabled"] is False
+        assert output["focus_versions"] == []
+        assert output["focus_files"] == []
+
+    def test_scenario_focus_settings_are_recorded(self, scenario_path: str, tmp_path: Path) -> None:
+        """A scenario that enables FOCUS is recorded with no CLI flags at all."""
+        scenario = tmp_path / "focus_scenario.yaml"
+        scenario.write_text(
+            Path(scenario_path).read_text(encoding="utf-8")
+            + '\noutput:\n  focus_enabled: true\n  focus_versions: ["1.4"]\n',
+            encoding="utf-8",
+        )
+
+        run_dir = self._run(str(scenario), tmp_path / "output")
+        output = self._manifest(run_dir)["output"]
+
+        assert output["focus_enabled"] is True
+        assert output["focus_versions"] == ["1.4"]
+        assert output["focus_files"] == self._focus_files(run_dir)
+        assert all(Path(path).name == focus_filename("1.4") for path in output["focus_files"])
