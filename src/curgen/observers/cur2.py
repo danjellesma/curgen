@@ -96,6 +96,7 @@ from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, write_batches
 from curgen.scenario import resolve_payer_account_ids
 from curgen.schemas import cur2_schema
 from curgen.usage_types import S3_STORAGE_USAGE
+from curgen.zones import resolve_availability_zone
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -123,7 +124,9 @@ _DEFAULT_LOCATION_TYPE = "AWS Region"
 
 #: Product codes whose line items are tied to an Availability Zone. AWS leaves
 #: ``line_item_availability_zone`` null for regional and global products, so
-#: this set decides where the simulated zone (always ``a``) is emitted.
+#: this set decides where the zone is emitted. *Which* zone a row bills in comes
+#: per row from :func:`curgen.zones.resolve_availability_zone`, not from a
+#: fixed ``a`` suffix.
 _ZONAL_PRODUCT_CODES = frozenset(
     {"AmazonEC2", "AmazonRDS", "AmazonElastiCache", "AmazonES", "AmazonRedshift"}
 )
@@ -177,6 +180,7 @@ _INTERVAL_USAGE_DTYPE: dict[str, Any] = {
     "resource_id": pl.String,
     "account_id": pl.String,
     "region": pl.String,
+    "availability_zone_pin": pl.String,
     "start_time": pl.Datetime("us", "UTC"),
     "end_time": pl.Datetime("us", "UTC"),
     "product_code": pl.String,
@@ -255,6 +259,9 @@ class _IntervalUsage:
             for Reserved Instances or Savings Plans; ECS Fargate Spot bills the
             same usage type as on-demand Fargate, so the flag is the only
             reliable discriminator.
+        availability_zone_pin: The scenario-pinned Availability Zone, or
+            ``None`` when the zone is derived from the resource ID via
+            :func:`curgen.zones.resolve_availability_zone`.
     """
 
     resource_id: str
@@ -283,6 +290,7 @@ class _IntervalUsage:
     is_spot: bool = False
     operating_system: str = "Linux"
     tenancy: str = "Shared"
+    availability_zone_pin: str | None = None
 
 
 def _ensure_utc(timestamp: datetime) -> datetime:
@@ -389,6 +397,7 @@ def _interval_usage_items(
             public_on_demand_rate=float(item.rate),
             service=interval.resource_type,
             is_spot=(item.product_attributes.get("spot") == "True") or ("Spot" in item.usage_type),
+            availability_zone_pin=interval.availability_zone,
         )
         for item in line_items
     ]
@@ -448,6 +457,7 @@ _DAILY_GROUP_KEY = [
     "resource_id",
     "account_id",
     "region",
+    "availability_zone_pin",
     "product_code",
     "usage_type",
     "operation",
@@ -935,6 +945,53 @@ def _line_item_description_column(hourly: pl.DataFrame) -> pa.Array[Any]:
     return cast("pa.Array[Any]", pc.coalesce(existing, generated))
 
 
+#: Separator for the composite key of the zone lookup (resource IDs, regions and
+#: zone names never contain it).
+_ZONE_LOOKUP_SEPARATOR = "\x1f"
+
+
+def _resolved_availability_zone(hourly: pl.DataFrame) -> pl.Expr:
+    """Resolve every row's Availability Zone from the shared zone resolver.
+
+    One ``resolve_availability_zone`` call per distinct
+    ``(resource_id, region, availability_zone_pin)`` triple in the chunk -- not
+    per row -- then a ``replace_strict`` lookup keyed on the triple, so the
+    vectorized render keeps a Python-resolution cost proportional to the number
+    of distinct resources rather than the number of hourly rows.
+
+    Args:
+        hourly: A rendered chunk carrying at least ``region`` and (normally)
+            ``resource_id`` and ``availability_zone_pin``.
+
+    Returns:
+        An expression yielding the resolved zone per row, or null where the
+        resolver returns none (no region, no pin).
+    """
+    resource_id = (
+        pl.col("resource_id").fill_null("")
+        if "resource_id" in hourly.columns
+        else pl.lit("", dtype=pl.String)
+    )
+    region = pl.col("region").fill_null("")
+    zone_pin = (
+        pl.col("availability_zone_pin").fill_null("")
+        if "availability_zone_pin" in hourly.columns
+        else pl.lit("", dtype=pl.String)
+    )
+    unique_triples = hourly.select(
+        resource_id=resource_id, region=region, zone_pin=zone_pin
+    ).unique()
+    zone_by_triple = {
+        _ZONE_LOOKUP_SEPARATOR.join((rid, region_code, pin)): resolve_availability_zone(
+            rid, region_code, pin or None
+        )
+        for rid, region_code, pin in unique_triples.iter_rows()
+    }
+    return pl.concat_str(
+        [resource_id, region, zone_pin], separator=_ZONE_LOOKUP_SEPARATOR
+    ).replace_strict(zone_by_triple, default=None, return_dtype=pl.String)
+
+
 def _with_derived_product_columns(
     hourly: pl.DataFrame, formatted_rates: pa.Array[Any]
 ) -> pl.DataFrame:
@@ -943,10 +1000,12 @@ def _with_derived_product_columns(
     These are the columns AWS populates that CURGen can compute from data it
     already has: location mirrors the region, operation and pricing unit mirror
     the line item, the instance family comes from the instance type, SKUs and
-    rate IDs are stable hashes, and the legal entity and availability zone are
-    constants for the simulated seller/zone model. The columns are added once
-    per rendered chunk and consumed by both the scalar columns and the
-    ``product`` map.
+    rate IDs are stable hashes, and the legal entity is a constant for the
+    simulated seller. The Availability Zone is not a constant: it is resolved
+    per row through :func:`curgen.zones.resolve_availability_zone` (see
+    :func:`_resolved_availability_zone`). The columns are added once per
+    rendered chunk and consumed by both the scalar columns and the ``product``
+    map.
 
     Args:
         hourly: The hourly rows chunk.
@@ -975,9 +1034,9 @@ def _with_derived_product_columns(
     if "availability_zone" in hourly.columns:
         # Commitment rows carry an explicit zone: a zonal RI's rows and fees
         # keep its Availability Zone, while regional RIs and Savings Plans have
-        # none. Applying the ``region + "a"`` fallback here would invent a zone
-        # for a regional commitment, so only use it when the column is absent
-        # (the zero-commitment fast path, where every zonal product has zone a).
+        # none. Resolving a zone here would invent one for a regional
+        # commitment, so only the zero-commitment fast path (where usage rows
+        # have no zone column yet) resolves one from the resource.
         availability_zone = pl.col("availability_zone")
     else:
         availability_zone = (
@@ -985,7 +1044,7 @@ def _with_derived_product_columns(
                 pl.col("product_code").is_in(sorted(_ZONAL_PRODUCT_CODES))
                 & (pl.col("region") != "")
             )
-            .then(pl.col("region") + "a")
+            .then(_resolved_availability_zone(hourly))
             .otherwise(None)
         )
     enriched = hourly.with_columns(
@@ -1946,7 +2005,11 @@ def _hourly_usage_rows(
         product_code = record["product_code"]
         region = record["region"]
         availability_zone = (
-            f"{region}a" if product_code in _ZONAL_PRODUCT_CODES and region else None
+            resolve_availability_zone(
+                record["resource_id"], region, record.get("availability_zone_pin")
+            )
+            if product_code in _ZONAL_PRODUCT_CODES and region
+            else None
         )
         interval_idx = record["interval_idx"]
         service = service_by_interval.get(interval_idx, "")

@@ -39,6 +39,7 @@ from curgen.pricing import PricingLoader
 from curgen.scenario import AccountConfig, ScenarioConfig, SimulationConfig
 from curgen.schemas import focus_v1_4_schema
 from curgen.world import WorldState
+from curgen.zones import resolve_availability_zone
 
 T0 = datetime(2026, 1, 1, 0, 0, 0)
 T0_UTC = T0.replace(tzinfo=UTC)
@@ -390,7 +391,7 @@ class TestServiceMetadataColumns:
         assert pylist(table, "RegionName") == ["US East (N. Virginia)"]
 
     def test_availability_zone_for_zonal_and_regional_resources(self, tmp_path: Path) -> None:
-        """Zonal services report region + 'a'; regional services leave it null."""
+        """Zonal services report the resolver's zone; regional services stay null."""
         ec2 = make_ec2("i-zonal")
         elb = ELBResource(
             id="elb-regional",
@@ -418,7 +419,7 @@ class TestServiceMetadataColumns:
         by_type: dict[str, set[str | None]] = {}
         for row in table.to_pylist():
             by_type.setdefault(row["ResourceType"], set()).add(row["AvailabilityZone"])
-        assert by_type["ec2"] == {f"{REGION}a"}
+        assert by_type["ec2"] == {resolve_availability_zone("i-zonal", REGION, None)}
         assert by_type["elb"] == {None}
 
     def test_consumed_and_pricing_units_use_focus_spelling(self, tmp_path: Path) -> None:

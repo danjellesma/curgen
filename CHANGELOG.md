@@ -40,6 +40,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Zonal resources spread across the region's real Availability Zones**
+  ([#24](https://github.com/danjellesma/curgen/issues/24)). Every zonal product (EC2, EBS, RDS,
+  ElastiCache, OpenSearch, Redshift) used to bill in `<region>a`; each resource now takes a zone
+  from its own resource ID, so the placement is fixed by the seed and the estate is spread across
+  the region's zones. A scenario can pin a zone per baseline resource group or per scripted event
+  with the new `availability_zone` key (it must be a zone of that region), which is also how a
+  zonal Reserved Instance is made to cover the instances it is meant to cover —
+  `teaching/reserved_instances.yaml` pins its c5 launch events to `us-east-1a`. No resource IDs,
+  random draws, prices or row counts change; `line_item_availability_zone` and which zonal RIs
+  cover which usage do. Inter-AZ data transfer is still not modelled.
 - **CloudFront line items use the CUR 2.0 edge-usage spelling**: `line_item_usage_type` is now
   `US-Requests-Tier2-HTTPS` / `US-DataTransfer-Out-Bytes`, with the edge-geography prefix
   (`US-`, `EU-`, `JP-` ...) of the rates the region uses, and `line_item_operation` is `GET`,

@@ -40,6 +40,7 @@ from curgen.scenario import (
 )
 from curgen.schemas import cur2_in_scope_columns, cur2_schema
 from curgen.world import WorldState
+from curgen.zones import resolve_availability_zone
 
 T0 = datetime(2026, 1, 1, 0, 0, 0)
 T0_UTC = T0.replace(tzinfo=UTC)
@@ -282,7 +283,9 @@ class TestEmittedSchemaConformance:
         assert row["product_operation"] == "RunInstances"
         assert row["product_pricing_unit"] == "Hrs"
         assert row["product_product_family"] == "Compute Instance"
-        assert row["line_item_availability_zone"] == "us-east-1a"
+        assert row["line_item_availability_zone"] == resolve_availability_zone(
+            "i-derived", REGION, None
+        )
         assert row["line_item_legal_entity"] == "Amazon Web Services, Inc."
 
         product_map = dict(pylist(table, "product")[0])
@@ -297,11 +300,12 @@ class TestEmittedSchemaConformance:
         assert product_map["instanceFamily"] == "m5"
         assert product_map["instanceSKU"] == row["product_instanceSKU"]
 
-    def test_availability_zone_is_limited_to_zonal_products(self) -> None:
-        """Regional and global products leave line_item_availability_zone null."""
+    def test_availability_zone_is_resolved_only_for_zonal_products(self) -> None:
+        """Zonal products get the resolver's zone; regional/global stay null."""
         frame = pl.DataFrame(
             {
                 "product_code": ["AmazonEC2", "AmazonEC2", "AmazonS3"],
+                "resource_id": ["i-box", "i-nat", "i-bucket"],
                 "usage_type": [
                     "BoxUsage:m5.large",
                     "NatGateway-Hours",
@@ -319,8 +323,8 @@ class TestEmittedSchemaConformance:
             frame, pa.array(["0.0960000000", "0.0450000000", "0.0230000000"])
         )
         assert derived["line_item_availability_zone"].to_list() == [
-            "us-east-1a",
-            "us-east-1a",
+            resolve_availability_zone("i-box", REGION, None),
+            resolve_availability_zone("i-nat", REGION, None),
             None,
         ]
         assert derived["product_instance_family"].to_list() == ["m5", None, None]

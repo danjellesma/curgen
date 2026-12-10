@@ -199,6 +199,8 @@ class ScriptedEvent(BaseModel):
         instance_type: EC2 instance type (optional, for launch actions).
         selector: Query string to select target instances (optional).
         tags: Tags to apply or modify (optional).
+        availability_zone: Availability Zone for a zonal Reserved Instance, and the
+            zone any resources this event creates are placed in (optional).
     """
 
     model_config = ConfigDict(extra="allow")
@@ -399,7 +401,11 @@ class ScriptedEvent(BaseModel):
     region: str | None = Field(default=None, description="Region a commitment applies to")
     scope: RIScope | None = Field(default=None, description="Regional or zonal RI scope")
     availability_zone: str | None = Field(
-        default=None, description="Availability Zone for zonal RIs"
+        default=None,
+        description="Availability Zone for zonal Reserved Instances, and the zone the "
+        "resources this event creates are placed in. Must be a zone of the "
+        "resource's region. Omit to spread created resources across the "
+        "region's zones deterministically from the seed.",
     )
     operating_system: str | None = Field(default=None, description="EC2 operating system")
     tenancy: str | None = Field(default=None, description="EC2 tenancy")
@@ -1423,6 +1429,12 @@ class BaselineResource(BaseModel):
         description="Target state after creation (running, stopped, active, available)",
     )
     tags: dict[str, str] = Field(default_factory=dict, description="Resource tags")
+    availability_zone: str | None = Field(
+        default=None,
+        description="Availability Zone to place the created resources in. Must be a "
+        "zone of the resource's region. Omit to spread resources across the "
+        "region's zones deterministically from the seed.",
+    )
     # EC2-specific
     instance_type: str | None = Field(default=None, description="EC2 instance type")
     operating_system: str | None = Field(default=None, description="EC2 operating system")

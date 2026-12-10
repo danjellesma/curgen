@@ -6,6 +6,8 @@ source of truth during simulation and provides deterministic random
 number generation via seeding.
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from random import Random
 
@@ -35,9 +37,40 @@ class WorldState:
         self.resources: dict[str, Resource] = {}
         self.current_time: datetime = datetime.min
         self.random: Random = Random(seed)
+        # Zone pinned by an enclosing `pinned_availability_zone` block, applied to
+        # resources added inside it that carry no zone of their own.
+        self._pinned_availability_zone: str | None = None
+
+    @contextmanager
+    def pinned_availability_zone(self, zone: str | None) -> Iterator[None]:
+        """Place resources added inside the block in one Availability Zone.
+
+        Every resource added while the block is active that has no zone of its own
+        gets ``zone`` pinned on it before it is stored, so the renderers bill it in
+        that zone instead of the seed-derived one. A resource that already carries a
+        zone keeps it, and ``None`` leaves placement unchanged. Blocks nest: the
+        innermost pin wins and the previous value is restored on exit.
+
+        Args:
+            zone: The Availability Zone to pin, e.g. ``"us-east-1c"``, or ``None``
+                to leave placement to the resource.
+
+        Yields:
+            None. The pin applies for the duration of the ``with`` block.
+        """
+        previous = self._pinned_availability_zone
+        self._pinned_availability_zone = zone
+        try:
+            yield
+        finally:
+            self._pinned_availability_zone = previous
 
     def add_resource(self, resource: Resource) -> None:
         """Add a resource to the world state.
+
+        A resource with no zone of its own inherits the zone pinned by an enclosing
+        :meth:`pinned_availability_zone` block, which must be set before the resource
+        is stored so the interval ledger and every renderer see the same zone.
 
         Args:
             resource: The resource to add.
@@ -47,6 +80,8 @@ class WorldState:
         """
         if resource.id in self.resources:
             raise ValueError(f"Resource {resource.id} already exists")
+        if self._pinned_availability_zone is not None and resource.availability_zone is None:
+            resource.availability_zone = self._pinned_availability_zone
         self.resources[resource.id] = resource
 
     def get_resource(self, resource_id: str) -> Resource | None:

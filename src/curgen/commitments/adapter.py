@@ -40,6 +40,7 @@ from curgen.commitments.models import ReservedInstanceCommitment
 from curgen.commitments.records import HourlyUsageRow
 from curgen.expansion import get_interval_cur_metadata, get_interval_line_items
 from curgen.usage_types import RDS_INSTANCE_USAGE_PREFIXES
+from curgen.zones import resolve_availability_zone
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -60,9 +61,11 @@ __all__ = [
     "ri_scope_attributes",
 ]
 
-#: CUR product codes whose usage is sold per Availability Zone. Kept in step
-#: with CUR 2.0's ``_ZONAL_PRODUCT_CODES`` so both renderers assign the same
-#: ``availability_zone`` to the same usage, which RI scope matching depends on.
+#: CUR product codes whose usage is sold per Availability Zone: this set decides
+#: only *whether* usage is zonal. Kept in step with CUR 2.0's
+#: ``_ZONAL_PRODUCT_CODES`` so both renderers treat the same usage as zonal,
+#: which RI scope matching depends on. *Which* zone a row bills in comes from
+#: :func:`curgen.zones.resolve_availability_zone`, never from this set.
 ZONAL_PRODUCT_CODES: frozenset[str] = frozenset(
     {"AmazonEC2", "AmazonRDS", "AmazonElastiCache", "AmazonES", "AmazonRedshift"}
 )
@@ -247,7 +250,9 @@ def _row_from_meta(
         account_id=interval.account_id,
         region=region,
         availability_zone=(
-            f"{region}a" if meta.product_code in ZONAL_PRODUCT_CODES and region else None
+            resolve_availability_zone(interval.resource_id, region, interval.availability_zone)
+            if meta.product_code in ZONAL_PRODUCT_CODES and region
+            else None
         ),
         service=interval.resource_type,
         product_code=meta.product_code,

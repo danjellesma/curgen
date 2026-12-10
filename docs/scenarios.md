@@ -148,6 +148,25 @@ Two kinds of action are easy to miss, because neither creates or destroys anythi
 - `update_*` actions change a usage-volume attribute mid-life, which models cost drift with no
   infrastructure change at all.
 
+### Placement: Availability Zone
+
+Zonal products (EC2, EBS, RDS, ElastiCache, OpenSearch, Redshift) bill in one Availability Zone of
+their region. With no pin, the zone is derived from the resource ID: fixed by the seed, and
+spread across the region's zones rather than all landing in `<region>a`. Set `availability_zone`
+on an event to put every resource that event creates in one zone:
+
+```yaml
+  - hour: 0
+    action: launch_instances
+    count: 2
+    instance_type: c5.large
+    availability_zone: us-east-1a   # must be a zone of the event's region
+```
+
+The zone has to exist in the region the event resolves to; a zone from another region is a run
+error naming the event and hour. Pinning changes no resource IDs or random draws, so it moves
+billing only. Baseline resource groups take the same key (see [baseline](#baseline)).
+
 ### The hour offset
 
 An event scripted at hour *H* is first visible in the `hourly_checkpoint` ground-truth record at
@@ -193,6 +212,11 @@ baseline:
       age_days: 45
       tags: {env: dev}
 ```
+
+A group can pin `availability_zone: us-east-1c` to place all `count` resources in one zone; omit
+it and each resource's zone is derived from its ID (spread across the region, fixed by the seed).
+That key is how you make a zonal RI's zone line up with the estate it covers — see
+[Placement: Availability Zone](#placement-availability-zone).
 
 ### Only 8 of the 21 services can be baseline resources
 
@@ -450,6 +474,10 @@ Two kinds:
 - **`reserved_instance`** reserves EC2 capacity at a discounted rate: a family or exact instance
   type, a region (or one Availability Zone for zonal scope), a term and a payment option. Covered
   usage renders as `DiscountedUsage`; the fee side is a one-time `Fee` and a monthly `RIFee`.
+  A zonal RI covers only usage of its instance type in its own zone, so pin the baseline group or
+  launch events it is meant to cover with `availability_zone` (see
+  [Placement: Availability Zone](#placement-availability-zone)) — otherwise the covered instances
+  may bill in another zone and the reservation shows as unused.
 - **`savings_plan`** commits to an hourly spend rather than to instances. `ComputeSavingsPlans`
   covers EC2, ECS Fargate and Lambda; `EC2InstanceSavingsPlans` is narrowed to one region and one
   instance family. Covered usage renders as `SavingsPlanCoveredUsage` plus a cancelling
