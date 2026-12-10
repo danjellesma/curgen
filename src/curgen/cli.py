@@ -33,13 +33,19 @@ from curgen.console import (
 )
 from curgen.cur2_files import CUR2_DIRNAME, cur2_parquet_files
 from curgen.director import FluxDirector
-from curgen.focus_files import focus_parquet_files
+from curgen.focus_files import focus_parquet_files, focus_versions_present
 from curgen.marketplace import resolve_marketplace_subscriptions
 from curgen.observers.cur2 import CUR2Observer
 from curgen.observers.focus import FocusObserver
 from curgen.observers.ground_truth import GroundTruthObserver
 from curgen.presets import PresetError, list_presets, resolve_preset
-from curgen.scenario import ScenarioValidationError, load_scenario, resolve_payer_account_ids
+from curgen.scenario import (
+    ScenarioValidationError,
+    load_scenario,
+    normalize_focus_versions,
+    resolve_payer_account_ids,
+)
+from curgen.schemas import SUPPORTED_FOCUS_VERSIONS
 from curgen.templates import (
     TemplateError,
     UnknownTemplateError,
@@ -48,6 +54,8 @@ from curgen.templates import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from curgen.scenario import ScenarioConfig
 
 #: Re-exported from the package so the CLI, the run manifest and the
@@ -174,7 +182,8 @@ def print_header(
     for line in _fidelity_lines(scenario):
         rows.append(("Fidelity", line))
     if scenario.output.focus_enabled:
-        rows.append(("FOCUS", "v1.4 Parquet will also be written"))
+        versions = ", ".join(f"v{version}" for version in scenario.output.focus_versions)
+        rows.append(("FOCUS", f"{versions} Parquet will also be written"))
     if not ground_truth:
         rows.append(("Ground truth", "off (CUR only)"))
     for key, value in rows:
@@ -377,6 +386,7 @@ def run_simulation(
     strict: bool = False,
     ground_truth: bool | None = None,
     focus: bool | None = None,
+    focus_versions: Sequence[str] | None = None,
     *,
     quiet: bool = False,
     days: int | None = None,
@@ -406,9 +416,14 @@ def run_simulation(
             ``True`` forces it on, ``False`` forces it off, and ``None``
             (the default) defers to the scenario's
             ``output.ground_truth_enabled``.
-        focus: Whether to also emit FOCUS v1.4 Parquet under ``focus/``.
+        focus: Whether to also emit FOCUS Parquet under ``focus/``.
             ``None`` (the default) defers to ``output.focus_enabled``, which
             defaults to off.
+        focus_versions: FOCUS spec versions to write. ``None`` (the default)
+            keeps the scenario's ``output.focus_versions`` (``["1.5"]`` unless
+            set). A non-``None`` value replaces that list and, when ``focus`` is
+            also ``None``, implies FOCUS output. An explicit ``--no-focus``
+            (``focus=False``) still wins.
         quiet: Print nothing but errors and the final output path.
         days: Override the simulated duration, in days.
         start: Override ``simulation.start_date`` (``YYYY-MM-DD``).
@@ -440,6 +455,12 @@ def run_simulation(
     if ground_truth is not None:
         scenario.output.ground_truth_enabled = ground_truth
 
+    # --focus-version replaces the scenario's list. Naming a version is a request
+    # to write it, so it implies --focus; an explicit --no-focus still wins below.
+    if focus_versions is not None:
+        scenario.output.focus_versions = normalize_focus_versions(focus_versions)
+        if focus is None:
+            scenario.output.focus_enabled = True
     if focus is not None:
         scenario.output.focus_enabled = focus
 
@@ -596,11 +617,12 @@ def run_query(
     """Run an ad-hoc SQL query over a run's CUR 2.0 (and FOCUS, if present) output.
 
     Registers every CUR 2.0 Parquet file under ``<run_output_dir>/cur2/`` as one
-    DuckDB view named ``cur2``, and every FOCUS Parquet file under
-    ``<run_output_dir>/focus/`` (one per calendar-month partition) as ``focus``
-    when present, so queries can be written as plain SQL
-    (``SELECT ... FROM cur2 GROUP BY ...``) without knowing the underlying file
-    layout.
+    DuckDB view named ``cur2``. For each FOCUS version the run wrote, it
+    registers every monthly partition under a versioned view (``focus_v1_4`` /
+    ``focus_v1_5``), and points ``focus`` at the highest version present, so
+    queries can be written as plain SQL (``SELECT ... FROM cur2 GROUP BY ...``)
+    without knowing the underlying file layout. Filenames come from
+    :mod:`curgen.focus_files`, the same module the observer writes with.
 
     Args:
         run_output_dir: Path to a single run's output directory (the directory
@@ -654,11 +676,22 @@ def run_query(
         f"CREATE VIEW cur2 AS SELECT * FROM read_parquet([{cur2_list}], hive_partitioning=false)"
     )
 
-    focus_files = focus_parquet_files(run_dir)
-    if focus_files:
+    focus_versions = focus_versions_present(run_dir)
+    for version in focus_versions:
         # Same partition-discovery rule as ``cur2``: ``BILLING_PERIOD=...``
         # must not leak into the view as a column.
-        focus_list = ", ".join(f"'{_quote_path(path)}'" for path in focus_files)
+        files = focus_parquet_files(run_dir, version)
+        focus_list = ", ".join(f"'{_quote_path(path)}'" for path in files)
+        view = f"focus_v{version.replace('.', '_')}"
+        conn.execute(
+            f"CREATE VIEW {view} AS SELECT * FROM read_parquet([{focus_list}], "
+            f"hive_partitioning=false)"
+        )
+    if focus_versions:
+        # ``focus_versions_present`` is in canonical order, so its last entry is
+        # the highest version the run wrote.
+        latest_files = focus_parquet_files(run_dir, focus_versions[-1])
+        focus_list = ", ".join(f"'{_quote_path(path)}'" for path in latest_files)
         conn.execute(
             f"CREATE VIEW focus AS SELECT * FROM read_parquet([{focus_list}], "
             f"hive_partitioning=false)"
@@ -797,8 +830,23 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=None,
         help=(
-            "Also emit FOCUS v1.4 Parquet under focus/ (--no-focus to force it off). "
+            "Also emit FOCUS Parquet under focus/ (--no-focus to force it off). "
+            "Versions come from output.focus_versions / --focus-version, default 1.5. "
             "Default: the scenario's output.focus_enabled, which is off unless set"
+        ),
+    )
+    run_parser.add_argument(
+        "--focus-version",
+        dest="focus_versions",
+        action="append",
+        choices=SUPPORTED_FOCUS_VERSIONS,
+        default=None,
+        metavar="VERSION",
+        help=(
+            "FOCUS spec version to write; repeat for more than one "
+            "(e.g. --focus-version 1.4 --focus-version 1.5). Implies --focus "
+            "unless --no-focus is given. Default: the scenario's output.focus_versions, "
+            "which is 1.5 (latest) unless set"
         ),
     )
     run_parser.add_argument(
@@ -1031,6 +1079,7 @@ def main(argv: list[str] | None = None) -> int:
             strict=args.strict,
             ground_truth=args.ground_truth,
             focus=args.focus,
+            focus_versions=args.focus_versions,
             quiet=args.quiet,
             days=args.days,
             start=args.start,

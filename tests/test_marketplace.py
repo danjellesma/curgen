@@ -30,6 +30,7 @@ import pytest
 from pydantic import ValidationError
 
 from curgen.director import FluxDirector
+from curgen.focus_files import focus_filename
 from curgen.marketplace import (
     MARKETPLACE_BILLING_ENTITY,
     MarketplacePricing,
@@ -400,6 +401,10 @@ def test_scenario_without_marketplace_is_unchanged(tmp_path: Path) -> None:
 
 class TestFocus:
     """FOCUS carries the same Marketplace charges as CUR 2.0."""
+
+    def test_default_run_writes_the_latest_version(self, run_dir: Path) -> None:
+        files = {path.name for path in (run_dir / "focus" / "data").rglob("*.parquet")}
+        assert files == {focus_filename("1.5")}
 
     def test_identity_and_charge_shape(self, run_dir: Path) -> None:
         rows = _focus(

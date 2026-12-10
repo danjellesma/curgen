@@ -1,4 +1,4 @@
-"""Golden regression fixture for FOCUS v1.4 output.
+"""Golden regression fixture for FOCUS output.
 
 The FOCUS counterpart of ``tests/test_golden.py``. A committed FOCUS run of
 ``scenarios/teaching/reserved_instances.yaml`` (seed 42, 96 hours) is compared
@@ -44,10 +44,15 @@ from typing import Any
 import pytest
 
 from curgen.director import FluxDirector
-from curgen.focus_files import FOCUS_DIRNAME, focus_parquet_files, read_focus_table
+from curgen.focus_files import (
+    FOCUS_DIRNAME,
+    focus_filename,
+    focus_parquet_files,
+    read_focus_table,
+)
 from curgen.observers.focus import FocusObserver
 from curgen.scenario import load_scenario
-from curgen.schemas import focus_v1_4_schema
+from curgen.schemas import focus_schema
 
 from .golden_focus_summary import (
     BUCKET_COSTS,
@@ -164,11 +169,11 @@ class TestGoldenFocusFixture:
     def test_fixture_exists(self) -> None:
         files = focus_parquet_files(GOLDEN_FOCUS_DIR)
         assert [path.relative_to(GOLDEN_FOCUS_DIR).as_posix() for path in files] == [
-            "focus/data/BILLING_PERIOD=2024-01/curgen-focus-v1_4.parquet"
+            f"focus/data/BILLING_PERIOD=2024-01/{focus_filename('1.5')}"
         ]
 
     def test_fixture_has_the_pinned_schema(self) -> None:
-        assert read_focus_table(GOLDEN_FOCUS_DIR).schema.equals(focus_v1_4_schema())
+        assert read_focus_table(GOLDEN_FOCUS_DIR).schema.equals(focus_schema())
 
     def test_fixture_covers_every_charge_shape(self) -> None:
         shapes = {

@@ -48,6 +48,7 @@ class TestWheelShipsBundledData:
             "pricing/aws_commitments.schema.json",
             "schemas/cur2_columns.json",
             "schemas/focus_v1_4_columns.json",
+            "schemas/focus_v1_5_columns.json",
         ):
             assert source in include, (
                 f"{source} is not force-included into the wheel. Without it, "

@@ -2,11 +2,11 @@
 
 # Schema Reference
 
-Generated from `schemas/cur2_columns.json` and `schemas/focus_v1_4_columns.json`, which are the pinned source of truth: `curgen.schemas` builds its pyarrow schemas from these files rather than hand-deriving them in code.
+Generated from `schemas/cur2_columns.json`, `schemas/focus_v1_4_columns.json` and `schemas/focus_v1_5_columns.json`, which are the pinned source of truth: `curgen.schemas` builds its pyarrow schemas from these files rather than hand-deriving them in code.
 
 Every pinned column is written to the Parquet output, in this order. Columns CURGen does not populate today are still present and correctly typed, but always `null` — a CUR 2.0 consumer expects the full data dictionary, not a subset. `in_scope: false` means **not populated today**, not unsupported: the column ships in the schema and a later change may start filling it.
 
-FOCUS v1.4 columns also carry the specification's requirement level — `Mandatory`, `Conditional`, `Recommended` or `Optional` — as `level` metadata in `schemas/focus_v1_4_columns.json`. It is spec metadata only: it does not change the Parquet schema, which is identical whether or not a record declares a level. CUR 2.0 has no equivalent notion, so its table has no Level column.
+FOCUS columns also carry the specification's requirement level — `Mandatory`, `Conditional`, `Recommended` or `Optional` — as `level` metadata in each `schemas/focus_v1_*_columns.json` file. It is spec metadata only: it does not change the Parquet schema, which is identical whether or not a record declares a level. CUR 2.0 has no equivalent notion, so its table has no Level column.
 
 ## CUR 2.0 — 131 columns
 
@@ -232,6 +232,93 @@ FOCUS v1.4 columns also carry the specification's requirement level — `Mandato
 | `PricingUnit` | `String` | Mandatory | yes | Service-provider-specified measurement unit for determining unit prices, indicating how the service provider rates measured usage and purchase quantities after applying pricing rules like block pricing. |
 | `RegionId` | `String` | Conditional | yes | Host-provider-assigned identifier for an isolated geographic area where a resource is provisioned or a service is provided. |
 | `RegionName` | `String` | Conditional | yes | The name of an isolated geographic area where a resource is provisioned or a service is provided. |
+| `ResourceId` | `String` | Conditional | yes | Identifier assigned to a resource by the service provider. |
+| `ResourceName` | `String` | Conditional | yes | Display name assigned to a resource. |
+| `ResourceType` | `String` | Conditional | yes | The kind of resource the charge applies to. |
+| `ServiceCategory` | `String` | Mandatory | yes | Highest-level classification of a service based on the core function of the service. |
+| `ServiceName` | `String` | Mandatory | yes | An offering that can be purchased from a service provider (e.g., cloud virtual machine, SaaS database, professional services from a systems integrator). |
+| `ServiceProviderName` | `String` | Mandatory | yes | The name of the entity that made the resources or services available for purchase or consumption. |
+| `ServiceSubcategory` | `String` | Recommended | yes | Secondary classification of the Service Category for a service based on its core function. |
+| `SkuId` | `String` | Conditional | yes | Service-provider-specified unique identifier that represents a specific SKU (e.g., a quantifiable good or service offering). |
+| `SkuMeter` | `String` | Conditional | yes | Describes the functionality being metered or measured by a particular SKU in a charge. |
+| `SkuPriceDetails` | `JSON` | Conditional | yes | A set of properties of a SKU Price ID which are meaningful and common to all instances of that SKU Price ID. |
+| `SkuPriceId` | `String` | Conditional | yes | A service-provider-specified unique identifier that represents a specific SKU Price associated with a resource or service used or purchased. |
+| `SubAccountId` | `String` | Conditional | yes | An ID assigned to a grouping of resources or services, often used to manage access and/or cost. |
+| `SubAccountName` | `String` | Conditional | yes | A name assigned to a grouping of resources or services, often used to manage access and/or cost. |
+| `SubAccountType` | `String` | Conditional | yes | A service-provider-assigned name to identify the type of sub account. |
+| `Tags` | `JSON` | Conditional | yes | The set of tags assigned to tag sources that account for potential provider-defined or user-defined tag evaluations. |
+
+</details>
+
+## FOCUS v1.5 — 69 columns
+
+55 in scope, 14 present-but-null. File: `schemas/focus_v1_5_columns.json`.
+
+| Group | In scope / total | Columns |
+|---|---|---|
+| `Dimension` | 43 / 55 | `AllocatedMethodId`, `AllocatedResourceId`, `AllocatedResourceName`, `AllocatedServiceName`, `AllocatedTags`, `AvailabilityZone`, `BillingAccountId`, `BillingAccountName`, `BillingAccountType`, `BillingCurrency`, `BillingPeriodEnd`, `BillingPeriodStart`, `CapacityReservationId`, `CapacityReservationStatus`, `ChargeCategory`, `ChargeClass`, `ChargeDescription`, `ChargeFrequency`, `ChargePeriodEnd`, `ChargePeriodStart`, `CommitmentDiscountCategory`, `CommitmentDiscountId`, `CommitmentDiscountName`, `CommitmentDiscountStatus`, `CommitmentDiscountType`, `CommitmentDiscountUnit`, `CommitmentProgramEligibilityDetails`, `ConsumedUnit`, `CredentialId`, `HostProviderName`, `InvoiceDetailId`, `InvoiceId`, `InvoiceIssuerName`, `PricingCategory`, `PricingCurrency`, `PricingUnit`, `PrincipalId`, `RegionId`, `RegionName`, `RequesterDetails`, `ResourceId`, `ResourceName`, `ResourceType`, `ServiceCategory`, `ServiceName`, `ServiceProviderName`, `ServiceSubcategory`, `SkuId`, `SkuMeter`, `SkuPriceDetails`, `SkuPriceId`, `SubAccountId`, `SubAccountName`, `SubAccountType`, `Tags` |
+| `Dimension / Metric` | 0 / 2 | `AllocatedMethodDetails`, `ContractApplied` |
+| `Metric` | 12 / 12 | `BilledCost`, `CommitmentDiscountQuantity`, `ConsumedQuantity`, `ContractedCost`, `ContractedUnitPrice`, `EffectiveCost`, `ListCost`, `ListUnitPrice`, `PricingCurrencyContractedUnitPrice`, `PricingCurrencyEffectiveCost`, `PricingCurrencyListUnitPrice`, `PricingQuantity` |
+
+<details>
+<summary>All columns, with type, requirement level, scope and description</summary>
+
+| Column | Type | Level | In scope | Description |
+|---|---|---|---|---|
+| `AllocatedMethodDetails` | `JSON` | Recommended | no | A set of properties describing how resources are allocated in data generator-defined split cost allocation. |
+| `AllocatedMethodId` | `String` | Conditional | no | A unique identifier defining the method of data generator-calculated split cost allocation. |
+| `AllocatedResourceId` | `String` | Conditional | no | The identifier of the object to which cost is allocated in data generator-calculated split cost allocation. |
+| `AllocatedResourceName` | `String` | Conditional | no | The display name of the object to which cost is allocated in data generator-calculated split cost allocation. |
+| `AllocatedServiceName` | `String` | Conditional | no | The display name of the service to which cost is allocated in data generator-calculated split cost allocation. |
+| `AllocatedTags` | `JSON` | Conditional | no | A set of tags assigned to tag sources that are applicable to allocated charges in data generator-calculated split cost allocation. |
+| `AvailabilityZone` | `String` | Recommended | yes | A host-provider-assigned identifier for a physically separated and isolated area within a Region that provides high availability and fault tolerance. |
+| `BilledCost` | `Decimal` | Mandatory | yes | Cost of a charge as invoiced by the invoice issuer in a given billing period. |
+| `BillingAccountId` | `String` | Mandatory | yes | The identifier assigned to a billing account by the invoice issuer. |
+| `BillingAccountName` | `String` | Mandatory | yes | The display name assigned to a billing account. |
+| `BillingAccountType` | `String` | Conditional | yes | An invoice-issuer-assigned name to identify the type of billing account. |
+| `BillingCurrency` | `String` | Mandatory | yes | Represents the currency that a charge was billed in. |
+| `BillingPeriodEnd` | `Date/Time` | Mandatory | yes | The exclusive end bound of a billing period. |
+| `BillingPeriodStart` | `Date/Time` | Mandatory | yes | The inclusive start bound of a billing period. |
+| `CapacityReservationId` | `String` | Conditional | no | The identifier assigned to a capacity reservation by the service provider. |
+| `CapacityReservationStatus` | `String` | Conditional | no | Indicates whether the charge represents either the consumption of a capacity reservation or when a capacity reservation is unused. |
+| `ChargeCategory` | `String` | Mandatory | yes | Represents the highest-level classification of a charge based on the nature of how it is billed. |
+| `ChargeClass` | `String` | Mandatory | no | Indicates whether a charge represents a correction to a previously closed billing period. |
+| `ChargeDescription` | `String` | Mandatory | yes | Self-contained summary of the charge's purpose and price. |
+| `ChargeFrequency` | `String` | Recommended | yes | Indicates how often a charge will occur. |
+| `ChargePeriodEnd` | `Date/Time` | Mandatory | yes | The exclusive end bound of a charge period. |
+| `ChargePeriodStart` | `Date/Time` | Mandatory | yes | The inclusive start bound of a charge period. |
+| `CommitmentDiscountCategory` | `String` | Conditional | yes | Indicates whether the commitment discount identified in the CommitmentDiscountId column is based on usage quantity or cost (aka "spend"). |
+| `CommitmentDiscountId` | `String` | Conditional | yes | The identifier assigned to a commitment discount by the service provider. |
+| `CommitmentDiscountName` | `String` | Conditional | yes | The display name assigned to a commitment discount. |
+| `CommitmentDiscountQuantity` | `Decimal` | Conditional | yes | The amount of a commitment discount purchased or accounted for in commitment discount related rows that is denominated in Commitment Discount Units. |
+| `CommitmentDiscountStatus` | `String` | Conditional | yes | Indicates whether the charge corresponds with the consumption of a commitment discount or the unused portion of the committed amount. |
+| `CommitmentDiscountType` | `String` | Conditional | yes | A service-provider-assigned identifier for the type of commitment discount applied to the row. |
+| `CommitmentDiscountUnit` | `String` | Conditional | yes | The service-provider-specified measurement unit indicating how a service provider measures the Commitment Discount Quantity of a commitment discount. |
+| `CommitmentProgramEligibilityDetails` | `JSON` | Conditional | no | The types of commitment programs available for a specific usage row. |
+| `ConsumedQuantity` | `Decimal` | Conditional | yes | The volume of a metered SKU associated with a resource or service used, based on the Consumed Unit. |
+| `ConsumedUnit` | `String` | Conditional | yes | Service-provider-specified measurement unit indicating how a service provider measures usage of a metered SKU associated with a resource or service. |
+| `ContractApplied` | `JSON` | Conditional | no | A set of properties that associate a charge with one or more contract commitments. |
+| `ContractedCost` | `Decimal` | Mandatory | yes | Cost calculated by multiplying contracted unit price and the corresponding Pricing Quantity. |
+| `ContractedUnitPrice` | `Decimal` | Conditional | yes | The agreed-upon unit price for a single Pricing Unit of the associated SKU, inclusive of negotiated discounts, if present, while excluding negotiated commitment discounts or any other discounts. |
+| `CredentialId` | `String` | Conditional | no | Identifier representing the credential presented on the request that produced a charge. |
+| `EffectiveCost` | `Decimal` | Mandatory | yes | Cost of a charge based on the resources used, services used, or contract commitments recognized in a given charge period. |
+| `HostProviderName` | `String` | Mandatory | yes | The name of the entity whose resources are used by the Service Provider to make their resources or services available. |
+| `InvoiceDetailId` | `String` | Conditional | yes | The invoice-issuer-assigned identifier for an Invoice Detail record encapsulating charges in the corresponding billing period for a given billing account. |
+| `InvoiceId` | `String` | Conditional | yes | The invoice-issuer-assigned identifier for an invoice encapsulating charges in the corresponding billing period for a given billing account. |
+| `InvoiceIssuerName` | `String` | Mandatory | yes | The name of the entity responsible for invoicing for the resources or services consumed. |
+| `ListCost` | `Decimal` | Mandatory | yes | Cost calculated by multiplying List Unit Price and the corresponding Pricing Quantity. |
+| `ListUnitPrice` | `Decimal` | Conditional | yes | The suggested service-provider-published unit price for a single Pricing Unit of the associated SKU, exclusive of any discounts. |
+| `PricingCategory` | `String` | Conditional | yes | Describes the pricing model used for a charge at the time of use or purchase. |
+| `PricingCurrency` | `String` | Conditional | yes | The national or virtual currency denomination that a resource or service was priced in. |
+| `PricingCurrencyContractedUnitPrice` | `Decimal` | Conditional | yes | The agreed-upon unit price for a single Pricing Unit of the associated SKU, inclusive of negotiated discounts, if present, while excluding negotiated commitment discounts or any other discounts, and expressed in Pricing Currency. |
+| `PricingCurrencyEffectiveCost` | `Decimal` | Conditional | yes | The PricingCurrency-denominated equivalent of Effective Cost, representing the cost of a charge based on the resources used, services used, or contract commitments recognized in a given charge period. |
+| `PricingCurrencyListUnitPrice` | `Decimal` | Conditional | yes | The suggested service-provider-published unit price for a single Pricing Unit of the associated SKU, exclusive of any discounts and expressed in Pricing Currency. |
+| `PricingQuantity` | `Decimal` | Mandatory | yes | The volume of a given SKU associated with a resource or service used or purchased, based on the Pricing Unit. |
+| `PricingUnit` | `String` | Mandatory | yes | Service-provider-specified measurement unit for determining unit prices, indicating how the service provider rates measured usage and purchase quantities after applying pricing rules like block pricing. |
+| `PrincipalId` | `String` | Conditional | no | Identifier representing the principal to which access to a resource or service is granted. |
+| `RegionId` | `String` | Conditional | yes | Host-provider-assigned identifier for an isolated geographic area where a resource is provisioned or a service is provided. |
+| `RegionName` | `String` | Conditional | yes | The name of an isolated geographic area where a resource is provisioned or a service is provided. |
+| `RequesterDetails` | `JSON` | Conditional | no | A set of properties describing the requester associated with a charge. |
 | `ResourceId` | `String` | Conditional | yes | Identifier assigned to a resource by the service provider. |
 | `ResourceName` | `String` | Conditional | yes | Display name assigned to a resource. |
 | `ResourceType` | `String` | Conditional | yes | The kind of resource the charge applies to. |

@@ -25,6 +25,7 @@ from curgen.models import EC2Resource, ResourceState
 from curgen.observers.focus import FocusObserver
 from curgen.pricing import PricingLoader
 from curgen.scenario import AccountConfig, ScenarioConfig, SimulationConfig
+from curgen.schemas import focus_schema
 from curgen.world import WorldState
 
 T0 = datetime(2026, 1, 1, 0, 0, 0)
@@ -238,6 +239,14 @@ class TestConsolidatedBillingIdentityColumns:
             assert row["BillingAccountId"] == PAYER_ID
             assert row["SubAccountId"] in {PROD_ID, STAGING_ID}
             assert row["BillingAccountId"] != row["SubAccountId"]
+
+
+def test_default_focus_version_is_v1_5(tmp_path: Path) -> None:
+    """Reading a run without a version selects the v1.5 schema."""
+    ledger = running_ledger([make_ec2("i-default")], hours=1)
+    table = run_focus(tmp_path, ledger, standalone_scenario(seed=7))
+    assert table.schema.equals(focus_schema("1.5"))
+    assert "CredentialId" in table.schema.names
 
 
 class TestInvoiceDetailIdDeterminism:

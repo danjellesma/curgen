@@ -16,7 +16,7 @@ The unit tests build :class:`~curgen.commitments.records.HourlyUsageRow` values
 directly, so they describe only the matching rule. The allocation tests use the
 real bundled ``pricing/aws_commitments.parquet`` with no ``discount_rate`` or
 ``effective_rate`` overrides and assert the provider never fell back. The last
-section runs one scenario through CUR 2.0, FOCUS v1.4 and Ground Truth and
+section runs one scenario through CUR 2.0, FOCUS and Ground Truth and
 checks that the three views reconcile to ``< 1e-6``.
 """
 

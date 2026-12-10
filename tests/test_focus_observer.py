@@ -1,11 +1,12 @@
-"""Tests for the FOCUS v1.4 renderer observer.
+"""Tests for the FOCUS renderer observer.
 
-Covers: schema conformance of the emitted Parquet against the pinned FOCUS
-v1.4 schema, that no CUR/AWS-vocabulary field (``usage_type``, ``operation``)
-leaks into the output or the vendor-neutral resolver's return type, the D-E
-thinness invariants (``EffectiveCost == BilledCost``, ``ChargeCategory ==
-"Usage"``) on every row, and that the thinness caveat README ships with the
-data.
+Covers: schema conformance of the emitted Parquet against each pinned FOCUS
+schema (v1.4 and v1.5), that one run can emit either or both versions with
+identical numbers, that no CUR/AWS-vocabulary field (``usage_type``,
+``operation``) leaks into the output or the vendor-neutral resolver's return
+type, the D-E thinness invariants (``EffectiveCost == BilledCost``,
+``ChargeCategory == "Usage"``) on every row, and that the thinness caveat
+README ships with the data.
 """
 
 from __future__ import annotations
@@ -21,7 +22,12 @@ import pytest
 
 from curgen.billing_interval import IntervalLedger
 from curgen.expansion import get_interval_focus_metadata
-from curgen.focus_files import focus_parquet_files, read_focus_table
+from curgen.focus_files import (
+    focus_filename,
+    focus_parquet_files,
+    manifest_filename,
+    read_focus_table,
+)
 from curgen.models import (
     EBSResource,
     EBSState,
@@ -37,7 +43,7 @@ from curgen.observers.focus import (
 )
 from curgen.pricing import PricingLoader
 from curgen.scenario import AccountConfig, ScenarioConfig, SimulationConfig
-from curgen.schemas import focus_v1_4_schema
+from curgen.schemas import SUPPORTED_FOCUS_VERSIONS, focus_schema
 from curgen.world import WorldState
 from curgen.zones import resolve_availability_zone
 
@@ -47,6 +53,13 @@ ACCOUNT_ID = "111122223333"
 ACCOUNT_NAME = "Test Account"
 REGION = "us-east-1"
 INSTANCE_TYPE = "m5.large"
+DEFAULT_FOCUS_VERSION = "1.5"
+NEW_V1_5_COLUMNS = (
+    "AllocatedServiceName",
+    "CredentialId",
+    "PrincipalId",
+    "RequesterDetails",
+)
 
 _AWS_VOCAB_SUBSTRINGS = ("usage_type", "usagetype", "operation")
 
@@ -90,6 +103,7 @@ def make_observer(
     ledger: IntervalLedger,
     world: WorldState,
     scenario: ScenarioConfig | None = None,
+    versions: list[str] | None = None,
 ) -> FocusObserver:
     """Build a FocusObserver over the given world state and ledger."""
     return FocusObserver(
@@ -98,6 +112,7 @@ def make_observer(
         pricing_loader=PricingLoader(),
         interval_ledger=ledger,
         scenario=scenario or make_scenario(),
+        versions=versions,
     )
 
 
@@ -109,9 +124,22 @@ def ledger_running_window(resource: EC2Resource, start: datetime, end: datetime)
     return ledger
 
 
-def read_focus(tmp_path: Path) -> pa.Table:
-    """Read the emitted FOCUS Parquet partitions for the given output directory."""
-    return read_focus_table(tmp_path)
+def read_focus(tmp_path: Path, version: str = DEFAULT_FOCUS_VERSION) -> pa.Table:
+    """Read the emitted FOCUS Parquet partitions for one version."""
+    return read_focus_table(tmp_path, version=version)
+
+
+def written_versions(tmp_path: Path) -> list[str]:
+    """FOCUS filenames present under the output directory, sorted."""
+    return sorted(path.name for path in (tmp_path / "focus").glob("data/*/*.parquet"))
+
+
+def test_focus_filename_pins_the_on_disk_names() -> None:
+    """The filename helper is the documented on-disk contract for both versions."""
+    assert focus_filename("1.4") == "curgen-focus-v1_4.parquet"
+    assert focus_filename("1.5") == "curgen-focus-v1_5.parquet"
+    assert manifest_filename("1.4") == "curgen-focus-Manifest-v1_4.json"
+    assert manifest_filename("1.5") == "curgen-focus-Manifest-v1_5.json"
 
 
 def pylist(table: pa.Table, name: str) -> list[Any]:
@@ -127,10 +155,10 @@ def ec2_hourly_rate(instance_type: str = INSTANCE_TYPE) -> float:
 
 
 class TestEmittedSchemaConformance:
-    """The emitted Parquet file must match the pinned FOCUS v1.4 schema."""
+    """The emitted Parquet file must match the pinned FOCUS schema."""
 
     def test_emitted_file_matches_pinned_schema(self, tmp_path: Path) -> None:
-        """Column names, order, types and nullability mirror focus_v1_4_schema()."""
+        """Column names, order, types and nullability mirror the default schema."""
         resource = make_ec2("i-abc", tags={"team": "a"})
         world = WorldState(seed=1)
         world.add_resource(resource)
@@ -138,7 +166,8 @@ class TestEmittedSchemaConformance:
         make_observer(tmp_path, ledger, world).finalize()
 
         table = read_focus(tmp_path)
-        assert table.schema.equals(focus_v1_4_schema(), check_metadata=False)
+        assert table.schema.equals(focus_schema(), check_metadata=False)
+        assert table.schema.equals(focus_schema("1.5"), check_metadata=False)
         assert table.num_rows == 3
 
     def test_empty_ledger_writes_schema_complete_empty_file(self, tmp_path: Path) -> None:
@@ -149,7 +178,7 @@ class TestEmittedSchemaConformance:
         assert data_file.parent.name == "BILLING_PERIOD=2026-01"
         table = read_focus(tmp_path)
         assert table.num_rows == 0
-        assert table.schema.equals(focus_v1_4_schema(), check_metadata=False)
+        assert table.schema.equals(focus_schema(), check_metadata=False)
 
     def test_required_in_scope_columns_are_fully_populated(self, tmp_path: Path) -> None:
         """Every non-nullable pinned FOCUS column has zero nulls on real rows."""
@@ -160,7 +189,7 @@ class TestEmittedSchemaConformance:
         make_observer(tmp_path, ledger, world).finalize()
 
         table = read_focus(tmp_path)
-        schema = focus_v1_4_schema()
+        schema = focus_schema()
         required = [field.name for field in schema if not field.nullable]
         assert required
         for name in required:
@@ -367,12 +396,92 @@ class TestThinnessReadme:
 
     def test_write_focus_thinness_readme_is_idempotent(self, tmp_path: Path) -> None:
         """Calling the helper directly writes a readable, non-empty file."""
-        path = write_focus_thinness_readme(tmp_path)
+        path = write_focus_thinness_readme(tmp_path, ["1.5"])
         assert path.exists()
         assert path.read_text(encoding="utf-8").strip()
         # second call overwrites cleanly rather than erroring or duplicating
-        path2 = write_focus_thinness_readme(tmp_path)
+        path2 = write_focus_thinness_readme(tmp_path, ["1.5"])
         assert path == path2
+
+
+class TestVersionSelection:
+    """One run can emit the latest FOCUS version, an older one, or both."""
+
+    def _finalize(self, tmp_path: Path, versions: list[str] | None) -> FocusObserver:
+        resource = make_ec2("i-versions", tags={"team": "a"})
+        world = WorldState(seed=1)
+        world.add_resource(resource)
+        ledger = ledger_running_window(resource, T0, T0 + timedelta(hours=3))
+        observer = make_observer(tmp_path, ledger, world, versions=versions)
+        observer.finalize()
+        return observer
+
+    def test_default_writes_only_the_latest_version(self, tmp_path: Path) -> None:
+        """A default observer writes v1.5 and nothing else."""
+        observer = self._finalize(tmp_path, None)
+        assert observer.versions == ("1.5",)
+        assert written_versions(tmp_path) == [focus_filename("1.5")]
+
+    def test_single_older_version_writes_only_that_file(self, tmp_path: Path) -> None:
+        """versions=["1.4"] writes exactly the v1.4 file."""
+        self._finalize(tmp_path, ["1.4"])
+        assert written_versions(tmp_path) == [focus_filename("1.4")]
+
+    def test_both_versions_write_one_file_each(self, tmp_path: Path) -> None:
+        """versions=["1.4", "1.5"] writes both files, in canonical order."""
+        self._finalize(tmp_path, ["1.5", "1.4"])
+        assert written_versions(tmp_path) == [
+            focus_filename("1.4"),
+            focus_filename("1.5"),
+        ]
+
+    def test_each_file_matches_its_pinned_schema(self, tmp_path: Path) -> None:
+        """Every written file's schema equals its version's pinned schema."""
+        self._finalize(tmp_path, list(SUPPORTED_FOCUS_VERSIONS))
+        for version in SUPPORTED_FOCUS_VERSIONS:
+            table = read_focus(tmp_path, version)
+            assert table.schema.equals(focus_schema(version), check_metadata=False), version
+
+    def test_versions_agree_on_rows_and_billed_cost(self, tmp_path: Path) -> None:
+        """Projecting twice adds columns, never rows or different costs."""
+        self._finalize(tmp_path, list(SUPPORTED_FOCUS_VERSIONS))
+        v1_4 = read_focus(tmp_path, "1.4")
+        v1_5 = read_focus(tmp_path, "1.5")
+        assert v1_4.num_rows == v1_5.num_rows
+        assert pylist(v1_4, "BilledCost") == pylist(v1_5, "BilledCost")
+        assert pylist(v1_4, "ResourceId") == pylist(v1_5, "ResourceId")
+
+    def test_new_v1_5_columns_are_null(self, tmp_path: Path) -> None:
+        """The four Conditional columns 1.5 adds are present and always null."""
+        self._finalize(tmp_path, ["1.5"])
+        table = read_focus(tmp_path, "1.5")
+        assert table.num_rows > 0
+        for name in NEW_V1_5_COLUMNS:
+            assert table.schema.field(name).nullable is True
+            assert table.column(name).null_count == table.num_rows, name
+
+    def test_readme_names_the_versions_written(self, tmp_path: Path) -> None:
+        """The caveat README names both versions when both are written."""
+        self._finalize(tmp_path, ["1.4", "1.5"])
+        content = (tmp_path / "focus" / _FOCUS_README_FILENAME).read_text(encoding="utf-8")
+        assert "v1.4 and v1.5" in content
+
+    def test_readme_for_a_single_version(self, tmp_path: Path) -> None:
+        """A single-version run names only that version."""
+        self._finalize(tmp_path, ["1.4"])
+        content = (tmp_path / "focus" / _FOCUS_README_FILENAME).read_text(encoding="utf-8")
+        assert "v1.4" in content
+        assert "v1.5" not in content
+
+    def test_unsupported_version_is_rejected(self, tmp_path: Path) -> None:
+        """An explicit unsupported version fails at construction, naming the set."""
+        with pytest.raises(ValueError, match="supported: 1.4, 1.5"):
+            make_observer(
+                tmp_path,
+                IntervalLedger(),
+                WorldState(seed=1),
+                versions=["1.6"],
+            )
 
 
 class TestServiceMetadataColumns:

@@ -8,6 +8,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **FOCUS output is version-selectable, and 1.5 is the new default.** A plain
+  `curgen run --focus` now writes `focus/data/BILLING_PERIOD=YYYY-MM/curgen-focus-v1_5.parquet`,
+  not the old `.../curgen-focus-v1_4.parquet`; the manifest is `curgen-focus-Manifest-v1_5.json`.
+  **Compatibility:** anything that pins the old `curgen-focus-v1_4.parquet` path must pass
+  `--focus-version 1.4` or set `output.focus_versions: ["1.4"]`. Select versions with the
+  repeatable `--focus-version VERSION` flag (it implies `--focus`; `--no-focus` still wins) or
+  with the new `output.focus_versions` list (default `["1.5"]`, canonical order 1.4 then 1.5,
+  meaningful only when `focus_enabled: true`). `--focus-version 1.4 --focus-version 1.5` writes
+  both files and both manifests in every monthly partition from **one ledger expansion**; each
+  requested version adds one Arrow table build and one file write, not another allocator pass.
+- **FOCUS 1.5 adds four Conditional columns** — `AllocatedServiceName`, `CredentialId`,
+  `PrincipalId`, `RequesterDetails` — for 69 pinned columns versus 65 in 1.4. Both versions
+  populate 55 and leave the rest present-but-null (10 in 1.4, 14 in 1.5). There is no official
+  changelog for the 1.5 column list yet, so the delta was established by diffing the published
+  v1.4/v1.5 column lists. `curgen query` keeps a `focus` view pointing at the highest version
+  present and adds `focus_v1_4` / `focus_v1_5` views for whichever files the run wrote.
+  `curgen.schemas` now exposes `SUPPORTED_FOCUS_VERSIONS`, `focus_schema(version)` and
+  `focus_in_scope_columns(version)`; `FocusObserver` takes `versions=[...]`.
 - **Every CUR 2.0 row has a `line_item_line_item_description`**
   ([#25](https://github.com/danjellesma/curgen/issues/25)). Usage rows carry an AWS-style
   description built from the row's rate, unit and product attributes, such as

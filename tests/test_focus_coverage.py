@@ -1,4 +1,4 @@
-"""Column-coverage gate for the FOCUS v1.4 target output.
+"""Column-coverage gate for the FOCUS target output.
 
 Phase 0.3: after Phase 1 every column
 the current data model can meaningfully express must have at least one non-null
@@ -31,7 +31,18 @@ from tests.focus_helpers import (
     run_focus_scenario,
 )
 
-PINNED_SCHEMA_PATH = PROJECT_ROOT / "schemas" / "focus_v1_4_columns.json"
+PINNED_SCHEMA_PATH = PROJECT_ROOT / "schemas" / "focus_v1_5_columns.json"
+
+#: Columns FOCUS v1.5 adds over v1.4. All are Conditional, out of CURGen's scope,
+#: and therefore present-but-null in both versions' output.
+NEW_V1_5_COLUMNS = frozenset(
+    {
+        "AllocatedServiceName",
+        "CredentialId",
+        "PrincipalId",
+        "RequesterDetails",
+    }
+)
 
 # The 32 columns the pinned schema marked in_scope before Phase 1. Kept as the
 # pre-Phase-1 baseline so the 32 + 16 split stays explicit.
@@ -237,22 +248,23 @@ def non_null_values(datasets: dict[str, FocusDataset]) -> dict[str, set[Any]]:
 
 
 def test_target_column_set_matches_pinned_schema() -> None:
-    """The target set is exactly the 55 in-scope columns; 10 remain null."""
+    """The target set is exactly the 55 in-scope columns; 14 remain null."""
     records = json.loads(PINNED_SCHEMA_PATH.read_text(encoding="utf-8"))
     names = [record["column_name"] for record in records]
     in_scope = {record["column_name"] for record in records if record["in_scope"]}
 
-    assert len(records) == 65
+    assert len(records) == 69
     assert len(PRE_PHASE_ONE_IN_SCOPE_COLUMNS) == 32
     assert len(PHASE_ONE_COLUMNS) == 16
     assert len(COMMITMENT_COLUMNS) == 7
     assert len(FEATURE_GATED_COLUMNS) == 9
+    assert len(NEW_V1_5_COLUMNS) == 4
     assert len(TARGET_COLUMNS) == 55
     assert PRE_PHASE_ONE_IN_SCOPE_COLUMNS | PHASE_ONE_COLUMNS | COMMITMENT_COLUMNS == TARGET_COLUMNS
     assert in_scope == TARGET_COLUMNS
     assert set(names) >= TARGET_COLUMNS
     assert "ChargeClass" not in TARGET_COLUMNS
-    assert set(names) == TARGET_COLUMNS | {"ChargeClass"} | FEATURE_GATED_COLUMNS
+    assert set(names) == TARGET_COLUMNS | {"ChargeClass"} | FEATURE_GATED_COLUMNS | NEW_V1_5_COLUMNS
 
 
 def test_every_target_column_has_a_non_null_value(

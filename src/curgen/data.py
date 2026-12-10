@@ -71,6 +71,7 @@ COMMITMENTS_SCHEMA_JSON: Path = data_root() / "pricing" / "aws_commitments.schem
 SCHEMAS_DIR: Path = data_root() / "schemas"
 CUR2_COLUMNS_JSON: Path = SCHEMAS_DIR / "cur2_columns.json"
 FOCUS_V1_4_COLUMNS_JSON: Path = SCHEMAS_DIR / "focus_v1_4_columns.json"
+FOCUS_V1_5_COLUMNS_JSON: Path = SCHEMAS_DIR / "focus_v1_5_columns.json"
 
 #: Example scenarios, shipped so an installed CLI has something to run.
 SCENARIOS_DIR: Path = data_root() / "scenarios"
@@ -107,5 +108,6 @@ def missing_data() -> list[Path]:
         COMMITMENTS_SCHEMA_JSON,
         CUR2_COLUMNS_JSON,
         FOCUS_V1_4_COLUMNS_JSON,
+        FOCUS_V1_5_COLUMNS_JSON,
     )
     return [path for path in expected if not path.is_file()]

@@ -29,7 +29,8 @@ Generated from the argparse parsers in `src/curgen/cli.py`, so this table cannot
 | `--strict` | off | Exit 3 if the run silently degraded: a scripted event matched no resources, an action refused a resource it selected, or a price fell back to a default |
 | `--no-ground-truth` | unset | Skip ground-truth JSONL generation and emit CUR only. Saves the per-hour full re-pricing of every resource (~27% of runtime) |
 | `--ground-truth` | off | Force ground-truth output on, overriding output.ground_truth_enabled: false |
-| `--focus`, `--no-focus` | unset | Also emit FOCUS v1.4 Parquet under focus/ (--no-focus to force it off). Default: the scenario's output.focus_enabled, which is off unless set |
+| `--focus`, `--no-focus` | unset | Also emit FOCUS Parquet under focus/ (--no-focus to force it off). Versions come from output.focus_versions / --focus-version, default 1.5. Default: the scenario's output.focus_enabled, which is off unless set |
+| `--focus-version` | unset, one of `1.4`, `1.5` | FOCUS spec version to write; repeat for more than one (e.g. --focus-version 1.4 --focus-version 1.5). Implies --focus unless --no-focus is given. Default: the scenario's output.focus_versions, which is 1.5 (latest) unless set |
 | `-v`, `--verbose` | `0` | More log output on stderr (-v info, -vv debug) |
 | `-q`, `--quiet` | off | Only log errors on stderr |
 
@@ -61,7 +62,7 @@ Runs SQL over a finished run's output via DuckDB. The argument is a **run direct
 | `-h`, `--help` | — | show this help message and exit |
 | `--file` | unset | Path to a file containing the SQL query, as an alternative to passing SQL inline |
 
-Every CUR 2.0 Parquet file under `cur2/` is registered as one view named `cur2`. A `focus` view is also registered when the run wrote FOCUS output (`curgen run --focus`, or `output.focus_enabled: true`).
+Every CUR 2.0 Parquet file under `cur2/` is registered as one view named `cur2`. When the run wrote FOCUS output (`curgen run --focus` or `--focus-version`, or `output.focus_enabled: true`), `focus` points at the highest version present and `focus_v1_4` / `focus_v1_5` views cover each file the run actually wrote.
 
 ## Exit codes
 

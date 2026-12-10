@@ -60,6 +60,7 @@ packages = ["src/curgen"]
 "pricing/aws_commitments.schema.json" = "curgen/_data/pricing/aws_commitments.schema.json"
 "schemas/cur2_columns.json" = "curgen/_data/schemas/cur2_columns.json"
 "schemas/focus_v1_4_columns.json" = "curgen/_data/schemas/focus_v1_4_columns.json"
+"schemas/focus_v1_5_columns.json" = "curgen/_data/schemas/focus_v1_5_columns.json"
 "scenarios" = "curgen/_data/scenarios"
 
 [tool.hatch.build.targets.sdist]

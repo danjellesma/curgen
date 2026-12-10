@@ -1,4 +1,4 @@
-"""A reviewable text sidecar for the golden FOCUS v1.4 fixture.
+"""A reviewable text sidecar for the golden FOCUS fixture.
 
 The FOCUS counterpart of :mod:`tests.golden_summary`: the golden fixture is
 binary Parquet, so this module derives a small, deterministic summary from it
@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from curgen.focus_files import read_focus_table
-from curgen.schemas import focus_v1_4_schema
+from curgen.schemas import focus_schema
 
 #: Cost columns summed in every bucket. ``BilledCost`` is what is invoiced and
 #: ``EffectiveCost`` is the amortized view; the two diverge exactly on commitment
@@ -134,7 +134,7 @@ def summarize_focus(run_dir: Path) -> dict[str, Any]:
         "by_charge_shape": _render(by_charge_shape, FOCUS_SECTIONS[1][1]),
         "column_population": [
             {"column": name, "non_null_rows": table.num_rows - table.column(name).null_count}
-            for name in focus_v1_4_schema().names
+            for name in focus_schema().names
         ],
         "tag_key_counts": [{"key": key, "rows": rows} for key, rows in sorted(tag_keys.items())],
     }

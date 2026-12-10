@@ -180,9 +180,11 @@ flowchart TD
 If you are unsure, leave it on. Turning it off is a pure performance decision and never changes the
 bill — asserted by `tests/test_cli.py::test_cur_output_identical_with_and_without_ground_truth`.
 
-A third observer, **`FocusObserver`**, renders FinOps FOCUS v1.4 from the same ledger. It is
-opt-in (`curgen run --focus`), never changes CUR output, and like CUR 2.0 writes one file per
-calendar month, expanding one window of hours at a time so memory stays flat.
+A third observer, **`FocusObserver`**, renders FinOps FOCUS from the same ledger: one or more
+selected spec versions (v1.4 / v1.5, default v1.5) from a single expansion. It is
+opt-in (`curgen run --focus`, or `--focus-version`), never changes CUR output, and like CUR 2.0
+writes one file per calendar month and per requested version, expanding one window of hours at a
+time so memory stays flat.
 
 ### 3. Determinism is engineered, not hoped for
 
