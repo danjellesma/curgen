@@ -34,7 +34,7 @@ flowchart TD
 
     FIN["finalize<br/>close all open intervals"]
     EXP["expansion.py<br/>vectorised interval to hourly rows (Polars)"]
-    PQ["parquet_writer.py<br/>zstd, MAP-typed columns"]
+    PQ["parquet_writer.py<br/>zstd by default, MAP-typed columns"]
 
     FIN --> EXP --> PQ
 
@@ -218,7 +218,7 @@ Determinism section of `CONTRIBUTING.md` at the repository root.
 | `pricing.py` | `price_<svc>()` — decomposed `LineItem`s per service |
 | `expansion.py` | Expands closed intervals into hourly CUR/FOCUS line items |
 | `observers/` | Renderers: CUR 2.0, FOCUS, ground truth |
-| `parquet_writer.py` | zstd Parquet output with MAP-typed columns |
+| `parquet_writer.py` | Parquet output (zstd by default, configurable codec) with MAP-typed columns |
 | `cli.py` | Argument parsing, observer registration, the `query` subcommand |
 
 ## Scale characteristics
