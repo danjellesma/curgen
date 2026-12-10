@@ -554,7 +554,7 @@ commitment every hour and still covers none of the Marketplace rows.
 
 ```yaml
 output:
-  ground_truth_enabled: true    # the only key that does anything
+  ground_truth_enabled: true    # on by default; the bullets below cover every key
 ```
 
 - **`ground_truth_enabled`** — set `false` to skip the ground-truth JSONL entirely, which also
@@ -565,10 +565,16 @@ output:
   rows. `--fidelity` overrides `aggregation_enabled` either way. Only the `scale/` scenarios turn
   it on, because the archetype and teaching scenarios are for hour-by-hour anomaly detection.
   The rules are in [OUTPUT_FORMAT_SPEC.md](OUTPUT_FORMAT_SPEC.md#daily-aggregation).
-- **`cur.compression`**: accepted and validated, then **never read**. `parquet_writer.py` takes
-  its own compression parameter, so setting it changes nothing.
+- **`cur.compression`** — the Parquet codec for the CUR 2.0 data files (default `zstd`), and the
+  chosen codec appears in each data file's name: `curgen-cur2-00001.<codec>.parquet`. `zstd` is
+  the benchmark-chosen default — smallest here, and as fast to scan as `snappy`. `snappy` is for
+  consumer tooling that expects AWS's codec or globs `*.snappy.parquet`; it writes faster but is
+  several times larger, so it is a compatibility choice rather than a size one — the
+  [measurement](benchmarks.md#snappy-vs-zstd-measured-2026-12-10) has the figures. FOCUS output
+  (any spec version) is unaffected and always writes zstd-7
+  ([#43](https://github.com/danjellesma/curgen/issues/43)).
 
-Apart from `compression`, every `output:` key now takes effect.
+Every `output:` key now takes effect.
 
 ---
 

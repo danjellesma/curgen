@@ -29,6 +29,7 @@ from curgen.commitments.models import (
 from curgen.commitments.normalization import parse_instance_family_and_size
 from curgen.data import data_root
 from curgen.marketplace import MarketplaceSubscriptionConfig
+from curgen.parquet_writer import ParquetCompression
 from curgen.schemas import LATEST_FOCUS_VERSION, SUPPORTED_FOCUS_VERSIONS
 from curgen.selector import validate_selector_string
 
@@ -775,7 +776,8 @@ class CUROutputConfig(BaseModel):
     """Configuration for CUR output.
 
     Attributes:
-        compression: Compression algorithm (zstd).
+        compression: Codec for the CUR 2.0 Parquet files, whose name appears in
+            the data-file name. zstd (level 7) is the benchmark-chosen default.
         aggregation_enabled: Whether to roll usage before the last
             ``hourly_window_days`` days up to daily rows. Off by default;
             ``--fidelity`` overrides it.
@@ -785,7 +787,7 @@ class CUROutputConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    compression: str = Field(default="zstd")
+    compression: ParquetCompression = Field(default="zstd")
     aggregation_enabled: bool = Field(default=False)
     hourly_window_days: int = Field(default=7, ge=1, le=30)
 

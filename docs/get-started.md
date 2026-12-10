@@ -39,7 +39,7 @@ subdirectory, so runs never overwrite each other.
 output/
 └── <run_dir>/
     ├── cur2/
-    │   ├── data/BILLING_PERIOD=YYYY-MM/curgen-cur2-00001.zstd.parquet
+    │   ├── data/BILLING_PERIOD=YYYY-MM/curgen-cur2-00001.<codec>.parquet   # zstd by default
     │   └── metadata/BILLING_PERIOD=YYYY-MM/curgen-cur2-Manifest.json
     ├── ground_truth/
     │   ├── ground_truth_YYYY-MM-DD.jsonl

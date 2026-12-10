@@ -92,7 +92,7 @@ from curgen.marketplace import (
     resolve_marketplace_subscriptions,
 )
 from curgen.observers.base import Observer
-from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, write_batches
+from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, settings_for_compression, write_batches
 from curgen.scenario import resolve_payer_account_ids
 from curgen.schemas import cur2_schema
 from curgen.usage_types import S3_STORAGE_USAGE
@@ -102,6 +102,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping, Sequence
 
     from curgen.models import Resource, ResourceState
+    from curgen.parquet_writer import ParquetCompression
     from curgen.pricing import PricingLoader
     from curgen.scenario import ScenarioConfig
     from curgen.world import WorldState
@@ -109,9 +110,6 @@ if TYPE_CHECKING:
 _CUR2_OUTPUT_DIRNAME = CUR2_DIRNAME
 #: AWS calls this the export name: it prefixes data files and manifests.
 _EXPORT_NAME = "curgen-cur2"
-#: AWS names a Parquet chunk ``<export-name>-<NNNNN>.snappy.parquet``. CURGen
-#: writes zstd, so the codec in the name says zstd; one chunk per period.
-_DATA_FILENAME = f"{_EXPORT_NAME}-00001.zstd.parquet"
 _MANIFEST_FILENAME = f"{_EXPORT_NAME}-Manifest.json"
 _DEFAULT_BILL_TYPE = "Anniversary"
 _DEFAULT_BILLING_ENTITY = "AWS"
@@ -121,6 +119,22 @@ _DEFAULT_LINE_ITEM_TYPE = "Usage"
 _DEFAULT_PRICING_TERM = "On-Demand"
 _DEFAULT_LEGAL_ENTITY = "Amazon Web Services, Inc."
 _DEFAULT_LOCATION_TYPE = "AWS Region"
+
+
+# AWS names a Parquet chunk ``<export-name>-<NNNNN>.snappy.parquet``. CURGen
+# puts the codec it actually wrote in that slot, so the name stays honest
+# whatever ``output.cur.compression`` is; one chunk per period.
+def _data_filename(compression: ParquetCompression) -> str:
+    """Data-file name for one billing period, carrying the codec that was written.
+
+    Args:
+        compression: The Parquet codec the data file is written with.
+
+    Returns:
+        ``<export-name>-00001.<codec>.parquet``.
+    """
+    return f"{_EXPORT_NAME}-00001.{compression}.parquet"
+
 
 #: Product codes whose line items are tied to an Availability Zone. AWS leaves
 #: ``line_item_availability_zone`` null for regional and global products, so
@@ -2130,6 +2144,9 @@ class CUR2Observer(Observer):
         self._sim_end = sim_end
         self._billing_periods = calendar_billing_periods(sim_start, sim_end)
         cur_config = scenario.output.cur
+        #: Codec and level for this run's CUR 2.0 data files, from
+        #: ``output.cur.compression`` (zstd-7 by default).
+        self._write_settings = settings_for_compression(cur_config.compression)
         #: Rows starting before this are rolled up to daily; ``None`` keeps
         #: everything hourly (``--fidelity full``, the default).
         self._hourly_cutoff: datetime | None = (
@@ -2528,9 +2545,9 @@ class CUR2Observer(Observer):
 
         Routes through :func:`curgen.parquet_writer.write_batches` so MAP
         columns keep their logical type (Polars sink_parquet would demote
-        them to list<struct>) and the benchmarked settings apply.
-        ``tables`` is consumed lazily, so at most one chunk's worth of
-        rendered rows is resident at a time.
+        them to list<struct>) and the write settings built from
+        ``output.cur.compression`` apply. ``tables`` is consumed lazily, so at
+        most one chunk's worth of rendered rows is resident at a time.
 
         Args:
             period: The billing period's ``(start, exclusive end)``.
@@ -2542,9 +2559,9 @@ class CUR2Observer(Observer):
         """
         cur2_dir = self.output_dir / _CUR2_OUTPUT_DIRNAME
         partition = billing_period_partition(period[0])
-        data_path = cur2_dir / "data" / partition / _DATA_FILENAME
+        data_path = cur2_dir / "data" / partition / _data_filename(self._write_settings.compression)
         schema = cur2_schema()
-        write_batches(tables, data_path, schema=schema, mkdir=True)
+        write_batches(tables, data_path, schema=schema, settings=self._write_settings, mkdir=True)
         row_count = pq.ParquetFile(data_path).metadata.num_rows
 
         manifest = {

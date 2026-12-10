@@ -16,8 +16,10 @@ import json
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pyarrow.parquet as pq
+import pytest
 
 from curgen.billing_interval import IntervalLedger
 from curgen.cur2_files import cur2_parquet_files, read_cur2_table
@@ -26,9 +28,19 @@ from curgen.models import EC2Resource, ResourceState
 from curgen.observers import GroundTruthObserver
 from curgen.observers.cur2 import CUR2Observer, calendar_billing_periods
 from curgen.pricing import PricingLoader
-from curgen.scenario import AccountConfig, ScenarioConfig, SimulationConfig, load_scenario
+from curgen.scenario import (
+    AccountConfig,
+    CUROutputConfig,
+    OutputConfig,
+    ScenarioConfig,
+    SimulationConfig,
+    load_scenario,
+)
 from curgen.schemas import cur2_schema
 from curgen.world import WorldState
+
+if TYPE_CHECKING:
+    from curgen.parquet_writer import ParquetCompression
 
 ACCOUNT_ID = "123456789012"
 JAN = datetime(2024, 1, 1, tzinfo=UTC)
@@ -36,7 +48,14 @@ FEB = datetime(2024, 2, 1, tzinfo=UTC)
 MAR = datetime(2024, 3, 1, tzinfo=UTC)
 
 
-def _run(tmp_path: Path, start: datetime, hours: int, *, billable: bool = True) -> Path:
+def _run(
+    tmp_path: Path,
+    start: datetime,
+    hours: int,
+    *,
+    billable: bool = True,
+    compression: ParquetCompression = "zstd",
+) -> Path:
     naive_start = start.replace(tzinfo=None)
     scenario = ScenarioConfig(
         company="TestCo",
@@ -46,6 +65,7 @@ def _run(tmp_path: Path, start: datetime, hours: int, *, billable: bool = True) 
             duration_hours=hours,
             accounts=[AccountConfig(id=ACCOUNT_ID, name="test", regions=["us-east-1"])],
         ),
+        output=OutputConfig(cur=CUROutputConfig(compression=compression)),
     )
     world = WorldState(seed=1)
     ledger = IntervalLedger()
@@ -153,6 +173,44 @@ class TestManifest:
             assert (cur2_dir / data_file).is_file()
             assert manifest["rowCount"] == pq.ParquetFile(cur2_dir / data_file).metadata.num_rows
             assert [c["name"] for c in manifest["columns"]] == cur2_schema().names
+
+
+class TestChosenCompression:
+    """``output.cur.compression`` reaches the writer and the data-file name."""
+
+    def test_snappy_is_written_and_named(self, tmp_path: Path) -> None:
+        run = _run(tmp_path / "snappy", JAN, 4, compression="snappy")
+        (data_file,) = cur2_parquet_files(run)
+        assert data_file.relative_to(run).as_posix() == (
+            "cur2/data/BILLING_PERIOD=2024-01/curgen-cur2-00001.snappy.parquet"
+        )
+
+        manifest = json.loads(
+            (
+                run / "cur2" / "metadata" / "BILLING_PERIOD=2024-01" / "curgen-cur2-Manifest.json"
+            ).read_text()
+        )
+        assert manifest["dataFiles"] == [
+            "data/BILLING_PERIOD=2024-01/curgen-cur2-00001.snappy.parquet"
+        ]
+
+        metadata = pq.ParquetFile(data_file).metadata
+        codecs = {metadata.row_group(0).column(i).compression for i in range(metadata.num_columns)}
+        assert codecs == {"SNAPPY"}
+
+    def test_snappy_matches_the_zstd_run(self, tmp_path: Path) -> None:
+        zstd = _run(tmp_path / "zstd", JAN, 4)
+        snappy = _run(tmp_path / "snappy", JAN, 4, compression="snappy")
+        (zstd_file,) = cur2_parquet_files(zstd)
+        (snappy_file,) = cur2_parquet_files(snappy)
+
+        zstd_table = pq.read_table(zstd_file, partitioning=None)
+        snappy_table = pq.read_table(snappy_file, partitioning=None)
+        assert snappy_table.num_rows == zstd_table.num_rows == 4
+        for column in ("line_item_blended_cost", "line_item_unblended_cost"):
+            assert snappy_table.column(column).to_pylist() == pytest.approx(
+                zstd_table.column(column).to_pylist()
+            )
 
 
 GOLDEN_SCENARIO = (

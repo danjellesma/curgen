@@ -142,6 +142,19 @@ class TestCUROutputConfig:
         assert config.aggregation_enabled is False  # full hourly detail
         assert config.hourly_window_days == 7
 
+    def test_compression_defaults_to_zstd(self) -> None:
+        """The benchmark-chosen codec stays the default."""
+        assert CUROutputConfig().compression == "zstd"
+
+    def test_compression_accepts_snappy(self) -> None:
+        """Any codec the Parquet writer knows is accepted from the scenario."""
+        assert CUROutputConfig(compression="snappy").compression == "snappy"
+
+    def test_unknown_compression_is_rejected(self) -> None:
+        """An unknown codec fails validation instead of reaching the writer."""
+        with pytest.raises(ValueError, match="compression"):
+            CUROutputConfig(compression="lzo")  # type: ignore[arg-type]
+
     def test_hourly_window_days_validation(self) -> None:
         """hourly_window_days should be between 1 and 30."""
         # Valid values

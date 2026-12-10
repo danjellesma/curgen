@@ -33,6 +33,7 @@ from curgen.parquet_writer import (
     DEFAULT_ROW_GROUP_SIZE,
     DEFAULT_ZSTD_LEVEL,
     ParquetWriteSettings,
+    settings_for_compression,
     write_batches,
     write_lazyframe,
     write_parquet,
@@ -350,7 +351,39 @@ def test_settings_validate_inputs() -> None:
     with pytest.raises(ValueError, match="compression_level"):
         ParquetWriteSettings(compression_level=0)
     assert ParquetWriteSettings(compression_level=None).compression_level is None
-    assert ParquetWriteSettings(compression="snappy").compression_level == DEFAULT_ZSTD_LEVEL
+
+
+@pytest.mark.parametrize("compression", ["snappy", "uncompressed"])
+def test_settings_reject_level_for_level_less_codec(compression: str) -> None:
+    """A level for a codec that has none fails here, not mid-write in pyarrow."""
+    with pytest.raises(ValueError, match=compression):
+        ParquetWriteSettings(compression=compression)  # type: ignore[arg-type]
+    no_level = ParquetWriteSettings(
+        compression=compression,  # type: ignore[arg-type]
+        compression_level=None,
+    )
+    assert no_level.compression_level is None
+
+
+def test_settings_for_compression_picks_the_level() -> None:
+    """zstd keeps the benchmark level; level-less codecs carry none."""
+    assert settings_for_compression("snappy").compression == "snappy"
+    assert settings_for_compression("snappy").compression_level is None
+    assert settings_for_compression("zstd").compression_level == DEFAULT_ZSTD_LEVEL
+    assert settings_for_compression("uncompressed").compression_level is None
+
+
+def test_write_batches_snappy_compresses_and_round_trips(tmp_path: Path) -> None:
+    """A snappy write records SNAPPY in the metadata and reads back unchanged."""
+    schema = cur2_schema()
+    table = _cur2_table(5)
+    path = tmp_path / "snappy.parquet"
+
+    write_batches([table], path, schema, settings=settings_for_compression("snappy"))
+
+    for column in _leaf_columns(path).values():
+        assert column.compression == "SNAPPY", column.path_in_schema
+    assert pq.read_table(path).equals(table, check_metadata=False)
 
 
 def test_write_defaults_match_benchmark() -> None:

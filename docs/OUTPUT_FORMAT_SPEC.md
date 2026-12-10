@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.13
+**Version:** 3.14
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.14 | 2026-12-10 | CUR 2.0 data files name the codec actually written (`curgen-cur2-00001.<codec>.parquet`), selected by `output.cur.compression`; `zstd` at level 7 remains the default, so default output is byte-identical. The manifest needs no new field because `dataFiles` follows the path, and FOCUS output is unchanged. |
 | 3.13 | 2026-12-10 | FOCUS output is version-selectable: spec versions 1.4 and 1.5, with 1.5 the default, via `--focus-version` / `output.focus_versions`. One file and one manifest per requested version, sharing the existing monthly partition directories; a run may write either or both from one ledger expansion. `curgen query` gains `focus_v1_4` / `focus_v1_5` views and points `focus` at the highest version present. Default FOCUS filenames now carry `v1_5`; `curgen-focus-v1_4.parquet` is written only when 1.4 is requested. |
 | 3.12 | 2026-12-09 | `line_item_line_item_description` is populated on every CUR 2.0 row, not only commitment rows. Usage rows carry an AWS-style description built from the row's rate, unit and product attributes (`$0.096 per On Demand Linux m5.large Instance Hour`); commitment rows keep their own text. EC2 instance hours carry AWS's platform operation code (`RunInstances:0002` for Windows, `RunInstances:0010` RHEL, `RunInstances:000g` SUSE). Costs and row counts are unchanged. |
 | 3.11 | 2026-12-09 | EBS storage, IOPS and throughput line items bill under `AmazonEC2`, as in AWS, instead of a separate, non-AWS EBS product code; they keep product family `Storage` while EC2 instance rows stay `Compute Instance`. Usage types, prices and FOCUS output are unchanged. |
@@ -41,7 +42,7 @@ so successive runs accumulate side by side. Every path in this document, and the
 {output_dir}/
 ├── cur2/                              # always written
 │   ├── data/BILLING_PERIOD={YYYY-MM}/
-│   │   └── curgen-cur2-00001.zstd.parquet   # one per calendar month the run touches
+│   │   └── curgen-cur2-00001.<codec>.parquet   # one per calendar month; codec from output.cur.compression
 │   └── metadata/BILLING_PERIOD={YYYY-MM}/
 │       └── curgen-cur2-Manifest.json
 ├── focus/                             # only with --focus (§1b)
@@ -68,13 +69,13 @@ CURGen emits exactly one CUR format: **CUR 2.0 Parquet**. There is no CSV output
 
 ### Path Pattern
 ```
-cur2/data/BILLING_PERIOD=YYYY-MM/curgen-cur2-00001.zstd.parquet
+cur2/data/BILLING_PERIOD=YYYY-MM/curgen-cur2-00001.<codec>.parquet
 cur2/metadata/BILLING_PERIOD=YYYY-MM/curgen-cur2-Manifest.json
 ```
 
 Always registered on `curgen run` (`CUR2Observer`, `src/curgen/observers/cur2.py`) — not opt-in.
 
-The layout follows the [AWS CUR 2.0 export](https://docs.aws.amazon.com/cur/latest/userguide/dataexports-export-delivery.html), with `curgen-cur2` as the export name. There are two deliberate differences. AWS names a chunk `<export-name>-<NNNNN>.snappy.parquet`, but CURGen writes zstd, so the name says `zstd`. And CURGen always writes exactly one chunk per month.
+The layout follows the [AWS CUR 2.0 export](https://docs.aws.amazon.com/cur/latest/userguide/dataexports-export-delivery.html), with `curgen-cur2` as the export name. There are two deliberate differences. AWS always names a chunk `<export-name>-<NNNNN>.snappy.parquet`; CURGen names the codec it actually wrote, so a default run's file says `zstd` while a `snappy` run matches AWS's naming. And CURGen always writes exactly one chunk per month.
 
 ### Billing periods
 
@@ -209,7 +210,7 @@ Pinned `type` strings map to pyarrow types as follows (see `src/curgen/schemas.p
 
 From `src/curgen/parquet_writer.py` (`DEFAULT_COMPRESSION`, `DEFAULT_ZSTD_LEVEL`, `DEFAULT_ROW_GROUP_SIZE`):
 
-- **Compression:** zstd, level 7 (benchmark-chosen; the pyarrow/library default is level 3)
+- **Compression:** zstd, level 7 by default (benchmark-chosen; the pyarrow/library default is level 3). The codec is configurable via `output.cur.compression`; zstd-7 remains the default, and codecs that do not support a level are written without one
 - **Row group size:** 262,144 rows
 - **Dictionary encoding:** every string-typed top-level column by default (not a curated subset) — pyarrow falls back to plain encoding per chunk if a dictionary would exceed the page-size limit, so near-unique columns aren't pessimized
 
@@ -300,7 +301,7 @@ This registers every `cur2/data/**/*.parquet` file as one DuckDB view named `cur
 ```python
 import pyarrow.parquet as pq
 
-month = "cur2/data/BILLING_PERIOD=2024-01/curgen-cur2-00001.zstd.parquet"
+month = "cur2/data/BILLING_PERIOD=2024-01/curgen-cur2-00001.zstd.parquet"  # the default codec
 table = pq.read_table(month, partitioning=None)
 table = pq.read_table(
     "cur2/data",
@@ -681,7 +682,7 @@ see the [pricing notes](limitations.md#pricing) under Limitations.
 
 Measured sizes, run times and memory are on the [benchmarks](benchmarks.md) page.
 
-zstd compression cuts CUR 2.0 Parquet size by roughly 90% versus an equivalent uncompressed CSV at the same row count. Daily aggregation (§Daily aggregation) shrinks it further. On `scale/10k_resources` it takes rows from 1,577,000 to 679,000 and the file from 10.1 to 4.4 MB.
+The default zstd codec cuts CUR 2.0 Parquet size by roughly 90% versus an equivalent uncompressed CSV at the same row count — that gain is zstd's, not Parquet's; snappy is a compatibility choice with a much smaller size gain ([measurement](benchmarks.md#snappy-vs-zstd-measured-2026-12-10)). Daily aggregation (§Daily aggregation) shrinks it further. On `scale/10k_resources` it takes rows from 1,577,000 to 679,000 and the file from 10.1 to 4.4 MB.
 
 ---
 
@@ -690,7 +691,7 @@ zstd compression cuts CUR 2.0 Parquet size by roughly 90% versus an equivalent u
 A valid CURGen output directory must have:
 
 - [ ] `manifest.json` exists and is valid JSON
-- [ ] `cur2/data/BILLING_PERIOD=YYYY-MM/curgen-cur2-00001.zstd.parquet` exists and is valid Parquet for every calendar month the run overlaps, with a matching `cur2/metadata/BILLING_PERIOD=YYYY-MM/curgen-cur2-Manifest.json` (the only CUR output; always present)
+- [ ] `cur2/data/BILLING_PERIOD=YYYY-MM/curgen-cur2-00001.<codec>.parquet` exists and is valid Parquet for every calendar month the run overlaps, where `<codec>` is the run's `output.cur.compression` (default `zstd`), with a matching `cur2/metadata/BILLING_PERIOD=YYYY-MM/curgen-cur2-Manifest.json` (the only CUR output; always present)
 - [ ] `ground_truth/ground_truth_*.jsonl` exists (always present); `ground_truth/anomalies.json` if the scenario defines `anomalies`
 - [ ] each CUR data file conforms to `schemas/cur2_columns.json` (131 columns, in pinned order)
 

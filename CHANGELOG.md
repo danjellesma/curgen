@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### CUR compression is now configurable
+
+- **`output.cur.compression` now selects the Parquet codec, and the codec appears in the CUR 2.0
+  data-file name** ([#43](https://github.com/danjellesma/curgen/issues/43)). The key was
+  accepted, validated, and then never read: `parquet_writer.py` took its own hardcoded default,
+  so setting it changed nothing. It is now typed as the shared `ParquetCompression` literal, and
+  an unknown codec fails at scenario load instead of reaching the writer. Data files are named
+  `curgen-cur2-00001.<codec>.parquet` — the slot AWS fills with `snappy` — so the name stays
+  honest whatever was written; the manifest needs no new field because its `dataFiles` entry
+  follows the path. zstd-7 remains the default, so default output is byte-identical and the
+  golden fixture is untouched. A latent `ParquetWriteSettings` bug would otherwise have crashed
+  every snappy write: the settings object inherited zstd's level 7, which pyarrow rejects for
+  snappy, so it now refuses a level for snappy, lz4 and uncompressed, and the new
+  `settings_for_compression()` picks the level for each codec. Snappy's measured cost on the
+  1,587,000-row workload is 5.5× the bytes for a 1.9× faster write, with scans a wash
+  ([measurement](docs/benchmarks.md#snappy-vs-zstd--measured-2026-12-10)), so it is a
+  compatibility choice for tooling that expects AWS's codec, not a size one. That measurement
+  also corrects an older table whose scan column no longer reproduces and did not record its
+  coverage ([#44](https://github.com/danjellesma/curgen/issues/44)). FOCUS is unchanged and
+  always writes zstd-7 (#43). Verified by
+  `tests/test_cur2_billing_periods.py::TestChosenCompression`, which asserts the snappy
+  data-file name, the manifest's `dataFiles` entry, SNAPPY chunk metadata and costs matching the
+  zstd run, plus the codec-typing, level and snappy round-trip cases in
+  `tests/test_parquet_writer.py` and `tests/test_scenario_output_config.py`.
+
 ### Added
 
 - **FOCUS output is version-selectable, and 1.5 is the new default.** A plain
