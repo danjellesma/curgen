@@ -136,7 +136,7 @@
     },
     {
       "column": "line_item_line_item_description",
-      "non_null_rows": 0
+      "non_null_rows": 693
     },
     {
       "column": "line_item_line_item_type",
