@@ -27,6 +27,9 @@ Tuned write settings (each chosen by benchmark):
 
 - **Compression**: zstd. The level is benchmark-chosen
   (:data:`DEFAULT_ZSTD_LEVEL`), not the library default.
+  :func:`settings_for_compression` builds matching settings for any other
+  codec a caller selects (no level for snappy/lz4/uncompressed, library
+  default for gzip/brotli).
 - **Row-group size**: explicit (:data:`DEFAULT_ROW_GROUP_SIZE`). Larger row
   groups amortize per-group metadata and make whole-group column scans faster
   for DuckDB/Athena; smaller ones bound writer-side memory tighter and allow
@@ -65,6 +68,7 @@ __all__ = [
     "ParquetCompression",
     "ParquetTarget",
     "ParquetWriteSettings",
+    "settings_for_compression",
     "write_batches",
     "write_batches_many",
     "write_lazyframe",
@@ -98,6 +102,11 @@ DEFAULT_ROW_GROUP_SIZE: int = 262_144
 _ZSTD_MIN_LEVEL: int = 1
 _ZSTD_MAX_LEVEL: int = 22
 
+#: Codecs whose writer APIs accept a ``compression_level``. The others
+#: (snappy, lz4, uncompressed) reject one outright, so
+#: :class:`ParquetWriteSettings` refuses to carry a level for them.
+_LEVELED_CODECS: frozenset[ParquetCompression] = frozenset({"zstd", "gzip", "brotli"})
+
 
 @dataclass(frozen=True)
 class ParquetWriteSettings:
@@ -116,8 +125,10 @@ class ParquetWriteSettings:
             usage-type-like CUR columns without naming them here.
 
     Raises:
-        ValueError: If constructed with a non-positive ``row_group_size`` or
-            an out-of-range zstd ``compression_level``.
+        ValueError: If constructed with a non-positive ``row_group_size``, an
+            out-of-range zstd ``compression_level``, or a
+            ``compression_level`` for a codec that does not support levels
+            (snappy, lz4 and uncompressed).
     """
 
     compression: ParquetCompression = DEFAULT_COMPRESSION
@@ -128,6 +139,11 @@ class ParquetWriteSettings:
     def __post_init__(self) -> None:
         if self.row_group_size <= 0:
             raise ValueError(f"row_group_size must be positive, got {self.row_group_size}")
+        if self.compression_level is not None and self.compression not in _LEVELED_CODECS:
+            raise ValueError(
+                f"compression codec {self.compression!r} does not support "
+                f"compression_level; set compression_level=None"
+            )
         if self.compression == "zstd" and self.compression_level is not None:
             level = self.compression_level
             if not _ZSTD_MIN_LEVEL <= level <= _ZSTD_MAX_LEVEL:
@@ -135,6 +151,25 @@ class ParquetWriteSettings:
                     f"zstd compression_level must be in "
                     f"[{_ZSTD_MIN_LEVEL}, {_ZSTD_MAX_LEVEL}], got {level}"
                 )
+
+
+def settings_for_compression(compression: ParquetCompression) -> ParquetWriteSettings:
+    """Build write settings for a caller-chosen Parquet codec.
+
+    zstd-7 is the benchmark-chosen level (see ``docs/benchmarks.md``); the
+    other codecs that accept a level (gzip, brotli) are left at the library
+    default, and snappy/lz4/uncompressed take none.
+
+    Args:
+        compression: The Parquet codec to write with.
+
+    Returns:
+        Settings carrying ``compression`` and the level appropriate to it.
+    """
+    return ParquetWriteSettings(
+        compression=compression,
+        compression_level=DEFAULT_ZSTD_LEVEL if compression == "zstd" else None,
+    )
 
 
 def _pyarrow_compression(compression: ParquetCompression) -> _PyarrowCompression:
