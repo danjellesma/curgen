@@ -470,6 +470,26 @@ class PricingLoader:
                 return False, f"key absent: {key}", None
         return True, None, node
 
+    def _traverse_root(self, *path: str) -> tuple[bool, str | None, Any]:
+        """Follow pricing_data[*path] without recording.
+
+        The artifact's top-level keys are not all services: ``platform_premiums``
+        sits beside ``services`` and is not per region. This follows a path from
+        the artifact root, where :meth:`_traverse` follows one from a region block.
+
+        Returns:
+            (True, None, value) if every key in `path` was present. Otherwise
+            (False, reason, None), where `reason` is "key absent: <first
+            missing segment>".
+        """
+        node: Any = self.pricing_data
+        for key in path:
+            if isinstance(node, dict) and key in node:
+                node = node[key]
+            else:
+                return False, f"key absent: {key}", None
+        return True, None, node
+
     def _lookup(self, service: str, region: str, *path: str, default: Any) -> Any:
         """Look up services[service][region][*path] in pricing_data.
 
@@ -554,10 +574,12 @@ class PricingLoader:
                 ``hourly_price``. Host tenancy is not priced per instance, so
                 it always falls back to the Linux/Shared rate.
 
-        A missing or invalid platform rate falls back to the entry's
-        Linux/Shared ``hourly_price`` and is recorded as a pricing fallback.
-        The operation code follows the operating system (``RunInstances:0002``
-        for Windows, for example), as AWS bills it.
+        Any other (operating_system, tenancy) pair is the entry's Linux/Shared
+        ``hourly_price`` plus that type's premium from the top-level
+        ``platform_premiums``. A missing or invalid premium falls back to the
+        Linux-only rate and is recorded as a pricing fallback. The operation
+        code follows the operating system (``RunInstances:0002`` for Windows,
+        for example), as AWS bills it.
 
         Memoized per PricingLoader instance; every call returns a
         defensive copy of the cached list.
@@ -587,8 +609,8 @@ class PricingLoader:
 
         Returns:
             List of LineItem objects for this instance. A missing or invalid
-            platform rate falls back to the Linux/Shared ``hourly_price`` and
-            records a pricing fallback.
+            platform premium falls back to the Linux/Shared ``hourly_price``
+            and records a pricing fallback.
         """
         price = DEFAULT_HOURLY_PRICE
         try:
@@ -621,35 +643,39 @@ class PricingLoader:
             )
 
         if (operating_system, tenancy) != ("Linux", "Shared"):
-            # Linux/Shared is hourly_price itself; every other platform is an
-            # optional override under platforms.<operating_system>.<tenancy>.
-            # Host tenancy is never published per instance, so it always misses.
-            platform_key = f"{instance_type}.platforms.{operating_system}.{tenancy}"
-            platform_reason: str | None = None
-            platform_price: float | None = None
+            # Linux/Shared is hourly_price itself. Every other platform adds a
+            # per-instance-type premium, taken from the top-level
+            # platform_premiums.<service>.<operating_system>.<tenancy>.<type>:
+            # it is the same in every region where the type is sold, and a type
+            # absent from it has no rate for that platform. Host tenancy is
+            # never published per instance, so it always misses.
+            premium_key = f"{instance_type}.platform_premiums.{operating_system}.{tenancy}"
+            premium_reason: str | None = None
+            premium: float | None = None
             try:
-                platform_found, platform_reason, platform_node = self._traverse(
+                premium_found, premium_reason, premium_node = self._traverse_root(
+                    "platform_premiums",
                     service,
-                    region,
-                    instance_type,
-                    "platforms",
                     operating_system,
                     tenancy,
+                    instance_type,
                 )
-                if platform_found and platform_node is not None:
-                    platform_price = float(platform_node)
+                if premium_found and premium_node is not None:
+                    premium = float(premium_node)
             except (KeyError, TypeError, ValueError) as e:
-                platform_reason = f"invalid value: {e}"
-            if platform_price is None:
+                premium_reason = f"invalid value: {e}"
+            if premium is None:
                 self._record_fallback(
                     service,
                     region,
-                    platform_key,
+                    premium_key,
                     price,
-                    reason=platform_reason,
+                    reason=premium_reason,
                 )
             else:
-                price = platform_price
+                # Both values are 6 dp decimals; adding them as Decimals keeps
+                # the caller-visible rate free of binary float tails.
+                price = float(Decimal(str(price)) + Decimal(str(premium)))
 
         return [
             LineItem(
@@ -704,7 +730,7 @@ class PricingLoader:
                 instance.
 
         Returns:
-            The hourly price in USD. A missing platform rate falls back to
+            The hourly price in USD. A missing platform premium falls back to
             the Linux/Shared rate and is recorded as a pricing fallback.
             Returns DEFAULT_HOURLY_PRICE (0.10) if the instance type is not
             found in the pricing data.

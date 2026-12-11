@@ -9,7 +9,9 @@ script is the gate between that directory and the repository. It:
 1. checks the artifact's sha256 against the manifest (when one is present);
 2. validates the artifact against ``pricing/aws_pricing.schema.json`` (JSON Schema);
 3. checks completeness: every fixed key the schema marks ``x-required`` is present in
-   every region block, or is listed in ``provenance.omitted`` (schema 2.1.0 and later);
+   every region block, or is listed in ``provenance.omitted`` (schema 2.1.0 and later),
+   and the optional top-level ``platform_premiums`` only names instance types that have a
+   Linux/Shared rate (schema 2.4.0 and later);
 4. checks provenance: every service is accounted for as exported or preserved;
 5. scans the raw file for content that must not be published (local paths, internal
    file names, and every pattern in ``--denylist``);
@@ -224,6 +226,45 @@ def check_completeness(
         report.note(message)
 
 
+def check_platform_premiums(data: dict[str, Any], report: Report, *, strict: bool) -> None:
+    """``platform_premiums`` is a delta per instance type, so each named type must be sold.
+
+    The key is optional (schema 2.4.0 introduced it), but when present it is not
+    per region: a type's premium applies everywhere its Linux/Shared rate exists,
+    so a type with no such rate anywhere is an export error rather than a gap.
+    Strict artifacts also have to record the derivation in ``provenance.derived``.
+    """
+    premiums = data.get("platform_premiums")
+    if not premiums:
+        return
+    if not isinstance(premiums, dict):
+        return  # shape is a schema error, reported by check_schema
+    sold = {
+        instance_type
+        for region in data.get("services", {}).get("ec2", {}).values()
+        for instance_type in region
+    }
+    named = {
+        instance_type
+        for by_tenancy in premiums.get("ec2", {}).values()
+        for types in by_tenancy.values()
+        for instance_type in types
+    }
+    orphans = sorted(named - sold)
+    if orphans:
+        report.error(
+            "platform_premiums names instance types with no Linux/Shared rate in "
+            f"services.ec2: {orphans[:10]}"
+        )
+    if strict and "platform_premiums.ec2.*.*.*" not in data.get("provenance", {}).get(
+        "derived", []
+    ):
+        report.error(
+            "provenance.derived must list platform_premiums.ec2.*.*.* "
+            "(each premium is derived from the regional rows)"
+        )
+
+
 def check_provenance(data: dict[str, Any], schema: dict[str, Any], report: Report) -> None:
     """Exported and preserved services partition the service set, and every exported
     service's AWS offers are dated."""
@@ -391,6 +432,7 @@ def validate(
     check_manifest(artifact_path, data, report)
     check_schema(data, schema, report)
     check_completeness(data, schema, report, strict=strict)
+    check_platform_premiums(data, report, strict=strict)
     if strict:
         check_provenance(data, schema, report)
     check_forbidden(raw, denylist, report)

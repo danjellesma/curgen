@@ -2,7 +2,7 @@
 
 # Pricing Reference
 
-Generated from `pricing/aws_pricing.json` (schema version `2.2.0`, `last_updated` **2026-11-07**).
+Generated from `pricing/aws_pricing.json` (schema version `2.4.0`, `last_updated` **2026-12-11**).
 
 This is a **snapshot**, not a live price list. It is produced outside this repository from the public AWS Price List offer files, in the layout `pricing/aws_pricing.schema.json` defines, and only replaces the bundled file through `make import-pricing`, which validates it first. Refresh it out of band; no run or test fetches prices.
 
@@ -13,9 +13,9 @@ This is a **snapshot**, not a live price list. It is produced outside this repos
 | Source | `AWS Price List API (public on-demand offer files)` |
 | Currency | `USD` |
 | Price type | On-demand list prices. No Savings Plans, Reserved, Spot (except where a service key says spot), negotiated rates, credits or free tier. |
-| Price effective date | `2026-11-01` |
+| Price effective date | `2026-12-01` |
 | Region policy | 36 standard AWS regions including GovCloud; Local Zones, Wavelength Zones and Outposts excluded |
-| Generator version | `0.2.0` |
+| Generator version | `0.4.0` |
 | Exported services | 21 |
 | Preserved services | none |
 
@@ -25,35 +25,35 @@ Every AWS offer the artifact draws on is dated from its own offer file.
 
 | AWS offer | Publication date |
 |---|---|
-| `AWSDataTransfer` | `2026-11-03` |
-| `AWSELB` | `2026-11-05` |
-| `AWSLambda` | `2026-10-30` |
-| `AWSQueueService` | `2026-09-11` |
-| `AWSSecretsManager` | `2026-09-11` |
-| `AmazonApiGateway` | `2026-10-13` |
-| `AmazonBedrock` | `2026-11-06` |
-| `AmazonBedrockFoundationModels` | `2026-10-12` |
-| `AmazonBedrockService` | `2026-11-07` |
+| `AWSDataTransfer` | `2026-12-10` |
+| `AWSELB` | `2026-12-10` |
+| `AWSLambda` | `2026-12-10` |
+| `AWSQueueService` | `2026-12-10` |
+| `AWSSecretsManager` | `2026-12-10` |
+| `AmazonApiGateway` | `2026-12-10` |
+| `AmazonBedrock` | `2026-12-04` |
+| `AmazonBedrockFoundationModels` | `2026-12-08` |
+| `AmazonBedrockService` | `2026-12-10` |
 | `AmazonCloudFront` | `2026-10-19` |
-| `AmazonCloudWatch` | `2026-11-04` |
-| `AmazonDynamoDB` | `2026-11-05` |
-| `AmazonEC2` | `2026-11-07` |
-| `AmazonECS` | `2026-10-19` |
-| `AmazonEKS` | `2026-10-27` |
-| `AmazonES` | `2026-11-06` |
-| `AmazonElastiCache` | `2026-10-28` |
-| `AmazonRDS` | `2026-10-29` |
-| `AmazonRedshift` | `2026-09-11` |
-| `AmazonS3` | `2026-11-04` |
-| `AmazonSNS` | `2026-11-04` |
-| `awskms` | `2026-10-26` |
+| `AmazonCloudWatch` | `2026-12-10` |
+| `AmazonDynamoDB` | `2026-12-10` |
+| `AmazonEC2` | `2026-12-11` |
+| `AmazonECS` | `2026-12-10` |
+| `AmazonEKS` | `2026-12-11` |
+| `AmazonES` | `2026-12-10` |
+| `AmazonElastiCache` | `2026-12-10` |
+| `AmazonRDS` | `2026-12-10` |
+| `AmazonRedshift` | `2026-12-10` |
+| `AmazonS3` | `2026-12-10` |
+| `AmazonSNS` | `2026-12-10` |
+| `awskms` | `2026-12-10` |
 
 ### Deliberately omitted keys
 
 These schema keys have no AWS source in the offer files. CURGen falls back on them and records the fallback as a diagnostic; they are never filled with a fabricated price.
 
 <details>
-<summary>59 omitted key glob(s)</summary>
+<summary>79 omitted key glob(s)</summary>
 
 ```
 ecs.*.fargate_spot.*
@@ -81,6 +81,16 @@ rds.*.sqlserver-ee.db.m8i.4xlarge.*
 rds.*.sqlserver-ee.db.m8i.8xlarge.*
 rds.*.sqlserver-ee.db.m8i.96xlarge.*
 rds.*.sqlserver-ee.db.m8i.xlarge.*
+rds.*.sqlserver-ee.db.m8id.12xlarge.*
+rds.*.sqlserver-ee.db.m8id.16xlarge.*
+rds.*.sqlserver-ee.db.m8id.24xlarge.*
+rds.*.sqlserver-ee.db.m8id.2xlarge.*
+rds.*.sqlserver-ee.db.m8id.32xlarge.*
+rds.*.sqlserver-ee.db.m8id.48xlarge.*
+rds.*.sqlserver-ee.db.m8id.4xlarge.*
+rds.*.sqlserver-ee.db.m8id.8xlarge.*
+rds.*.sqlserver-ee.db.m8id.96xlarge.*
+rds.*.sqlserver-ee.db.m8id.xlarge.*
 rds.*.sqlserver-ee.db.r7i.12xlarge.*
 rds.*.sqlserver-ee.db.r7i.16xlarge.*
 rds.*.sqlserver-ee.db.r7i.24xlarge.*
@@ -105,6 +115,16 @@ rds.*.sqlserver-ee.db.r8i.4xlarge.*
 rds.*.sqlserver-ee.db.r8i.8xlarge.*
 rds.*.sqlserver-ee.db.r8i.96xlarge.*
 rds.*.sqlserver-ee.db.r8i.xlarge.*
+rds.*.sqlserver-ee.db.r8id.12xlarge.*
+rds.*.sqlserver-ee.db.r8id.16xlarge.*
+rds.*.sqlserver-ee.db.r8id.24xlarge.*
+rds.*.sqlserver-ee.db.r8id.2xlarge.*
+rds.*.sqlserver-ee.db.r8id.32xlarge.*
+rds.*.sqlserver-ee.db.r8id.48xlarge.*
+rds.*.sqlserver-ee.db.r8id.4xlarge.*
+rds.*.sqlserver-ee.db.r8id.8xlarge.*
+rds.*.sqlserver-ee.db.r8id.96xlarge.*
+rds.*.sqlserver-ee.db.r8id.xlarge.*
 rds.*.sqlserver-ee.db.x2m.16xlarge.*
 rds.*.sqlserver-ee.db.x2m.24xlarge.*
 rds.*.sqlserver-ee.db.x2m.2xlarge.*
@@ -123,12 +143,12 @@ sns.us-gov-west-1.publish.fifo_per_million
 
 **Constants** (AWS product specifications, not prices): `ebs.*.gp3.baseline_iops`, `ebs.*.gp3.baseline_throughput_mbps`.
 
-**Derived** (computed from other exported values by a documented formula): `dynamodb.*.storage.gb_per_hour`, `lambda.*.base_hourly_rates.*`.
+**Derived** (computed from other exported values by a documented formula): `dynamodb.*.storage.gb_per_hour`, `lambda.*.base_hourly_rates.*`, `platform_premiums.ec2.*.*.*`.
 
 <details>
 <summary>Curation notes</summary>
 
-Regions: 36 standard AWS regions including us-gov-east-1 and us-gov-west-1; Local Zones, Wavelength Zones and Outposts excluded; EC2: operatingSystem Linux, tenancy Shared, preInstalledSw NA, capacitystatus Used, licenseModel No License required, termType OnDemand; every instance type sold in the region; EBS: first IOPS tier for io1/io2; gp3 throughput converted from GiBps-month to MiBps-month by dividing by 1024 (6 dp); gp3 baseline 3000 IOPS and 125 MiB/s are product constants; ELB: AWSELB offer; Application, Network and Gateway Load Balancer hourly and LCU rates; classic Load Balancer, IdleLCU-Hr, ReservedLCU-Hr and Trust Store rows excluded; NAT Gateway: operation NatGateway only; Regional NAT Gateway rows excluded; S3: first tier of each ByteHrs storage class; INTELLIGENT_TIERING uses the Frequent Access tier; request rates from Requests-Tier1 (PUT) and Requests-Tier2 (GET) multiplied by 1000; data_transfer.out_per_gb from AWSDataTransfer DataTransfer-Out-Bytes first tier (0-10 TB). DEEP_ARCHIVE is omitted: the AmazonS3 offer has no TimedStorage-GDA-ByteHrs row, only TimedStorage-GDA-Staging; RDS: deploymentOption Single-AZ exact; operation CreateDBInstance, RDS Custom operations excluded; mysql/postgres/mariadb licenseModel 'No license required'; oracle-ee licenseModel 'Bring your own license' with databaseEdition Enterprise; sqlserver-ee licenseModel 'License included' with databaseEdition Enterprise; storage, IOPS and backup rates are region-level. SQL Server classes whose price excludes the license fee are omitted: sqlserver-ee 55 classes / 1013 region-class pairs; DynamoDB: Standard table class only; on-demand request rates multiplied by 1e6; storage gb_per_hour = GB-month price / 730 (6 dp); ElastiCache: Redis rows only for redis (Valkey rows excluded); Memcached rows for memcached; Lambda: x86 duration first tier (Lambda-GB-Second) and Request; base_hourly_rates are derived as memory_mb / 1024 x duration_price_per_gb_second x 3600, rounded to 4 dp; EKS: standard-support control plane (AmazonEKS-Hours:perCluster); extended support, provisioned tiers, Auto Mode management fees and Hybrid Nodes are not exported; nodegroup is not exported because node groups are priced from ec2; ECS: Fargate Linux x86_64 vCPU and memory rates. The AmazonECS offer has no Fargate Spot rows, so fargate_spot is omitted rather than scraped; OpenSearch: on-demand *.search node types (ESInstance) and gp3/gp2 storage; API Gateway: first paid tier of REST and HTTP request rates and WebSocket message rate, multiplied by 1e6; WebSocket connection minutes multiplied by 1e6; CloudFront: requests_per_10000 = Requests-Tier2-HTTPS x 10000; data transfer out from the seven DataTransfer-Out-Bytes bands, the first six mapped to the six schema tiers and the over-5-PB band not represented. CloudFront is priced by edge geography, and this is the proposed region-to-geography table (pending approval on first delivery): United States = us-east-1, us-east-2, us-west-1, us-west-2, us-gov-east-1, us-gov-west-1, mx-central-1; Canada = ca-central-1, ca-west-1; Europe = eu-central-1, eu-central-2, eu-north-1, eu-south-1, eu-south-2, eu-west-1, eu-west-2, eu-west-3; Middle East = il-central-1, me-central-1, me-south-1; South Africa = af-south-1; South America = sa-east-1; Japan = ap-northeast-1, ap-northeast-3; India = ap-south-1, ap-south-2; Australia = ap-southeast-2, ap-southeast-4, ap-southeast-6; Asia Pacific = ap-east-1, ap-east-2, ap-northeast-2, ap-southeast-1, ap-southeast-3, ap-southeast-5, ap-southeast-7. The offer has no Mexico bucket, so mx-central-1 uses United States; New Zealand (ap-southeast-6) uses Australia; Israel (il-central-1) uses Middle East.; Redshift: provisioned on-demand Node:<type> hourly rates (dc2, ra3, rg); Serverless, Concurrency Scaling, Managed Storage, Storage Snapshot and Reserved terms excluded; SQS: standard and FIFO first paid tier, multiplied by 1e6; fair-queue meters excluded; SNS: publish Requests-Tier1 first paid tier (after the 1,000,000-request monthly free band) and FIFO F-Request-Tier1, both multiplied by 1e6. FIFO payload-GB (F-Ingress-Tier1) and delivery attempts are separate charges and are not exported; CloudWatch Logs: DataProcessing-Bytes Standard log class first tier for ingestion; TimedStorage-ByteHrs for archived log storage; the offer's other CloudWatch features are not part of this service; KMS: KMS-Keys for key_per_month; KMS-Requests for symmetric requests; KMS-Requests-Asymmetric for asymmetric requests (excluding RSA 2048 and GenerateDataKeyPair), multiplied by 10000. The RSA 2048 and GenerateDataKeyPair meters are separate and are not exported; Secrets Manager: AWSSecretsManager-Secrets for secret_per_month; the API request rate multiplied by 10000; Bedrock: AmazonBedrock, AmazonBedrockFoundationModels and AmazonBedrockService offers, on-demand token rates in USD per million tokens (1K-token rates multiplied by 1000, 6 dp); tier and metric come from usageType; flex, priority, latency-optimized, long-context, 1-hour and 30-minute cache write, speech, audio, image, video, customization, embedding, rerank and prompt-optimization rates are excluded, and provisioned throughput, custom model import, agents, flows, guardrails, knowledge bases, data automation and model evaluation are out of scope. A region block lists only the models the offers sell there, so a model absent from a region is availability, not a gap, and nothing for this service is in omitted. Model aliases: the (Amazon Bedrock Edition) suffix is removed; Cohere Command R to Command R; Cohere Command R+ to Command R+; Cohere Generate Model - Command to Command; Cohere Generate Model - Command-Light to Command Light; Meta Llama 2 Chat 13B to Llama 2 Chat 13B; Meta Llama 2 Chat 70B to Llama 2 Chat 70B; OpenAI GPT-6 Astra to GPT-6 Astra; usage types TitanTextG1-Express and TitanTextG1-Lite are exported as Titan Text G1 Express and Titan Text G1 Lite. Qwen3 Next 80B A3B and qwen3-next-80b-a3b stay separate keys because both are sold in ap-south-1 at different prices. Dropped SKUs: Claude, Claude (100K) and Claude Instant (100K) in AmazonBedrockFoundationModels, and custom-model token rows in AmazonBedrock. Inferred providers: Provider is blank on the AmazonBedrock rows for Nova and Titan (Amazon), Llama 3.1 to 3.3 (Meta), GPT-5.4 and GPT-5.6 (OpenAI) and Grok 4.3 and 4.6 (xAI), so it is inferred from the model and usageType; AmazonBedrockFoundationModels gives Provider Amazon for Llama 2 Chat 13B and 70B, which are exported under Meta. Duplicates: 1648 model, tier and metric keys appear on more than one offer row with agreeing prices, and each keeps the lexicographically smallest usageType. Half-priced tiers: 133 tiers with only an input or only an output rate are left out, as are 5 model and region pairs with no complete standard or global_standard tier. Zero rates: 61 in-scope offer rows priced at zero are not exported. Cache writes: the cache write key is the 5-minute rate; GPT-5.6-LUNA, GPT-5.6-TERRA, GPT-6 Astra, Kimi K3 publish only a 30-minute cache write, so they carry cache read without cache write; Free tiers are never subtracted: the first paid tier is exported. omitted, constants and derived name the exceptions. Omitted: ecs.*.fargate_spot.*, rds.*.sqlserver-ee.db.m7i.12xlarge.*, rds.*.sqlserver-ee.db.m7i.16xlarge.*, rds.*.sqlserver-ee.db.m7i.24xlarge.*, rds.*.sqlserver-ee.db.m7i.2xlarge.*, rds.*.sqlserver-ee.db.m7i.48xlarge.*, rds.*.sqlserver-ee.db.m7i.4xlarge.*, rds.*.sqlserver-ee.db.m7i.8xlarge.*, rds.*.sqlserver-ee.db.m7i.xlarge.*, rds.*.sqlserver-ee.db.m8a.12xlarge.*, rds.*.sqlserver-ee.db.m8a.16xlarge.*, rds.*.sqlserver-ee.db.m8a.2xlarge.*, rds.*.sqlserver-ee.db.m8a.4xlarge.*, rds.*.sqlserver-ee.db.m8a.8xlarge.*, rds.*.sqlserver-ee.db.m8a.xlarge.*, rds.*.sqlserver-ee.db.m8i.12xlarge.*, rds.*.sqlserver-ee.db.m8i.16xlarge.*, rds.*.sqlserver-ee.db.m8i.24xlarge.*, rds.*.sqlserver-ee.db.m8i.2xlarge.*, rds.*.sqlserver-ee.db.m8i.32xlarge.*, rds.*.sqlserver-ee.db.m8i.48xlarge.*, rds.*.sqlserver-ee.db.m8i.4xlarge.*, rds.*.sqlserver-ee.db.m8i.8xlarge.*, rds.*.sqlserver-ee.db.m8i.96xlarge.*, rds.*.sqlserver-ee.db.m8i.xlarge.*, rds.*.sqlserver-ee.db.r7i.12xlarge.*, rds.*.sqlserver-ee.db.r7i.16xlarge.*, rds.*.sqlserver-ee.db.r7i.24xlarge.*, rds.*.sqlserver-ee.db.r7i.2xlarge.*, rds.*.sqlserver-ee.db.r7i.48xlarge.*, rds.*.sqlserver-ee.db.r7i.4xlarge.*, rds.*.sqlserver-ee.db.r7i.8xlarge.*, rds.*.sqlserver-ee.db.r7i.xlarge.*, rds.*.sqlserver-ee.db.r8a.12xlarge.*, rds.*.sqlserver-ee.db.r8a.16xlarge.*, rds.*.sqlserver-ee.db.r8a.2xlarge.*, rds.*.sqlserver-ee.db.r8a.4xlarge.*, rds.*.sqlserver-ee.db.r8a.8xlarge.*, rds.*.sqlserver-ee.db.r8a.xlarge.*, rds.*.sqlserver-ee.db.r8i.12xlarge.*, rds.*.sqlserver-ee.db.r8i.16xlarge.*, rds.*.sqlserver-ee.db.r8i.24xlarge.*, rds.*.sqlserver-ee.db.r8i.2xlarge.*, rds.*.sqlserver-ee.db.r8i.32xlarge.*, rds.*.sqlserver-ee.db.r8i.48xlarge.*, rds.*.sqlserver-ee.db.r8i.4xlarge.*, rds.*.sqlserver-ee.db.r8i.8xlarge.*, rds.*.sqlserver-ee.db.r8i.96xlarge.*, rds.*.sqlserver-ee.db.r8i.xlarge.*, rds.*.sqlserver-ee.db.x2m.16xlarge.*, rds.*.sqlserver-ee.db.x2m.24xlarge.*, rds.*.sqlserver-ee.db.x2m.2xlarge.*, rds.*.sqlserver-ee.db.x2m.32xlarge.*, rds.*.sqlserver-ee.db.x2m.4xlarge.*, rds.*.sqlserver-ee.db.x2m.8xlarge.*, rds.*.sqlserver-ee.db.x2m.xlarge.*, s3.*.storage.DEEP_ARCHIVE.per_gb_month, sns.us-gov-east-1.publish.fifo_per_million, sns.us-gov-west-1.publish.fifo_per_million
+Regions: 36 standard AWS regions including us-gov-east-1 and us-gov-west-1; Local Zones, Wavelength Zones and Outposts excluded; EC2: operatingSystem Linux, tenancy Shared, preInstalledSw NA, capacitystatus Used, licenseModel No License required, termType OnDemand; every instance type sold in the region carries its hourly_price only; EC2 Windows: the Windows/Shared on-demand rate minus the Linux/Shared rate depends on the instance type and not the region, so platform_premiums.ec2.Windows.Shared holds each type's most common difference across the regions that sell both, rounded to 6 dp with ties broken by the lower value, in USD per hour added to that type's Linux/Shared hourly_price. A type in the table has a Windows rate (license included, no pre-installed software) everywhere its Linux rate is sold and an absent type has none. 229 of 14928 Windows region entries differ from their type's value, in the families c1, c3, c4, c7i-flex, cr1, d2, g2, i2, m1, m2, m3, m7i-flex, r3, t1, t2. Types whose most common difference is zero carry no entry, because every price here is positive: t1.micro. RHEL, SUSE and Dedicated tenancy are not exported; EBS: first IOPS tier for io1/io2; gp3 throughput converted from GiBps-month to MiBps-month by dividing by 1024 (6 dp); gp3 baseline 3000 IOPS and 125 MiB/s are product constants; ELB: AWSELB offer; Application, Network and Gateway Load Balancer hourly and LCU rates; classic Load Balancer, IdleLCU-Hr, ReservedLCU-Hr and Trust Store rows excluded; NAT Gateway: operation NatGateway only; Regional NAT Gateway rows excluded; S3: first tier of each ByteHrs storage class; INTELLIGENT_TIERING uses the Frequent Access tier; request rates from Requests-Tier1 (PUT) and Requests-Tier2 (GET) multiplied by 1000; data_transfer.out_per_gb from AWSDataTransfer DataTransfer-Out-Bytes first tier (0-10 TB). DEEP_ARCHIVE is omitted: the AmazonS3 offer has no TimedStorage-GDA-ByteHrs row, only TimedStorage-GDA-Staging; RDS: deploymentOption Single-AZ exact; operation CreateDBInstance, RDS Custom operations excluded; mysql/postgres/mariadb licenseModel 'No license required'; oracle-ee licenseModel 'Bring your own license' with databaseEdition Enterprise; sqlserver-ee licenseModel 'License included' with databaseEdition Enterprise; storage, IOPS and backup rates are region-level. SQL Server classes whose price excludes the license fee are omitted: sqlserver-ee 75 classes / 1293 region-class pairs; DynamoDB: Standard table class only; on-demand request rates multiplied by 1e6; storage gb_per_hour = GB-month price / 730 (6 dp); ElastiCache: Redis rows only for redis (Valkey rows excluded); Memcached rows for memcached; Lambda: x86 duration first tier (Lambda-GB-Second) and Request; base_hourly_rates are derived as memory_mb / 1024 x duration_price_per_gb_second x 3600, rounded to 4 dp; EKS: standard-support control plane (AmazonEKS-Hours:perCluster); extended support, provisioned tiers, Auto Mode management fees and Hybrid Nodes are not exported; nodegroup is not exported because node groups are priced from ec2; ECS: Fargate Linux x86_64 vCPU and memory rates. The AmazonECS offer has no Fargate Spot rows, so fargate_spot is omitted rather than scraped; OpenSearch: on-demand *.search node types (ESInstance) and gp3/gp2 storage; API Gateway: first paid tier of REST and HTTP request rates and WebSocket message rate, multiplied by 1e6; WebSocket connection minutes multiplied by 1e6; CloudFront: requests_per_10000 = Requests-Tier2-HTTPS x 10000; data transfer out from the seven DataTransfer-Out-Bytes bands, the first six mapped to the six schema tiers and the over-5-PB band not represented. CloudFront is priced by edge geography, and this is the proposed region-to-geography table (pending approval on first delivery): United States = us-east-1, us-east-2, us-west-1, us-west-2, us-gov-east-1, us-gov-west-1, mx-central-1; Canada = ca-central-1, ca-west-1; Europe = eu-central-1, eu-central-2, eu-north-1, eu-south-1, eu-south-2, eu-west-1, eu-west-2, eu-west-3; Middle East = il-central-1, me-central-1, me-south-1; South Africa = af-south-1; South America = sa-east-1; Japan = ap-northeast-1, ap-northeast-3; India = ap-south-1, ap-south-2; Australia = ap-southeast-2, ap-southeast-4, ap-southeast-6; Asia Pacific = ap-east-1, ap-east-2, ap-northeast-2, ap-southeast-1, ap-southeast-3, ap-southeast-5, ap-southeast-7. The offer has no Mexico bucket, so mx-central-1 uses United States; New Zealand (ap-southeast-6) uses Australia; Israel (il-central-1) uses Middle East.; Redshift: provisioned on-demand Node:<type> hourly rates (dc2, ra3, rg); Serverless, Concurrency Scaling, Managed Storage, Storage Snapshot and Reserved terms excluded; SQS: standard and FIFO first paid tier, multiplied by 1e6; fair-queue meters excluded; SNS: publish Requests-Tier1 first paid tier (after the 1,000,000-request monthly free band) and FIFO F-Request-Tier1, both multiplied by 1e6. FIFO payload-GB (F-Ingress-Tier1) and delivery attempts are separate charges and are not exported; CloudWatch Logs: DataProcessing-Bytes Standard log class first tier for ingestion; TimedStorage-ByteHrs for archived log storage; the offer's other CloudWatch features are not part of this service; KMS: KMS-Keys for key_per_month; KMS-Requests for symmetric requests; KMS-Requests-Asymmetric for asymmetric requests (excluding RSA 2048 and GenerateDataKeyPair), multiplied by 10000. The RSA 2048 and GenerateDataKeyPair meters are separate and are not exported; Secrets Manager: AWSSecretsManager-Secrets for secret_per_month; the API request rate multiplied by 10000; Bedrock: AmazonBedrock, AmazonBedrockFoundationModels and AmazonBedrockService offers, on-demand token rates in USD per million tokens (1K-token rates multiplied by 1000, 6 dp); tier and metric come from usageType; flex, priority, latency-optimized, long-context, 1-hour and 30-minute cache write, speech, audio, image, video, customization, embedding, rerank and prompt-optimization rates are excluded, and provisioned throughput, custom model import, agents, flows, guardrails, knowledge bases, data automation and model evaluation are out of scope. A region block lists only the models the offers sell there, so a model absent from a region is availability, not a gap, and nothing for this service is in omitted. This is a curated representative set (request CG-29), not every model: it carries 23 models across 36 regions and leaves out 115 further model names the offers price. A listed model that the offers stop selling fails the export rather than shrinking the set, as does a region where no listed model is sold. Model aliases: the (Amazon Bedrock Edition) suffix is removed; Cohere Command R to Command R; Cohere Command R+ to Command R+; Cohere Generate Model - Command to Command; Cohere Generate Model - Command-Light to Command Light; Meta Llama 2 Chat 13B to Llama 2 Chat 13B; Meta Llama 2 Chat 70B to Llama 2 Chat 70B; OpenAI GPT-6 Astra to GPT-6 Astra; usage types TitanTextG1-Express and TitanTextG1-Lite are exported as Titan Text G1 Express and Titan Text G1 Lite. Qwen3 Next 80B A3B and qwen3-next-80b-a3b stay separate keys because both are sold in ap-south-1 at different prices. Dropped SKUs: Claude, Claude (100K) and Claude Instant (100K) in AmazonBedrockFoundationModels, and custom-model token rows in AmazonBedrock. Inferred providers: Provider is blank on the AmazonBedrock rows for Nova and Titan (Amazon), Llama 3.1 to 3.3 (Meta), GPT-5.4 and GPT-5.6 (OpenAI) and Grok 4.3 and 4.6 (xAI), so it is inferred from the model and usageType; AmazonBedrockFoundationModels gives Provider Amazon for Llama 2 Chat 13B and 70B, which are exported under Meta. Duplicates: 1648 model, tier and metric keys appear on more than one offer row with agreeing prices, and each keeps the lexicographically smallest usageType. Half-priced tiers: 133 tiers with only an input or only an output rate are left out, as are 5 model and region pairs with no complete standard or global_standard tier. Zero rates: 61 in-scope offer rows priced at zero are not exported. Cache writes: the cache write key is the 5-minute rate; Amazon Ergo 1.0, Daybreak Blue: GPT-5.6 Sol, Daybreak Blue: GPT-6 Luna, Daybreak Blue: GPT-6 Sol, Daybreak Red: GPT-5.6 Cyber, Daybreak Red: GPT-6 Cyber, GPT-5.6 Luna, GPT-5.6 Sol, GPT-5.6 Terra, GPT-6 Astra, GPT-6 Luna, GPT-6 Sol, GPT-6.1 Sol, GPT-6.1 Terra, GPT-6.2 Astra, GPT-6.2 Sol, Kimi K3 publish only a 30-minute cache write, so they carry cache read without cache write; Free tiers are never subtracted: the first paid tier is exported. omitted, constants and derived name the exceptions. Omitted: ecs.*.fargate_spot.*, rds.*.sqlserver-ee.db.m7i.12xlarge.*, rds.*.sqlserver-ee.db.m7i.16xlarge.*, rds.*.sqlserver-ee.db.m7i.24xlarge.*, rds.*.sqlserver-ee.db.m7i.2xlarge.*, rds.*.sqlserver-ee.db.m7i.48xlarge.*, rds.*.sqlserver-ee.db.m7i.4xlarge.*, rds.*.sqlserver-ee.db.m7i.8xlarge.*, rds.*.sqlserver-ee.db.m7i.xlarge.*, rds.*.sqlserver-ee.db.m8a.12xlarge.*, rds.*.sqlserver-ee.db.m8a.16xlarge.*, rds.*.sqlserver-ee.db.m8a.2xlarge.*, rds.*.sqlserver-ee.db.m8a.4xlarge.*, rds.*.sqlserver-ee.db.m8a.8xlarge.*, rds.*.sqlserver-ee.db.m8a.xlarge.*, rds.*.sqlserver-ee.db.m8i.12xlarge.*, rds.*.sqlserver-ee.db.m8i.16xlarge.*, rds.*.sqlserver-ee.db.m8i.24xlarge.*, rds.*.sqlserver-ee.db.m8i.2xlarge.*, rds.*.sqlserver-ee.db.m8i.32xlarge.*, rds.*.sqlserver-ee.db.m8i.48xlarge.*, rds.*.sqlserver-ee.db.m8i.4xlarge.*, rds.*.sqlserver-ee.db.m8i.8xlarge.*, rds.*.sqlserver-ee.db.m8i.96xlarge.*, rds.*.sqlserver-ee.db.m8i.xlarge.*, rds.*.sqlserver-ee.db.m8id.12xlarge.*, rds.*.sqlserver-ee.db.m8id.16xlarge.*, rds.*.sqlserver-ee.db.m8id.24xlarge.*, rds.*.sqlserver-ee.db.m8id.2xlarge.*, rds.*.sqlserver-ee.db.m8id.32xlarge.*, rds.*.sqlserver-ee.db.m8id.48xlarge.*, rds.*.sqlserver-ee.db.m8id.4xlarge.*, rds.*.sqlserver-ee.db.m8id.8xlarge.*, rds.*.sqlserver-ee.db.m8id.96xlarge.*, rds.*.sqlserver-ee.db.m8id.xlarge.*, rds.*.sqlserver-ee.db.r7i.12xlarge.*, rds.*.sqlserver-ee.db.r7i.16xlarge.*, rds.*.sqlserver-ee.db.r7i.24xlarge.*, rds.*.sqlserver-ee.db.r7i.2xlarge.*, rds.*.sqlserver-ee.db.r7i.48xlarge.*, rds.*.sqlserver-ee.db.r7i.4xlarge.*, rds.*.sqlserver-ee.db.r7i.8xlarge.*, rds.*.sqlserver-ee.db.r7i.xlarge.*, rds.*.sqlserver-ee.db.r8a.12xlarge.*, rds.*.sqlserver-ee.db.r8a.16xlarge.*, rds.*.sqlserver-ee.db.r8a.2xlarge.*, rds.*.sqlserver-ee.db.r8a.4xlarge.*, rds.*.sqlserver-ee.db.r8a.8xlarge.*, rds.*.sqlserver-ee.db.r8a.xlarge.*, rds.*.sqlserver-ee.db.r8i.12xlarge.*, rds.*.sqlserver-ee.db.r8i.16xlarge.*, rds.*.sqlserver-ee.db.r8i.24xlarge.*, rds.*.sqlserver-ee.db.r8i.2xlarge.*, rds.*.sqlserver-ee.db.r8i.32xlarge.*, rds.*.sqlserver-ee.db.r8i.48xlarge.*, rds.*.sqlserver-ee.db.r8i.4xlarge.*, rds.*.sqlserver-ee.db.r8i.8xlarge.*, rds.*.sqlserver-ee.db.r8i.96xlarge.*, rds.*.sqlserver-ee.db.r8i.xlarge.*, rds.*.sqlserver-ee.db.r8id.12xlarge.*, rds.*.sqlserver-ee.db.r8id.16xlarge.*, rds.*.sqlserver-ee.db.r8id.24xlarge.*, rds.*.sqlserver-ee.db.r8id.2xlarge.*, rds.*.sqlserver-ee.db.r8id.32xlarge.*, rds.*.sqlserver-ee.db.r8id.48xlarge.*, rds.*.sqlserver-ee.db.r8id.4xlarge.*, rds.*.sqlserver-ee.db.r8id.8xlarge.*, rds.*.sqlserver-ee.db.r8id.96xlarge.*, rds.*.sqlserver-ee.db.r8id.xlarge.*, rds.*.sqlserver-ee.db.x2m.16xlarge.*, rds.*.sqlserver-ee.db.x2m.24xlarge.*, rds.*.sqlserver-ee.db.x2m.2xlarge.*, rds.*.sqlserver-ee.db.x2m.32xlarge.*, rds.*.sqlserver-ee.db.x2m.4xlarge.*, rds.*.sqlserver-ee.db.x2m.8xlarge.*, rds.*.sqlserver-ee.db.x2m.xlarge.*, s3.*.storage.DEEP_ARCHIVE.per_gb_month, sns.us-gov-east-1.publish.fifo_per_million, sns.us-gov-west-1.publish.fifo_per_million
 
 </details>
 
@@ -139,12 +159,12 @@ Regions: 36 standard AWS regions including us-gov-east-1 and us-gov-west-1; Loca
 | Service | Regions | Priced fields (us-east-1) |
 |---|---|---|
 | `apigateway` | 36 | 4 |
-| `bedrock` | 36 | 1068 |
+| `bedrock` | 36 | 254 |
 | `cloudfront` | 36 | 7 |
 | `cloudwatchlogs` | 36 | 2 |
 | `dynamodb` | 36 | 5 |
 | `ebs` | 36 | 12 |
-| `ec2` | 36 | 1249 |
+| `ec2` | 36 | 1288 |
 | `ecs` | 36 | 2 |
 | `eks` | 36 | 1 |
 | `elasticache` | 36 | 161 |
@@ -153,7 +173,7 @@ Regions: 36 standard AWS regions including us-gov-east-1 and us-gov-west-1; Loca
 | `lambda` | 36 | 9 |
 | `natgateway` | 36 | 2 |
 | `opensearch` | 36 | 239 |
-| `rds` | 36 | 1227 |
+| `rds` | 36 | 1254 |
 | `redshift` | 36 | 10 |
 | `s3` | 36 | 9 |
 | `secretsmanager` | 36 | 2 |
@@ -206,6 +226,884 @@ us-west-2
 
 A few keys are omitted in individual regions (for example, SNS FIFO in GovCloud). Those exceptions are the region-specific entries in `provenance.omitted` above.
 
+## EC2 platform premiums
+
+An EC2 instance on another operating system or tenancy costs its Linux/Shared `hourly_price` plus one premium from the top-level `platform_premiums`: a per-instance-type delta that is identical in every region where the type is sold, so it is listed once here rather than per region. A type absent from a platform has no rate on it, and CURGen falls back to the Linux rate and records a pricing fallback.
+
+| Instance type | Operating system / tenancy | USD per hour added |
+|---|---|---|
+| `c1.medium` | Windows / Shared | 0.08 |
+| `c1.xlarge` | Windows / Shared | 0.32 |
+| `c3.2xlarge` | Windows / Shared | 0.332 |
+| `c3.4xlarge` | Windows / Shared | 0.664 |
+| `c3.8xlarge` | Windows / Shared | 1.328 |
+| `c3.large` | Windows / Shared | 0.083 |
+| `c3.xlarge` | Windows / Shared | 0.166 |
+| `c4.2xlarge` | Windows / Shared | 0.368 |
+| `c4.4xlarge` | Windows / Shared | 0.736 |
+| `c4.8xlarge` | Windows / Shared | 1.656 |
+| `c4.large` | Windows / Shared | 0.092 |
+| `c4.xlarge` | Windows / Shared | 0.184 |
+| `c5.12xlarge` | Windows / Shared | 2.208 |
+| `c5.18xlarge` | Windows / Shared | 3.312 |
+| `c5.24xlarge` | Windows / Shared | 4.416 |
+| `c5.2xlarge` | Windows / Shared | 0.368 |
+| `c5.4xlarge` | Windows / Shared | 0.736 |
+| `c5.9xlarge` | Windows / Shared | 1.656 |
+| `c5.large` | Windows / Shared | 0.092 |
+| `c5.xlarge` | Windows / Shared | 0.184 |
+| `c5a.12xlarge` | Windows / Shared | 2.208 |
+| `c5a.16xlarge` | Windows / Shared | 2.944 |
+| `c5a.24xlarge` | Windows / Shared | 4.416 |
+| `c5a.2xlarge` | Windows / Shared | 0.368 |
+| `c5a.4xlarge` | Windows / Shared | 0.736 |
+| `c5a.8xlarge` | Windows / Shared | 1.472 |
+| `c5a.large` | Windows / Shared | 0.092 |
+| `c5a.xlarge` | Windows / Shared | 0.184 |
+| `c5ad.12xlarge` | Windows / Shared | 2.208 |
+| `c5ad.16xlarge` | Windows / Shared | 2.944 |
+| `c5ad.24xlarge` | Windows / Shared | 4.416 |
+| `c5ad.2xlarge` | Windows / Shared | 0.368 |
+| `c5ad.4xlarge` | Windows / Shared | 0.736 |
+| `c5ad.8xlarge` | Windows / Shared | 1.472 |
+| `c5ad.large` | Windows / Shared | 0.092 |
+| `c5ad.xlarge` | Windows / Shared | 0.184 |
+| `c5d.12xlarge` | Windows / Shared | 2.208 |
+| `c5d.18xlarge` | Windows / Shared | 3.312 |
+| `c5d.24xlarge` | Windows / Shared | 4.416 |
+| `c5d.2xlarge` | Windows / Shared | 0.368 |
+| `c5d.4xlarge` | Windows / Shared | 0.736 |
+| `c5d.9xlarge` | Windows / Shared | 1.656 |
+| `c5d.large` | Windows / Shared | 0.092 |
+| `c5d.xlarge` | Windows / Shared | 0.184 |
+| `c5n.18xlarge` | Windows / Shared | 3.312 |
+| `c5n.2xlarge` | Windows / Shared | 0.368 |
+| `c5n.4xlarge` | Windows / Shared | 0.736 |
+| `c5n.9xlarge` | Windows / Shared | 1.656 |
+| `c5n.large` | Windows / Shared | 0.092 |
+| `c5n.xlarge` | Windows / Shared | 0.184 |
+| `c6a.12xlarge` | Windows / Shared | 2.208 |
+| `c6a.16xlarge` | Windows / Shared | 2.944 |
+| `c6a.24xlarge` | Windows / Shared | 4.416 |
+| `c6a.2xlarge` | Windows / Shared | 0.368 |
+| `c6a.32xlarge` | Windows / Shared | 5.888 |
+| `c6a.48xlarge` | Windows / Shared | 8.832 |
+| `c6a.4xlarge` | Windows / Shared | 0.736 |
+| `c6a.8xlarge` | Windows / Shared | 1.472 |
+| `c6a.large` | Windows / Shared | 0.092 |
+| `c6a.xlarge` | Windows / Shared | 0.184 |
+| `c6i.12xlarge` | Windows / Shared | 2.208 |
+| `c6i.16xlarge` | Windows / Shared | 2.944 |
+| `c6i.24xlarge` | Windows / Shared | 4.416 |
+| `c6i.2xlarge` | Windows / Shared | 0.368 |
+| `c6i.32xlarge` | Windows / Shared | 5.888 |
+| `c6i.4xlarge` | Windows / Shared | 0.736 |
+| `c6i.8xlarge` | Windows / Shared | 1.472 |
+| `c6i.large` | Windows / Shared | 0.092 |
+| `c6i.xlarge` | Windows / Shared | 0.184 |
+| `c6id.12xlarge` | Windows / Shared | 2.208 |
+| `c6id.16xlarge` | Windows / Shared | 2.944 |
+| `c6id.24xlarge` | Windows / Shared | 4.416 |
+| `c6id.2xlarge` | Windows / Shared | 0.368 |
+| `c6id.32xlarge` | Windows / Shared | 5.888 |
+| `c6id.4xlarge` | Windows / Shared | 0.736 |
+| `c6id.8xlarge` | Windows / Shared | 1.472 |
+| `c6id.large` | Windows / Shared | 0.092 |
+| `c6id.xlarge` | Windows / Shared | 0.184 |
+| `c6in.12xlarge` | Windows / Shared | 2.208 |
+| `c6in.16xlarge` | Windows / Shared | 2.944 |
+| `c6in.24xlarge` | Windows / Shared | 4.416 |
+| `c6in.2xlarge` | Windows / Shared | 0.368 |
+| `c6in.32xlarge` | Windows / Shared | 5.888 |
+| `c6in.4xlarge` | Windows / Shared | 0.736 |
+| `c6in.8xlarge` | Windows / Shared | 1.472 |
+| `c6in.large` | Windows / Shared | 0.092 |
+| `c6in.xlarge` | Windows / Shared | 0.184 |
+| `c7a.12xlarge` | Windows / Shared | 2.208 |
+| `c7a.16xlarge` | Windows / Shared | 2.944 |
+| `c7a.24xlarge` | Windows / Shared | 4.416 |
+| `c7a.2xlarge` | Windows / Shared | 0.368 |
+| `c7a.32xlarge` | Windows / Shared | 5.888 |
+| `c7a.48xlarge` | Windows / Shared | 8.832 |
+| `c7a.4xlarge` | Windows / Shared | 0.736 |
+| `c7a.8xlarge` | Windows / Shared | 1.472 |
+| `c7a.large` | Windows / Shared | 0.092 |
+| `c7a.medium` | Windows / Shared | 0.046 |
+| `c7a.xlarge` | Windows / Shared | 0.184 |
+| `c7i-flex.12xlarge` | Windows / Shared | 2.208 |
+| `c7i-flex.16xlarge` | Windows / Shared | 2.944 |
+| `c7i-flex.2xlarge` | Windows / Shared | 0.3496 |
+| `c7i-flex.4xlarge` | Windows / Shared | 0.6992 |
+| `c7i-flex.8xlarge` | Windows / Shared | 1.3984 |
+| `c7i-flex.large` | Windows / Shared | 0.0874 |
+| `c7i-flex.xlarge` | Windows / Shared | 0.1748 |
+| `c7i.12xlarge` | Windows / Shared | 2.208 |
+| `c7i.16xlarge` | Windows / Shared | 2.944 |
+| `c7i.24xlarge` | Windows / Shared | 4.416 |
+| `c7i.2xlarge` | Windows / Shared | 0.368 |
+| `c7i.48xlarge` | Windows / Shared | 8.832 |
+| `c7i.4xlarge` | Windows / Shared | 0.736 |
+| `c7i.8xlarge` | Windows / Shared | 1.472 |
+| `c7i.large` | Windows / Shared | 0.092 |
+| `c7i.xlarge` | Windows / Shared | 0.184 |
+| `c8a.12xlarge` | Windows / Shared | 2.208 |
+| `c8a.16xlarge` | Windows / Shared | 2.944 |
+| `c8a.24xlarge` | Windows / Shared | 4.416 |
+| `c8a.2xlarge` | Windows / Shared | 0.368 |
+| `c8a.48xlarge` | Windows / Shared | 8.832 |
+| `c8a.4xlarge` | Windows / Shared | 0.736 |
+| `c8a.8xlarge` | Windows / Shared | 1.472 |
+| `c8a.large` | Windows / Shared | 0.092 |
+| `c8a.medium` | Windows / Shared | 0.046 |
+| `c8a.xlarge` | Windows / Shared | 0.184 |
+| `c8i-flex.12xlarge` | Windows / Shared | 2.0976 |
+| `c8i-flex.16xlarge` | Windows / Shared | 2.7968 |
+| `c8i-flex.2xlarge` | Windows / Shared | 0.3496 |
+| `c8i-flex.4xlarge` | Windows / Shared | 0.6992 |
+| `c8i-flex.8xlarge` | Windows / Shared | 1.3984 |
+| `c8i-flex.large` | Windows / Shared | 0.0874 |
+| `c8i-flex.xlarge` | Windows / Shared | 0.1748 |
+| `c8i.12xlarge` | Windows / Shared | 2.208 |
+| `c8i.16xlarge` | Windows / Shared | 2.944 |
+| `c8i.24xlarge` | Windows / Shared | 4.416 |
+| `c8i.2xlarge` | Windows / Shared | 0.368 |
+| `c8i.32xlarge` | Windows / Shared | 5.888 |
+| `c8i.48xlarge` | Windows / Shared | 8.832 |
+| `c8i.4xlarge` | Windows / Shared | 0.736 |
+| `c8i.8xlarge` | Windows / Shared | 1.472 |
+| `c8i.96xlarge` | Windows / Shared | 17.664 |
+| `c8i.large` | Windows / Shared | 0.092 |
+| `c8i.xlarge` | Windows / Shared | 0.184 |
+| `c8ib.12xlarge` | Windows / Shared | 2.208 |
+| `c8ib.16xlarge` | Windows / Shared | 2.944 |
+| `c8ib.24xlarge` | Windows / Shared | 4.416 |
+| `c8ib.2xlarge` | Windows / Shared | 0.368 |
+| `c8ib.32xlarge` | Windows / Shared | 5.888 |
+| `c8ib.48xlarge` | Windows / Shared | 8.832 |
+| `c8ib.4xlarge` | Windows / Shared | 0.736 |
+| `c8ib.8xlarge` | Windows / Shared | 1.472 |
+| `c8ib.96xlarge` | Windows / Shared | 17.664 |
+| `c8ib.large` | Windows / Shared | 0.092 |
+| `c8ib.xlarge` | Windows / Shared | 0.184 |
+| `c8id.12xlarge` | Windows / Shared | 2.208 |
+| `c8id.16xlarge` | Windows / Shared | 2.944 |
+| `c8id.24xlarge` | Windows / Shared | 4.416 |
+| `c8id.2xlarge` | Windows / Shared | 0.368 |
+| `c8id.32xlarge` | Windows / Shared | 5.888 |
+| `c8id.48xlarge` | Windows / Shared | 8.832 |
+| `c8id.4xlarge` | Windows / Shared | 0.736 |
+| `c8id.8xlarge` | Windows / Shared | 1.472 |
+| `c8id.96xlarge` | Windows / Shared | 17.664 |
+| `c8id.large` | Windows / Shared | 0.092 |
+| `c8id.xlarge` | Windows / Shared | 0.184 |
+| `c8in.12xlarge` | Windows / Shared | 2.208 |
+| `c8in.16xlarge` | Windows / Shared | 2.944 |
+| `c8in.24xlarge` | Windows / Shared | 4.416 |
+| `c8in.2xlarge` | Windows / Shared | 0.368 |
+| `c8in.32xlarge` | Windows / Shared | 5.888 |
+| `c8in.48xlarge` | Windows / Shared | 8.832 |
+| `c8in.4xlarge` | Windows / Shared | 0.736 |
+| `c8in.8xlarge` | Windows / Shared | 1.472 |
+| `c8in.96xlarge` | Windows / Shared | 17.664 |
+| `c8in.large` | Windows / Shared | 0.092 |
+| `c8in.xlarge` | Windows / Shared | 0.184 |
+| `c8ine.12xlarge` | Windows / Shared | 2.208 |
+| `c8ine.2xlarge` | Windows / Shared | 0.368 |
+| `c8ine.4xlarge` | Windows / Shared | 0.736 |
+| `c8ine.8xlarge` | Windows / Shared | 1.472 |
+| `c8ine.large` | Windows / Shared | 0.092 |
+| `c8ine.xlarge` | Windows / Shared | 0.184 |
+| `cc2.8xlarge` | Windows / Shared | 0.32 |
+| `cr1.8xlarge` | Windows / Shared | 0.331 |
+| `d2.2xlarge` | Windows / Shared | 0.368 |
+| `d2.4xlarge` | Windows / Shared | 0.736 |
+| `d2.8xlarge` | Windows / Shared | 1.656 |
+| `d2.xlarge` | Windows / Shared | 0.184 |
+| `d3.2xlarge` | Windows / Shared | 0.368 |
+| `d3.4xlarge` | Windows / Shared | 0.736 |
+| `d3.8xlarge` | Windows / Shared | 1.472 |
+| `d3.xlarge` | Windows / Shared | 0.184 |
+| `d3en.12xlarge` | Windows / Shared | 2.208 |
+| `d3en.2xlarge` | Windows / Shared | 0.368 |
+| `d3en.4xlarge` | Windows / Shared | 0.736 |
+| `d3en.6xlarge` | Windows / Shared | 1.104 |
+| `d3en.8xlarge` | Windows / Shared | 1.472 |
+| `d3en.xlarge` | Windows / Shared | 0.184 |
+| `g2.2xlarge` | Windows / Shared | 0.117 |
+| `g2.8xlarge` | Windows / Shared | 0.278 |
+| `g3.16xlarge` | Windows / Shared | 2.944 |
+| `g3.4xlarge` | Windows / Shared | 0.736 |
+| `g3.8xlarge` | Windows / Shared | 1.472 |
+| `g3s.xlarge` | Windows / Shared | 0.184 |
+| `g4ad.16xlarge` | Windows / Shared | 2.944 |
+| `g4ad.2xlarge` | Windows / Shared | 0.368 |
+| `g4ad.4xlarge` | Windows / Shared | 0.736 |
+| `g4ad.8xlarge` | Windows / Shared | 1.472 |
+| `g4ad.xlarge` | Windows / Shared | 0.184 |
+| `g4dn.12xlarge` | Windows / Shared | 2.208 |
+| `g4dn.16xlarge` | Windows / Shared | 2.944 |
+| `g4dn.2xlarge` | Windows / Shared | 0.368 |
+| `g4dn.4xlarge` | Windows / Shared | 0.736 |
+| `g4dn.8xlarge` | Windows / Shared | 1.472 |
+| `g4dn.xlarge` | Windows / Shared | 0.184 |
+| `g5.12xlarge` | Windows / Shared | 2.208 |
+| `g5.16xlarge` | Windows / Shared | 2.944 |
+| `g5.24xlarge` | Windows / Shared | 4.416 |
+| `g5.2xlarge` | Windows / Shared | 0.368 |
+| `g5.48xlarge` | Windows / Shared | 8.832 |
+| `g5.4xlarge` | Windows / Shared | 0.736 |
+| `g5.8xlarge` | Windows / Shared | 1.472 |
+| `g5.xlarge` | Windows / Shared | 0.184 |
+| `g6.12xlarge` | Windows / Shared | 2.208 |
+| `g6.16xlarge` | Windows / Shared | 2.944 |
+| `g6.24xlarge` | Windows / Shared | 4.416 |
+| `g6.2xlarge` | Windows / Shared | 0.368 |
+| `g6.48xlarge` | Windows / Shared | 8.832 |
+| `g6.4xlarge` | Windows / Shared | 0.736 |
+| `g6.8xlarge` | Windows / Shared | 1.472 |
+| `g6.xlarge` | Windows / Shared | 0.184 |
+| `g6e.12xlarge` | Windows / Shared | 2.208 |
+| `g6e.16xlarge` | Windows / Shared | 2.944 |
+| `g6e.24xlarge` | Windows / Shared | 4.416 |
+| `g6e.2xlarge` | Windows / Shared | 0.368 |
+| `g6e.48xlarge` | Windows / Shared | 8.832 |
+| `g6e.4xlarge` | Windows / Shared | 0.736 |
+| `g6e.8xlarge` | Windows / Shared | 1.472 |
+| `g6e.xlarge` | Windows / Shared | 0.184 |
+| `g6f.2xlarge` | Windows / Shared | 0.368 |
+| `g6f.4xlarge` | Windows / Shared | 0.736 |
+| `g6f.large` | Windows / Shared | 0.092 |
+| `g6f.xlarge` | Windows / Shared | 0.184 |
+| `g7.12xlarge` | Windows / Shared | 2.208 |
+| `g7.24xlarge` | Windows / Shared | 4.416 |
+| `g7.2xlarge` | Windows / Shared | 0.368 |
+| `g7.48xlarge` | Windows / Shared | 8.832 |
+| `g7.4xlarge` | Windows / Shared | 0.736 |
+| `g7.8xlarge` | Windows / Shared | 1.472 |
+| `g7e.12xlarge` | Windows / Shared | 2.208 |
+| `g7e.24xlarge` | Windows / Shared | 4.416 |
+| `g7e.2xlarge` | Windows / Shared | 0.368 |
+| `g7e.48xlarge` | Windows / Shared | 8.832 |
+| `g7e.4xlarge` | Windows / Shared | 0.736 |
+| `g7e.8xlarge` | Windows / Shared | 1.472 |
+| `gr6.4xlarge` | Windows / Shared | 0.736 |
+| `gr6.8xlarge` | Windows / Shared | 1.472 |
+| `gr6f.4xlarge` | Windows / Shared | 0.736 |
+| `h1.16xlarge` | Windows / Shared | 2.944 |
+| `h1.2xlarge` | Windows / Shared | 0.368 |
+| `h1.4xlarge` | Windows / Shared | 0.736 |
+| `h1.8xlarge` | Windows / Shared | 1.472 |
+| `hpc6a.48xlarge` | Windows / Shared | 4.416 |
+| `hpc6id.32xlarge` | Windows / Shared | 2.944 |
+| `hpc7a.12xlarge` | Windows / Shared | 1.104 |
+| `hpc7a.24xlarge` | Windows / Shared | 2.208 |
+| `hpc7a.48xlarge` | Windows / Shared | 4.416 |
+| `hpc7a.96xlarge` | Windows / Shared | 8.832 |
+| `hpc8a.96xlarge` | Windows / Shared | 8.832 |
+| `hs1.8xlarge` | Windows / Shared | 0.606 |
+| `i2.2xlarge` | Windows / Shared | 0.241 |
+| `i2.4xlarge` | Windows / Shared | 0.481 |
+| `i2.8xlarge` | Windows / Shared | 0.962 |
+| `i2.xlarge` | Windows / Shared | 0.12 |
+| `i3.16xlarge` | Windows / Shared | 2.944 |
+| `i3.2xlarge` | Windows / Shared | 0.368 |
+| `i3.4xlarge` | Windows / Shared | 0.736 |
+| `i3.8xlarge` | Windows / Shared | 1.472 |
+| `i3.large` | Windows / Shared | 0.092 |
+| `i3.xlarge` | Windows / Shared | 0.184 |
+| `i3en.12xlarge` | Windows / Shared | 2.208 |
+| `i3en.24xlarge` | Windows / Shared | 4.416 |
+| `i3en.2xlarge` | Windows / Shared | 0.368 |
+| `i3en.3xlarge` | Windows / Shared | 0.552 |
+| `i3en.6xlarge` | Windows / Shared | 1.104 |
+| `i3en.large` | Windows / Shared | 0.092 |
+| `i3en.xlarge` | Windows / Shared | 0.184 |
+| `i3p.16xlarge` | Windows / Shared | 2.944 |
+| `i4i.12xlarge` | Windows / Shared | 2.208 |
+| `i4i.16xlarge` | Windows / Shared | 2.944 |
+| `i4i.24xlarge` | Windows / Shared | 4.416 |
+| `i4i.2xlarge` | Windows / Shared | 0.368 |
+| `i4i.32xlarge` | Windows / Shared | 5.888 |
+| `i4i.4xlarge` | Windows / Shared | 0.736 |
+| `i4i.8xlarge` | Windows / Shared | 1.472 |
+| `i4i.large` | Windows / Shared | 0.092 |
+| `i4i.xlarge` | Windows / Shared | 0.184 |
+| `i7i.12xlarge` | Windows / Shared | 2.208 |
+| `i7i.16xlarge` | Windows / Shared | 2.944 |
+| `i7i.24xlarge` | Windows / Shared | 4.416 |
+| `i7i.2xlarge` | Windows / Shared | 0.368 |
+| `i7i.48xlarge` | Windows / Shared | 8.832 |
+| `i7i.4xlarge` | Windows / Shared | 0.736 |
+| `i7i.8xlarge` | Windows / Shared | 1.472 |
+| `i7i.large` | Windows / Shared | 0.092 |
+| `i7i.xlarge` | Windows / Shared | 0.184 |
+| `i7ie.12xlarge` | Windows / Shared | 2.208 |
+| `i7ie.18xlarge` | Windows / Shared | 3.312 |
+| `i7ie.24xlarge` | Windows / Shared | 4.416 |
+| `i7ie.2xlarge` | Windows / Shared | 0.368 |
+| `i7ie.3xlarge` | Windows / Shared | 0.552 |
+| `i7ie.48xlarge` | Windows / Shared | 8.832 |
+| `i7ie.6xlarge` | Windows / Shared | 1.104 |
+| `i7ie.large` | Windows / Shared | 0.092 |
+| `i7ie.xlarge` | Windows / Shared | 0.184 |
+| `m1.large` | Windows / Shared | 0.124 |
+| `m1.medium` | Windows / Shared | 0.062 |
+| `m1.small` | Windows / Shared | 0.031 |
+| `m1.xlarge` | Windows / Shared | 0.248 |
+| `m2.2xlarge` | Windows / Shared | 0.2 |
+| `m2.4xlarge` | Windows / Shared | 0.4 |
+| `m2.xlarge` | Windows / Shared | 0.1 |
+| `m3.2xlarge` | Windows / Shared | 0.504 |
+| `m3.large` | Windows / Shared | 0.126 |
+| `m3.medium` | Windows / Shared | 0.063 |
+| `m3.xlarge` | Windows / Shared | 0.252 |
+| `m4.10xlarge` | Windows / Shared | 1.84 |
+| `m4.16xlarge` | Windows / Shared | 2.944 |
+| `m4.2xlarge` | Windows / Shared | 0.368 |
+| `m4.4xlarge` | Windows / Shared | 0.736 |
+| `m4.large` | Windows / Shared | 0.092 |
+| `m4.xlarge` | Windows / Shared | 0.184 |
+| `m5.12xlarge` | Windows / Shared | 2.208 |
+| `m5.16xlarge` | Windows / Shared | 2.944 |
+| `m5.24xlarge` | Windows / Shared | 4.416 |
+| `m5.2xlarge` | Windows / Shared | 0.368 |
+| `m5.4xlarge` | Windows / Shared | 0.736 |
+| `m5.8xlarge` | Windows / Shared | 1.472 |
+| `m5.large` | Windows / Shared | 0.092 |
+| `m5.xlarge` | Windows / Shared | 0.184 |
+| `m5a.12xlarge` | Windows / Shared | 2.208 |
+| `m5a.16xlarge` | Windows / Shared | 2.944 |
+| `m5a.24xlarge` | Windows / Shared | 4.416 |
+| `m5a.2xlarge` | Windows / Shared | 0.368 |
+| `m5a.4xlarge` | Windows / Shared | 0.736 |
+| `m5a.8xlarge` | Windows / Shared | 1.472 |
+| `m5a.large` | Windows / Shared | 0.092 |
+| `m5a.xlarge` | Windows / Shared | 0.184 |
+| `m5ad.12xlarge` | Windows / Shared | 2.208 |
+| `m5ad.16xlarge` | Windows / Shared | 2.944 |
+| `m5ad.24xlarge` | Windows / Shared | 4.416 |
+| `m5ad.2xlarge` | Windows / Shared | 0.368 |
+| `m5ad.4xlarge` | Windows / Shared | 0.736 |
+| `m5ad.8xlarge` | Windows / Shared | 1.472 |
+| `m5ad.large` | Windows / Shared | 0.092 |
+| `m5ad.xlarge` | Windows / Shared | 0.184 |
+| `m5d.12xlarge` | Windows / Shared | 2.208 |
+| `m5d.16xlarge` | Windows / Shared | 2.944 |
+| `m5d.24xlarge` | Windows / Shared | 4.416 |
+| `m5d.2xlarge` | Windows / Shared | 0.368 |
+| `m5d.4xlarge` | Windows / Shared | 0.736 |
+| `m5d.8xlarge` | Windows / Shared | 1.472 |
+| `m5d.large` | Windows / Shared | 0.092 |
+| `m5d.xlarge` | Windows / Shared | 0.184 |
+| `m5dn.12xlarge` | Windows / Shared | 2.208 |
+| `m5dn.16xlarge` | Windows / Shared | 2.944 |
+| `m5dn.24xlarge` | Windows / Shared | 4.416 |
+| `m5dn.2xlarge` | Windows / Shared | 0.368 |
+| `m5dn.4xlarge` | Windows / Shared | 0.736 |
+| `m5dn.8xlarge` | Windows / Shared | 1.472 |
+| `m5dn.large` | Windows / Shared | 0.092 |
+| `m5dn.xlarge` | Windows / Shared | 0.184 |
+| `m5n.12xlarge` | Windows / Shared | 2.208 |
+| `m5n.16xlarge` | Windows / Shared | 2.944 |
+| `m5n.24xlarge` | Windows / Shared | 4.416 |
+| `m5n.2xlarge` | Windows / Shared | 0.368 |
+| `m5n.4xlarge` | Windows / Shared | 0.736 |
+| `m5n.8xlarge` | Windows / Shared | 1.472 |
+| `m5n.large` | Windows / Shared | 0.092 |
+| `m5n.xlarge` | Windows / Shared | 0.184 |
+| `m5zn.12xlarge` | Windows / Shared | 2.208 |
+| `m5zn.2xlarge` | Windows / Shared | 0.368 |
+| `m5zn.3xlarge` | Windows / Shared | 0.552 |
+| `m5zn.6xlarge` | Windows / Shared | 1.104 |
+| `m5zn.large` | Windows / Shared | 0.092 |
+| `m5zn.xlarge` | Windows / Shared | 0.184 |
+| `m6a.12xlarge` | Windows / Shared | 2.208 |
+| `m6a.16xlarge` | Windows / Shared | 2.944 |
+| `m6a.24xlarge` | Windows / Shared | 4.416 |
+| `m6a.2xlarge` | Windows / Shared | 0.368 |
+| `m6a.32xlarge` | Windows / Shared | 5.888 |
+| `m6a.48xlarge` | Windows / Shared | 8.832 |
+| `m6a.4xlarge` | Windows / Shared | 0.736 |
+| `m6a.8xlarge` | Windows / Shared | 1.472 |
+| `m6a.large` | Windows / Shared | 0.092 |
+| `m6a.xlarge` | Windows / Shared | 0.184 |
+| `m6i.12xlarge` | Windows / Shared | 2.208 |
+| `m6i.16xlarge` | Windows / Shared | 2.944 |
+| `m6i.24xlarge` | Windows / Shared | 4.416 |
+| `m6i.2xlarge` | Windows / Shared | 0.368 |
+| `m6i.32xlarge` | Windows / Shared | 5.888 |
+| `m6i.4xlarge` | Windows / Shared | 0.736 |
+| `m6i.8xlarge` | Windows / Shared | 1.472 |
+| `m6i.large` | Windows / Shared | 0.092 |
+| `m6i.xlarge` | Windows / Shared | 0.184 |
+| `m6id.12xlarge` | Windows / Shared | 2.208 |
+| `m6id.16xlarge` | Windows / Shared | 2.944 |
+| `m6id.24xlarge` | Windows / Shared | 4.416 |
+| `m6id.2xlarge` | Windows / Shared | 0.368 |
+| `m6id.32xlarge` | Windows / Shared | 5.888 |
+| `m6id.4xlarge` | Windows / Shared | 0.736 |
+| `m6id.8xlarge` | Windows / Shared | 1.472 |
+| `m6id.large` | Windows / Shared | 0.092 |
+| `m6id.xlarge` | Windows / Shared | 0.184 |
+| `m6idn.12xlarge` | Windows / Shared | 2.208 |
+| `m6idn.16xlarge` | Windows / Shared | 2.944 |
+| `m6idn.24xlarge` | Windows / Shared | 4.416 |
+| `m6idn.2xlarge` | Windows / Shared | 0.368 |
+| `m6idn.32xlarge` | Windows / Shared | 5.888 |
+| `m6idn.4xlarge` | Windows / Shared | 0.736 |
+| `m6idn.8xlarge` | Windows / Shared | 1.472 |
+| `m6idn.large` | Windows / Shared | 0.092 |
+| `m6idn.xlarge` | Windows / Shared | 0.184 |
+| `m6in.12xlarge` | Windows / Shared | 2.208 |
+| `m6in.16xlarge` | Windows / Shared | 2.944 |
+| `m6in.24xlarge` | Windows / Shared | 4.416 |
+| `m6in.2xlarge` | Windows / Shared | 0.368 |
+| `m6in.32xlarge` | Windows / Shared | 5.888 |
+| `m6in.4xlarge` | Windows / Shared | 0.736 |
+| `m6in.8xlarge` | Windows / Shared | 1.472 |
+| `m6in.large` | Windows / Shared | 0.092 |
+| `m6in.xlarge` | Windows / Shared | 0.184 |
+| `m7a.12xlarge` | Windows / Shared | 2.208 |
+| `m7a.16xlarge` | Windows / Shared | 2.944 |
+| `m7a.24xlarge` | Windows / Shared | 4.416 |
+| `m7a.2xlarge` | Windows / Shared | 0.368 |
+| `m7a.32xlarge` | Windows / Shared | 5.888 |
+| `m7a.48xlarge` | Windows / Shared | 8.832 |
+| `m7a.4xlarge` | Windows / Shared | 0.736 |
+| `m7a.8xlarge` | Windows / Shared | 1.472 |
+| `m7a.large` | Windows / Shared | 0.092 |
+| `m7a.medium` | Windows / Shared | 0.046 |
+| `m7a.xlarge` | Windows / Shared | 0.184 |
+| `m7i-flex.12xlarge` | Windows / Shared | 2.208 |
+| `m7i-flex.16xlarge` | Windows / Shared | 2.944 |
+| `m7i-flex.2xlarge` | Windows / Shared | 0.3496 |
+| `m7i-flex.4xlarge` | Windows / Shared | 0.6992 |
+| `m7i-flex.8xlarge` | Windows / Shared | 1.3984 |
+| `m7i-flex.large` | Windows / Shared | 0.0874 |
+| `m7i-flex.xlarge` | Windows / Shared | 0.1748 |
+| `m7i.12xlarge` | Windows / Shared | 2.208 |
+| `m7i.16xlarge` | Windows / Shared | 2.944 |
+| `m7i.24xlarge` | Windows / Shared | 4.416 |
+| `m7i.2xlarge` | Windows / Shared | 0.368 |
+| `m7i.48xlarge` | Windows / Shared | 8.832 |
+| `m7i.4xlarge` | Windows / Shared | 0.736 |
+| `m7i.8xlarge` | Windows / Shared | 1.472 |
+| `m7i.large` | Windows / Shared | 0.092 |
+| `m7i.xlarge` | Windows / Shared | 0.184 |
+| `m8a.12xlarge` | Windows / Shared | 2.208 |
+| `m8a.16xlarge` | Windows / Shared | 2.944 |
+| `m8a.24xlarge` | Windows / Shared | 4.416 |
+| `m8a.2xlarge` | Windows / Shared | 0.368 |
+| `m8a.48xlarge` | Windows / Shared | 8.832 |
+| `m8a.4xlarge` | Windows / Shared | 0.736 |
+| `m8a.8xlarge` | Windows / Shared | 1.472 |
+| `m8a.large` | Windows / Shared | 0.092 |
+| `m8a.medium` | Windows / Shared | 0.046 |
+| `m8a.xlarge` | Windows / Shared | 0.184 |
+| `m8azn.12xlarge` | Windows / Shared | 2.208 |
+| `m8azn.24xlarge` | Windows / Shared | 4.416 |
+| `m8azn.3xlarge` | Windows / Shared | 0.552 |
+| `m8azn.6xlarge` | Windows / Shared | 1.104 |
+| `m8azn.large` | Windows / Shared | 0.092 |
+| `m8azn.medium` | Windows / Shared | 0.046 |
+| `m8azn.xlarge` | Windows / Shared | 0.184 |
+| `m8i-flex.12xlarge` | Windows / Shared | 2.0976 |
+| `m8i-flex.16xlarge` | Windows / Shared | 2.7968 |
+| `m8i-flex.2xlarge` | Windows / Shared | 0.3496 |
+| `m8i-flex.4xlarge` | Windows / Shared | 0.6992 |
+| `m8i-flex.8xlarge` | Windows / Shared | 1.3984 |
+| `m8i-flex.large` | Windows / Shared | 0.0874 |
+| `m8i-flex.xlarge` | Windows / Shared | 0.1748 |
+| `m8i.12xlarge` | Windows / Shared | 2.208 |
+| `m8i.16xlarge` | Windows / Shared | 2.944 |
+| `m8i.24xlarge` | Windows / Shared | 4.416 |
+| `m8i.2xlarge` | Windows / Shared | 0.368 |
+| `m8i.32xlarge` | Windows / Shared | 5.888 |
+| `m8i.48xlarge` | Windows / Shared | 8.832 |
+| `m8i.4xlarge` | Windows / Shared | 0.736 |
+| `m8i.8xlarge` | Windows / Shared | 1.472 |
+| `m8i.96xlarge` | Windows / Shared | 17.664 |
+| `m8i.large` | Windows / Shared | 0.092 |
+| `m8i.xlarge` | Windows / Shared | 0.184 |
+| `m8ib.12xlarge` | Windows / Shared | 2.208 |
+| `m8ib.16xlarge` | Windows / Shared | 2.944 |
+| `m8ib.24xlarge` | Windows / Shared | 4.416 |
+| `m8ib.2xlarge` | Windows / Shared | 0.368 |
+| `m8ib.32xlarge` | Windows / Shared | 5.888 |
+| `m8ib.48xlarge` | Windows / Shared | 8.832 |
+| `m8ib.4xlarge` | Windows / Shared | 0.736 |
+| `m8ib.8xlarge` | Windows / Shared | 1.472 |
+| `m8ib.96xlarge` | Windows / Shared | 17.664 |
+| `m8ib.large` | Windows / Shared | 0.092 |
+| `m8ib.xlarge` | Windows / Shared | 0.184 |
+| `m8id.12xlarge` | Windows / Shared | 2.208 |
+| `m8id.16xlarge` | Windows / Shared | 2.944 |
+| `m8id.24xlarge` | Windows / Shared | 4.416 |
+| `m8id.2xlarge` | Windows / Shared | 0.368 |
+| `m8id.32xlarge` | Windows / Shared | 5.888 |
+| `m8id.48xlarge` | Windows / Shared | 8.832 |
+| `m8id.4xlarge` | Windows / Shared | 0.736 |
+| `m8id.8xlarge` | Windows / Shared | 1.472 |
+| `m8id.96xlarge` | Windows / Shared | 17.664 |
+| `m8id.large` | Windows / Shared | 0.092 |
+| `m8id.xlarge` | Windows / Shared | 0.184 |
+| `m8idb.12xlarge` | Windows / Shared | 2.208 |
+| `m8idb.16xlarge` | Windows / Shared | 2.944 |
+| `m8idb.24xlarge` | Windows / Shared | 4.416 |
+| `m8idb.2xlarge` | Windows / Shared | 0.368 |
+| `m8idb.32xlarge` | Windows / Shared | 5.888 |
+| `m8idb.48xlarge` | Windows / Shared | 8.832 |
+| `m8idb.4xlarge` | Windows / Shared | 0.736 |
+| `m8idb.8xlarge` | Windows / Shared | 1.472 |
+| `m8idb.96xlarge` | Windows / Shared | 17.664 |
+| `m8idb.large` | Windows / Shared | 0.092 |
+| `m8idb.xlarge` | Windows / Shared | 0.184 |
+| `m8idn.12xlarge` | Windows / Shared | 2.208 |
+| `m8idn.16xlarge` | Windows / Shared | 2.944 |
+| `m8idn.24xlarge` | Windows / Shared | 4.416 |
+| `m8idn.2xlarge` | Windows / Shared | 0.368 |
+| `m8idn.32xlarge` | Windows / Shared | 5.888 |
+| `m8idn.48xlarge` | Windows / Shared | 8.832 |
+| `m8idn.4xlarge` | Windows / Shared | 0.736 |
+| `m8idn.8xlarge` | Windows / Shared | 1.472 |
+| `m8idn.96xlarge` | Windows / Shared | 17.664 |
+| `m8idn.large` | Windows / Shared | 0.092 |
+| `m8idn.xlarge` | Windows / Shared | 0.184 |
+| `m8in.12xlarge` | Windows / Shared | 2.208 |
+| `m8in.16xlarge` | Windows / Shared | 2.944 |
+| `m8in.24xlarge` | Windows / Shared | 4.416 |
+| `m8in.2xlarge` | Windows / Shared | 0.368 |
+| `m8in.32xlarge` | Windows / Shared | 5.888 |
+| `m8in.48xlarge` | Windows / Shared | 8.832 |
+| `m8in.4xlarge` | Windows / Shared | 0.736 |
+| `m8in.8xlarge` | Windows / Shared | 1.472 |
+| `m8in.96xlarge` | Windows / Shared | 17.664 |
+| `m8in.large` | Windows / Shared | 0.092 |
+| `m8in.xlarge` | Windows / Shared | 0.184 |
+| `m8ine.12xlarge` | Windows / Shared | 2.208 |
+| `m8ine.2xlarge` | Windows / Shared | 0.368 |
+| `m8ine.4xlarge` | Windows / Shared | 0.736 |
+| `m8ine.8xlarge` | Windows / Shared | 1.472 |
+| `m8ine.large` | Windows / Shared | 0.092 |
+| `m8ine.xlarge` | Windows / Shared | 0.184 |
+| `p2.16xlarge` | Windows / Shared | 2.944 |
+| `p2.8xlarge` | Windows / Shared | 1.472 |
+| `p2.xlarge` | Windows / Shared | 0.184 |
+| `p3.16xlarge` | Windows / Shared | 2.944 |
+| `p3.2xlarge` | Windows / Shared | 0.368 |
+| `p3.8xlarge` | Windows / Shared | 1.472 |
+| `p3dn.24xlarge` | Windows / Shared | 4.416 |
+| `p5.4xlarge` | Windows / Shared | 0.736 |
+| `r3.2xlarge` | Windows / Shared | 0.38 |
+| `r3.4xlarge` | Windows / Shared | 0.614 |
+| `r3.8xlarge` | Windows / Shared | 0.84 |
+| `r3.large` | Windows / Shared | 0.125 |
+| `r3.xlarge` | Windows / Shared | 0.25 |
+| `r4.16xlarge` | Windows / Shared | 2.944 |
+| `r4.2xlarge` | Windows / Shared | 0.368 |
+| `r4.4xlarge` | Windows / Shared | 0.736 |
+| `r4.8xlarge` | Windows / Shared | 1.472 |
+| `r4.large` | Windows / Shared | 0.092 |
+| `r4.xlarge` | Windows / Shared | 0.184 |
+| `r5.12xlarge` | Windows / Shared | 2.208 |
+| `r5.16xlarge` | Windows / Shared | 2.944 |
+| `r5.24xlarge` | Windows / Shared | 4.416 |
+| `r5.2xlarge` | Windows / Shared | 0.368 |
+| `r5.4xlarge` | Windows / Shared | 0.736 |
+| `r5.8xlarge` | Windows / Shared | 1.472 |
+| `r5.large` | Windows / Shared | 0.092 |
+| `r5.xlarge` | Windows / Shared | 0.184 |
+| `r5a.12xlarge` | Windows / Shared | 2.208 |
+| `r5a.16xlarge` | Windows / Shared | 2.944 |
+| `r5a.24xlarge` | Windows / Shared | 4.416 |
+| `r5a.2xlarge` | Windows / Shared | 0.368 |
+| `r5a.4xlarge` | Windows / Shared | 0.736 |
+| `r5a.8xlarge` | Windows / Shared | 1.472 |
+| `r5a.large` | Windows / Shared | 0.092 |
+| `r5a.xlarge` | Windows / Shared | 0.184 |
+| `r5ad.12xlarge` | Windows / Shared | 2.208 |
+| `r5ad.16xlarge` | Windows / Shared | 2.944 |
+| `r5ad.24xlarge` | Windows / Shared | 4.416 |
+| `r5ad.2xlarge` | Windows / Shared | 0.368 |
+| `r5ad.4xlarge` | Windows / Shared | 0.736 |
+| `r5ad.8xlarge` | Windows / Shared | 1.472 |
+| `r5ad.large` | Windows / Shared | 0.092 |
+| `r5ad.xlarge` | Windows / Shared | 0.184 |
+| `r5b.12xlarge` | Windows / Shared | 2.208 |
+| `r5b.16xlarge` | Windows / Shared | 2.944 |
+| `r5b.24xlarge` | Windows / Shared | 4.416 |
+| `r5b.2xlarge` | Windows / Shared | 0.368 |
+| `r5b.4xlarge` | Windows / Shared | 0.736 |
+| `r5b.8xlarge` | Windows / Shared | 1.472 |
+| `r5b.large` | Windows / Shared | 0.092 |
+| `r5b.xlarge` | Windows / Shared | 0.184 |
+| `r5d.12xlarge` | Windows / Shared | 2.208 |
+| `r5d.16xlarge` | Windows / Shared | 2.944 |
+| `r5d.24xlarge` | Windows / Shared | 4.416 |
+| `r5d.2xlarge` | Windows / Shared | 0.368 |
+| `r5d.4xlarge` | Windows / Shared | 0.736 |
+| `r5d.8xlarge` | Windows / Shared | 1.472 |
+| `r5d.large` | Windows / Shared | 0.092 |
+| `r5d.xlarge` | Windows / Shared | 0.184 |
+| `r5dn.12xlarge` | Windows / Shared | 2.208 |
+| `r5dn.16xlarge` | Windows / Shared | 2.944 |
+| `r5dn.24xlarge` | Windows / Shared | 4.416 |
+| `r5dn.2xlarge` | Windows / Shared | 0.368 |
+| `r5dn.4xlarge` | Windows / Shared | 0.736 |
+| `r5dn.8xlarge` | Windows / Shared | 1.472 |
+| `r5dn.large` | Windows / Shared | 0.092 |
+| `r5dn.xlarge` | Windows / Shared | 0.184 |
+| `r5n.12xlarge` | Windows / Shared | 2.208 |
+| `r5n.16xlarge` | Windows / Shared | 2.944 |
+| `r5n.24xlarge` | Windows / Shared | 4.416 |
+| `r5n.2xlarge` | Windows / Shared | 0.368 |
+| `r5n.4xlarge` | Windows / Shared | 0.736 |
+| `r5n.8xlarge` | Windows / Shared | 1.472 |
+| `r5n.large` | Windows / Shared | 0.092 |
+| `r5n.xlarge` | Windows / Shared | 0.184 |
+| `r6a.12xlarge` | Windows / Shared | 2.208 |
+| `r6a.16xlarge` | Windows / Shared | 2.944 |
+| `r6a.24xlarge` | Windows / Shared | 4.416 |
+| `r6a.2xlarge` | Windows / Shared | 0.368 |
+| `r6a.32xlarge` | Windows / Shared | 5.888 |
+| `r6a.48xlarge` | Windows / Shared | 8.832 |
+| `r6a.4xlarge` | Windows / Shared | 0.736 |
+| `r6a.8xlarge` | Windows / Shared | 1.472 |
+| `r6a.large` | Windows / Shared | 0.092 |
+| `r6a.xlarge` | Windows / Shared | 0.184 |
+| `r6i.12xlarge` | Windows / Shared | 2.208 |
+| `r6i.16xlarge` | Windows / Shared | 2.944 |
+| `r6i.24xlarge` | Windows / Shared | 4.416 |
+| `r6i.2xlarge` | Windows / Shared | 0.368 |
+| `r6i.32xlarge` | Windows / Shared | 5.888 |
+| `r6i.4xlarge` | Windows / Shared | 0.736 |
+| `r6i.8xlarge` | Windows / Shared | 1.472 |
+| `r6i.large` | Windows / Shared | 0.092 |
+| `r6i.xlarge` | Windows / Shared | 0.184 |
+| `r6id.12xlarge` | Windows / Shared | 2.208 |
+| `r6id.16xlarge` | Windows / Shared | 2.944 |
+| `r6id.24xlarge` | Windows / Shared | 4.416 |
+| `r6id.2xlarge` | Windows / Shared | 0.368 |
+| `r6id.32xlarge` | Windows / Shared | 5.888 |
+| `r6id.4xlarge` | Windows / Shared | 0.736 |
+| `r6id.8xlarge` | Windows / Shared | 1.472 |
+| `r6id.large` | Windows / Shared | 0.092 |
+| `r6id.xlarge` | Windows / Shared | 0.184 |
+| `r6idn.12xlarge` | Windows / Shared | 2.208 |
+| `r6idn.16xlarge` | Windows / Shared | 2.944 |
+| `r6idn.24xlarge` | Windows / Shared | 4.416 |
+| `r6idn.2xlarge` | Windows / Shared | 0.368 |
+| `r6idn.32xlarge` | Windows / Shared | 5.888 |
+| `r6idn.4xlarge` | Windows / Shared | 0.736 |
+| `r6idn.8xlarge` | Windows / Shared | 1.472 |
+| `r6idn.large` | Windows / Shared | 0.092 |
+| `r6idn.xlarge` | Windows / Shared | 0.184 |
+| `r6in.12xlarge` | Windows / Shared | 2.208 |
+| `r6in.16xlarge` | Windows / Shared | 2.944 |
+| `r6in.24xlarge` | Windows / Shared | 4.416 |
+| `r6in.2xlarge` | Windows / Shared | 0.368 |
+| `r6in.32xlarge` | Windows / Shared | 5.888 |
+| `r6in.4xlarge` | Windows / Shared | 0.736 |
+| `r6in.8xlarge` | Windows / Shared | 1.472 |
+| `r6in.large` | Windows / Shared | 0.092 |
+| `r6in.xlarge` | Windows / Shared | 0.184 |
+| `r7a.12xlarge` | Windows / Shared | 2.208 |
+| `r7a.16xlarge` | Windows / Shared | 2.944 |
+| `r7a.24xlarge` | Windows / Shared | 4.416 |
+| `r7a.2xlarge` | Windows / Shared | 0.368 |
+| `r7a.32xlarge` | Windows / Shared | 5.888 |
+| `r7a.48xlarge` | Windows / Shared | 8.832 |
+| `r7a.4xlarge` | Windows / Shared | 0.736 |
+| `r7a.8xlarge` | Windows / Shared | 1.472 |
+| `r7a.large` | Windows / Shared | 0.092 |
+| `r7a.medium` | Windows / Shared | 0.046 |
+| `r7a.xlarge` | Windows / Shared | 0.184 |
+| `r7i.12xlarge` | Windows / Shared | 2.208 |
+| `r7i.16xlarge` | Windows / Shared | 2.944 |
+| `r7i.24xlarge` | Windows / Shared | 4.416 |
+| `r7i.2xlarge` | Windows / Shared | 0.368 |
+| `r7i.48xlarge` | Windows / Shared | 8.832 |
+| `r7i.4xlarge` | Windows / Shared | 0.736 |
+| `r7i.8xlarge` | Windows / Shared | 1.472 |
+| `r7i.large` | Windows / Shared | 0.092 |
+| `r7i.xlarge` | Windows / Shared | 0.184 |
+| `r7iz.12xlarge` | Windows / Shared | 2.208 |
+| `r7iz.16xlarge` | Windows / Shared | 2.944 |
+| `r7iz.2xlarge` | Windows / Shared | 0.368 |
+| `r7iz.32xlarge` | Windows / Shared | 5.888 |
+| `r7iz.4xlarge` | Windows / Shared | 0.736 |
+| `r7iz.8xlarge` | Windows / Shared | 1.472 |
+| `r7iz.large` | Windows / Shared | 0.092 |
+| `r7iz.xlarge` | Windows / Shared | 0.184 |
+| `r8a.12xlarge` | Windows / Shared | 2.208 |
+| `r8a.16xlarge` | Windows / Shared | 2.944 |
+| `r8a.24xlarge` | Windows / Shared | 4.416 |
+| `r8a.2xlarge` | Windows / Shared | 0.368 |
+| `r8a.48xlarge` | Windows / Shared | 8.832 |
+| `r8a.4xlarge` | Windows / Shared | 0.736 |
+| `r8a.8xlarge` | Windows / Shared | 1.472 |
+| `r8a.large` | Windows / Shared | 0.092 |
+| `r8a.medium` | Windows / Shared | 0.046 |
+| `r8a.xlarge` | Windows / Shared | 0.184 |
+| `r8i-flex.12xlarge` | Windows / Shared | 2.0976 |
+| `r8i-flex.16xlarge` | Windows / Shared | 2.7968 |
+| `r8i-flex.2xlarge` | Windows / Shared | 0.3496 |
+| `r8i-flex.4xlarge` | Windows / Shared | 0.6992 |
+| `r8i-flex.8xlarge` | Windows / Shared | 1.3984 |
+| `r8i-flex.large` | Windows / Shared | 0.0874 |
+| `r8i-flex.xlarge` | Windows / Shared | 0.1748 |
+| `r8i.12xlarge` | Windows / Shared | 2.208 |
+| `r8i.16xlarge` | Windows / Shared | 2.944 |
+| `r8i.24xlarge` | Windows / Shared | 4.416 |
+| `r8i.2xlarge` | Windows / Shared | 0.368 |
+| `r8i.32xlarge` | Windows / Shared | 5.888 |
+| `r8i.48xlarge` | Windows / Shared | 8.832 |
+| `r8i.4xlarge` | Windows / Shared | 0.736 |
+| `r8i.8xlarge` | Windows / Shared | 1.472 |
+| `r8i.96xlarge` | Windows / Shared | 17.664 |
+| `r8i.large` | Windows / Shared | 0.092 |
+| `r8i.xlarge` | Windows / Shared | 0.184 |
+| `r8ib.12xlarge` | Windows / Shared | 2.208 |
+| `r8ib.16xlarge` | Windows / Shared | 2.944 |
+| `r8ib.24xlarge` | Windows / Shared | 4.416 |
+| `r8ib.2xlarge` | Windows / Shared | 0.368 |
+| `r8ib.32xlarge` | Windows / Shared | 5.888 |
+| `r8ib.48xlarge` | Windows / Shared | 8.832 |
+| `r8ib.4xlarge` | Windows / Shared | 0.736 |
+| `r8ib.8xlarge` | Windows / Shared | 1.472 |
+| `r8ib.96xlarge` | Windows / Shared | 17.664 |
+| `r8ib.large` | Windows / Shared | 0.092 |
+| `r8ib.xlarge` | Windows / Shared | 0.184 |
+| `r8id.12xlarge` | Windows / Shared | 2.208 |
+| `r8id.16xlarge` | Windows / Shared | 2.944 |
+| `r8id.24xlarge` | Windows / Shared | 4.416 |
+| `r8id.2xlarge` | Windows / Shared | 0.368 |
+| `r8id.32xlarge` | Windows / Shared | 5.888 |
+| `r8id.48xlarge` | Windows / Shared | 8.832 |
+| `r8id.4xlarge` | Windows / Shared | 0.736 |
+| `r8id.8xlarge` | Windows / Shared | 1.472 |
+| `r8id.96xlarge` | Windows / Shared | 17.664 |
+| `r8id.large` | Windows / Shared | 0.092 |
+| `r8id.xlarge` | Windows / Shared | 0.184 |
+| `r8idb.12xlarge` | Windows / Shared | 2.208 |
+| `r8idb.16xlarge` | Windows / Shared | 2.944 |
+| `r8idb.24xlarge` | Windows / Shared | 4.416 |
+| `r8idb.2xlarge` | Windows / Shared | 0.368 |
+| `r8idb.32xlarge` | Windows / Shared | 5.888 |
+| `r8idb.48xlarge` | Windows / Shared | 8.832 |
+| `r8idb.4xlarge` | Windows / Shared | 0.736 |
+| `r8idb.8xlarge` | Windows / Shared | 1.472 |
+| `r8idb.96xlarge` | Windows / Shared | 17.664 |
+| `r8idb.large` | Windows / Shared | 0.092 |
+| `r8idb.xlarge` | Windows / Shared | 0.184 |
+| `r8idn.12xlarge` | Windows / Shared | 2.208 |
+| `r8idn.16xlarge` | Windows / Shared | 2.944 |
+| `r8idn.24xlarge` | Windows / Shared | 4.416 |
+| `r8idn.2xlarge` | Windows / Shared | 0.368 |
+| `r8idn.32xlarge` | Windows / Shared | 5.888 |
+| `r8idn.48xlarge` | Windows / Shared | 8.832 |
+| `r8idn.4xlarge` | Windows / Shared | 0.736 |
+| `r8idn.8xlarge` | Windows / Shared | 1.472 |
+| `r8idn.96xlarge` | Windows / Shared | 17.664 |
+| `r8idn.large` | Windows / Shared | 0.092 |
+| `r8idn.xlarge` | Windows / Shared | 0.184 |
+| `r8in.12xlarge` | Windows / Shared | 2.208 |
+| `r8in.16xlarge` | Windows / Shared | 2.944 |
+| `r8in.24xlarge` | Windows / Shared | 4.416 |
+| `r8in.2xlarge` | Windows / Shared | 0.368 |
+| `r8in.32xlarge` | Windows / Shared | 5.888 |
+| `r8in.48xlarge` | Windows / Shared | 8.832 |
+| `r8in.4xlarge` | Windows / Shared | 0.736 |
+| `r8in.8xlarge` | Windows / Shared | 1.472 |
+| `r8in.96xlarge` | Windows / Shared | 17.664 |
+| `r8in.large` | Windows / Shared | 0.092 |
+| `r8in.xlarge` | Windows / Shared | 0.184 |
+| `t2.2xlarge` | Windows / Shared | 0.062 |
+| `t2.large` | Windows / Shared | 0.028 |
+| `t2.medium` | Windows / Shared | 0.018 |
+| `t2.micro` | Windows / Shared | 0.0046 |
+| `t2.nano` | Windows / Shared | 0.0023 |
+| `t2.small` | Windows / Shared | 0.0092 |
+| `t2.xlarge` | Windows / Shared | 0.041 |
+| `t3.2xlarge` | Windows / Shared | 0.1472 |
+| `t3.large` | Windows / Shared | 0.0276 |
+| `t3.medium` | Windows / Shared | 0.0184 |
+| `t3.micro` | Windows / Shared | 0.0092 |
+| `t3.nano` | Windows / Shared | 0.0046 |
+| `t3.small` | Windows / Shared | 0.0184 |
+| `t3.xlarge` | Windows / Shared | 0.0736 |
+| `t3a.2xlarge` | Windows / Shared | 0.1472 |
+| `t3a.large` | Windows / Shared | 0.0276 |
+| `t3a.medium` | Windows / Shared | 0.0184 |
+| `t3a.micro` | Windows / Shared | 0.0092 |
+| `t3a.nano` | Windows / Shared | 0.0046 |
+| `t3a.small` | Windows / Shared | 0.0184 |
+| `t3a.xlarge` | Windows / Shared | 0.0736 |
+| `t8i.medium` | Windows / Shared | 0.02208 |
+| `t8i.micro` | Windows / Shared | 0.01104 |
+| `t8i.nano` | Windows / Shared | 0.00552 |
+| `t8i.small` | Windows / Shared | 0.02208 |
+| `u-12tb1.112xlarge` | Windows / Shared | 20.608 |
+| `u-18tb1.112xlarge` | Windows / Shared | 20.608 |
+| `u-24tb1.112xlarge` | Windows / Shared | 20.608 |
+| `u-3tb1.56xlarge` | Windows / Shared | 10.304 |
+| `u-6tb1.112xlarge` | Windows / Shared | 20.608 |
+| `u-6tb1.56xlarge` | Windows / Shared | 10.304 |
+| `u-9tb1.112xlarge` | Windows / Shared | 20.608 |
+| `u7i-12tb.224xlarge` | Windows / Shared | 41.216 |
+| `u7i-6tb.112xlarge` | Windows / Shared | 20.608 |
+| `u7i-8tb.112xlarge` | Windows / Shared | 20.608 |
+| `u7in-16tb.224xlarge` | Windows / Shared | 41.216 |
+| `u7in-24tb.224xlarge` | Windows / Shared | 41.216 |
+| `u7in-32tb.224xlarge` | Windows / Shared | 41.216 |
+| `x1.16xlarge` | Windows / Shared | 2.944 |
+| `x1.32xlarge` | Windows / Shared | 5.888 |
+| `x1e.16xlarge` | Windows / Shared | 2.944 |
+| `x1e.2xlarge` | Windows / Shared | 0.368 |
+| `x1e.32xlarge` | Windows / Shared | 5.888 |
+| `x1e.4xlarge` | Windows / Shared | 0.736 |
+| `x1e.8xlarge` | Windows / Shared | 1.472 |
+| `x1e.xlarge` | Windows / Shared | 0.184 |
+| `x2idn.16xlarge` | Windows / Shared | 2.944 |
+| `x2idn.24xlarge` | Windows / Shared | 4.416 |
+| `x2idn.32xlarge` | Windows / Shared | 5.888 |
+| `x2iedn.16xlarge` | Windows / Shared | 2.944 |
+| `x2iedn.24xlarge` | Windows / Shared | 4.416 |
+| `x2iedn.2xlarge` | Windows / Shared | 0.368 |
+| `x2iedn.32xlarge` | Windows / Shared | 5.888 |
+| `x2iedn.4xlarge` | Windows / Shared | 0.736 |
+| `x2iedn.8xlarge` | Windows / Shared | 1.472 |
+| `x2iedn.xlarge` | Windows / Shared | 0.184 |
+| `x2iezn.12xlarge` | Windows / Shared | 2.208 |
+| `x2iezn.2xlarge` | Windows / Shared | 0.368 |
+| `x2iezn.4xlarge` | Windows / Shared | 0.736 |
+| `x2iezn.6xlarge` | Windows / Shared | 1.104 |
+| `x2iezn.8xlarge` | Windows / Shared | 1.472 |
+| `x8aedz.12xlarge` | Windows / Shared | 2.208 |
+| `x8aedz.24xlarge` | Windows / Shared | 4.416 |
+| `x8aedz.3xlarge` | Windows / Shared | 0.552 |
+| `x8aedz.6xlarge` | Windows / Shared | 1.104 |
+| `x8aedz.large` | Windows / Shared | 0.092 |
+| `x8aedz.xlarge` | Windows / Shared | 0.184 |
+| `x8i.12xlarge` | Windows / Shared | 2.208 |
+| `x8i.16xlarge` | Windows / Shared | 2.944 |
+| `x8i.24xlarge` | Windows / Shared | 4.416 |
+| `x8i.2xlarge` | Windows / Shared | 0.368 |
+| `x8i.32xlarge` | Windows / Shared | 5.888 |
+| `x8i.48xlarge` | Windows / Shared | 8.832 |
+| `x8i.4xlarge` | Windows / Shared | 0.736 |
+| `x8i.64xlarge` | Windows / Shared | 11.776 |
+| `x8i.8xlarge` | Windows / Shared | 1.472 |
+| `x8i.96xlarge` | Windows / Shared | 17.664 |
+| `x8i.large` | Windows / Shared | 0.092 |
+| `x8i.xlarge` | Windows / Shared | 0.184 |
+| `z1d.12xlarge` | Windows / Shared | 2.208 |
+| `z1d.2xlarge` | Windows / Shared | 0.368 |
+| `z1d.3xlarge` | Windows / Shared | 0.552 |
+| `z1d.6xlarge` | Windows / Shared | 1.104 |
+| `z1d.large` | Windows / Shared | 0.092 |
+| `z1d.xlarge` | Windows / Shared | 0.184 |
+
 ## Services
 
 Each service section shows its **`us-east-1`** block. Every other exported region carries the same schema keys, with regional values; `pricing/aws_pricing.json` is authoritative for all 36 regions.
@@ -223,30 +1121,10 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 
 ### `bedrock`
 
-36 regions; 1068 priced field(s) in `us-east-1`.
+36 regions; 254 priced field(s) in `us-east-1`.
 
 | Field | Value |
 |---|---|
-| `models.AI21 Labs.Jamba 1.5 Large.standard.input_per_million` | 2 |
-| `models.AI21 Labs.Jamba 1.5 Large.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
-| `models.AI21 Labs.Jamba 1.5 Large.standard.output_per_million` | 8 |
-| `models.AI21 Labs.Jamba 1.5 Large.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
-| `models.AI21 Labs.Jamba 1.5 Mini.standard.input_per_million` | 0.2 |
-| `models.AI21 Labs.Jamba 1.5 Mini.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
-| `models.AI21 Labs.Jamba 1.5 Mini.standard.output_per_million` | 0.4 |
-| `models.AI21 Labs.Jamba 1.5 Mini.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
-| `models.AI21 Labs.Jamba-Instruct.standard.input_per_million` | 0.5 |
-| `models.AI21 Labs.Jamba-Instruct.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
-| `models.AI21 Labs.Jamba-Instruct.standard.output_per_million` | 0.7 |
-| `models.AI21 Labs.Jamba-Instruct.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
-| `models.AI21 Labs.Jurassic-2 Mid.standard.input_per_million` | 12.5 |
-| `models.AI21 Labs.Jurassic-2 Mid.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
-| `models.AI21 Labs.Jurassic-2 Mid.standard.output_per_million` | 12.5 |
-| `models.AI21 Labs.Jurassic-2 Mid.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
-| `models.AI21 Labs.Jurassic-2 Ultra.standard.input_per_million` | 18.8 |
-| `models.AI21 Labs.Jurassic-2 Ultra.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
-| `models.AI21 Labs.Jurassic-2 Ultra.standard.output_per_million` | 18.8 |
-| `models.AI21 Labs.Jurassic-2 Ultra.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
 | `models.Alibaba (Qwen).Qwen3 235B A22B 2507.batch.input_per_million` | 0.11 |
 | `models.Alibaba (Qwen).Qwen3 235B A22B 2507.batch.input_usagetype` | USE1-qwen.qwen3-235b-a22b-2507-mantle-input-tokens-batch |
 | `models.Alibaba (Qwen).Qwen3 235B A22B 2507.batch.output_per_million` | 0.44 |
@@ -255,54 +1133,30 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 | `models.Alibaba (Qwen).Qwen3 235B A22B 2507.standard.input_usagetype` | USE1-qwen.qwen3-235b-a22b-2507-mantle-input-tokens-standard |
 | `models.Alibaba (Qwen).Qwen3 235B A22B 2507.standard.output_per_million` | 0.88 |
 | `models.Alibaba (Qwen).Qwen3 235B A22B 2507.standard.output_usagetype` | USE1-qwen.qwen3-235b-a22b-2507-mantle-output-tokens-standard |
-| `models.Alibaba (Qwen).Qwen3 32B.batch.input_per_million` | 0.075 |
-| `models.Alibaba (Qwen).Qwen3 32B.batch.input_usagetype` | USE1-Qwen3-32B-input-tokens-batch |
-| `models.Alibaba (Qwen).Qwen3 32B.batch.output_per_million` | 0.3 |
-| `models.Alibaba (Qwen).Qwen3 32B.batch.output_usagetype` | USE1-Qwen3-32B-output-tokens-batch |
-| `models.Alibaba (Qwen).Qwen3 32B.standard.input_per_million` | 0.15 |
-| `models.Alibaba (Qwen).Qwen3 32B.standard.input_usagetype` | USE1-Qwen3-32B-input-tokens |
-| `models.Alibaba (Qwen).Qwen3 32B.standard.output_per_million` | 0.6 |
-| `models.Alibaba (Qwen).Qwen3 32B.standard.output_usagetype` | USE1-Qwen3-32B-output-tokens |
-| `models.Alibaba (Qwen).Qwen3 Coder 30B A3B.batch.input_per_million` | 0.075 |
-| `models.Alibaba (Qwen).Qwen3 Coder 30B A3B.batch.input_usagetype` | USE1-Qwen3Coder-30B-A3B-input-tokens-batch |
-| `models.Alibaba (Qwen).Qwen3 Coder 30B A3B.batch.output_per_million` | 0.3 |
-| `models.Alibaba (Qwen).Qwen3 Coder 30B A3B.batch.output_usagetype` | USE1-Qwen3Coder-30B-A3B-output-tokens-batch |
-| `models.Alibaba (Qwen).Qwen3 Coder 30B A3B.standard.input_per_million` | 0.15 |
-| `models.Alibaba (Qwen).Qwen3 Coder 30B A3B.standard.input_usagetype` | USE1-Qwen3Coder-30B-A3B-input-tokens |
-| `models.Alibaba (Qwen).Qwen3 Coder 30B A3B.standard.output_per_million` | 0.6 |
-| `models.Alibaba (Qwen).Qwen3 Coder 30B A3B.standard.output_usagetype` | USE1-Qwen3Coder-30B-A3B-output-tokens |
-| `models.Alibaba (Qwen).Qwen3 Coder 480B A35B.batch.input_per_million` | 0.225 |
-| `models.Alibaba (Qwen).Qwen3 Coder 480B A35B.batch.input_usagetype` | USE1-qwen.qwen3-coder-480b-a35b-instruct-mantle-input-tokens-batch |
-| `models.Alibaba (Qwen).Qwen3 Coder 480B A35B.batch.output_per_million` | 0.9 |
-| `models.Alibaba (Qwen).Qwen3 Coder 480B A35B.batch.output_usagetype` | USE1-qwen.qwen3-coder-480b-a35b-instruct-mantle-output-tokens-batch |
-| `models.Alibaba (Qwen).Qwen3 Coder 480B A35B.standard.input_per_million` | 0.45 |
-| `models.Alibaba (Qwen).Qwen3 Coder 480B A35B.standard.input_usagetype` | USE1-qwen.qwen3-coder-480b-a35b-instruct-mantle-input-tokens-standard |
-| `models.Alibaba (Qwen).Qwen3 Coder 480B A35B.standard.output_per_million` | 1.8 |
-| `models.Alibaba (Qwen).Qwen3 Coder 480B A35B.standard.output_usagetype` | USE1-qwen.qwen3-coder-480b-a35b-instruct-mantle-output-tokens-standard |
-| `models.Alibaba (Qwen).Qwen3 Coder Next.batch.input_per_million` | 0.25 |
-| `models.Alibaba (Qwen).Qwen3 Coder Next.batch.input_usagetype` | USE1-qwen.qwen3-coder-next-input-tokens-batch |
-| `models.Alibaba (Qwen).Qwen3 Coder Next.batch.output_per_million` | 0.6 |
-| `models.Alibaba (Qwen).Qwen3 Coder Next.batch.output_usagetype` | USE1-qwen.qwen3-coder-next-mantle-output-tokens-batch |
-| `models.Alibaba (Qwen).Qwen3 Coder Next.standard.input_per_million` | 0.5 |
-| `models.Alibaba (Qwen).Qwen3 Coder Next.standard.input_usagetype` | USE1-qwen.qwen3-coder-next-input-tokens |
-| `models.Alibaba (Qwen).Qwen3 Coder Next.standard.output_per_million` | 1.2 |
-| `models.Alibaba (Qwen).Qwen3 Coder Next.standard.output_usagetype` | USE1-qwen.qwen3-coder-next-mantle-output-tokens-standard |
-| `models.Alibaba (Qwen).Qwen3 Next 80B A3B.batch.input_per_million` | 0.07 |
-| `models.Alibaba (Qwen).Qwen3 Next 80B A3B.batch.input_usagetype` | USE1-qwen.qwen3-next-80b-a3b-instruct-mantle-input-tokens-batch |
-| `models.Alibaba (Qwen).Qwen3 Next 80B A3B.batch.output_per_million` | 0.6 |
-| `models.Alibaba (Qwen).Qwen3 Next 80B A3B.batch.output_usagetype` | USE1-qwen.qwen3-next-80b-a3b-instruct-mantle-output-tokens-batch |
-| `models.Alibaba (Qwen).Qwen3 Next 80B A3B.standard.input_per_million` | 0.14 |
-| `models.Alibaba (Qwen).Qwen3 Next 80B A3B.standard.input_usagetype` | USE1-qwen.qwen3-next-80b-a3b-instruct-mantle-input-tokens-standard |
-| `models.Alibaba (Qwen).Qwen3 Next 80B A3B.standard.output_per_million` | 1.2 |
-| `models.Alibaba (Qwen).Qwen3 Next 80B A3B.standard.output_usagetype` | USE1-qwen.qwen3-next-80b-a3b-instruct-mantle-output-tokens-standard |
-| `models.Alibaba (Qwen).Qwen3 VL 235B A22B.batch.input_per_million` | 0.26 |
-| `models.Alibaba (Qwen).Qwen3 VL 235B A22B.batch.input_usagetype` | USE1-Qwen3-VL-235B-A22B-input-tokens-batch |
-| `models.Alibaba (Qwen).Qwen3 VL 235B A22B.batch.output_per_million` | 1.33 |
-| `models.Alibaba (Qwen).Qwen3 VL 235B A22B.batch.output_usagetype` | USE1-Qwen3-VL-235B-A22B-output-tokens-batch |
-| `models.Alibaba (Qwen).Qwen3 VL 235B A22B.standard.input_per_million` | 0.53 |
-| `models.Alibaba (Qwen).Qwen3 VL 235B A22B.standard.input_usagetype` | USE1-Qwen3-VL-235B-A22B-input-tokens |
-| `models.Alibaba (Qwen).Qwen3 VL 235B A22B.standard.output_per_million` | 2.66 |
-| `models.Alibaba (Qwen).Qwen3 VL 235B A22B.standard.output_usagetype` | USE1-Qwen3-VL-235B-A22B-output-tokens |
+| `models.Amazon.Amazon Ergo 1.0.batch.cache_read_per_million` | 0.033 |
+| `models.Amazon.Amazon Ergo 1.0.batch.cache_read_usagetype` | USE1-amazon.ergo-1.0-mantle-cache-read-tokens-batch |
+| `models.Amazon.Amazon Ergo 1.0.batch.input_per_million` | 1.1 |
+| `models.Amazon.Amazon Ergo 1.0.batch.input_usagetype` | USE1-amazon.ergo-1.0-mantle-input-tokens-batch |
+| `models.Amazon.Amazon Ergo 1.0.batch.output_per_million` | 3.3 |
+| `models.Amazon.Amazon Ergo 1.0.batch.output_usagetype` | USE1-amazon.ergo-1.0-mantle-output-tokens-batch |
+| `models.Amazon.Amazon Ergo 1.0.global_batch.cache_read_per_million` | 0.03 |
+| `models.Amazon.Amazon Ergo 1.0.global_batch.cache_read_usagetype` | USE1-amazon.ergo-1.0-mantle-cache-read-tokens-global-batch |
+| `models.Amazon.Amazon Ergo 1.0.global_batch.input_per_million` | 1 |
+| `models.Amazon.Amazon Ergo 1.0.global_batch.input_usagetype` | USE1-amazon.ergo-1.0-mantle-input-tokens-global-batch |
+| `models.Amazon.Amazon Ergo 1.0.global_batch.output_per_million` | 3 |
+| `models.Amazon.Amazon Ergo 1.0.global_batch.output_usagetype` | USE1-amazon.ergo-1.0-mantle-output-tokens-global-batch |
+| `models.Amazon.Amazon Ergo 1.0.global_standard.cache_read_per_million` | 0.03 |
+| `models.Amazon.Amazon Ergo 1.0.global_standard.cache_read_usagetype` | USE1-amazon.ergo-1.0-mantle-cache-read-tokens-global-standard |
+| `models.Amazon.Amazon Ergo 1.0.global_standard.input_per_million` | 1 |
+| `models.Amazon.Amazon Ergo 1.0.global_standard.input_usagetype` | USE1-amazon.ergo-1.0-mantle-input-tokens-global-standard |
+| `models.Amazon.Amazon Ergo 1.0.global_standard.output_per_million` | 3 |
+| `models.Amazon.Amazon Ergo 1.0.global_standard.output_usagetype` | USE1-amazon.ergo-1.0-mantle-output-tokens-global-standard |
+| `models.Amazon.Amazon Ergo 1.0.standard.cache_read_per_million` | 0.033 |
+| `models.Amazon.Amazon Ergo 1.0.standard.cache_read_usagetype` | USE1-amazon.ergo-1.0-mantle-cache-read-tokens-standard |
+| `models.Amazon.Amazon Ergo 1.0.standard.input_per_million` | 1.1 |
+| `models.Amazon.Amazon Ergo 1.0.standard.input_usagetype` | USE1-amazon.ergo-1.0-mantle-input-tokens-standard |
+| `models.Amazon.Amazon Ergo 1.0.standard.output_per_million` | 3.3 |
+| `models.Amazon.Amazon Ergo 1.0.standard.output_usagetype` | USE1-amazon.ergo-1.0-mantle-output-tokens-standard |
 | `models.Amazon.Nova 2.0 Lite.batch.input_per_million` | 0.165 |
 | `models.Amazon.Nova 2.0 Lite.batch.input_usagetype` | USE1-Nova2.0Lite-input-tokens-batch |
 | `models.Amazon.Nova 2.0 Lite.batch.output_per_million` | 1.375 |
@@ -323,22 +1177,6 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 | `models.Amazon.Nova 2.0 Lite.standard.input_usagetype` | USE1-Nova2.0Lite-input-tokens |
 | `models.Amazon.Nova 2.0 Lite.standard.output_per_million` | 2.75 |
 | `models.Amazon.Nova 2.0 Lite.standard.output_usagetype` | USE1-Nova2.0Lite-output-tokens |
-| `models.Amazon.Nova 2.0 Omni.batch.input_per_million` | 0.2 |
-| `models.Amazon.Nova 2.0 Omni.batch.input_usagetype` | USE1-Nova2.0Omni-text-input-tokens-batch |
-| `models.Amazon.Nova 2.0 Omni.batch.output_per_million` | 1.4 |
-| `models.Amazon.Nova 2.0 Omni.batch.output_usagetype` | USE1-Nova2.0Omni-text-output-tokens-batch |
-| `models.Amazon.Nova 2.0 Omni.global_batch.input_per_million` | 0.2 |
-| `models.Amazon.Nova 2.0 Omni.global_batch.input_usagetype` | USE1-Nova2.0Omni-text-input-tokens-cross-region-global-batch |
-| `models.Amazon.Nova 2.0 Omni.global_batch.output_per_million` | 1.3 |
-| `models.Amazon.Nova 2.0 Omni.global_batch.output_usagetype` | USE1-Nova2.0Omni-text-output-tokens-cross-region-global-batch |
-| `models.Amazon.Nova 2.0 Omni.global_standard.input_per_million` | 0.3 |
-| `models.Amazon.Nova 2.0 Omni.global_standard.input_usagetype` | USE1-Nova2.0Omni-text-input-tokens-cross-region-global |
-| `models.Amazon.Nova 2.0 Omni.global_standard.output_per_million` | 2.5 |
-| `models.Amazon.Nova 2.0 Omni.global_standard.output_usagetype` | USE1-Nova2.0Omni-text-output-tokens-cross-region-global |
-| `models.Amazon.Nova 2.0 Omni.standard.input_per_million` | 0.3 |
-| `models.Amazon.Nova 2.0 Omni.standard.input_usagetype` | USE1-Nova2.0Omni-text-input-tokens |
-| `models.Amazon.Nova 2.0 Omni.standard.output_per_million` | 2.8 |
-| `models.Amazon.Nova 2.0 Omni.standard.output_usagetype` | USE1-Nova2.0Omni-text-output-tokens |
 | `models.Amazon.Nova 2.0 Pro.batch.input_per_million` | 0.6875 |
 | `models.Amazon.Nova 2.0 Pro.batch.input_usagetype` | USE1-Nova2.0Pro-text-input-tokens-batch |
 | `models.Amazon.Nova 2.0 Pro.batch.output_per_million` | 5.5 |
@@ -355,20 +1193,6 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 | `models.Amazon.Nova 2.0 Pro.standard.input_usagetype` | USE1-Nova2.0Pro-text-input-tokens |
 | `models.Amazon.Nova 2.0 Pro.standard.output_per_million` | 11 |
 | `models.Amazon.Nova 2.0 Pro.standard.output_usagetype` | USE1-Nova2.0Pro-text-output-tokens |
-| `models.Amazon.Nova 2.5 Sonic.standard.input_per_million` | 0.33 |
-| `models.Amazon.Nova 2.5 Sonic.standard.input_usagetype` | USE1-NovaSonic2.5-text-input-tokens |
-| `models.Amazon.Nova 2.5 Sonic.standard.output_per_million` | 2.75 |
-| `models.Amazon.Nova 2.5 Sonic.standard.output_usagetype` | USE1-NovaSonic2.5-text-output-tokens |
-| `models.Amazon.Nova Lite.batch.input_per_million` | 0.03 |
-| `models.Amazon.Nova Lite.batch.input_usagetype` | USE1-NovaLite-input-tokens-batch |
-| `models.Amazon.Nova Lite.batch.output_per_million` | 0.12 |
-| `models.Amazon.Nova Lite.batch.output_usagetype` | USE1-NovaLite-output-tokens-batch |
-| `models.Amazon.Nova Lite.standard.cache_read_per_million` | 0.015 |
-| `models.Amazon.Nova Lite.standard.cache_read_usagetype` | USE1-NovaLite-cache-read-input-token-count |
-| `models.Amazon.Nova Lite.standard.input_per_million` | 0.06 |
-| `models.Amazon.Nova Lite.standard.input_usagetype` | USE1-NovaLite-input-tokens |
-| `models.Amazon.Nova Lite.standard.output_per_million` | 0.24 |
-| `models.Amazon.Nova Lite.standard.output_usagetype` | USE1-NovaLite-output-tokens |
 | `models.Amazon.Nova Micro.batch.input_per_million` | 0.0175 |
 | `models.Amazon.Nova Micro.batch.input_usagetype` | USE1-NovaMicro-input-tokens-batch |
 | `models.Amazon.Nova Micro.batch.output_per_million` | 0.07 |
@@ -379,46 +1203,6 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 | `models.Amazon.Nova Micro.standard.input_usagetype` | USE1-NovaMicro-input-tokens |
 | `models.Amazon.Nova Micro.standard.output_per_million` | 0.14 |
 | `models.Amazon.Nova Micro.standard.output_usagetype` | USE1-NovaMicro-output-tokens |
-| `models.Amazon.Nova Premier.batch.input_per_million` | 1.25 |
-| `models.Amazon.Nova Premier.batch.input_usagetype` | USE1-NovaPremier-input-tokens-batch |
-| `models.Amazon.Nova Premier.batch.output_per_million` | 6.25 |
-| `models.Amazon.Nova Premier.batch.output_usagetype` | USE1-NovaPremier-output-tokens-batch |
-| `models.Amazon.Nova Premier.standard.cache_read_per_million` | 0.625 |
-| `models.Amazon.Nova Premier.standard.cache_read_usagetype` | USE1-NovaPremier-cache-read-input-token-count |
-| `models.Amazon.Nova Premier.standard.input_per_million` | 2.5 |
-| `models.Amazon.Nova Premier.standard.input_usagetype` | USE1-NovaPremier-input-tokens |
-| `models.Amazon.Nova Premier.standard.output_per_million` | 12.5 |
-| `models.Amazon.Nova Premier.standard.output_usagetype` | USE1-NovaPremier-output-tokens |
-| `models.Amazon.Nova Pro.batch.input_per_million` | 0.4 |
-| `models.Amazon.Nova Pro.batch.input_usagetype` | USE1-NovaPro-input-tokens-batch |
-| `models.Amazon.Nova Pro.batch.output_per_million` | 1.6 |
-| `models.Amazon.Nova Pro.batch.output_usagetype` | USE1-NovaPro-output-tokens-batch |
-| `models.Amazon.Nova Pro.standard.cache_read_per_million` | 0.2 |
-| `models.Amazon.Nova Pro.standard.cache_read_usagetype` | USE1-NovaPro-cache-read-input-token-count |
-| `models.Amazon.Nova Pro.standard.input_per_million` | 0.8 |
-| `models.Amazon.Nova Pro.standard.input_usagetype` | USE1-NovaPro-input-tokens |
-| `models.Amazon.Nova Pro.standard.output_per_million` | 3.2 |
-| `models.Amazon.Nova Pro.standard.output_usagetype` | USE1-NovaPro-output-tokens |
-| `models.Amazon.Nova Sonic 2.0.standard.input_per_million` | 0.33 |
-| `models.Amazon.Nova Sonic 2.0.standard.input_usagetype` | USE1-NovaSonic2.0-text-input-tokens |
-| `models.Amazon.Nova Sonic 2.0.standard.output_per_million` | 2.75 |
-| `models.Amazon.Nova Sonic 2.0.standard.output_usagetype` | USE1-NovaSonic2.0-text-output-tokens |
-| `models.Amazon.Nova Sonic.standard.input_per_million` | 0.06 |
-| `models.Amazon.Nova Sonic.standard.input_usagetype` | USE1-NovaSonic-text-input-tokens |
-| `models.Amazon.Nova Sonic.standard.output_per_million` | 0.24 |
-| `models.Amazon.Nova Sonic.standard.output_usagetype` | USE1-NovaSonic-text-output-tokens |
-| `models.Amazon.Titan Text G1 Express.standard.input_per_million` | 0.2 |
-| `models.Amazon.Titan Text G1 Express.standard.input_usagetype` | USE1-TitanTextG1-Express-input-tokens |
-| `models.Amazon.Titan Text G1 Express.standard.output_per_million` | 0.6 |
-| `models.Amazon.Titan Text G1 Express.standard.output_usagetype` | USE1-TitanTextG1-Express-output-tokens |
-| `models.Amazon.Titan Text G1 Lite.standard.input_per_million` | 0.15 |
-| `models.Amazon.Titan Text G1 Lite.standard.input_usagetype` | USE1-TitanTextG1-Lite-input-tokens |
-| `models.Amazon.Titan Text G1 Lite.standard.output_per_million` | 0.2 |
-| `models.Amazon.Titan Text G1 Lite.standard.output_usagetype` | USE1-TitanTextG1-Lite-output-tokens |
-| `models.Amazon.Titan Text Premier.standard.input_per_million` | 0.5 |
-| `models.Amazon.Titan Text Premier.standard.input_usagetype` | USE1-TitanText-Premier-input-tokens |
-| `models.Amazon.Titan Text Premier.standard.output_per_million` | 1.5 |
-| `models.Amazon.Titan Text Premier.standard.output_usagetype` | USE1-TitanText-Premier-output-tokens |
 | `models.Anthropic.Claude 3 Haiku.batch.input_per_million` | 0.125 |
 | `models.Anthropic.Claude 3 Haiku.batch.input_usagetype` | USE1-MP:USE1_InputTokenCount_Batch-Units |
 | `models.Anthropic.Claude 3 Haiku.batch.output_per_million` | 0.625 |
@@ -427,122 +1211,6 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 | `models.Anthropic.Claude 3 Haiku.standard.input_usagetype` | USE1-Claude3Haiku-input-tokens |
 | `models.Anthropic.Claude 3 Haiku.standard.output_per_million` | 1.25 |
 | `models.Anthropic.Claude 3 Haiku.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
-| `models.Anthropic.Claude 3 Opus.batch.input_per_million` | 7.5 |
-| `models.Anthropic.Claude 3 Opus.batch.input_usagetype` | USE1-MP:USE1_InputTokenCount_Batch-Units |
-| `models.Anthropic.Claude 3 Opus.batch.output_per_million` | 37.5 |
-| `models.Anthropic.Claude 3 Opus.batch.output_usagetype` | USE1-MP:USE1_MillionBatchOutputTokens-Units |
-| `models.Anthropic.Claude 3 Opus.standard.input_per_million` | 15 |
-| `models.Anthropic.Claude 3 Opus.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
-| `models.Anthropic.Claude 3 Opus.standard.output_per_million` | 75 |
-| `models.Anthropic.Claude 3 Opus.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
-| `models.Anthropic.Claude 3 Sonnet.batch.input_per_million` | 1.5 |
-| `models.Anthropic.Claude 3 Sonnet.batch.input_usagetype` | USE1-MP:USE1_InputTokenCount_Batch-Units |
-| `models.Anthropic.Claude 3 Sonnet.batch.output_per_million` | 7.5 |
-| `models.Anthropic.Claude 3 Sonnet.batch.output_usagetype` | USE1-MP:USE1_MillionBatchOutputTokens-Units |
-| `models.Anthropic.Claude 3 Sonnet.standard.input_per_million` | 3 |
-| `models.Anthropic.Claude 3 Sonnet.standard.input_usagetype` | USE1-Claude3Sonnet-input-tokens |
-| `models.Anthropic.Claude 3 Sonnet.standard.output_per_million` | 15 |
-| `models.Anthropic.Claude 3 Sonnet.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
-| `models.Anthropic.Claude 3.5 Haiku.batch.input_per_million` | 0.4 |
-| `models.Anthropic.Claude 3.5 Haiku.batch.input_usagetype` | USE1-MP:USE1_InputTokenCount_Batch-Units |
-| `models.Anthropic.Claude 3.5 Haiku.batch.output_per_million` | 2 |
-| `models.Anthropic.Claude 3.5 Haiku.batch.output_usagetype` | USE1-MP:USE1_OutputTokenCount_Batch-Units |
-| `models.Anthropic.Claude 3.5 Haiku.standard.cache_read_per_million` | 0.08 |
-| `models.Anthropic.Claude 3.5 Haiku.standard.cache_read_usagetype` | USE1-MP:USE1_CacheReadInputTokenCount-Units |
-| `models.Anthropic.Claude 3.5 Haiku.standard.cache_write_per_million` | 1 |
-| `models.Anthropic.Claude 3.5 Haiku.standard.cache_write_usagetype` | USE1-MP:USE1_CacheWriteInputTokenCount-Units |
-| `models.Anthropic.Claude 3.5 Haiku.standard.input_per_million` | 0.8 |
-| `models.Anthropic.Claude 3.5 Haiku.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
-| `models.Anthropic.Claude 3.5 Haiku.standard.output_per_million` | 4 |
-| `models.Anthropic.Claude 3.5 Haiku.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
-| `models.Anthropic.Claude 3.5 Sonnet v2.batch.input_per_million` | 1.5 |
-| `models.Anthropic.Claude 3.5 Sonnet v2.batch.input_usagetype` | USE1-MP:USE1_InputTokenCount_Batch-Units |
-| `models.Anthropic.Claude 3.5 Sonnet v2.batch.output_per_million` | 7.5 |
-| `models.Anthropic.Claude 3.5 Sonnet v2.batch.output_usagetype` | USE1-MP:USE1_OutputTokenCount_Batch-Units |
-| `models.Anthropic.Claude 3.5 Sonnet v2.standard.cache_read_per_million` | 0.3 |
-| `models.Anthropic.Claude 3.5 Sonnet v2.standard.cache_read_usagetype` | USE1-MP:USE1_CacheReadInputTokenCount-Units |
-| `models.Anthropic.Claude 3.5 Sonnet v2.standard.cache_write_per_million` | 3.75 |
-| `models.Anthropic.Claude 3.5 Sonnet v2.standard.cache_write_usagetype` | USE1-MP:USE1_CacheWriteInputTokenCount-Units |
-| `models.Anthropic.Claude 3.5 Sonnet v2.standard.input_per_million` | 3 |
-| `models.Anthropic.Claude 3.5 Sonnet v2.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
-| `models.Anthropic.Claude 3.5 Sonnet v2.standard.output_per_million` | 15 |
-| `models.Anthropic.Claude 3.5 Sonnet v2.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
-| `models.Anthropic.Claude 3.5 Sonnet.batch.input_per_million` | 1.5 |
-| `models.Anthropic.Claude 3.5 Sonnet.batch.input_usagetype` | USE1-MP:USE1_InputTokenCount_Batch-Units |
-| `models.Anthropic.Claude 3.5 Sonnet.batch.output_per_million` | 7.5 |
-| `models.Anthropic.Claude 3.5 Sonnet.batch.output_usagetype` | USE1-MP:USE1_MillionBatchOutputTokens-Units |
-| `models.Anthropic.Claude 3.5 Sonnet.standard.input_per_million` | 3 |
-| `models.Anthropic.Claude 3.5 Sonnet.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
-| `models.Anthropic.Claude 3.5 Sonnet.standard.output_per_million` | 15 |
-| `models.Anthropic.Claude 3.5 Sonnet.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
-| `models.Anthropic.Claude 3.7 Sonnet.batch.input_per_million` | 1.5 |
-| `models.Anthropic.Claude 3.7 Sonnet.batch.input_usagetype` | USE1-MP:USE1_InputTokenCount_Batch-Units |
-| `models.Anthropic.Claude 3.7 Sonnet.batch.output_per_million` | 7.5 |
-| `models.Anthropic.Claude 3.7 Sonnet.batch.output_usagetype` | USE1-MP:USE1_OutputTokenCount_Batch-Units |
-| `models.Anthropic.Claude 3.7 Sonnet.standard.cache_read_per_million` | 0.3 |
-| `models.Anthropic.Claude 3.7 Sonnet.standard.cache_read_usagetype` | USE1-MP:USE1_CacheReadInputTokenCount-Units |
-| `models.Anthropic.Claude 3.7 Sonnet.standard.cache_write_per_million` | 3.75 |
-| `models.Anthropic.Claude 3.7 Sonnet.standard.cache_write_usagetype` | USE1-MP:USE1_CacheWriteInputTokenCount-Units |
-| `models.Anthropic.Claude 3.7 Sonnet.standard.input_per_million` | 3 |
-| `models.Anthropic.Claude 3.7 Sonnet.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
-| `models.Anthropic.Claude 3.7 Sonnet.standard.output_per_million` | 15 |
-| `models.Anthropic.Claude 3.7 Sonnet.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
-| `models.Anthropic.Claude Fable 5.1.global_standard.cache_read_per_million` | 0.25 |
-| `models.Anthropic.Claude Fable 5.1.global_standard.cache_read_usagetype` | USE1-MP:USE1_cache_read_tokens_global_standard-Units |
-| `models.Anthropic.Claude Fable 5.1.global_standard.cache_write_per_million` | 12.5 |
-| `models.Anthropic.Claude Fable 5.1.global_standard.cache_write_usagetype` | USE1-MP:USE1_cache_write_tokens_global_standard-Units |
-| `models.Anthropic.Claude Fable 5.1.global_standard.input_per_million` | 10 |
-| `models.Anthropic.Claude Fable 5.1.global_standard.input_usagetype` | USE1-MP:USE1_input_tokens_global_standard-Units |
-| `models.Anthropic.Claude Fable 5.1.global_standard.output_per_million` | 50 |
-| `models.Anthropic.Claude Fable 5.1.global_standard.output_usagetype` | USE1-MP:USE1_output_tokens_global_standard-Units |
-| `models.Anthropic.Claude Fable 5.1.standard.cache_read_per_million` | 0.275 |
-| `models.Anthropic.Claude Fable 5.1.standard.cache_read_usagetype` | USE1-MP:USE1_cache_read_tokens_standard-Units |
-| `models.Anthropic.Claude Fable 5.1.standard.cache_write_per_million` | 13.75 |
-| `models.Anthropic.Claude Fable 5.1.standard.cache_write_usagetype` | USE1-MP:USE1_cache_write_tokens_standard-Units |
-| `models.Anthropic.Claude Fable 5.1.standard.input_per_million` | 11 |
-| `models.Anthropic.Claude Fable 5.1.standard.input_usagetype` | USE1-MP:USE1_input_tokens_standard-Units |
-| `models.Anthropic.Claude Fable 5.1.standard.output_per_million` | 55 |
-| `models.Anthropic.Claude Fable 5.1.standard.output_usagetype` | USE1-MP:USE1_output_tokens_standard-Units |
-| `models.Anthropic.Claude Fable 5.global_standard.cache_read_per_million` | 1 |
-| `models.Anthropic.Claude Fable 5.global_standard.cache_read_usagetype` | USE1-MP:USE1_cache_read_tokens_global_standard-Units |
-| `models.Anthropic.Claude Fable 5.global_standard.cache_write_per_million` | 12.5 |
-| `models.Anthropic.Claude Fable 5.global_standard.cache_write_usagetype` | USE1-MP:USE1_cache_write_tokens_global_standard-Units |
-| `models.Anthropic.Claude Fable 5.global_standard.input_per_million` | 10 |
-| `models.Anthropic.Claude Fable 5.global_standard.input_usagetype` | USE1-MP:USE1_input_tokens_global_standard-Units |
-| `models.Anthropic.Claude Fable 5.global_standard.output_per_million` | 50 |
-| `models.Anthropic.Claude Fable 5.global_standard.output_usagetype` | USE1-MP:USE1_output_tokens_global_standard-Units |
-| `models.Anthropic.Claude Fable 5.standard.cache_read_per_million` | 1.1 |
-| `models.Anthropic.Claude Fable 5.standard.cache_read_usagetype` | USE1-MP:USE1_cache_read_tokens_standard-Units |
-| `models.Anthropic.Claude Fable 5.standard.cache_write_per_million` | 13.75 |
-| `models.Anthropic.Claude Fable 5.standard.cache_write_usagetype` | USE1-MP:USE1_cache_write_tokens_standard-Units |
-| `models.Anthropic.Claude Fable 5.standard.input_per_million` | 11 |
-| `models.Anthropic.Claude Fable 5.standard.input_usagetype` | USE1-MP:USE1_input_tokens_standard-Units |
-| `models.Anthropic.Claude Fable 5.standard.output_per_million` | 55 |
-| `models.Anthropic.Claude Fable 5.standard.output_usagetype` | USE1-MP:USE1_output_tokens_standard-Units |
-| `models.Anthropic.Claude Haiku 4.5.batch.input_per_million` | 0.55 |
-| `models.Anthropic.Claude Haiku 4.5.batch.input_usagetype` | USE1-MP:USE1_InputTokenCount_Batch-Units |
-| `models.Anthropic.Claude Haiku 4.5.batch.output_per_million` | 2.75 |
-| `models.Anthropic.Claude Haiku 4.5.batch.output_usagetype` | USE1-MP:USE1_OutputTokenCount_Batch-Units |
-| `models.Anthropic.Claude Haiku 4.5.global_batch.input_per_million` | 0.5 |
-| `models.Anthropic.Claude Haiku 4.5.global_batch.input_usagetype` | USE1-MP:USE1_InputTokenCount_Global_Batch-Units |
-| `models.Anthropic.Claude Haiku 4.5.global_batch.output_per_million` | 2.5 |
-| `models.Anthropic.Claude Haiku 4.5.global_batch.output_usagetype` | USE1-MP:USE1_OutputTokenCount_Global_Batch-Units |
-| `models.Anthropic.Claude Haiku 4.5.global_standard.cache_read_per_million` | 0.1 |
-| `models.Anthropic.Claude Haiku 4.5.global_standard.cache_read_usagetype` | USE1-MP:USE1_CacheReadInputTokenCount_Global-Units |
-| `models.Anthropic.Claude Haiku 4.5.global_standard.cache_write_per_million` | 1.25 |
-| `models.Anthropic.Claude Haiku 4.5.global_standard.cache_write_usagetype` | USE1-MP:USE1_CacheWriteInputTokenCount_Global-Units |
-| `models.Anthropic.Claude Haiku 4.5.global_standard.input_per_million` | 1 |
-| `models.Anthropic.Claude Haiku 4.5.global_standard.input_usagetype` | USE1-MP:USE1_InputTokenCount_Global-Units |
-| `models.Anthropic.Claude Haiku 4.5.global_standard.output_per_million` | 5 |
-| `models.Anthropic.Claude Haiku 4.5.global_standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount_Global-Units |
-| `models.Anthropic.Claude Haiku 4.5.standard.cache_read_per_million` | 0.11 |
-| `models.Anthropic.Claude Haiku 4.5.standard.cache_read_usagetype` | USE1-MP:USE1_CacheReadInputTokenCount-Units |
-| `models.Anthropic.Claude Haiku 4.5.standard.cache_write_per_million` | 1.375 |
-| `models.Anthropic.Claude Haiku 4.5.standard.cache_write_usagetype` | USE1-MP:USE1_CacheWriteInputTokenCount-Units |
-| `models.Anthropic.Claude Haiku 4.5.standard.input_per_million` | 1.1 |
-| `models.Anthropic.Claude Haiku 4.5.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
-| `models.Anthropic.Claude Haiku 4.5.standard.output_per_million` | 5.5 |
-| `models.Anthropic.Claude Haiku 4.5.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
 | `models.Anthropic.Claude Haiku 5.5.global_standard.cache_read_per_million` | 0.01 |
 | `models.Anthropic.Claude Haiku 5.5.global_standard.cache_read_usagetype` | USE1-MP:USE1_cache_read_tokens_global_standard-Units |
 | `models.Anthropic.Claude Haiku 5.5.global_standard.cache_write_per_million` | 0.125 |
@@ -559,142 +1227,6 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 | `models.Anthropic.Claude Haiku 5.5.standard.input_usagetype` | USE1-MP:USE1_input_tokens_standard-Units |
 | `models.Anthropic.Claude Haiku 5.5.standard.output_per_million` | 0.55 |
 | `models.Anthropic.Claude Haiku 5.5.standard.output_usagetype` | USE1-MP:USE1_output_tokens_standard-Units |
-| `models.Anthropic.Claude Instant.standard.input_per_million` | 0.8 |
-| `models.Anthropic.Claude Instant.standard.input_usagetype` | USE1-ClaudeInstant-input-tokens |
-| `models.Anthropic.Claude Instant.standard.output_per_million` | 2.4 |
-| `models.Anthropic.Claude Instant.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
-| `models.Anthropic.Claude Mythos 5.1.global_standard.cache_read_per_million` | 0.25 |
-| `models.Anthropic.Claude Mythos 5.1.global_standard.cache_read_usagetype` | USE1-MP:USE1_cache_read_tokens_global_standard-Units |
-| `models.Anthropic.Claude Mythos 5.1.global_standard.cache_write_per_million` | 12.5 |
-| `models.Anthropic.Claude Mythos 5.1.global_standard.cache_write_usagetype` | USE1-MP:USE1_cache_write_tokens_global_standard-Units |
-| `models.Anthropic.Claude Mythos 5.1.global_standard.input_per_million` | 10 |
-| `models.Anthropic.Claude Mythos 5.1.global_standard.input_usagetype` | USE1-MP:USE1_input_tokens_global_standard-Units |
-| `models.Anthropic.Claude Mythos 5.1.global_standard.output_per_million` | 50 |
-| `models.Anthropic.Claude Mythos 5.1.global_standard.output_usagetype` | USE1-MP:USE1_output_tokens_global_standard-Units |
-| `models.Anthropic.Claude Mythos 5.1.standard.cache_read_per_million` | 0.275 |
-| `models.Anthropic.Claude Mythos 5.1.standard.cache_read_usagetype` | USE1-MP:USE1_cache_read_tokens_standard-Units |
-| `models.Anthropic.Claude Mythos 5.1.standard.cache_write_per_million` | 13.75 |
-| `models.Anthropic.Claude Mythos 5.1.standard.cache_write_usagetype` | USE1-MP:USE1_cache_write_tokens_standard-Units |
-| `models.Anthropic.Claude Mythos 5.1.standard.input_per_million` | 11 |
-| `models.Anthropic.Claude Mythos 5.1.standard.input_usagetype` | USE1-MP:USE1_input_tokens_standard-Units |
-| `models.Anthropic.Claude Mythos 5.1.standard.output_per_million` | 55 |
-| `models.Anthropic.Claude Mythos 5.1.standard.output_usagetype` | USE1-MP:USE1_output_tokens_standard-Units |
-| `models.Anthropic.Claude Mythos 5.standard.cache_read_per_million` | 1.1 |
-| `models.Anthropic.Claude Mythos 5.standard.cache_read_usagetype` | USE1-MP:USE1_cache_read_tokens_standard-Units |
-| `models.Anthropic.Claude Mythos 5.standard.cache_write_per_million` | 13.75 |
-| `models.Anthropic.Claude Mythos 5.standard.cache_write_usagetype` | USE1-MP:USE1_cache_write_tokens_standard-Units |
-| `models.Anthropic.Claude Mythos 5.standard.input_per_million` | 11 |
-| `models.Anthropic.Claude Mythos 5.standard.input_usagetype` | USE1-MP:USE1_input_tokens_standard-Units |
-| `models.Anthropic.Claude Mythos 5.standard.output_per_million` | 55 |
-| `models.Anthropic.Claude Mythos 5.standard.output_usagetype` | USE1-MP:USE1_output_tokens_standard-Units |
-| `models.Anthropic.Claude Mythos Preview.standard.cache_read_per_million` | 2.75 |
-| `models.Anthropic.Claude Mythos Preview.standard.cache_read_usagetype` | USE1-MP:USE1_cache_read_tokens_standard-Units |
-| `models.Anthropic.Claude Mythos Preview.standard.cache_write_per_million` | 34.375 |
-| `models.Anthropic.Claude Mythos Preview.standard.cache_write_usagetype` | USE1-MP:USE1_cache_write_tokens_standard-Units |
-| `models.Anthropic.Claude Mythos Preview.standard.input_per_million` | 27.5 |
-| `models.Anthropic.Claude Mythos Preview.standard.input_usagetype` | USE1-MP:USE1_input_tokens_standard-Units |
-| `models.Anthropic.Claude Mythos Preview.standard.output_per_million` | 137.5 |
-| `models.Anthropic.Claude Mythos Preview.standard.output_usagetype` | USE1-MP:USE1_output_tokens_standard-Units |
-| `models.Anthropic.Claude Opus 4.1.standard.cache_read_per_million` | 1.5 |
-| `models.Anthropic.Claude Opus 4.1.standard.cache_read_usagetype` | USE1-MP:USE1_CacheReadInputTokenCount-Units |
-| `models.Anthropic.Claude Opus 4.1.standard.cache_write_per_million` | 18.75 |
-| `models.Anthropic.Claude Opus 4.1.standard.cache_write_usagetype` | USE1-MP:USE1_CacheWriteInputTokenCount-Units |
-| `models.Anthropic.Claude Opus 4.1.standard.input_per_million` | 15 |
-| `models.Anthropic.Claude Opus 4.1.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
-| `models.Anthropic.Claude Opus 4.1.standard.output_per_million` | 75 |
-| `models.Anthropic.Claude Opus 4.1.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
-| `models.Anthropic.Claude Opus 4.5.batch.input_per_million` | 2.75 |
-| `models.Anthropic.Claude Opus 4.5.batch.input_usagetype` | USE1-MP:USE1_InputTokenCount_Batch-Units |
-| `models.Anthropic.Claude Opus 4.5.batch.output_per_million` | 13.75 |
-| `models.Anthropic.Claude Opus 4.5.batch.output_usagetype` | USE1-MP:USE1_OutputTokenCount_Batch-Units |
-| `models.Anthropic.Claude Opus 4.5.global_batch.input_per_million` | 2.5 |
-| `models.Anthropic.Claude Opus 4.5.global_batch.input_usagetype` | USE1-MP:USE1_InputTokenCount_Global_Batch-Units |
-| `models.Anthropic.Claude Opus 4.5.global_batch.output_per_million` | 12.5 |
-| `models.Anthropic.Claude Opus 4.5.global_batch.output_usagetype` | USE1-MP:USE1_OutputTokenCount_Global_Batch-Units |
-| `models.Anthropic.Claude Opus 4.5.global_standard.cache_read_per_million` | 0.5 |
-| `models.Anthropic.Claude Opus 4.5.global_standard.cache_read_usagetype` | USE1-MP:USE1_CacheReadInputTokenCount_Global-Units |
-| `models.Anthropic.Claude Opus 4.5.global_standard.cache_write_per_million` | 6.25 |
-| `models.Anthropic.Claude Opus 4.5.global_standard.cache_write_usagetype` | USE1-MP:USE1_CacheWriteInputTokenCount_Global-Units |
-| `models.Anthropic.Claude Opus 4.5.global_standard.input_per_million` | 5 |
-| `models.Anthropic.Claude Opus 4.5.global_standard.input_usagetype` | USE1-MP:USE1_InputTokenCount_Global-Units |
-| `models.Anthropic.Claude Opus 4.5.global_standard.output_per_million` | 25 |
-| `models.Anthropic.Claude Opus 4.5.global_standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount_Global-Units |
-| `models.Anthropic.Claude Opus 4.5.standard.cache_read_per_million` | 0.55 |
-| `models.Anthropic.Claude Opus 4.5.standard.cache_read_usagetype` | USE1-MP:USE1_CacheReadInputTokenCount-Units |
-| `models.Anthropic.Claude Opus 4.5.standard.cache_write_per_million` | 6.875 |
-| `models.Anthropic.Claude Opus 4.5.standard.cache_write_usagetype` | USE1-MP:USE1_CacheWriteInputTokenCount-Units |
-| `models.Anthropic.Claude Opus 4.5.standard.input_per_million` | 5.5 |
-| `models.Anthropic.Claude Opus 4.5.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
-| `models.Anthropic.Claude Opus 4.5.standard.output_per_million` | 27.5 |
-| `models.Anthropic.Claude Opus 4.5.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
-| `models.Anthropic.Claude Opus 4.6.batch.input_per_million` | 2.75 |
-| `models.Anthropic.Claude Opus 4.6.batch.input_usagetype` | USE1-MP:USE1_InputTokenCount_Batch-Units |
-| `models.Anthropic.Claude Opus 4.6.batch.output_per_million` | 13.75 |
-| `models.Anthropic.Claude Opus 4.6.batch.output_usagetype` | USE1-MP:USE1_OutputTokenCount_Batch-Units |
-| `models.Anthropic.Claude Opus 4.6.global_batch.input_per_million` | 2.5 |
-| `models.Anthropic.Claude Opus 4.6.global_batch.input_usagetype` | USE1-MP:USE1_InputTokenCount_Global_Batch-Units |
-| `models.Anthropic.Claude Opus 4.6.global_batch.output_per_million` | 12.5 |
-| `models.Anthropic.Claude Opus 4.6.global_batch.output_usagetype` | USE1-MP:USE1_OutputTokenCount_Global_Batch-Units |
-| `models.Anthropic.Claude Opus 4.6.global_standard.cache_read_per_million` | 0.5 |
-| `models.Anthropic.Claude Opus 4.6.global_standard.cache_read_usagetype` | USE1-MP:USE1_CacheReadInputTokenCount_Global-Units |
-| `models.Anthropic.Claude Opus 4.6.global_standard.cache_write_per_million` | 6.25 |
-| `models.Anthropic.Claude Opus 4.6.global_standard.cache_write_usagetype` | USE1-MP:USE1_CacheWriteInputTokenCount_Global-Units |
-| `models.Anthropic.Claude Opus 4.6.global_standard.input_per_million` | 5 |
-| `models.Anthropic.Claude Opus 4.6.global_standard.input_usagetype` | USE1-MP:USE1_InputTokenCount_Global-Units |
-| `models.Anthropic.Claude Opus 4.6.global_standard.output_per_million` | 25 |
-| `models.Anthropic.Claude Opus 4.6.global_standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount_Global-Units |
-| `models.Anthropic.Claude Opus 4.6.standard.cache_read_per_million` | 0.55 |
-| `models.Anthropic.Claude Opus 4.6.standard.cache_read_usagetype` | USE1-MP:USE1_CacheReadInputTokenCount-Units |
-| `models.Anthropic.Claude Opus 4.6.standard.cache_write_per_million` | 6.875 |
-| `models.Anthropic.Claude Opus 4.6.standard.cache_write_usagetype` | USE1-MP:USE1_CacheWriteInputTokenCount-Units |
-| `models.Anthropic.Claude Opus 4.6.standard.input_per_million` | 5.5 |
-| `models.Anthropic.Claude Opus 4.6.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
-| `models.Anthropic.Claude Opus 4.6.standard.output_per_million` | 27.5 |
-| `models.Anthropic.Claude Opus 4.6.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
-| `models.Anthropic.Claude Opus 4.7.global_standard.cache_read_per_million` | 0.5 |
-| `models.Anthropic.Claude Opus 4.7.global_standard.cache_read_usagetype` | USE1-MP:USE1_cache_read_tokens_global_standard-Units |
-| `models.Anthropic.Claude Opus 4.7.global_standard.cache_write_per_million` | 6.25 |
-| `models.Anthropic.Claude Opus 4.7.global_standard.cache_write_usagetype` | USE1-MP:USE1_cache_write_tokens_global_standard-Units |
-| `models.Anthropic.Claude Opus 4.7.global_standard.input_per_million` | 5 |
-| `models.Anthropic.Claude Opus 4.7.global_standard.input_usagetype` | USE1-MP:USE1_input_tokens_global_standard-Units |
-| `models.Anthropic.Claude Opus 4.7.global_standard.output_per_million` | 25 |
-| `models.Anthropic.Claude Opus 4.7.global_standard.output_usagetype` | USE1-MP:USE1_output_tokens_global_standard-Units |
-| `models.Anthropic.Claude Opus 4.7.standard.cache_read_per_million` | 0.55 |
-| `models.Anthropic.Claude Opus 4.7.standard.cache_read_usagetype` | USE1-MP:USE1_cache_read_tokens_standard-Units |
-| `models.Anthropic.Claude Opus 4.7.standard.cache_write_per_million` | 6.875 |
-| `models.Anthropic.Claude Opus 4.7.standard.cache_write_usagetype` | USE1-MP:USE1_cache_write_tokens_standard-Units |
-| `models.Anthropic.Claude Opus 4.7.standard.input_per_million` | 5.5 |
-| `models.Anthropic.Claude Opus 4.7.standard.input_usagetype` | USE1-MP:USE1_input_tokens_standard-Units |
-| `models.Anthropic.Claude Opus 4.7.standard.output_per_million` | 27.5 |
-| `models.Anthropic.Claude Opus 4.7.standard.output_usagetype` | USE1-MP:USE1_output_tokens_standard-Units |
-| `models.Anthropic.Claude Opus 4.8.global_standard.cache_read_per_million` | 0.5 |
-| `models.Anthropic.Claude Opus 4.8.global_standard.cache_read_usagetype` | USE1-MP:USE1_cache_read_tokens_global_standard-Units |
-| `models.Anthropic.Claude Opus 4.8.global_standard.cache_write_per_million` | 6.25 |
-| `models.Anthropic.Claude Opus 4.8.global_standard.cache_write_usagetype` | USE1-MP:USE1_cache_write_tokens_global_standard-Units |
-| `models.Anthropic.Claude Opus 4.8.global_standard.input_per_million` | 5 |
-| `models.Anthropic.Claude Opus 4.8.global_standard.input_usagetype` | USE1-MP:USE1_input_tokens_global_standard-Units |
-| `models.Anthropic.Claude Opus 4.8.global_standard.output_per_million` | 25 |
-| `models.Anthropic.Claude Opus 4.8.global_standard.output_usagetype` | USE1-MP:USE1_output_tokens_global_standard-Units |
-| `models.Anthropic.Claude Opus 4.8.standard.cache_read_per_million` | 0.55 |
-| `models.Anthropic.Claude Opus 4.8.standard.cache_read_usagetype` | USE1-MP:USE1_cache_read_tokens_standard-Units |
-| `models.Anthropic.Claude Opus 4.8.standard.cache_write_per_million` | 6.875 |
-| `models.Anthropic.Claude Opus 4.8.standard.cache_write_usagetype` | USE1-MP:USE1_cache_write_tokens_standard-Units |
-| `models.Anthropic.Claude Opus 4.8.standard.input_per_million` | 5.5 |
-| `models.Anthropic.Claude Opus 4.8.standard.input_usagetype` | USE1-MP:USE1_input_tokens_standard-Units |
-| `models.Anthropic.Claude Opus 4.8.standard.output_per_million` | 27.5 |
-| `models.Anthropic.Claude Opus 4.8.standard.output_usagetype` | USE1-MP:USE1_output_tokens_standard-Units |
-| `models.Anthropic.Claude Opus 4.batch.input_per_million` | 7.5 |
-| `models.Anthropic.Claude Opus 4.batch.input_usagetype` | USE1-MP:USE1_InputTokenCount_Batch-Units |
-| `models.Anthropic.Claude Opus 4.batch.output_per_million` | 37.5 |
-| `models.Anthropic.Claude Opus 4.batch.output_usagetype` | USE1-MP:USE1_OutputTokenCount_Batch-Units |
-| `models.Anthropic.Claude Opus 4.standard.cache_read_per_million` | 1.5 |
-| `models.Anthropic.Claude Opus 4.standard.cache_read_usagetype` | USE1-MP:USE1_CacheReadInputTokenCount-Units |
-| `models.Anthropic.Claude Opus 4.standard.cache_write_per_million` | 18.75 |
-| `models.Anthropic.Claude Opus 4.standard.cache_write_usagetype` | USE1-MP:USE1_CacheWriteInputTokenCount-Units |
-| `models.Anthropic.Claude Opus 4.standard.input_per_million` | 15 |
-| `models.Anthropic.Claude Opus 4.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
-| `models.Anthropic.Claude Opus 4.standard.output_per_million` | 75 |
-| `models.Anthropic.Claude Opus 4.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
 | `models.Anthropic.Claude Opus 5.5.global_standard.cache_read_per_million` | 0.2 |
 | `models.Anthropic.Claude Opus 5.5.global_standard.cache_read_usagetype` | USE1-MP:USE1_cache_read_tokens_global_standard-Units |
 | `models.Anthropic.Claude Opus 5.5.global_standard.cache_write_per_million` | 5 |
@@ -711,102 +1243,6 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 | `models.Anthropic.Claude Opus 5.5.standard.input_usagetype` | USE1-MP:USE1_input_tokens_standard-Units |
 | `models.Anthropic.Claude Opus 5.5.standard.output_per_million` | 22 |
 | `models.Anthropic.Claude Opus 5.5.standard.output_usagetype` | USE1-MP:USE1_output_tokens_standard-Units |
-| `models.Anthropic.Claude Opus 5.batch.input_per_million` | 2.75 |
-| `models.Anthropic.Claude Opus 5.batch.input_usagetype` | USE1-MP:USE1_input_tokens_batch-Units |
-| `models.Anthropic.Claude Opus 5.batch.output_per_million` | 13.75 |
-| `models.Anthropic.Claude Opus 5.batch.output_usagetype` | USE1-MP:USE1_output_tokens_batch-Units |
-| `models.Anthropic.Claude Opus 5.global_batch.input_per_million` | 2.5 |
-| `models.Anthropic.Claude Opus 5.global_batch.input_usagetype` | USE1-MP:USE1_input_tokens_global_batch-Units |
-| `models.Anthropic.Claude Opus 5.global_batch.output_per_million` | 12.5 |
-| `models.Anthropic.Claude Opus 5.global_batch.output_usagetype` | USE1-MP:USE1_output_tokens_global_batch-Units |
-| `models.Anthropic.Claude Opus 5.global_standard.cache_read_per_million` | 0.5 |
-| `models.Anthropic.Claude Opus 5.global_standard.cache_read_usagetype` | USE1-MP:USE1_cache_read_tokens_global_standard-Units |
-| `models.Anthropic.Claude Opus 5.global_standard.cache_write_per_million` | 6.25 |
-| `models.Anthropic.Claude Opus 5.global_standard.cache_write_usagetype` | USE1-MP:USE1_cache_write_tokens_global_standard-Units |
-| `models.Anthropic.Claude Opus 5.global_standard.input_per_million` | 5 |
-| `models.Anthropic.Claude Opus 5.global_standard.input_usagetype` | USE1-MP:USE1_input_tokens_global_standard-Units |
-| `models.Anthropic.Claude Opus 5.global_standard.output_per_million` | 25 |
-| `models.Anthropic.Claude Opus 5.global_standard.output_usagetype` | USE1-MP:USE1_output_tokens_global_standard-Units |
-| `models.Anthropic.Claude Opus 5.standard.cache_read_per_million` | 0.55 |
-| `models.Anthropic.Claude Opus 5.standard.cache_read_usagetype` | USE1-MP:USE1_cache_read_tokens_standard-Units |
-| `models.Anthropic.Claude Opus 5.standard.cache_write_per_million` | 6.875 |
-| `models.Anthropic.Claude Opus 5.standard.cache_write_usagetype` | USE1-MP:USE1_cache_write_tokens_standard-Units |
-| `models.Anthropic.Claude Opus 5.standard.input_per_million` | 5.5 |
-| `models.Anthropic.Claude Opus 5.standard.input_usagetype` | USE1-MP:USE1_input_tokens_standard-Units |
-| `models.Anthropic.Claude Opus 5.standard.output_per_million` | 27.5 |
-| `models.Anthropic.Claude Opus 5.standard.output_usagetype` | USE1-MP:USE1_output_tokens_standard-Units |
-| `models.Anthropic.Claude Sonnet 4.5.batch.input_per_million` | 1.65 |
-| `models.Anthropic.Claude Sonnet 4.5.batch.input_usagetype` | USE1-MP:USE1_InputTokenCount_Batch-Units |
-| `models.Anthropic.Claude Sonnet 4.5.batch.output_per_million` | 8.25 |
-| `models.Anthropic.Claude Sonnet 4.5.batch.output_usagetype` | USE1-MP:USE1_OutputTokenCount_Batch-Units |
-| `models.Anthropic.Claude Sonnet 4.5.global_batch.input_per_million` | 1.5 |
-| `models.Anthropic.Claude Sonnet 4.5.global_batch.input_usagetype` | USE1-MP:USE1_InputTokenCount_Global_Batch-Units |
-| `models.Anthropic.Claude Sonnet 4.5.global_batch.output_per_million` | 7.5 |
-| `models.Anthropic.Claude Sonnet 4.5.global_batch.output_usagetype` | USE1-MP:USE1_OutputTokenCount_Global_Batch-Units |
-| `models.Anthropic.Claude Sonnet 4.5.global_standard.cache_read_per_million` | 0.3 |
-| `models.Anthropic.Claude Sonnet 4.5.global_standard.cache_read_usagetype` | USE1-MP:USE1_CacheReadInputTokenCount_Global-Units |
-| `models.Anthropic.Claude Sonnet 4.5.global_standard.cache_write_per_million` | 3.75 |
-| `models.Anthropic.Claude Sonnet 4.5.global_standard.cache_write_usagetype` | USE1-MP:USE1_CacheWriteInputTokenCount_Global-Units |
-| `models.Anthropic.Claude Sonnet 4.5.global_standard.input_per_million` | 3 |
-| `models.Anthropic.Claude Sonnet 4.5.global_standard.input_usagetype` | USE1-MP:USE1_InputTokenCount_Global-Units |
-| `models.Anthropic.Claude Sonnet 4.5.global_standard.output_per_million` | 15 |
-| `models.Anthropic.Claude Sonnet 4.5.global_standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount_Global-Units |
-| `models.Anthropic.Claude Sonnet 4.5.standard.cache_read_per_million` | 0.33 |
-| `models.Anthropic.Claude Sonnet 4.5.standard.cache_read_usagetype` | USE1-MP:USE1_CacheReadInputTokenCount-Units |
-| `models.Anthropic.Claude Sonnet 4.5.standard.cache_write_per_million` | 4.125 |
-| `models.Anthropic.Claude Sonnet 4.5.standard.cache_write_usagetype` | USE1-MP:USE1_CacheWriteInputTokenCount-Units |
-| `models.Anthropic.Claude Sonnet 4.5.standard.input_per_million` | 3.3 |
-| `models.Anthropic.Claude Sonnet 4.5.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
-| `models.Anthropic.Claude Sonnet 4.5.standard.output_per_million` | 16.5 |
-| `models.Anthropic.Claude Sonnet 4.5.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
-| `models.Anthropic.Claude Sonnet 4.6.batch.input_per_million` | 1.65 |
-| `models.Anthropic.Claude Sonnet 4.6.batch.input_usagetype` | USE1-MP:USE1_InputTokenCount_Batch-Units |
-| `models.Anthropic.Claude Sonnet 4.6.batch.output_per_million` | 8.25 |
-| `models.Anthropic.Claude Sonnet 4.6.batch.output_usagetype` | USE1-MP:USE1_OutputTokenCount_Batch-Units |
-| `models.Anthropic.Claude Sonnet 4.6.global_batch.input_per_million` | 1.5 |
-| `models.Anthropic.Claude Sonnet 4.6.global_batch.input_usagetype` | USE1-MP:USE1_InputTokenCount_Global_Batch-Units |
-| `models.Anthropic.Claude Sonnet 4.6.global_batch.output_per_million` | 7.5 |
-| `models.Anthropic.Claude Sonnet 4.6.global_batch.output_usagetype` | USE1-MP:USE1_OutputTokenCount_Global_Batch-Units |
-| `models.Anthropic.Claude Sonnet 4.6.global_standard.cache_read_per_million` | 0.3 |
-| `models.Anthropic.Claude Sonnet 4.6.global_standard.cache_read_usagetype` | USE1-MP:USE1_CacheReadInputTokenCount_Global-Units |
-| `models.Anthropic.Claude Sonnet 4.6.global_standard.cache_write_per_million` | 3.75 |
-| `models.Anthropic.Claude Sonnet 4.6.global_standard.cache_write_usagetype` | USE1-MP:USE1_CacheWriteInputTokenCount_Global-Units |
-| `models.Anthropic.Claude Sonnet 4.6.global_standard.input_per_million` | 3 |
-| `models.Anthropic.Claude Sonnet 4.6.global_standard.input_usagetype` | USE1-MP:USE1_InputTokenCount_Global-Units |
-| `models.Anthropic.Claude Sonnet 4.6.global_standard.output_per_million` | 15 |
-| `models.Anthropic.Claude Sonnet 4.6.global_standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount_Global-Units |
-| `models.Anthropic.Claude Sonnet 4.6.standard.cache_read_per_million` | 0.33 |
-| `models.Anthropic.Claude Sonnet 4.6.standard.cache_read_usagetype` | USE1-MP:USE1_CacheReadInputTokenCount-Units |
-| `models.Anthropic.Claude Sonnet 4.6.standard.cache_write_per_million` | 4.125 |
-| `models.Anthropic.Claude Sonnet 4.6.standard.cache_write_usagetype` | USE1-MP:USE1_CacheWriteInputTokenCount-Units |
-| `models.Anthropic.Claude Sonnet 4.6.standard.input_per_million` | 3.3 |
-| `models.Anthropic.Claude Sonnet 4.6.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
-| `models.Anthropic.Claude Sonnet 4.6.standard.output_per_million` | 16.5 |
-| `models.Anthropic.Claude Sonnet 4.6.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
-| `models.Anthropic.Claude Sonnet 4.batch.input_per_million` | 1.5 |
-| `models.Anthropic.Claude Sonnet 4.batch.input_usagetype` | USE1-MP:USE1_InputTokenCount_Batch-Units |
-| `models.Anthropic.Claude Sonnet 4.batch.output_per_million` | 7.5 |
-| `models.Anthropic.Claude Sonnet 4.batch.output_usagetype` | USE1-MP:USE1_OutputTokenCount_Batch-Units |
-| `models.Anthropic.Claude Sonnet 4.global_batch.input_per_million` | 1.5 |
-| `models.Anthropic.Claude Sonnet 4.global_batch.input_usagetype` | USE1-Claude4Sonnet-input-tokens-cross-region-global-batch |
-| `models.Anthropic.Claude Sonnet 4.global_batch.output_per_million` | 7.5 |
-| `models.Anthropic.Claude Sonnet 4.global_batch.output_usagetype` | USE1-Claude4Sonnet-output-tokens-cross-region-global-batch |
-| `models.Anthropic.Claude Sonnet 4.global_standard.cache_read_per_million` | 0.3 |
-| `models.Anthropic.Claude Sonnet 4.global_standard.cache_read_usagetype` | USE1-Claude4Sonnet-cache-read-input-token-count-cross-region-global |
-| `models.Anthropic.Claude Sonnet 4.global_standard.cache_write_per_million` | 3.75 |
-| `models.Anthropic.Claude Sonnet 4.global_standard.cache_write_usagetype` | USE1-Claude4Sonnet-cache-write-input-token-count-cross-region-global |
-| `models.Anthropic.Claude Sonnet 4.global_standard.input_per_million` | 3 |
-| `models.Anthropic.Claude Sonnet 4.global_standard.input_usagetype` | USE1-Claude4Sonnet-input-tokens-cross-region-global |
-| `models.Anthropic.Claude Sonnet 4.global_standard.output_per_million` | 15 |
-| `models.Anthropic.Claude Sonnet 4.global_standard.output_usagetype` | USE1-Claude4Sonnet-output-tokens-cross-region-global |
-| `models.Anthropic.Claude Sonnet 4.standard.cache_read_per_million` | 0.3 |
-| `models.Anthropic.Claude Sonnet 4.standard.cache_read_usagetype` | USE1-MP:USE1_CacheReadInputTokenCount-Units |
-| `models.Anthropic.Claude Sonnet 4.standard.cache_write_per_million` | 3.75 |
-| `models.Anthropic.Claude Sonnet 4.standard.cache_write_usagetype` | USE1-MP:USE1_CacheWriteInputTokenCount-Units |
-| `models.Anthropic.Claude Sonnet 4.standard.input_per_million` | 3 |
-| `models.Anthropic.Claude Sonnet 4.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
-| `models.Anthropic.Claude Sonnet 4.standard.output_per_million` | 15 |
-| `models.Anthropic.Claude Sonnet 4.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
 | `models.Anthropic.Claude Sonnet 5.5.global_standard.cache_read_per_million` | 0.1 |
 | `models.Anthropic.Claude Sonnet 5.5.global_standard.cache_read_usagetype` | USE1-MP:USE1_cache_read_tokens_global_standard-Units |
 | `models.Anthropic.Claude Sonnet 5.5.global_standard.cache_write_per_million` | 2.5 |
@@ -823,26 +1259,6 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 | `models.Anthropic.Claude Sonnet 5.5.standard.input_usagetype` | USE1-MP:USE1_input_tokens_standard-Units |
 | `models.Anthropic.Claude Sonnet 5.5.standard.output_per_million` | 11 |
 | `models.Anthropic.Claude Sonnet 5.5.standard.output_usagetype` | USE1-MP:USE1_output_tokens_standard-Units |
-| `models.Anthropic.Claude Sonnet 5.global_standard.cache_read_per_million` | 0.2 |
-| `models.Anthropic.Claude Sonnet 5.global_standard.cache_read_usagetype` | USE1-MP:USE1_cache_read_tokens_global_standard-Units |
-| `models.Anthropic.Claude Sonnet 5.global_standard.cache_write_per_million` | 2.5 |
-| `models.Anthropic.Claude Sonnet 5.global_standard.cache_write_usagetype` | USE1-MP:USE1_cache_write_tokens_global_standard-Units |
-| `models.Anthropic.Claude Sonnet 5.global_standard.input_per_million` | 2 |
-| `models.Anthropic.Claude Sonnet 5.global_standard.input_usagetype` | USE1-MP:USE1_input_tokens_global_standard-Units |
-| `models.Anthropic.Claude Sonnet 5.global_standard.output_per_million` | 10 |
-| `models.Anthropic.Claude Sonnet 5.global_standard.output_usagetype` | USE1-MP:USE1_output_tokens_global_standard-Units |
-| `models.Anthropic.Claude Sonnet 5.standard.cache_read_per_million` | 0.22 |
-| `models.Anthropic.Claude Sonnet 5.standard.cache_read_usagetype` | USE1-MP:USE1_cache_read_tokens_standard-Units |
-| `models.Anthropic.Claude Sonnet 5.standard.cache_write_per_million` | 2.75 |
-| `models.Anthropic.Claude Sonnet 5.standard.cache_write_usagetype` | USE1-MP:USE1_cache_write_tokens_standard-Units |
-| `models.Anthropic.Claude Sonnet 5.standard.input_per_million` | 2.2 |
-| `models.Anthropic.Claude Sonnet 5.standard.input_usagetype` | USE1-MP:USE1_input_tokens_standard-Units |
-| `models.Anthropic.Claude Sonnet 5.standard.output_per_million` | 11 |
-| `models.Anthropic.Claude Sonnet 5.standard.output_usagetype` | USE1-MP:USE1_output_tokens_standard-Units |
-| `models.Cohere.Command Light.standard.input_per_million` | 0.3 |
-| `models.Cohere.Command Light.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
-| `models.Cohere.Command Light.standard.output_per_million` | 0.6 |
-| `models.Cohere.Command Light.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
 | `models.Cohere.Command R+.standard.input_per_million` | 3 |
 | `models.Cohere.Command R+.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
 | `models.Cohere.Command R+.standard.output_per_million` | 15 |
@@ -851,18 +1267,6 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 | `models.Cohere.Command R.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
 | `models.Cohere.Command R.standard.output_per_million` | 1.5 |
 | `models.Cohere.Command R.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
-| `models.Cohere.Command.standard.input_per_million` | 1 |
-| `models.Cohere.Command.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
-| `models.Cohere.Command.standard.output_per_million` | 2 |
-| `models.Cohere.Command.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
-| `models.DeepSeek.DeepSeek V3.1.batch.input_per_million` | 0.29 |
-| `models.DeepSeek.DeepSeek V3.1.batch.input_usagetype` | USE1-deepseek.v3.1-mantle-input-tokens-batch |
-| `models.DeepSeek.DeepSeek V3.1.batch.output_per_million` | 0.84 |
-| `models.DeepSeek.DeepSeek V3.1.batch.output_usagetype` | USE1-deepseek.v3.1-mantle-output-tokens-batch |
-| `models.DeepSeek.DeepSeek V3.1.standard.input_per_million` | 0.58 |
-| `models.DeepSeek.DeepSeek V3.1.standard.input_usagetype` | USE1-deepseek.v3.1-mantle-input-tokens-standard |
-| `models.DeepSeek.DeepSeek V3.1.standard.output_per_million` | 1.68 |
-| `models.DeepSeek.DeepSeek V3.1.standard.output_usagetype` | USE1-deepseek.v3.1-mantle-output-tokens-standard |
 | `models.DeepSeek.DeepSeek v3.2.batch.input_per_million` | 0.31 |
 | `models.DeepSeek.DeepSeek v3.2.batch.input_usagetype` | USE1-deepseek.v3.2-input-tokens-batch |
 | `models.DeepSeek.DeepSeek v3.2.batch.output_per_million` | 0.925 |
@@ -871,18 +1275,6 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 | `models.DeepSeek.DeepSeek v3.2.standard.input_usagetype` | USE1-deepseek.v3.2-input-tokens |
 | `models.DeepSeek.DeepSeek v3.2.standard.output_per_million` | 1.85 |
 | `models.DeepSeek.DeepSeek v3.2.standard.output_usagetype` | USE1-deepseek.v3.2-mantle-output-tokens-standard |
-| `models.DeepSeek.R1.standard.input_per_million` | 1.35 |
-| `models.DeepSeek.R1.standard.input_usagetype` | USE1-DeepSeek-R1-input-tokens |
-| `models.DeepSeek.R1.standard.output_per_million` | 5.4 |
-| `models.DeepSeek.R1.standard.output_usagetype` | USE1-DeepSeek-R1-output-tokens |
-| `models.Google.Gemma 3 12B.batch.input_per_million` | 0.05 |
-| `models.Google.Gemma 3 12B.batch.input_usagetype` | USE1-Gemma-3-12B-IT-input-tokens-batch |
-| `models.Google.Gemma 3 12B.batch.output_per_million` | 0.15 |
-| `models.Google.Gemma 3 12B.batch.output_usagetype` | USE1-Gemma-3-12B-IT-output-tokens-batch |
-| `models.Google.Gemma 3 12B.standard.input_per_million` | 0.09 |
-| `models.Google.Gemma 3 12B.standard.input_usagetype` | USE1-Gemma-3-12B-IT-input-tokens |
-| `models.Google.Gemma 3 12B.standard.output_per_million` | 0.29 |
-| `models.Google.Gemma 3 12B.standard.output_usagetype` | USE1-Gemma-3-12B-IT-output-tokens |
 | `models.Google.Gemma 3 27B.batch.input_per_million` | 0.12 |
 | `models.Google.Gemma 3 27B.batch.input_usagetype` | USE1-Gemma-3-27B-IT-input-tokens-batch |
 | `models.Google.Gemma 3 27B.batch.output_per_million` | 0.19 |
@@ -891,86 +1283,10 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 | `models.Google.Gemma 3 27B.standard.input_usagetype` | USE1-Gemma-3-27B-IT-input-tokens |
 | `models.Google.Gemma 3 27B.standard.output_per_million` | 0.38 |
 | `models.Google.Gemma 3 27B.standard.output_usagetype` | USE1-Gemma-3-27B-IT-output-tokens |
-| `models.Google.Gemma 3 4B.batch.input_per_million` | 0.02 |
-| `models.Google.Gemma 3 4B.batch.input_usagetype` | USE1-Gemma-3-4B-IT-input-tokens-batch |
-| `models.Google.Gemma 3 4B.batch.output_per_million` | 0.04 |
-| `models.Google.Gemma 3 4B.batch.output_usagetype` | USE1-Gemma-3-4B-IT-output-tokens-batch |
-| `models.Google.Gemma 3 4B.standard.input_per_million` | 0.04 |
-| `models.Google.Gemma 3 4B.standard.input_usagetype` | USE1-Gemma-3-4B-IT-input-tokens |
-| `models.Google.Gemma 3 4B.standard.output_per_million` | 0.08 |
-| `models.Google.Gemma 3 4B.standard.output_usagetype` | USE1-Gemma-3-4B-IT-output-tokens |
-| `models.Google.Gemma 4-26B-A4B.batch.input_per_million` | 0.065 |
-| `models.Google.Gemma 4-26B-A4B.batch.input_usagetype` | USE1-google.gemma-4-26b-a4b-mantle-input-tokens-batch |
-| `models.Google.Gemma 4-26B-A4B.batch.output_per_million` | 0.2 |
-| `models.Google.Gemma 4-26B-A4B.batch.output_usagetype` | USE1-google.gemma-4-26b-a4b-mantle-output-tokens-batch |
-| `models.Google.Gemma 4-26B-A4B.standard.input_per_million` | 0.13 |
-| `models.Google.Gemma 4-26B-A4B.standard.input_usagetype` | USE1-google.gemma-4-26b-a4b-mantle-input-tokens-standard |
-| `models.Google.Gemma 4-26B-A4B.standard.output_per_million` | 0.4 |
-| `models.Google.Gemma 4-26B-A4B.standard.output_usagetype` | USE1-google.gemma-4-26b-a4b-mantle-output-tokens-standard |
-| `models.Google.Gemma 4-31B.batch.input_per_million` | 0.07 |
-| `models.Google.Gemma 4-31B.batch.input_usagetype` | USE1-google.gemma-4-31b-mantle-input-tokens-batch |
-| `models.Google.Gemma 4-31B.batch.output_per_million` | 0.2 |
-| `models.Google.Gemma 4-31B.batch.output_usagetype` | USE1-google.gemma-4-31b-mantle-output-tokens-batch |
-| `models.Google.Gemma 4-31B.standard.input_per_million` | 0.14 |
-| `models.Google.Gemma 4-31B.standard.input_usagetype` | USE1-google.gemma-4-31b-mantle-input-tokens-standard |
-| `models.Google.Gemma 4-31B.standard.output_per_million` | 0.4 |
-| `models.Google.Gemma 4-31B.standard.output_usagetype` | USE1-google.gemma-4-31b-mantle-output-tokens-standard |
-| `models.Google.Gemma 4-E2B.batch.input_per_million` | 0.02 |
-| `models.Google.Gemma 4-E2B.batch.input_usagetype` | USE1-google.gemma-4-e2b-mantle-input-tokens-batch |
-| `models.Google.Gemma 4-E2B.batch.output_per_million` | 0.04 |
-| `models.Google.Gemma 4-E2B.batch.output_usagetype` | USE1-google.gemma-4-e2b-mantle-output-tokens-batch |
-| `models.Google.Gemma 4-E2B.standard.input_per_million` | 0.04 |
-| `models.Google.Gemma 4-E2B.standard.input_usagetype` | USE1-google.gemma-4-e2b-mantle-input-tokens-standard |
-| `models.Google.Gemma 4-E2B.standard.output_per_million` | 0.08 |
-| `models.Google.Gemma 4-E2B.standard.output_usagetype` | USE1-google.gemma-4-e2b-mantle-output-tokens-standard |
-| `models.Meta.Llama 2 Chat 13B.standard.input_per_million` | 0.75 |
-| `models.Meta.Llama 2 Chat 13B.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
-| `models.Meta.Llama 2 Chat 13B.standard.output_per_million` | 1 |
-| `models.Meta.Llama 2 Chat 13B.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
-| `models.Meta.Llama 2 Chat 70B.standard.input_per_million` | 1.95 |
-| `models.Meta.Llama 2 Chat 70B.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
-| `models.Meta.Llama 2 Chat 70B.standard.output_per_million` | 2.56 |
-| `models.Meta.Llama 2 Chat 70B.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
-| `models.Meta.Llama 3 70B.standard.input_per_million` | 2.65 |
-| `models.Meta.Llama 3 70B.standard.input_usagetype` | USE1-Llama3-70B-input-tokens |
-| `models.Meta.Llama 3 70B.standard.output_per_million` | 3.5 |
-| `models.Meta.Llama 3 70B.standard.output_usagetype` | USE1-Llama3-70B-output-tokens |
-| `models.Meta.Llama 3 8B.standard.input_per_million` | 0.3 |
-| `models.Meta.Llama 3 8B.standard.input_usagetype` | USE1-Llama3-8B-input-tokens |
-| `models.Meta.Llama 3 8B.standard.output_per_million` | 0.6 |
-| `models.Meta.Llama 3 8B.standard.output_usagetype` | USE1-Llama3-8B-output-tokens |
-| `models.Meta.Llama 3.1 70B.batch.input_per_million` | 0.36 |
-| `models.Meta.Llama 3.1 70B.batch.input_usagetype` | USE1-Llama3-1-70B-input-tokens-batch |
-| `models.Meta.Llama 3.1 70B.batch.output_per_million` | 0.36 |
-| `models.Meta.Llama 3.1 70B.batch.output_usagetype` | USE1-Llama3-1-70B-output-tokens-batch |
-| `models.Meta.Llama 3.1 70B.standard.input_per_million` | 0.72 |
-| `models.Meta.Llama 3.1 70B.standard.input_usagetype` | USE1-Llama3-1-70B-input-tokens |
-| `models.Meta.Llama 3.1 70B.standard.output_per_million` | 0.72 |
-| `models.Meta.Llama 3.1 70B.standard.output_usagetype` | USE1-Llama3-1-70B-output-tokens |
-| `models.Meta.Llama 3.1 8B.batch.input_per_million` | 0.11 |
-| `models.Meta.Llama 3.1 8B.batch.input_usagetype` | USE1-Llama3-1-8B-input-tokens-batch |
-| `models.Meta.Llama 3.1 8B.batch.output_per_million` | 0.11 |
-| `models.Meta.Llama 3.1 8B.batch.output_usagetype` | USE1-Llama3-1-8B-output-tokens-batch |
-| `models.Meta.Llama 3.1 8B.standard.input_per_million` | 0.22 |
-| `models.Meta.Llama 3.1 8B.standard.input_usagetype` | USE1-Llama3-1-8B-input-tokens |
-| `models.Meta.Llama 3.1 8B.standard.output_per_million` | 0.22 |
-| `models.Meta.Llama 3.1 8B.standard.output_usagetype` | USE1-Llama3-1-8B-output-tokens |
-| `models.Meta.Llama 3.2 11B.standard.input_per_million` | 0.16 |
-| `models.Meta.Llama 3.2 11B.standard.input_usagetype` | USE1-Llama3-2-11B-input-tokens |
-| `models.Meta.Llama 3.2 11B.standard.output_per_million` | 0.16 |
-| `models.Meta.Llama 3.2 11B.standard.output_usagetype` | USE1-Llama3-2-11B-output-tokens |
-| `models.Meta.Llama 3.2 1B.standard.input_per_million` | 0.1 |
-| `models.Meta.Llama 3.2 1B.standard.input_usagetype` | USE1-Llama3-2-1B-input-tokens |
-| `models.Meta.Llama 3.2 1B.standard.output_per_million` | 0.1 |
-| `models.Meta.Llama 3.2 1B.standard.output_usagetype` | USE1-Llama3-2-1B-output-tokens |
 | `models.Meta.Llama 3.2 3B.standard.input_per_million` | 0.15 |
 | `models.Meta.Llama 3.2 3B.standard.input_usagetype` | USE1-Llama3-2-3B-input-tokens |
 | `models.Meta.Llama 3.2 3B.standard.output_per_million` | 0.15 |
 | `models.Meta.Llama 3.2 3B.standard.output_usagetype` | USE1-Llama3-2-3B-output-tokens |
-| `models.Meta.Llama 3.2 90B.standard.input_per_million` | 0.72 |
-| `models.Meta.Llama 3.2 90B.standard.input_usagetype` | USE1-Llama3-2-90B-input-tokens |
-| `models.Meta.Llama 3.2 90B.standard.output_per_million` | 0.72 |
-| `models.Meta.Llama 3.2 90B.standard.output_usagetype` | USE1-Llama3-2-90B-output-tokens |
 | `models.Meta.Llama 3.3 70B.batch.input_per_million` | 0.36 |
 | `models.Meta.Llama 3.3 70B.batch.input_usagetype` | USE1-Llama3-3-70B-input-tokens-batch |
 | `models.Meta.Llama 3.3 70B.batch.output_per_million` | 0.36 |
@@ -987,70 +1303,6 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 | `models.Meta.Llama 4 Maverick 17B.standard.input_usagetype` | USE1-Llama4-Maverick-17B-input-tokens |
 | `models.Meta.Llama 4 Maverick 17B.standard.output_per_million` | 0.97 |
 | `models.Meta.Llama 4 Maverick 17B.standard.output_usagetype` | USE1-Llama4-Maverick-17B-output-tokens |
-| `models.Meta.Llama 4 Scout 17B.batch.input_per_million` | 0.085 |
-| `models.Meta.Llama 4 Scout 17B.batch.input_usagetype` | USE1-Llama4-Scout-17B-input-tokens-batch |
-| `models.Meta.Llama 4 Scout 17B.batch.output_per_million` | 0.33 |
-| `models.Meta.Llama 4 Scout 17B.batch.output_usagetype` | USE1-Llama4-Scout-17B-output-tokens-batch |
-| `models.Meta.Llama 4 Scout 17B.standard.input_per_million` | 0.17 |
-| `models.Meta.Llama 4 Scout 17B.standard.input_usagetype` | USE1-Llama4-Scout-17B-input-tokens |
-| `models.Meta.Llama 4 Scout 17B.standard.output_per_million` | 0.66 |
-| `models.Meta.Llama 4 Scout 17B.standard.output_usagetype` | USE1-Llama4-Scout-17B-output-tokens |
-| `models.MiniMax.MiniMax M2.5.batch.input_per_million` | 0.15 |
-| `models.MiniMax.MiniMax M2.5.batch.input_usagetype` | USE1-minimax.minimax-m2.5-input-tokens-batch |
-| `models.MiniMax.MiniMax M2.5.batch.output_per_million` | 0.6 |
-| `models.MiniMax.MiniMax M2.5.batch.output_usagetype` | USE1-minimax.minimax-m2.5-mantle-output-tokens-batch |
-| `models.MiniMax.MiniMax M2.5.standard.input_per_million` | 0.3 |
-| `models.MiniMax.MiniMax M2.5.standard.input_usagetype` | USE1-minimax.minimax-m2.5-input-tokens |
-| `models.MiniMax.MiniMax M2.5.standard.output_per_million` | 1.2 |
-| `models.MiniMax.MiniMax M2.5.standard.output_usagetype` | USE1-minimax.minimax-m2.5-mantle-output-tokens-standard |
-| `models.MiniMax.Minimax M2.1.batch.input_per_million` | 0.15 |
-| `models.MiniMax.Minimax M2.1.batch.input_usagetype` | USE1-minimax.minimax-m2.1-input-tokens-batch |
-| `models.MiniMax.Minimax M2.1.batch.output_per_million` | 0.6 |
-| `models.MiniMax.Minimax M2.1.batch.output_usagetype` | USE1-minimax.minimax-m2.1-mantle-output-tokens-batch |
-| `models.MiniMax.Minimax M2.1.standard.input_per_million` | 0.3 |
-| `models.MiniMax.Minimax M2.1.standard.input_usagetype` | USE1-minimax.minimax-m2.1-input-tokens |
-| `models.MiniMax.Minimax M2.1.standard.output_per_million` | 1.2 |
-| `models.MiniMax.Minimax M2.1.standard.output_usagetype` | USE1-minimax.minimax-m2.1-mantle-output-tokens-standard |
-| `models.MiniMax.Minimax M2.batch.input_per_million` | 0.15 |
-| `models.MiniMax.Minimax M2.batch.input_usagetype` | USE1-Minimax-M2-input-tokens-batch |
-| `models.MiniMax.Minimax M2.batch.output_per_million` | 0.6 |
-| `models.MiniMax.Minimax M2.batch.output_usagetype` | USE1-Minimax-M2-output-tokens-batch |
-| `models.MiniMax.Minimax M2.standard.input_per_million` | 0.3 |
-| `models.MiniMax.Minimax M2.standard.input_usagetype` | USE1-Minimax-M2-input-tokens |
-| `models.MiniMax.Minimax M2.standard.output_per_million` | 1.2 |
-| `models.MiniMax.Minimax M2.standard.output_usagetype` | USE1-Minimax-M2-output-tokens |
-| `models.Mistral AI.Devstral.batch.input_per_million` | 0.2 |
-| `models.Mistral AI.Devstral.batch.input_usagetype` | USE1-mistral.devstral-2-123b-input-tokens-batch |
-| `models.Mistral AI.Devstral.batch.output_per_million` | 1 |
-| `models.Mistral AI.Devstral.batch.output_usagetype` | USE1-mistral.devstral-2-123b-mantle-output-tokens-batch |
-| `models.Mistral AI.Devstral.standard.input_per_million` | 0.4 |
-| `models.Mistral AI.Devstral.standard.input_usagetype` | USE1-mistral.devstral-2-123b-input-tokens |
-| `models.Mistral AI.Devstral.standard.output_per_million` | 2 |
-| `models.Mistral AI.Devstral.standard.output_usagetype` | USE1-mistral.devstral-2-123b-mantle-output-tokens-standard |
-| `models.Mistral AI.Magistral Small 1.2.batch.input_per_million` | 0.25 |
-| `models.Mistral AI.Magistral Small 1.2.batch.input_usagetype` | USE1-Magistral-Small-2509-input-tokens-batch |
-| `models.Mistral AI.Magistral Small 1.2.batch.output_per_million` | 0.75 |
-| `models.Mistral AI.Magistral Small 1.2.batch.output_usagetype` | USE1-Magistral-Small-2509-output-tokens-batch |
-| `models.Mistral AI.Magistral Small 1.2.standard.input_per_million` | 0.5 |
-| `models.Mistral AI.Magistral Small 1.2.standard.input_usagetype` | USE1-Magistral-Small-2509-input-tokens |
-| `models.Mistral AI.Magistral Small 1.2.standard.output_per_million` | 1.5 |
-| `models.Mistral AI.Magistral Small 1.2.standard.output_usagetype` | USE1-Magistral-Small-2509-output-tokens |
-| `models.Mistral AI.Ministral 14B 3.0.batch.input_per_million` | 0.1 |
-| `models.Mistral AI.Ministral 14B 3.0.batch.input_usagetype` | USE1-Ministral-3-14b-Instruct-input-tokens-batch |
-| `models.Mistral AI.Ministral 14B 3.0.batch.output_per_million` | 0.1 |
-| `models.Mistral AI.Ministral 14B 3.0.batch.output_usagetype` | USE1-Ministral-3-14b-Instruct-output-tokens-batch |
-| `models.Mistral AI.Ministral 14B 3.0.standard.input_per_million` | 0.2 |
-| `models.Mistral AI.Ministral 14B 3.0.standard.input_usagetype` | USE1-Ministral-3-14b-Instruct-input-tokens |
-| `models.Mistral AI.Ministral 14B 3.0.standard.output_per_million` | 0.2 |
-| `models.Mistral AI.Ministral 14B 3.0.standard.output_usagetype` | USE1-Ministral-3-14b-Instruct-output-tokens |
-| `models.Mistral AI.Ministral 3B 3.0.batch.input_per_million` | 0.05 |
-| `models.Mistral AI.Ministral 3B 3.0.batch.input_usagetype` | USE1-Ministral-3-3b-Instruct-input-tokens-batch |
-| `models.Mistral AI.Ministral 3B 3.0.batch.output_per_million` | 0.05 |
-| `models.Mistral AI.Ministral 3B 3.0.batch.output_usagetype` | USE1-Ministral-3-3b-Instruct-output-tokens-batch |
-| `models.Mistral AI.Ministral 3B 3.0.standard.input_per_million` | 0.1 |
-| `models.Mistral AI.Ministral 3B 3.0.standard.input_usagetype` | USE1-Ministral-3-3b-Instruct-input-tokens |
-| `models.Mistral AI.Ministral 3B 3.0.standard.output_per_million` | 0.1 |
-| `models.Mistral AI.Ministral 3B 3.0.standard.output_usagetype` | USE1-Ministral-3-3b-Instruct-output-tokens |
 | `models.Mistral AI.Ministral 8B 3.0.batch.input_per_million` | 0.07 |
 | `models.Mistral AI.Ministral 8B 3.0.batch.input_usagetype` | USE1-Ministral-3-8b-Instruct-input-tokens-batch |
 | `models.Mistral AI.Ministral 8B 3.0.batch.output_per_million` | 0.07 |
@@ -1059,10 +1311,6 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 | `models.Mistral AI.Ministral 8B 3.0.standard.input_usagetype` | USE1-Ministral-3-8b-Instruct-input-tokens |
 | `models.Mistral AI.Ministral 8B 3.0.standard.output_per_million` | 0.15 |
 | `models.Mistral AI.Ministral 8B 3.0.standard.output_usagetype` | USE1-Ministral-3-8b-Instruct-output-tokens |
-| `models.Mistral AI.Mistral 7B.standard.input_per_million` | 0.15 |
-| `models.Mistral AI.Mistral 7B.standard.input_usagetype` | USE1-Mistral7B-input-tokens |
-| `models.Mistral AI.Mistral 7B.standard.output_per_million` | 0.2 |
-| `models.Mistral AI.Mistral 7B.standard.output_usagetype` | USE1-Mistral7B-output-tokens |
 | `models.Mistral AI.Mistral Large 3.batch.input_per_million` | 0.25 |
 | `models.Mistral AI.Mistral Large 3.batch.input_usagetype` | USE1-Mistral-Large-3-675b-Instruct-input-tokens-batch |
 | `models.Mistral AI.Mistral Large 3.batch.output_per_million` | 0.75 |
@@ -1071,58 +1319,6 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 | `models.Mistral AI.Mistral Large 3.standard.input_usagetype` | USE1-Mistral-Large-3-675b-Instruct-input-tokens |
 | `models.Mistral AI.Mistral Large 3.standard.output_per_million` | 1.5 |
 | `models.Mistral AI.Mistral Large 3.standard.output_usagetype` | USE1-Mistral-Large-3-675b-Instruct-output-tokens |
-| `models.Mistral AI.Mistral Large.standard.input_per_million` | 4 |
-| `models.Mistral AI.Mistral Large.standard.input_usagetype` | USE1-MistralLarge-input-tokens |
-| `models.Mistral AI.Mistral Large.standard.output_per_million` | 12 |
-| `models.Mistral AI.Mistral Large.standard.output_usagetype` | USE1-MistralLarge-output-tokens |
-| `models.Mistral AI.Mistral Small.batch.input_per_million` | 0.5 |
-| `models.Mistral AI.Mistral Small.batch.input_usagetype` | USE1-MistralSmall-input-tokens-batch |
-| `models.Mistral AI.Mistral Small.batch.output_per_million` | 1.5 |
-| `models.Mistral AI.Mistral Small.batch.output_usagetype` | USE1-MistralSmall-output-tokens-batch |
-| `models.Mistral AI.Mistral Small.standard.input_per_million` | 1 |
-| `models.Mistral AI.Mistral Small.standard.input_usagetype` | USE1-MistralSmall-input-tokens |
-| `models.Mistral AI.Mistral Small.standard.output_per_million` | 3 |
-| `models.Mistral AI.Mistral Small.standard.output_usagetype` | USE1-MistralSmall-output-tokens |
-| `models.Mistral AI.Mixtral 8x7B.standard.input_per_million` | 0.45 |
-| `models.Mistral AI.Mixtral 8x7B.standard.input_usagetype` | USE1-Mixtral8x7B-input-tokens |
-| `models.Mistral AI.Mixtral 8x7B.standard.output_per_million` | 0.7 |
-| `models.Mistral AI.Mixtral 8x7B.standard.output_usagetype` | USE1-Mixtral8x7B-output-tokens |
-| `models.Mistral AI.Pixtral Large 25.02.standard.input_per_million` | 2 |
-| `models.Mistral AI.Pixtral Large 25.02.standard.input_usagetype` | USE1-PixtralLarge2502-input-tokens |
-| `models.Mistral AI.Pixtral Large 25.02.standard.output_per_million` | 6 |
-| `models.Mistral AI.Pixtral Large 25.02.standard.output_usagetype` | USE1-PixtralLarge2502-output-tokens |
-| `models.Mistral AI.Voxtral Mini 1.0.batch.input_per_million` | 0.02 |
-| `models.Mistral AI.Voxtral Mini 1.0.batch.input_usagetype` | USE1-Voxtral-Mini-3B-2507-input-tokens-batch |
-| `models.Mistral AI.Voxtral Mini 1.0.batch.output_per_million` | 0.02 |
-| `models.Mistral AI.Voxtral Mini 1.0.batch.output_usagetype` | USE1-Voxtral-Mini-3B-2507-output-tokens-batch |
-| `models.Mistral AI.Voxtral Mini 1.0.standard.input_per_million` | 0.04 |
-| `models.Mistral AI.Voxtral Mini 1.0.standard.input_usagetype` | USE1-Voxtral-Mini-3B-2507-input-tokens |
-| `models.Mistral AI.Voxtral Mini 1.0.standard.output_per_million` | 0.04 |
-| `models.Mistral AI.Voxtral Mini 1.0.standard.output_usagetype` | USE1-Voxtral-Mini-3B-2507-output-tokens |
-| `models.Mistral AI.Voxtral Small 1.0.batch.input_per_million` | 0.05 |
-| `models.Mistral AI.Voxtral Small 1.0.batch.input_usagetype` | USE1-Voxtral-Mini-24B-2507-input-tokens-batch |
-| `models.Mistral AI.Voxtral Small 1.0.batch.output_per_million` | 0.15 |
-| `models.Mistral AI.Voxtral Small 1.0.batch.output_usagetype` | USE1-Voxtral-Mini-24B-2507-output-tokens-batch |
-| `models.Mistral AI.Voxtral Small 1.0.standard.input_per_million` | 0.1 |
-| `models.Mistral AI.Voxtral Small 1.0.standard.input_usagetype` | USE1-Voxtral-Mini-24B-2507-input-tokens |
-| `models.Mistral AI.Voxtral Small 1.0.standard.output_per_million` | 0.3 |
-| `models.Mistral AI.Voxtral Small 1.0.standard.output_usagetype` | USE1-Voxtral-Mini-24B-2507-output-tokens |
-| `models.Moonshot AI.Kimi K2 Thinking.batch.input_per_million` | 0.3 |
-| `models.Moonshot AI.Kimi K2 Thinking.batch.input_usagetype` | USE1-Kimi-K2-Thinking-input-tokens-batch |
-| `models.Moonshot AI.Kimi K2 Thinking.batch.output_per_million` | 1.25 |
-| `models.Moonshot AI.Kimi K2 Thinking.batch.output_usagetype` | USE1-Kimi-K2-Thinking-output-tokens-batch |
-| `models.Moonshot AI.Kimi K2 Thinking.standard.input_per_million` | 0.6 |
-| `models.Moonshot AI.Kimi K2 Thinking.standard.input_usagetype` | USE1-Kimi-K2-Thinking-input-tokens |
-| `models.Moonshot AI.Kimi K2 Thinking.standard.output_per_million` | 2.5 |
-| `models.Moonshot AI.Kimi K2 Thinking.standard.output_usagetype` | USE1-Kimi-K2-Thinking-output-tokens |
-| `models.Moonshot AI.Kimi K2.5.batch.input_per_million` | 0.3 |
-| `models.Moonshot AI.Kimi K2.5.batch.input_usagetype` | USE1-moonshotai.kimi-k2.5-input-tokens-batch |
-| `models.Moonshot AI.Kimi K2.5.batch.output_per_million` | 1.5 |
-| `models.Moonshot AI.Kimi K2.5.batch.output_usagetype` | USE1-moonshotai.kimi-k2.5-mantle-output-tokens-batch |
-| `models.Moonshot AI.Kimi K2.5.standard.input_per_million` | 0.6 |
-| `models.Moonshot AI.Kimi K2.5.standard.input_usagetype` | USE1-moonshotai.kimi-k2.5-input-tokens |
-| `models.Moonshot AI.Kimi K2.5.standard.output_per_million` | 3 |
-| `models.Moonshot AI.Kimi K2.5.standard.output_usagetype` | USE1-moonshotai.kimi-k2.5-mantle-output-tokens-standard |
 | `models.Moonshot AI.Kimi K3.batch.input_per_million` | 1.65 |
 | `models.Moonshot AI.Kimi K3.batch.input_usagetype` | USE1-moonshotai.kimi-k3-mantle-input-tokens-batch |
 | `models.Moonshot AI.Kimi K3.batch.output_per_million` | 8.25 |
@@ -1139,66 +1335,18 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 | `models.Moonshot AI.Kimi K3.standard.input_usagetype` | USE1-moonshotai.kimi-k3-mantle-input-tokens-standard |
 | `models.Moonshot AI.Kimi K3.standard.output_per_million` | 16.5 |
 | `models.Moonshot AI.Kimi K3.standard.output_usagetype` | USE1-moonshotai.kimi-k3-mantle-output-tokens-standard |
-| `models.NVIDIA.NVIDIA Nemotron 3 Super 120B A12B.batch.input_per_million` | 0.075 |
-| `models.NVIDIA.NVIDIA Nemotron 3 Super 120B A12B.batch.input_usagetype` | USE1-nvidia.nemotron-super-3-120b-input-tokens-batch |
-| `models.NVIDIA.NVIDIA Nemotron 3 Super 120B A12B.batch.output_per_million` | 0.325 |
-| `models.NVIDIA.NVIDIA Nemotron 3 Super 120B A12B.batch.output_usagetype` | USE1-nvidia.nemotron-super-3-120b-mantle-output-tokens-batch |
-| `models.NVIDIA.NVIDIA Nemotron 3 Super 120B A12B.standard.input_per_million` | 0.15 |
-| `models.NVIDIA.NVIDIA Nemotron 3 Super 120B A12B.standard.input_usagetype` | USE1-nvidia.nemotron-super-3-120b-input-tokens |
-| `models.NVIDIA.NVIDIA Nemotron 3 Super 120B A12B.standard.output_per_million` | 0.65 |
-| `models.NVIDIA.NVIDIA Nemotron 3 Super 120B A12B.standard.output_usagetype` | USE1-nvidia.nemotron-super-3-120b-mantle-output-tokens-standard |
-| `models.NVIDIA.NVIDIA Nemotron Nano 2 VL.batch.input_per_million` | 0.1 |
-| `models.NVIDIA.NVIDIA Nemotron Nano 2 VL.batch.input_usagetype` | USE1-Nemotron-Nano-12B-V2-VL-BF16-input-tokens-batch |
-| `models.NVIDIA.NVIDIA Nemotron Nano 2 VL.batch.output_per_million` | 0.3 |
-| `models.NVIDIA.NVIDIA Nemotron Nano 2 VL.batch.output_usagetype` | USE1-Nemotron-Nano-12B-V2-VL-BF16-output-tokens-batch |
-| `models.NVIDIA.NVIDIA Nemotron Nano 2 VL.standard.input_per_million` | 0.2 |
-| `models.NVIDIA.NVIDIA Nemotron Nano 2 VL.standard.input_usagetype` | USE1-Nemotron-Nano-12B-V2-VL-BF16-input-tokens |
-| `models.NVIDIA.NVIDIA Nemotron Nano 2 VL.standard.output_per_million` | 0.6 |
-| `models.NVIDIA.NVIDIA Nemotron Nano 2 VL.standard.output_usagetype` | USE1-Nemotron-Nano-12B-V2-VL-BF16-output-tokens |
-| `models.NVIDIA.NVIDIA Nemotron Nano 2.batch.input_per_million` | 0.03 |
-| `models.NVIDIA.NVIDIA Nemotron Nano 2.batch.input_usagetype` | USE1-Nemotron-Nano-9B-V2-input-tokens-batch |
-| `models.NVIDIA.NVIDIA Nemotron Nano 2.batch.output_per_million` | 0.12 |
-| `models.NVIDIA.NVIDIA Nemotron Nano 2.batch.output_usagetype` | USE1-Nemotron-Nano-9B-V2-output-tokens-batch |
-| `models.NVIDIA.NVIDIA Nemotron Nano 2.standard.input_per_million` | 0.06 |
-| `models.NVIDIA.NVIDIA Nemotron Nano 2.standard.input_usagetype` | USE1-Nemotron-Nano-9B-V2-input-tokens |
-| `models.NVIDIA.NVIDIA Nemotron Nano 2.standard.output_per_million` | 0.23 |
-| `models.NVIDIA.NVIDIA Nemotron Nano 2.standard.output_usagetype` | USE1-Nemotron-Nano-9B-V2-output-tokens |
-| `models.NVIDIA.Nemotron Nano 3 30B.batch.input_per_million` | 0.03 |
-| `models.NVIDIA.Nemotron Nano 3 30B.batch.input_usagetype` | USE1-Nemotron-Nano-3-30B-input-tokens-batch |
-| `models.NVIDIA.Nemotron Nano 3 30B.batch.output_per_million` | 0.12 |
-| `models.NVIDIA.Nemotron Nano 3 30B.batch.output_usagetype` | USE1-Nemotron-Nano-3-30B-output-tokens-batch |
-| `models.NVIDIA.Nemotron Nano 3 30B.standard.input_per_million` | 0.06 |
-| `models.NVIDIA.Nemotron Nano 3 30B.standard.input_usagetype` | USE1-Nemotron-Nano-3-30B-input-tokens |
-| `models.NVIDIA.Nemotron Nano 3 30B.standard.output_per_million` | 0.24 |
-| `models.NVIDIA.Nemotron Nano 3 30B.standard.output_usagetype` | USE1-Nemotron-Nano-3-30B-output-tokens |
-| `models.OpenAI.GPT OSS Safeguard 120B.batch.input_per_million` | 0.07 |
-| `models.OpenAI.GPT OSS Safeguard 120B.batch.input_usagetype` | USE1-GPT-OSS-Safeguard-120B-input-tokens-batch |
-| `models.OpenAI.GPT OSS Safeguard 120B.batch.output_per_million` | 0.3 |
-| `models.OpenAI.GPT OSS Safeguard 120B.batch.output_usagetype` | USE1-GPT-OSS-Safeguard-120B-output-tokens-batch |
-| `models.OpenAI.GPT OSS Safeguard 120B.standard.input_per_million` | 0.15 |
-| `models.OpenAI.GPT OSS Safeguard 120B.standard.input_usagetype` | USE1-GPT-OSS-Safeguard-120B-input-tokens |
-| `models.OpenAI.GPT OSS Safeguard 120B.standard.output_per_million` | 0.6 |
-| `models.OpenAI.GPT OSS Safeguard 120B.standard.output_usagetype` | USE1-GPT-OSS-Safeguard-120B-output-tokens |
-| `models.OpenAI.GPT OSS Safeguard 20B.batch.input_per_million` | 0.03 |
-| `models.OpenAI.GPT OSS Safeguard 20B.batch.input_usagetype` | USE1-GPT-OSS-Safeguard-20B-input-tokens-batch |
-| `models.OpenAI.GPT OSS Safeguard 20B.batch.output_per_million` | 0.1 |
-| `models.OpenAI.GPT OSS Safeguard 20B.batch.output_usagetype` | USE1-GPT-OSS-Safeguard-20B-output-tokens-batch |
-| `models.OpenAI.GPT OSS Safeguard 20B.standard.input_per_million` | 0.07 |
-| `models.OpenAI.GPT OSS Safeguard 20B.standard.input_usagetype` | USE1-GPT-OSS-Safeguard-20B-input-tokens |
-| `models.OpenAI.GPT OSS Safeguard 20B.standard.output_per_million` | 0.2 |
-| `models.OpenAI.GPT OSS Safeguard 20B.standard.output_usagetype` | USE1-GPT-OSS-Safeguard-20B-output-tokens |
-| `models.OpenAI.GPT-6 Astra.global_standard.cache_read_per_million` | 1 |
-| `models.OpenAI.GPT-6 Astra.global_standard.cache_read_usagetype` | USE1-MP:USE1_cache_read_tokens_global_standard-Units |
-| `models.OpenAI.GPT-6 Astra.global_standard.input_per_million` | 10 |
-| `models.OpenAI.GPT-6 Astra.global_standard.input_usagetype` | USE1-MP:USE1_input_tokens_global_standard-Units |
-| `models.OpenAI.GPT-6 Astra.global_standard.output_per_million` | 50 |
-| `models.OpenAI.GPT-6 Astra.global_standard.output_usagetype` | USE1-MP:USE1_output_tokens_global_standard-Units |
-| `models.OpenAI.GPT-6 Astra.standard.cache_read_per_million` | 1.1 |
-| `models.OpenAI.GPT-6 Astra.standard.cache_read_usagetype` | USE1-MP:USE1_cache_read_tokens_standard-Units |
-| `models.OpenAI.GPT-6 Astra.standard.input_per_million` | 11 |
-| `models.OpenAI.GPT-6 Astra.standard.input_usagetype` | USE1-MP:USE1_input_tokens_standard-Units |
-| `models.OpenAI.GPT-6 Astra.standard.output_per_million` | 55 |
-| `models.OpenAI.GPT-6 Astra.standard.output_usagetype` | USE1-MP:USE1_output_tokens_standard-Units |
+| `models.OpenAI.GPT-6.2 Sol.global_standard.cache_read_per_million` | 0.1 |
+| `models.OpenAI.GPT-6.2 Sol.global_standard.cache_read_usagetype` | USE1-MP:USE1_cache_read_tokens_global_standard-Units |
+| `models.OpenAI.GPT-6.2 Sol.global_standard.input_per_million` | 2 |
+| `models.OpenAI.GPT-6.2 Sol.global_standard.input_usagetype` | USE1-MP:USE1_input_tokens_global_standard-Units |
+| `models.OpenAI.GPT-6.2 Sol.global_standard.output_per_million` | 10 |
+| `models.OpenAI.GPT-6.2 Sol.global_standard.output_usagetype` | USE1-MP:USE1_output_tokens_global_standard-Units |
+| `models.OpenAI.GPT-6.2 Sol.standard.cache_read_per_million` | 0.11 |
+| `models.OpenAI.GPT-6.2 Sol.standard.cache_read_usagetype` | USE1-MP:USE1_cache_read_tokens_standard-Units |
+| `models.OpenAI.GPT-6.2 Sol.standard.input_per_million` | 2.2 |
+| `models.OpenAI.GPT-6.2 Sol.standard.input_usagetype` | USE1-MP:USE1_input_tokens_standard-Units |
+| `models.OpenAI.GPT-6.2 Sol.standard.output_per_million` | 11 |
+| `models.OpenAI.GPT-6.2 Sol.standard.output_usagetype` | USE1-MP:USE1_output_tokens_standard-Units |
 | `models.OpenAI.gpt-oss-120b.batch.input_per_million` | 0.075 |
 | `models.OpenAI.gpt-oss-120b.batch.input_usagetype` | USE1-gpt-oss-120b-input-tokens-batch |
 | `models.OpenAI.gpt-oss-120b.batch.output_per_million` | 0.3 |
@@ -1215,70 +1363,6 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 | `models.OpenAI.gpt-oss-20b.standard.input_usagetype` | USE1-gpt-oss-20b-input-tokens |
 | `models.OpenAI.gpt-oss-20b.standard.output_per_million` | 0.3 |
 | `models.OpenAI.gpt-oss-20b.standard.output_usagetype` | USE1-gpt-oss-20b-output-tokens |
-| `models.Writer.Palmyra X4.standard.input_per_million` | 2.5 |
-| `models.Writer.Palmyra X4.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
-| `models.Writer.Palmyra X4.standard.output_per_million` | 10 |
-| `models.Writer.Palmyra X4.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
-| `models.Writer.Palmyra X5.standard.input_per_million` | 0.6 |
-| `models.Writer.Palmyra X5.standard.input_usagetype` | USE1-MP:USE1_InputTokenCount-Units |
-| `models.Writer.Palmyra X5.standard.output_per_million` | 6 |
-| `models.Writer.Palmyra X5.standard.output_usagetype` | USE1-MP:USE1_OutputTokenCount-Units |
-| `models.Writer.Writer Palmyra Vision 7B.batch.input_per_million` | 0.075 |
-| `models.Writer.Writer Palmyra Vision 7B.batch.input_usagetype` | USE1-writer.palmyra-vision-7b-input-tokens-batch |
-| `models.Writer.Writer Palmyra Vision 7B.batch.output_per_million` | 0.3 |
-| `models.Writer.Writer Palmyra Vision 7B.batch.output_usagetype` | USE1-writer.palmyra-vision-7b-mantle-output-tokens-batch |
-| `models.Writer.Writer Palmyra Vision 7B.standard.input_per_million` | 0.15 |
-| `models.Writer.Writer Palmyra Vision 7B.standard.input_usagetype` | USE1-writer.palmyra-vision-7b-input-tokens |
-| `models.Writer.Writer Palmyra Vision 7B.standard.output_per_million` | 0.6 |
-| `models.Writer.Writer Palmyra Vision 7B.standard.output_usagetype` | USE1-writer.palmyra-vision-7b-mantle-output-tokens-standard |
-| `models.Zhipu AI (GLM).GLM 4.7 Flash.batch.input_per_million` | 0.035 |
-| `models.Zhipu AI (GLM).GLM 4.7 Flash.batch.input_usagetype` | USE1-zai.glm-4.7-flash-input-tokens-batch |
-| `models.Zhipu AI (GLM).GLM 4.7 Flash.batch.output_per_million` | 0.2 |
-| `models.Zhipu AI (GLM).GLM 4.7 Flash.batch.output_usagetype` | USE1-zai.glm-4.7-flash-mantle-output-tokens-batch |
-| `models.Zhipu AI (GLM).GLM 4.7 Flash.standard.input_per_million` | 0.07 |
-| `models.Zhipu AI (GLM).GLM 4.7 Flash.standard.input_usagetype` | USE1-zai.glm-4.7-flash-input-tokens |
-| `models.Zhipu AI (GLM).GLM 4.7 Flash.standard.output_per_million` | 0.4 |
-| `models.Zhipu AI (GLM).GLM 4.7 Flash.standard.output_usagetype` | USE1-zai.glm-4.7-flash-mantle-output-tokens-standard |
-| `models.Zhipu AI (GLM).GLM 4.7.batch.input_per_million` | 0.3 |
-| `models.Zhipu AI (GLM).GLM 4.7.batch.input_usagetype` | USE1-zai.glm-4.7-input-tokens-batch |
-| `models.Zhipu AI (GLM).GLM 4.7.batch.output_per_million` | 1.1 |
-| `models.Zhipu AI (GLM).GLM 4.7.batch.output_usagetype` | USE1-zai.glm-4.7-mantle-output-tokens-batch |
-| `models.Zhipu AI (GLM).GLM 4.7.standard.input_per_million` | 0.6 |
-| `models.Zhipu AI (GLM).GLM 4.7.standard.input_usagetype` | USE1-zai.glm-4.7-input-tokens |
-| `models.Zhipu AI (GLM).GLM 4.7.standard.output_per_million` | 2.2 |
-| `models.Zhipu AI (GLM).GLM 4.7.standard.output_usagetype` | USE1-zai.glm-4.7-mantle-output-tokens-standard |
-| `models.Zhipu AI (GLM).GLM 5.batch.input_per_million` | 0.5 |
-| `models.Zhipu AI (GLM).GLM 5.batch.input_usagetype` | USE1-zai.glm5-input-tokens-batch |
-| `models.Zhipu AI (GLM).GLM 5.batch.output_per_million` | 1.6 |
-| `models.Zhipu AI (GLM).GLM 5.batch.output_usagetype` | USE1-zai.glm5-mantle-output-tokens-batch |
-| `models.Zhipu AI (GLM).GLM 5.standard.input_per_million` | 1 |
-| `models.Zhipu AI (GLM).GLM 5.standard.input_usagetype` | USE1-zai.glm5-input-tokens |
-| `models.Zhipu AI (GLM).GLM 5.standard.output_per_million` | 3.2 |
-| `models.Zhipu AI (GLM).GLM 5.standard.output_usagetype` | USE1-zai.glm5-mantle-output-tokens-standard |
-| `models.xAI.Grok 4.3.batch.cache_read_per_million` | 0.1 |
-| `models.xAI.Grok 4.3.batch.cache_read_usagetype` | USE1-xai.grok-4.3-mantle-cache-read-tokens-batch |
-| `models.xAI.Grok 4.3.batch.input_per_million` | 0.625 |
-| `models.xAI.Grok 4.3.batch.input_usagetype` | USE1-xai.grok-4.3-mantle-input-tokens-batch |
-| `models.xAI.Grok 4.3.batch.output_per_million` | 1.25 |
-| `models.xAI.Grok 4.3.batch.output_usagetype` | USE1-xai.grok-4.3-mantle-output-tokens-batch |
-| `models.xAI.Grok 4.3.standard.cache_read_per_million` | 0.2 |
-| `models.xAI.Grok 4.3.standard.cache_read_usagetype` | USE1-xai.grok-4.3-mantle-cache-read-tokens-standard |
-| `models.xAI.Grok 4.3.standard.input_per_million` | 1.25 |
-| `models.xAI.Grok 4.3.standard.input_usagetype` | USE1-xai.grok-4.3-mantle-input-tokens-standard |
-| `models.xAI.Grok 4.3.standard.output_per_million` | 2.5 |
-| `models.xAI.Grok 4.3.standard.output_usagetype` | USE1-xai.grok-4.3-mantle-output-tokens-standard |
-| `models.xAI.Grok 4.6.global_standard.cache_read_per_million` | 0.5 |
-| `models.xAI.Grok 4.6.global_standard.cache_read_usagetype` | USE1-xai.grok-4.6-mantle-cache-read-tokens-global-standard |
-| `models.xAI.Grok 4.6.global_standard.input_per_million` | 2 |
-| `models.xAI.Grok 4.6.global_standard.input_usagetype` | USE1-xai.grok-4.6-mantle-input-tokens-global-standard |
-| `models.xAI.Grok 4.6.global_standard.output_per_million` | 6 |
-| `models.xAI.Grok 4.6.global_standard.output_usagetype` | USE1-xai.grok-4.6-mantle-output-tokens-global-standard |
-| `models.xAI.Grok 4.6.standard.cache_read_per_million` | 0.55 |
-| `models.xAI.Grok 4.6.standard.cache_read_usagetype` | USE1-xai.grok-4.6-mantle-cache-read-tokens-standard |
-| `models.xAI.Grok 4.6.standard.input_per_million` | 2.2 |
-| `models.xAI.Grok 4.6.standard.input_usagetype` | USE1-xai.grok-4.6-mantle-input-tokens-standard |
-| `models.xAI.Grok 4.6.standard.output_per_million` | 6.6 |
-| `models.xAI.Grok 4.6.standard.output_usagetype` | USE1-xai.grok-4.6-mantle-output-tokens-standard |
 | `models.xAI.Grok 4.7.batch.input_per_million` | 1.1 |
 | `models.xAI.Grok 4.7.batch.input_usagetype` | USE1-xai.grok-4.7-mantle-input-tokens-batch |
 | `models.xAI.Grok 4.7.batch.output_per_million` | 3.3 |
@@ -1352,7 +1436,7 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 
 ### `ec2`
 
-36 regions; 1249 priced field(s) in `us-east-1`.
+36 regions; 1288 priced field(s) in `us-east-1`.
 
 | Field | Value |
 |---|---|
@@ -1812,6 +1896,24 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 | `i8ge.6xlarge.hourly_price` | 2.8476 |
 | `i8ge.large.hourly_price` | 0.2373 |
 | `i8ge.xlarge.hourly_price` | 0.4746 |
+| `i9g.12xlarge.hourly_price` | 4.9416 |
+| `i9g.16xlarge.hourly_price` | 6.5888 |
+| `i9g.24xlarge.hourly_price` | 9.8832 |
+| `i9g.2xlarge.hourly_price` | 0.8236 |
+| `i9g.48xlarge.hourly_price` | 19.7664 |
+| `i9g.4xlarge.hourly_price` | 1.6472 |
+| `i9g.8xlarge.hourly_price` | 3.2944 |
+| `i9g.large.hourly_price` | 0.2059 |
+| `i9g.xlarge.hourly_price` | 0.4118 |
+| `i9ge.12xlarge.hourly_price` | 6.5496 |
+| `i9ge.18xlarge.hourly_price` | 9.8244 |
+| `i9ge.24xlarge.hourly_price` | 13.0992 |
+| `i9ge.2xlarge.hourly_price` | 1.0916 |
+| `i9ge.3xlarge.hourly_price` | 1.6374 |
+| `i9ge.48xlarge.hourly_price` | 26.1984 |
+| `i9ge.6xlarge.hourly_price` | 3.2748 |
+| `i9ge.large.hourly_price` | 0.2729 |
+| `i9ge.xlarge.hourly_price` | 0.5458 |
 | `im4gn.16xlarge.hourly_price` | 5.82067 |
 | `im4gn.2xlarge.hourly_price` | 0.72758 |
 | `im4gn.4xlarge.hourly_price` | 1.45517 |
@@ -2175,6 +2277,7 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 | `p4de.24xlarge.hourly_price` | 27.4471 |
 | `p5.48xlarge.hourly_price` | 55.04 |
 | `p5.4xlarge.hourly_price` | 6.88 |
+| `p5e.48xlarge.hourly_price` | 63.296 |
 | `p5en.48xlarge.hourly_price` | 63.296 |
 | `p6-b200.48xlarge.hourly_price` | 113.933 |
 | `p6-b300.48xlarge.hourly_price` | 142.416 |
@@ -2527,6 +2630,10 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 | `t8i.micro.hourly_price` | 0.01248 |
 | `t8i.nano.hourly_price` | 0.00624 |
 | `t8i.small.hourly_price` | 0.02496 |
+| `t9g.medium.hourly_price` | 0.04166 |
+| `t9g.micro.hourly_price` | 0.01042 |
+| `t9g.nano.hourly_price` | 0.00521 |
+| `t9g.small.hourly_price` | 0.02083 |
 | `trn1.2xlarge.hourly_price` | 1.34375 |
 | `trn1.32xlarge.hourly_price` | 21.5 |
 | `trn1n.32xlarge.hourly_price` | 24.78 |
@@ -2599,6 +2706,22 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 | `x8i.96xlarge.hourly_price` | 48.7444 |
 | `x8i.large.hourly_price` | 0.21883 |
 | `x8i.xlarge.hourly_price` | 0.43766 |
+| `x9g.12xlarge.hourly_price` | 5.86176 |
+| `x9g.24xlarge.hourly_price` | 11.7235 |
+| `x9g.2xlarge.hourly_price` | 0.97696 |
+| `x9g.48xlarge.hourly_price` | 23.447 |
+| `x9g.4xlarge.hourly_price` | 1.95392 |
+| `x9g.large.hourly_price` | 0.24424 |
+| `x9g.medium.hourly_price` | 0.12212 |
+| `x9g.xlarge.hourly_price` | 0.48848 |
+| `x9gd.12xlarge.hourly_price` | 6.74112 |
+| `x9gd.24xlarge.hourly_price` | 13.4822 |
+| `x9gd.2xlarge.hourly_price` | 1.12352 |
+| `x9gd.48xlarge.hourly_price` | 26.9645 |
+| `x9gd.4xlarge.hourly_price` | 2.24704 |
+| `x9gd.large.hourly_price` | 0.28088 |
+| `x9gd.medium.hourly_price` | 0.14044 |
+| `x9gd.xlarge.hourly_price` | 0.56176 |
 | `z1d.12xlarge.hourly_price` | 4.464 |
 | `z1d.2xlarge.hourly_price` | 0.744 |
 | `z1d.3xlarge.hourly_price` | 1.116 |
@@ -3087,7 +3210,7 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 
 ### `rds`
 
-36 regions; 1227 priced field(s) in `us-east-1`.
+36 regions; 1254 priced field(s) in `us-east-1`.
 
 | Field | Value |
 |---|---|
@@ -3347,6 +3470,15 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 | `mariadb.db.r8gd.8xlarge.hourly_price` | 4.368 |
 | `mariadb.db.r8gd.large.hourly_price` | 0.273 |
 | `mariadb.db.r8gd.xlarge.hourly_price` | 0.546 |
+| `mariadb.db.r9g.12xlarge.hourly_price` | 5.7648 |
+| `mariadb.db.r9g.16xlarge.hourly_price` | 7.6864 |
+| `mariadb.db.r9g.24xlarge.hourly_price` | 11.5296 |
+| `mariadb.db.r9g.2xlarge.hourly_price` | 0.9608 |
+| `mariadb.db.r9g.48xlarge.hourly_price` | 23.0592 |
+| `mariadb.db.r9g.4xlarge.hourly_price` | 1.9216 |
+| `mariadb.db.r9g.8xlarge.hourly_price` | 3.8432 |
+| `mariadb.db.r9g.large.hourly_price` | 0.2402 |
+| `mariadb.db.r9g.xlarge.hourly_price` | 0.4804 |
 | `mariadb.db.t2.2xlarge.hourly_price` | 0.544 |
 | `mariadb.db.t2.large.hourly_price` | 0.136 |
 | `mariadb.db.t2.medium.hourly_price` | 0.068 |
@@ -3642,6 +3774,15 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 | `mysql.db.r8gd.8xlarge.hourly_price` | 4.368 |
 | `mysql.db.r8gd.large.hourly_price` | 0.273 |
 | `mysql.db.r8gd.xlarge.hourly_price` | 0.546 |
+| `mysql.db.r9g.12xlarge.hourly_price` | 5.7648 |
+| `mysql.db.r9g.16xlarge.hourly_price` | 7.6864 |
+| `mysql.db.r9g.24xlarge.hourly_price` | 11.5296 |
+| `mysql.db.r9g.2xlarge.hourly_price` | 0.9608 |
+| `mysql.db.r9g.48xlarge.hourly_price` | 23.0592 |
+| `mysql.db.r9g.4xlarge.hourly_price` | 1.9216 |
+| `mysql.db.r9g.8xlarge.hourly_price` | 3.8432 |
+| `mysql.db.r9g.large.hourly_price` | 0.2402 |
+| `mysql.db.r9g.xlarge.hourly_price` | 0.4804 |
 | `mysql.db.t1.micro.hourly_price` | 0.025 |
 | `mysql.db.t2.2xlarge.hourly_price` | 0.544 |
 | `mysql.db.t2.large.hourly_price` | 0.136 |
@@ -4194,6 +4335,15 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 | `postgres.db.r8gd.8xlarge.hourly_price` | 4.368 |
 | `postgres.db.r8gd.large.hourly_price` | 0.273 |
 | `postgres.db.r8gd.xlarge.hourly_price` | 0.546 |
+| `postgres.db.r9g.12xlarge.hourly_price` | 5.7648 |
+| `postgres.db.r9g.16xlarge.hourly_price` | 7.6864 |
+| `postgres.db.r9g.24xlarge.hourly_price` | 11.5296 |
+| `postgres.db.r9g.2xlarge.hourly_price` | 0.9608 |
+| `postgres.db.r9g.48xlarge.hourly_price` | 23.0592 |
+| `postgres.db.r9g.4xlarge.hourly_price` | 1.9216 |
+| `postgres.db.r9g.8xlarge.hourly_price` | 3.8432 |
+| `postgres.db.r9g.large.hourly_price` | 0.2402 |
+| `postgres.db.r9g.xlarge.hourly_price` | 0.4804 |
 | `postgres.db.t1.micro.hourly_price` | 0.026 |
 | `postgres.db.t2.2xlarge.hourly_price` | 0.58 |
 | `postgres.db.t2.large.hourly_price` | 0.145 |

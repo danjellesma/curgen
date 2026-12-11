@@ -4,7 +4,15 @@
 
 Generated from `pricing/aws_pricing.schema.json`, the contract for the pricing data in `pricing/aws_pricing.json`. It lists every key `PricingLoader` reads; `tests/test_pricing_schema.py` fails if the loader and the schema disagree in either direction. `scripts/import_pricing.py` validates a new pricing artifact against it before the artifact replaces the bundled one.
 
-Paths are relative to `services.<service>.<region>`. `<key>` is a map key: an instance type, engine, node type or memory size. **Required** means a complete region block must carry the key unless the artifact lists it in `provenance.omitted`; *planned* keys are requested but not read yet. Each exported service's AWS offer must be dated in `provenance.offers`.
+Paths are relative to `services.<service>.<region>`, except the `platform_premiums` section, which is a top-level sibling of `services`. `<key>` is a map key: an instance type, engine, node type or memory size. **Required** means a complete region block must carry the key unless the artifact lists it in `provenance.omitted`; *planned* keys are requested but not read yet. Each exported service's AWS offer must be dated in `provenance.offers`.
+
+## `platform_premiums`
+
+Top-level and not per region: the delta that turns an EC2 instance type's Linux/Shared `hourly_price` into its rate on another operating system and tenancy. A type present has that platform; a type absent has no rate for it and CURGen falls back to the Linux/Shared rate with a diagnostic.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `platform_premiums.ec2.<key>.<key>.<key>` | no | USD per hour added to the Linux/Shared rate | 0 < x < 1000 |
 
 ## `apigateway`
 
@@ -88,12 +96,11 @@ AWS offer: `AmazonEC2`.
 
 AWS offer: `AmazonEC2`.
 
-Map of instance type to its Linux/Shared on-demand price plus optional per-platform rates. Every type AWS sells in the region.
+Map of instance type to its Linux/Shared on-demand price. Every type AWS sells in the region. Other operating systems and tenancies are priced from the top-level platform_premiums.
 
 | Path | Required | Unit | Bounds |
 |---|---|---|---|
 | `<key>.hourly_price` | yes | USD per hour | 0 < x < 1000 |
-| `<key>.platforms.<key>.<key>` | no | USD per hour | 0 < x < 1000 |
 
 ## `ecs`
 

@@ -475,20 +475,30 @@ class TestEC2Decomposition:
         assert abs(sum_line_items(items) - wrapper_price) < 1e-9
 
 
-def _platform_loader(tmp_path: Path, ec2_region_data: dict[str, Any]) -> PricingLoader:
-    """Build a loader over a one-region snapshot with the given EC2 entries."""
-    data = {
-        "version": "2.2.0",
-        "last_updated": "2026-12-01",
+def _platform_loader(
+    tmp_path: Path,
+    ec2_region_data: dict[str, Any],
+    premiums: dict[str, Any] | None = None,
+) -> PricingLoader:
+    """Build a loader over a one-region schema-2.4.0 snapshot with the given EC2 entries.
+
+    ``premiums`` is the ``platform_premiums.ec2`` map (operating system -> tenancy ->
+    instance type -> USD per hour added to the Linux/Shared rate).
+    """
+    data: dict[str, Any] = {
+        "version": "2.4.0",
+        "last_updated": "2026-12-11",
         "services": {"ec2": {REGION: ec2_region_data}},
     }
+    if premiums is not None:
+        data["platform_premiums"] = {"ec2": premiums}
     path = tmp_path / "aws_pricing.json"
     path.write_text(json.dumps(data))
     return PricingLoader(pricing_file=path)
 
 
 class TestEC2PlatformPricing:
-    """``price_ec2`` honours per-operating-system and per-tenancy rates."""
+    """``price_ec2`` adds the per-type platform premium to the Linux/Shared rate."""
 
     def test_linux_shared_uses_hourly_price(self, tmp_path: Path) -> None:
         loader = _platform_loader(tmp_path, {"m5.large": {"hourly_price": 0.096}})
@@ -497,10 +507,11 @@ class TestEC2PlatformPricing:
         assert items[0].rate == Decimal("0.096")
         assert loader.fallbacks == []
 
-    def test_windows_shared_override(self, tmp_path: Path) -> None:
+    def test_windows_shared_adds_the_type_premium(self, tmp_path: Path) -> None:
         loader = _platform_loader(
             tmp_path,
-            {"m5.large": {"hourly_price": 0.096, "platforms": {"Windows": {"Shared": 0.188}}}},
+            {"m5.large": {"hourly_price": 0.096}},
+            {"Windows": {"Shared": {"m5.large": 0.092}}},
         )
         items = loader.price_ec2(
             region=REGION,
@@ -510,11 +521,46 @@ class TestEC2PlatformPricing:
         )
         assert len(items) == 1
         item = items[0]
-        assert item.rate == Decimal("0.188")
+        assert item.rate == Decimal("0.188")  # 0.096 Linux + 0.092 premium
         assert item.usage_type == "BoxUsage:m5.large"
         assert item.operation == "RunInstances:0002"
         assert item.unit == "Hrs"
         assert loader.fallbacks == []
+
+    def test_premium_is_the_same_in_every_region(self, tmp_path: Path) -> None:
+        """The premium is per instance type, so it prices the type in any region."""
+        data: dict[str, Any] = {
+            "version": "2.4.0",
+            "last_updated": "2026-12-11",
+            "services": {
+                "ec2": {
+                    "us-east-1": {"m5.large": {"hourly_price": 0.096}},
+                    "eu-west-1": {"m5.large": {"hourly_price": 0.1}},
+                }
+            },
+            "platform_premiums": {"ec2": {"Windows": {"Shared": {"m5.large": 0.092}}}},
+        }
+        path = tmp_path / "aws_pricing.json"
+        path.write_text(json.dumps(data))
+        loader = PricingLoader(pricing_file=path)
+        assert loader.get_hourly_price("ec2", "eu-west-1", "m5.large") == pytest.approx(0.1)
+        assert loader.get_hourly_price("ec2", "eu-west-1", "m5.large", "Windows") == pytest.approx(
+            0.192
+        )
+        assert loader.fallbacks == []
+
+    def test_type_without_a_premium_still_prices_linux(self, tmp_path: Path) -> None:
+        """A premium table that lists other types leaves this type on the Linux rate."""
+        loader = _platform_loader(
+            tmp_path,
+            {"m5.large": {"hourly_price": 0.096}, "m6g.large": {"hourly_price": 0.077}},
+            {"Windows": {"Shared": {"m5.large": 0.092}}},
+        )
+        assert loader.get_hourly_price("ec2", REGION, "m6g.large") == pytest.approx(0.077)
+        assert loader.get_hourly_price("ec2", REGION, "m6g.large", "Windows") == pytest.approx(
+            0.077
+        )
+        assert loader.fallbacks == [("ec2", REGION, "m6g.large.platform_premiums.Windows.Shared")]
 
     @pytest.mark.parametrize(
         ("operating_system", "expected_operation"),
@@ -539,7 +585,7 @@ class TestEC2PlatformPricing:
         assert len(items) == 1
         assert items[0].operation == expected_operation
 
-    def test_missing_platform_rate_falls_back_to_linux(self, tmp_path: Path) -> None:
+    def test_missing_premium_falls_back_to_linux(self, tmp_path: Path) -> None:
         loader = _platform_loader(tmp_path, {"m5.large": {"hourly_price": 0.096}})
         items = loader.price_ec2(
             region=REGION,
@@ -548,17 +594,13 @@ class TestEC2PlatformPricing:
             tenancy="Shared",
         )
         assert items[0].rate == Decimal("0.096")
-        assert loader.fallbacks == [("ec2", REGION, "m5.large.platforms.Windows.Shared")]
+        assert loader.fallbacks == [("ec2", REGION, "m5.large.platform_premiums.Windows.Shared")]
 
     def test_host_tenancy_always_falls_back(self, tmp_path: Path) -> None:
         loader = _platform_loader(
             tmp_path,
-            {
-                "m5.large": {
-                    "hourly_price": 0.096,
-                    "platforms": {"Linux": {"Shared": 0.096, "Dedicated": 0.12}},
-                }
-            },
+            {"m5.large": {"hourly_price": 0.096}},
+            {"Windows": {"Shared": {"m5.large": 0.092}}},
         )
         items = loader.price_ec2(
             region=REGION,
@@ -567,12 +609,13 @@ class TestEC2PlatformPricing:
             tenancy="Host",
         )
         assert items[0].rate == Decimal("0.096")
-        assert loader.fallbacks == [("ec2", REGION, "m5.large.platforms.Linux.Host")]
+        assert loader.fallbacks == [("ec2", REGION, "m5.large.platform_premiums.Linux.Host")]
 
     def test_wrappers_accept_platform_arguments(self, tmp_path: Path) -> None:
         loader = _platform_loader(
             tmp_path,
-            {"m5.large": {"hourly_price": 0.096, "platforms": {"RHEL": {"Shared": 0.2}}}},
+            {"m5.large": {"hourly_price": 0.096}},
+            {"RHEL": {"Shared": {"m5.large": 0.104}}},
         )
         assert loader.get_hourly_price(
             "ec2", REGION, "m5.large", operating_system="RHEL", tenancy="Shared"
@@ -584,35 +627,37 @@ class TestEC2PlatformPricing:
             tenancy="Shared",
         )[0].rate == Decimal("0.2")
 
-    def test_schema_platform_shapes(self) -> None:
+    def test_schema_platform_premium_shapes(self) -> None:
+        """The premium map is top-level, keyed by OS then tenancy then instance type."""
         schema: dict[str, Any] = json.loads(
             (Path(__file__).parent.parent / "pricing" / "aws_pricing.schema.json").read_text()
         )
         validator = jsonschema.Draft202012Validator(
-            {"$ref": "#/$defs/ec2", "$defs": schema["$defs"]}
+            {"$ref": "#/$defs/platform_premiums", "$defs": schema["$defs"]}
         )
 
-        validator.validate(
-            {
-                "m5.large": {
-                    "hourly_price": 0.096,
-                    "platforms": {"Windows": {"Shared": 0.188}, "RHEL": {"Dedicated": 0.2}},
-                }
-            }
+        validator.validate({"ec2": {"Windows": {"Shared": {"m5.large": 0.092}}}})
+        with pytest.raises(jsonschema.ValidationError):
+            validator.validate({"ec2": {"Ubuntu": {"Shared": {"m5.large": 0.092}}}})
+        with pytest.raises(jsonschema.ValidationError):
+            validator.validate({"ec2": {"Windows": {"Host": {"m5.large": 0.092}}}})
+        with pytest.raises(jsonschema.ValidationError):
+            validator.validate({"ec2": {"Windows": {"Shared": {"M5 Large": 0.092}}}})
+
+    def test_schema_ec2_entry_declares_only_the_linux_rate(self) -> None:
+        """Per-region entries carry hourly_price alone; platforms is gone."""
+        schema: dict[str, Any] = json.loads(
+            (Path(__file__).parent.parent / "pricing" / "aws_pricing.schema.json").read_text()
         )
-        with pytest.raises(jsonschema.ValidationError):
-            validator.validate(
-                {"m5.large": {"hourly_price": 0.096, "platforms": {"Linux": {"Host": 0.2}}}}
-            )
-        with pytest.raises(jsonschema.ValidationError):
-            validator.validate(
-                {"m5.large": {"hourly_price": 0.096, "platforms": {"Ubuntu": {"Shared": 0.2}}}}
-            )
+        entry = schema["$defs"]["ec2_entry"]
+        assert list(entry["properties"]) == ["hourly_price"]
+        assert entry["x-required"] == ["hourly_price"]
 
     def test_expansion_prices_windows_interval(self, tmp_path: Path) -> None:
         loader = _platform_loader(
             tmp_path,
-            {"m5.large": {"hourly_price": 0.096, "platforms": {"Windows": {"Shared": 0.188}}}},
+            {"m5.large": {"hourly_price": 0.096}},
+            {"Windows": {"Shared": {"m5.large": 0.092}}},
         )
         interval = BillingInterval(
             resource_id="i-windows",
