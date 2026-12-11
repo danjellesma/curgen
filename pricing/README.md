@@ -16,12 +16,18 @@ contents, including every price and the full provenance.
 - **Price type:** on-demand list prices only. No Savings Plans, Reserved, Spot (except
   where a service key explicitly models it), negotiated rates, credits or free-tier
   subtraction. The first paid tier is exported. EC2 carries the Linux/Shared on-demand rate
-  in `hourly_price` plus optional per-operating-system and per-tenancy rates under
-  `platforms`; a platform rate the snapshot does not carry falls back to the Linux/Shared
-  rate and is recorded as a pricing fallback.
+  in `hourly_price` and nothing else per region: another operating system or tenancy is that
+  rate plus a per-instance-type premium in the top-level `platform_premiums`, so the delta is
+  listed once per type instead of once per region. A type with no premium for a platform falls
+  back to the Linux/Shared rate and is recorded as a pricing fallback.
 - **Coverage:** every exported service covers the same 36 standard AWS regions, GovCloud
   included. `preserved_services` is empty, so nothing is carried over from an earlier
   snapshot.
+- **Bedrock is a curated representative model set.** The Bedrock block carries a fixed
+  representative set of models per vendor (CloudCostDB request CG-29), not every model on the
+  offer, so a scenario that names another model falls back with a pricing diagnostic instead
+  of billing it. The chosen models and their rates are in
+  [`docs/reference/pricing.md`](../docs/reference/pricing.md).
 - **Per-offer dates:** every AWS offer used is dated from its own offer file
   (`provenance.offers`), rather than from a single snapshot date.
 
@@ -38,8 +44,9 @@ The current omissions are:
   float, so they are not scraped from the web page.
 - **SNS FIFO in `us-gov-east-1` / `us-gov-west-1`.** The offer has no FIFO publish rows in
   GovCloud. FIFO is priced in every other region.
-- **55 SQL Server EE instance classes.** Only licence-excluded (unbundled) rows exist for
-  classes such as `m7i`, `m8a`, `m8i`, `r7i`, `r8a`, `r8i` and `x2m`. Publishing those
+- **SQL Server EE instance classes sold only unbundled.** Only licence-excluded rows exist for
+  classes such as `m7i`, `m8a`, `m8i`, `m8id`, `r7i`, `r8a`, `r8i`, `r8id` and `x2m` (the full
+  list is in [`docs/reference/pricing.md`](../docs/reference/pricing.md)). Publishing those
   would understate cost, so they are omitted; CURGen's fallback is floored at the EC2
   infrastructure cost for the class.
 
@@ -48,9 +55,12 @@ The current omissions are:
 - **Constants** are AWS product specifications rather than prices: the gp3 baseline of
   3,000 IOPS and 125 MiB/s (`provenance.constants`).
 - **Derived** values are computed from other exported values by a documented formula:
-  DynamoDB `storage.gb_per_hour` (the GB-month price ÷ 730, 6 dp) and Lambda
+  DynamoDB `storage.gb_per_hour` (the GB-month price ÷ 730, 6 dp), Lambda
   `base_hourly_rates.*` (`memory_mb / 1024 × duration_price_per_gb_second × 3600`,
-  4 dp). They are listed in `provenance.derived`.
+  4 dp), and the EC2 `platform_premiums` (each instance type's most common regional
+  platform-minus-Linux difference, so one value prices the type in every region). They are
+  listed in `provenance.derived`, and `curation_notes` states the premium rule and how many
+  region entries differ from it.
 
 CloudFront is priced by edge geography rather than region. Every region block carries
 the rates of the geography that region belongs to; the region-to-geography table, and the

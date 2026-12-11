@@ -3,8 +3,9 @@
 The schema is what an exporter builds against, so it has to say exactly what
 ``PricingLoader`` reads -- no more (an exporter would source prices nobody uses) and no
 less (a key CURGen reads but the schema omits would silently fall back). These tests pin
-both directions statically, by parsing every ``_lookup``/``_traverse`` call in
-``src/curgen/pricing.py``, and cover the import gate in ``scripts/import_pricing.py``.
+both directions statically, by parsing every ``_lookup``/``_traverse`` (per region) and
+``_traverse_root`` (top-level, e.g. ``platform_premiums``) call in ``src/curgen/pricing.py``,
+and cover the import gate in ``scripts/import_pricing.py``.
 """
 
 from __future__ import annotations
@@ -71,11 +72,8 @@ def _code_lookups() -> list[Lookup]:
         else:
             # get_hourly_price(service, region, instance_type[, operating_system,
             # tenancy]): only ever called for ec2 (expansion.py, and the EKS
-            # node-group fallback). The platform lookup is EC2-only too.
-            assert node.func.attr == "_traverse" and segments in (
-                (VAR, "hourly_price"),
-                (VAR, "platforms", VAR, VAR),
-            ), (
+            # node-group fallback).
+            assert node.func.attr == "_traverse" and segments == (VAR, "hourly_price"), (
                 f"pricing.py:{node.lineno}: new lookup with a non-literal service; "
                 "teach this test which services it serves"
             )
@@ -84,6 +82,33 @@ def _code_lookups() -> list[Lookup]:
 
 
 LOOKUPS = _code_lookups()
+
+
+def _root_lookups() -> list[tuple[int, tuple[str | None, ...]]]:
+    """(line, path) for every lookup from the artifact root.
+
+    ``_traverse_root`` reads the artifact's top-level keys, which are not all
+    services: ``platform_premiums`` sits beside ``services`` and is not per
+    region, so it is checked against the schema root rather than a region block.
+    """
+    tree = ast.parse(PRICING_SOURCE.read_text())
+    found: list[tuple[int, tuple[str | None, ...]]] = []
+    for node in ast.walk(tree):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "_traverse_root"
+        ):
+            continue
+        segments = tuple(
+            arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else VAR
+            for arg in node.args
+        )
+        found.append((node.lineno, segments))
+    return found
+
+
+ROOT_LOOKUPS = _root_lookups()
 
 
 def _resolves(node: dict[str, Any], segments: tuple[str | None, ...], *, leaf: bool) -> bool:
@@ -135,6 +160,29 @@ def test_bundled_artifact_validates() -> None:
     assert errors == [], [e.message for e in errors[:5]]
 
 
+def test_bundled_artifact_uses_the_platform_premium_table() -> None:
+    """Schema 2.4.0 stores one Linux rate per type; Windows moved to platform_premiums.
+
+    JSON Schema tolerates the old per-entry ``platforms`` but ``PricingLoader`` never
+    reads it, so an artifact that still carries it would silently bill Windows at the
+    Linux rate. This is the one check that catches a missing re-import.
+    """
+    data = json.loads(ARTIFACT.read_text())
+    stragglers = [
+        f"ec2.{region}.{instance_type}"
+        for region, types in data["services"]["ec2"].items()
+        for instance_type, entry in types.items()
+        if "platforms" in entry
+    ]
+    assert stragglers == [], (
+        f"{len(stragglers)} ec2 entries still carry the removed `platforms` object; re-import "
+        f"the schema-2.4.0 artifact (first: {stragglers[:3]})"
+    )
+    assert data.get("platform_premiums", {}).get("ec2"), (
+        "the bundled artifact carries no platform_premiums; re-import the schema-2.4.0 artifact"
+    )
+
+
 def test_lookups_were_found() -> None:
     planned = {
         s
@@ -152,6 +200,24 @@ def test_every_lookup_is_declared_in_the_schema(lookup: Lookup) -> None:
         f"pricing.py:{line} reads {service}.<region>.{'.'.join(s or '<var>' for s in segments)}, "
         "which pricing/aws_pricing.schema.json does not declare"
     )
+
+
+@pytest.mark.parametrize(
+    "lookup", ROOT_LOOKUPS, ids=[f"pricing.py:{line}" for line, _ in ROOT_LOOKUPS]
+)
+def test_every_top_level_lookup_is_declared_in_the_schema(
+    lookup: tuple[int, tuple[str | None, ...]],
+) -> None:
+    line, segments = lookup
+    assert _resolves(SCHEMA, segments, leaf=True), (
+        f"pricing.py:{line} reads {'.'.join(s or '<var>' for s in segments)} from the artifact "
+        "root, which pricing/aws_pricing.schema.json does not declare"
+    )
+
+
+def test_the_platform_premium_lookup_is_root_level() -> None:
+    """Non-Linux EC2 rates are one premium per type, not a per-region rate."""
+    assert any(segments[0] == "platform_premiums" for _, segments in ROOT_LOOKUPS)
 
 
 @pytest.mark.parametrize("service", SERVICES)
@@ -227,6 +293,38 @@ def _validate(
 
 def test_import_accepts_complete_strict_artifact(tmp_path: Path) -> None:
     assert _validate(tmp_path, _strict_artifact()) == []
+
+
+def _premium_artifact() -> dict[str, Any]:
+    """A schema-2.4.0 artifact: the strict one plus a per-type Windows premium."""
+    data = _strict_artifact()
+    data["version"] = "2.4.0"
+    data["platform_premiums"] = {"ec2": {"Windows": {"Shared": {"m5.large": 0.092}}}}
+    derived = data["provenance"]["derived"]
+    if "platform_premiums.ec2.*.*.*" not in derived:
+        derived.append("platform_premiums.ec2.*.*.*")
+    return data
+
+
+def test_import_accepts_platform_premiums(tmp_path: Path) -> None:
+    """Schema 2.4.0's optional top-level premium map passes the whole gate."""
+    assert _validate(tmp_path, _premium_artifact()) == []
+
+
+def test_import_rejects_a_premium_for_a_type_with_no_linux_rate(tmp_path: Path) -> None:
+    data = _premium_artifact()
+    data["platform_premiums"]["ec2"]["Windows"]["Shared"]["z99.mega"] = 1.5
+    errors = _validate(tmp_path, data, json_schema=False)
+    assert any("platform_premiums names instance types" in e and "z99.mega" in e for e in errors), (
+        errors
+    )
+
+
+def test_import_requires_the_premium_derivation_in_provenance(tmp_path: Path) -> None:
+    data = _premium_artifact()
+    data["provenance"]["derived"].remove("platform_premiums.ec2.*.*.*")
+    errors = _validate(tmp_path, data, json_schema=False)
+    assert any("provenance.derived must list platform_premiums" in e for e in errors), errors
 
 
 def test_import_rejects_missing_key_not_listed_as_omitted(tmp_path: Path) -> None:

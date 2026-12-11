@@ -1,7 +1,7 @@
 {
-  "last_updated": "2026-12-04",
+  "last_updated": "2026-12-11",
   "parquet_file": "aws_commitments.parquet",
-  "parquet_sha256": "2a8b9059c8283893e13eda0cb10f8cf364d716630c052877d46de448a0b01c15",
+  "parquet_sha256": "ce9d60689128fc8b16277e97bd2da007cf89ef7f37df1f747e36d5cd07843226",
   "provenance": {
     "curation_notes": "EC2 Reserved Instances cover Linux and Windows, Shared tenancy, standard and convertible offerings, 1yr and 3yr terms and All, Partial and No Upfront, with effective_rate amortized as recurring_hourly_rate + upfront_fee / 8760 or 26280; Savings Plan effective_rate is the published discounted rate verbatim; ECS is AmazonECS Fargate Linux x86 and ARM vCPU and GB with Windows and ephemeral storage excluded; Lambda duration and request meters cover x86 and ARM with the Request-ARM unit corrected to Requests and provisioned concurrency excluded; RDS covers five engines under the on-demand license-model filter for Single-AZ and Multi-AZ; ElastiCache covers Redis (Valkey excluded) and Memcached with legacy utilization terms excluded; OpenSearch *.search nodes and Redshift nodes follow the same exclusion.",
     "currency": "USD",
@@ -17,12 +17,12 @@
     ],
     "generator_version": "0.1.0",
     "offers": {
-      "AWSComputeSavingsPlan": "2026-12-04",
-      "AmazonEC2": "2026-11-07",
-      "AmazonES": "2026-11-06",
-      "AmazonElastiCache": "2026-10-28",
-      "AmazonRDS": "2026-10-29",
-      "AmazonRedshift": "2026-09-11"
+      "AWSComputeSavingsPlan": "2026-12-11",
+      "AmazonEC2": "2026-12-11",
+      "AmazonES": "2026-12-10",
+      "AmazonElastiCache": "2026-12-10",
+      "AmazonRDS": "2026-12-10",
+      "AmazonRedshift": "2026-12-10"
     },
     "omitted": [
       "ec2.ap-east-2.reserved_instance.*",
@@ -34,40 +34,40 @@
       "lambda.mx-central-1.savings_plan.*",
       "redshift.ap-southeast-6.reserved_instance.*"
     ],
-    "price_effective_date": "2026-12-04",
+    "price_effective_date": "2026-12-11",
     "price_type": "Public Reserved Instance and Savings Plans list rates. No negotiated/EDP discounts, Capacity Reservations, or Spot.",
     "region_policy": "36 standard AWS regions including GovCloud; Local Zones, Wavelength Zones and Outposts excluded",
     "source": "AWS Price List API (public Reserved Instance and Savings Plans offer files)"
   },
-  "row_count": 978788,
+  "row_count": 978584,
   "summary": {
     "ec2.reserved_instance.convertible": {
-      "distinct_instance_types": 748,
+      "distinct_instance_types": 743,
       "max_effective_rate": 374.45271,
       "min_effective_rate": 0.001208828,
       "regions": 34,
-      "rows": 154683
+      "rows": 154473
     },
     "ec2.reserved_instance.standard": {
-      "distinct_instance_types": 759,
+      "distinct_instance_types": 754,
       "max_effective_rate": 307.80719,
       "min_effective_rate": 0.0010273973,
       "regions": 34,
-      "rows": 155011
+      "rows": 154801
     },
     "ec2.savings_plan.ComputeSavingsPlans": {
       "distinct_instance_types": 1272,
       "max_effective_rate": 374.45271,
       "min_effective_rate": 0.0012,
       "regions": 36,
-      "rows": 220032
+      "rows": 220140
     },
     "ec2.savings_plan.EC2InstanceSavingsPlans": {
       "distinct_instance_types": 1272,
       "max_effective_rate": 307.80719,
       "min_effective_rate": 0.001,
       "regions": 36,
-      "rows": 219331
+      "rows": 219439
     },
     "ecs.savings_plan.ComputeSavingsPlans": {
       "distinct_instance_types": 0,

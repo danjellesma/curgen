@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "CURGen pricing artifact",
-  "description": "Schema for pricing/aws_pricing.json, the pricing data PricingLoader reads. Layout is services.<service>.<region>.<path>. Every key PricingLoader reads is declared here (tests/test_pricing_schema.py enforces it). Annotations beyond JSON Schema: x-required lists the fixed keys a complete region block must carry (checked by scripts/import_pricing.py, not by plain JSON Schema validation, because a key with no AWS source may instead be listed in provenance.omitted); x-unit gives the unit of a price; x-planned marks a key CURGen will read but does not read yet; x-offers names the AWS Price List offer codes a service's prices come from, each of which must be dated in provenance.offers when the service is exported. Keys not declared here are tolerated but never read.",
+  "description": "Schema for pricing/aws_pricing.json, the pricing data PricingLoader reads. Layout is services.<service>.<region>.<path>, plus the top-level platform_premiums (a sibling of services, not per region). Every key PricingLoader reads is declared here (tests/test_pricing_schema.py enforces it). Annotations beyond JSON Schema: x-required lists the fixed keys a complete region block must carry (checked by scripts/import_pricing.py, not by plain JSON Schema validation, because a key with no AWS source may instead be listed in provenance.omitted); x-unit gives the unit of a price; x-planned marks a key CURGen will read but does not read yet; x-offers names the AWS Price List offer codes a service's prices come from, each of which must be dated in provenance.offers when the service is exported. Keys not declared here are tolerated but never read.",
   "type": "object",
   "required": ["version", "last_updated", "services"],
   "properties": {
@@ -39,7 +39,8 @@
         "sns": {"$ref": "#/$defs/regions", "x-offers": ["AmazonSNS"], "additionalProperties": {"$ref": "#/$defs/sns"}},
         "sqs": {"$ref": "#/$defs/regions", "x-offers": ["AWSQueueService"], "additionalProperties": {"$ref": "#/$defs/sqs"}}
       }
-    }
+    },
+    "platform_premiums": {"$ref": "#/$defs/platform_premiums"}
   },
   "if": {"properties": {"version": {"pattern": "^2\\.(1|[2-9]|[1-9][0-9])\\."}}},
   "then": {"required": ["provenance"]},
@@ -60,20 +61,10 @@
     },
     "ec2_entry": {
       "type": "object",
-      "description": "One instance type's on-demand rates. hourly_price is the Linux/Shared rate; platforms carries optional per-operating-system and per-tenancy overrides. Host tenancy is not priced per instance.",
+      "description": "One instance type's on-demand rate: hourly_price is the Linux/Shared rate, the only rate stored per region. Any other operating system or tenancy adds that type's premium from the top-level platform_premiums.ec2.<os>.<tenancy>, which is identical in every region. A type with no premium has no rate on that platform. Host tenancy is not priced per instance.",
       "x-required": ["hourly_price"],
       "properties": {
-        "hourly_price": {"$ref": "#/$defs/price_lt1000", "x-unit": "USD per hour"},
-        "platforms": {
-          "description": "On-demand hourly rate per operating system and tenancy. Linux/Shared is hourly_price and is not repeated here. Host tenancy is not priced per instance.",
-          "type": "object",
-          "propertyNames": {"enum": ["Linux", "Windows", "RHEL", "SUSE"]},
-          "additionalProperties": {
-            "type": "object",
-            "propertyNames": {"enum": ["Shared", "Dedicated"]},
-            "additionalProperties": {"$ref": "#/$defs/price_lt1000", "x-unit": "USD per hour"}
-          }
-        }
+        "hourly_price": {"$ref": "#/$defs/price_lt1000", "x-unit": "USD per hour"}
       }
     },
     "hourly_entry_lt100": {
@@ -103,7 +94,7 @@
         "preserved_services": {"$ref": "#/$defs/service_list"},
         "omitted": {"$ref": "#/$defs/key_globs"},
         "constants": {"$ref": "#/$defs/key_globs"},
-        "derived": {"$ref": "#/$defs/key_globs"},
+        "derived": {"$ref": "#/$defs/derived_globs"},
         "curation_notes": {"type": "string"},
         "generator_version": {"type": "string"}
       }
@@ -116,6 +107,15 @@
       "items": {
         "type": "string",
         "pattern": "^[a-z0-9]+\\.([a-z0-9-]+|\\*)\\.[A-Za-z0-9_-][A-Za-z0-9_*.-]*$"
+      }
+    },
+    "derived_globs": {
+      "description": "Like key_globs, but also accepts a top-level key path, whose second segment is the service or platform map and which therefore may start its path with *: platform_premiums.ec2.*.*.* notes that each premium is derived from the region rows. Matched with fnmatch. Examples: dynamodb.*.storage.gb_per_hour, lambda.*.base_hourly_rates.*, platform_premiums.ec2.*.*.*",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9_]+\\.([a-z0-9-]+|\\*)\\.([A-Za-z0-9_-][A-Za-z0-9_*.-]*|\\*)(\\.[A-Za-z0-9_*-]+)*$"
       }
     },
 
@@ -246,9 +246,29 @@
     },
     "ec2": {
       "type": "object",
-      "description": "Map of instance type to its Linux/Shared on-demand price plus optional per-platform rates. Every type AWS sells in the region.",
+      "description": "Map of instance type to its Linux/Shared on-demand price. Every type AWS sells in the region. Other operating systems and tenancies are priced from the top-level platform_premiums.",
       "propertyNames": {"pattern": "^[a-z0-9-]+\\.[a-z0-9-]+$"},
       "additionalProperties": {"$ref": "#/$defs/ec2_entry"}
+    },
+    "platform_premiums": {
+      "type": "object",
+      "description": "Top-level, beside services and not per region: what an EC2 instance type adds to its Linux/Shared hourly_price on another operating system and tenancy. Per type it is the most common regional (that platform - Linux) difference, rounded to 6 decimal places, and is applied in every region where the type is sold, so a per-type value is correct even where the region's own rows differ. Presence of a type means AWS sells that platform for it; an absent type has no rate and falls back to the Linux/Shared rate with a diagnostic.",
+      "additionalProperties": false,
+      "properties": {
+        "ec2": {
+          "type": "object",
+          "propertyNames": {"enum": ["Windows", "RHEL", "SUSE"]},
+          "additionalProperties": {
+            "type": "object",
+            "propertyNames": {"enum": ["Shared", "Dedicated"]},
+            "additionalProperties": {
+              "type": "object",
+              "propertyNames": {"pattern": "^[a-z0-9-]+\\.[a-z0-9-]+$"},
+              "additionalProperties": {"$ref": "#/$defs/price_lt1000", "x-unit": "USD per hour added to the Linux/Shared rate"}
+            }
+          }
+        }
+      }
     },
     "ecs": {
       "type": "object",

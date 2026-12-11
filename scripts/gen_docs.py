@@ -488,6 +488,27 @@ def _fmt(value: Any) -> str:
     return str(value)
 
 
+def _platform_premium_rows(premiums: dict[str, Any]) -> list[str]:
+    """Render ``platform_premiums`` as one compact table: instance type -> premium.
+
+    A premium is per instance type, identical in every region, so one row per
+    (service, operating system, tenancy, type) covers the whole snapshot.
+    """
+    rows = [
+        [f"`{instance_type}`", f"{os_name} / {tenancy}", str(premium)]
+        for _service, by_os in sorted(premiums.items())
+        for os_name, by_tenancy in sorted(by_os.items())
+        for tenancy, types in sorted(by_tenancy.items())
+        for instance_type, premium in sorted(types.items())
+    ]
+    if not rows:
+        return [
+            "This snapshot carries no `platform_premiums`, so every non-Linux/Shared EC2 "
+            "rate falls back to the Linux rate and is recorded as a pricing fallback."
+        ]
+    return [_table(["Instance type", "Operating system / tenancy", "USD per hour added"], rows)]
+
+
 def gen_pricing() -> Path:
     """Generate ``docs/reference/pricing.md`` from ``pricing/aws_pricing.json``."""
     data = json.loads(PRICING_PATH.read_text())
@@ -616,6 +637,16 @@ def gen_pricing() -> Path:
         "",
         "A few keys are omitted in individual regions (for example, SNS FIFO in GovCloud). "
         "Those exceptions are the region-specific entries in `provenance.omitted` above.",
+        "",
+        "## EC2 platform premiums",
+        "",
+        "An EC2 instance on another operating system or tenancy costs its Linux/Shared "
+        "`hourly_price` plus one premium from the top-level `platform_premiums`: a per-instance-"
+        "type delta that is identical in every region where the type is sold, so it is listed "
+        "once here rather than per region. A type absent from a platform has no rate on it, and "
+        "CURGen falls back to the Linux rate and records a pricing fallback.",
+        "",
+        *_platform_premium_rows(data.get("platform_premiums", {})),
         "",
         "## Services",
         "",
@@ -785,13 +816,32 @@ def gen_pricing_schema() -> Path:
         "direction. `scripts/import_pricing.py` validates a new pricing artifact against it "
         "before the artifact replaces the bundled one.",
         "",
-        "Paths are relative to `services.<service>.<region>`. `<key>` is a map key: an instance "
+        "Paths are relative to `services.<service>.<region>`, except the `platform_premiums` "
+        "section, which is a top-level sibling of `services`. `<key>` is a map key: an instance "
         "type, engine, node type or memory size. **Required** means a complete region block must "
         "carry the key unless the artifact lists it in `provenance.omitted`; *planned* keys are "
         "requested but not read yet. Each exported service's AWS offer must be dated in "
         "`provenance.offers`.",
         "",
     ]
+
+    premiums = schema["properties"].get("platform_premiums")
+    if premiums is not None:
+        sections += [
+            "## `platform_premiums`",
+            "",
+            "Top-level and not per region: the delta that turns an EC2 instance type's "
+            "Linux/Shared `hourly_price` into its rate on another operating system and tenancy. "
+            "A type present has that platform; a type absent has no rate for it and CURGen falls "
+            "back to the Linux/Shared rate with a diagnostic.",
+            "",
+            _table(
+                ["Path", "Required", "Unit", "Bounds"],
+                _schema_rows(premiums, schema, "platform_premiums", False, False),
+            ),
+            "",
+        ]
+
     for service in sorted(services):
         block = _schema_resolve(services[service]["additionalProperties"], schema)
         offers = ", ".join(f"`{o}`" for o in services[service].get("x-offers", []))

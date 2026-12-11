@@ -94,6 +94,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Bundled pricing refreshed to the AWS offers published through 2026-12-11, and slimmed**
+  (schema `2.2.0` → `2.4.0`, price-effective `2026-12-01`), taken through the normal import gates.
+  No existing price changed, so the bundled scenarios and both golden fixtures are unchanged. The
+  snapshot shrinks from 5.7 MB to 4.9 MB.
+  - **Windows EC2 is priced from a per-type premium.** The new top-level
+    `platform_premiums.ec2.Windows.Shared` holds one USD/hour premium for each of 871 instance
+    types. CURGen adds it to the Linux/Shared `hourly_price`, so it holds in every region. It is the
+    type's most common Windows − Linux difference: 229 of 14,928 region rates differ from it, all
+    in previous-generation families and `*-flex` types. A type with no premium (Graviton, `mac`,
+    `t1.micro`) keeps the Linux rate and records a fallback.
+  - **Bedrock exports a curated model set** (CloudCostDB request CG-29) of 23 models from 11 vendors:
+    current large and small models, plus those the bundled scenarios use, instead of every
+    model on the offer. A scenario that names another model falls back with a diagnostic.
+  - The refresh adds 311 EC2 and 108 RDS `db.r9g` rates. The SQL Server EE omissions widen to the
+    `m8id`/`r8id` classes, which sell only licence-excluded rows. Oracle EE `db.m8i.96xlarge` is no
+    longer in the offer for `eu-west-1`/`eu-west-2`. Commitments were refreshed to the same offers
+    (978,584 rows).
 - **Zonal resources spread across the region's real Availability Zones**
   ([#24](https://github.com/danjellesma/curgen/issues/24)). Every zonal product (EC2, EBS, RDS,
   ElastiCache, OpenSearch, Redshift) used to bill in `<region>a`; each resource now takes a zone
@@ -122,9 +139,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   run in a child process. The 2 GiB ceiling is now checked against that process's peak RSS
   rather than `tracemalloc`, which roughly tripled the run time and could not see Arrow or
   Polars buffers. RSS counts them, so the check is stricter than before.
-- **EC2 on-demand is priced by operating system and tenancy** when the snapshot carries
-  `platforms` rates for the instance type; otherwise the Linux/Shared rate is used and recorded
-  as a pricing fallback (previously every platform was silently billed at the Linux rate).
+- **EC2 on-demand is priced by operating system and tenancy** when the snapshot carries a
+  `platform_premiums` entry for the instance type; the premium is added to the Linux/Shared rate.
+  Without one, the Linux/Shared rate is used and recorded as a pricing fallback (previously every
+  platform was silently billed at the Linux rate).
 - **EBS line items now bill under `AmazonEC2`, as in AWS.** EBS storage, provisioned IOPS and
   provisioned throughput rows carry `line_item_product_code = AmazonEC2` and product family
   `Storage` (EC2 instance rows stay `Compute Instance`), so a product-code rollup no longer
