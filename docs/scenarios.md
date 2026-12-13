@@ -29,6 +29,7 @@ running them, changing a run from the command line, and the most common edits.
 | `anomalies` | no | Labelled cost events, written to `ground_truth/anomalies.json` |
 | `commitments` | no | Reserved Instances and Savings Plans the scenario holds (see below) |
 | `marketplace_subscriptions` | no | AWS Marketplace software billed under the AWS Marketplace entity (see below) |
+| `discount` | no | An EDP or private-pricing discount off every service's public rate (see below) |
 | `output` | no | Only `ground_truth_enabled` affects anything (see below) |
 | `scenario_name` | no | Used for the run directory name and the output banner |
 | `version` | no | Free-form |
@@ -547,6 +548,41 @@ Subscriptions are declared, not scripted: no action starts or cancels one, and t
 from the scenario's random seed, so adding one never changes any other row.
 `teaching/marketplace.yaml` pairs both kinds with a Compute Savings Plan that has unused
 commitment every hour and still covers none of the Marketplace rows.
+
+---
+
+## `discount`
+
+An agreed price below AWS's public on-demand rates: an Enterprise Discount Program (EDP)
+agreement, or a rate negotiated directly with AWS. Use this section when tooling has to tell list
+price from what an account actually pays, or reconcile gross to net.
+
+```yaml
+discount:
+  type: edp                    # edp | private_rate
+  percent: 6                   # 6% off every service by default
+  services: {ec2: 10, s3: 0}   # per-service override; 0 means "not discounted"
+  include_marketplace: false   # third-party spend is normally excluded
+```
+
+`percent` applies to every service and is required; `services` overrides it for named services,
+which is how an agreement carves out what it does not cover. The keys are the `service` values
+the bill carries — the same short names a `resource_type=` selector matches, listed in the
+[selectors reference](reference/selectors.md). A key CURGen never bills under is a load error
+that names the offending key and lists the valid ones, and so is any rate outside
+`0 <= rate < 100`.
+
+`marketplace` is **not** a valid key. AWS's own discounts do not reach third-party Marketplace
+spend, so it is out by default; set `include_marketplace: true` to discount it at `percent`. A
+per-service key cannot express that, which is why it has its own flag.
+
+`type` only chooses the vocabulary AWS uses for the charge: `edp` fills the CUR 2.0 `discount` and
+net cost columns, adds `EdpDiscount` line items (keyed `edp_discount`), and the matching FOCUS
+columns; `private_rate` does the same with `PrivateRateDiscount` and `private_rate_discount`.
+
+A discount is declared, not scripted: no action changes it and it draws nothing from the
+scenario's random seed, so adding one never changes any other row. A discount whose every rate is
+zero is treated as no discount at all, so it produces no empty line items.
 
 ---
 
