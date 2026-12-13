@@ -700,6 +700,13 @@ output:
   charge period up to its UTC day; one-off and longer rows are unchanged. It is independent of
   `cur.aggregation_enabled`: neither setting changes the other's output. `--focus-granularity`
   overrides it and implies `--focus`.
+- **`split_cost_allocation`** (default `false`) — write CUR 2.0 split cost allocation rows for
+  container hosts: one zero-cost `AmazonEKS` row per pod per vCPU and GB hour on an EKS node
+  group, and one zero-cost `AmazonECS` row per task per vCPU and GB hour on an EC2 instance whose
+  `ecs-cluster` tag names a cluster running an EC2-launch service. The `split_line_item_*` columns
+  are filled on those rows and stay null everywhere else. Costs, ground truth and FOCUS output are
+  unchanged; `--split-cost-allocation` turns it on for a run and `--no-split-cost-allocation`
+  forces it off.
 
 Every `output:` key now takes effect.
 

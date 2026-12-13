@@ -1,10 +1,12 @@
 # Preset: kubernetes
 # Who: Kelpstack Cloud (invented), about 25 people running everything on EKS.
 # What: prod and staging clusters under one management account, with managed node groups,
-# self-managed EC2 GPU and CI nodes, persistent EBS volumes, load balancers and heavy NAT
-# traffic. Node groups scale with working hours; day 15 migrates the general pool to a new
-# node group. CURGen bills managed node groups under AmazonEKS as EKS:Nodegroup-<type>, so
-# self-managed nodes are what appear as AmazonEC2.
+# self-managed EC2 GPU and CI nodes, a small ECS-on-EC2 batch fleet, persistent EBS volumes,
+# load balancers and heavy NAT traffic. Node groups scale with working hours; day 15 migrates
+# the general pool to a new node group. Managed node groups bill as AmazonEC2 BoxUsage lines
+# (EKS manages the nodes but AWS charges the instances), so they sit next to the self-managed
+# nodes in CUR. The ECS fleet exists to show split cost allocation for EC2-hosted tasks: its
+# instances carry the ecs-cluster tag, which is what ties them to the cluster.
 
 scenario_name: "Kubernetes Workload Preset"
 version: "1.0"
@@ -25,6 +27,9 @@ baseline:
     # Self-managed nodes: GPU pool and CI
     - {service: ec2, account_id: '906422495758', count: 4, instance_type: g5.2xlarge, age_days: 120, tags: {team: platform, env: prod, service: nodes-gpu, CostCenter: CC-810}}
     - {service: ec2, account_id: '906422495758', count: 6, instance_type: m6i.2xlarge, age_days: 120, tags: {team: platform, env: prod, service: nodes-ingress, CostCenter: CC-810}}
+    # ECS-on-EC2 batch fleet: the ecs-cluster tag is what makes these the parent
+    # resources of the tasks below in split cost allocation data.
+    - {service: ec2, account_id: '906422495758', count: 2, instance_type: m6i.large, age_days: 90, tags: {team: platform, env: prod, service: batch, CostCenter: CC-810, ecs-cluster: kelp-batch}}
     - {service: ec2, account_id: '843364045248', count: 4, instance_type: c6i.2xlarge, age_days: 90, tags: {team: platform, env: staging, service: ci-nodes, CostCenter: CC-890}}
     # Persistent volumes
     - {service: ebs, account_id: '906422495758', count: 60, volume_type: gp3, size_gb: 500, age_days: 150, tags: {team: platform, env: prod, service: persistent-volumes, CostCenter: CC-810}}
@@ -43,6 +48,12 @@ baseline:
     - {type: unattached_ebs, account_id: '906422495758', count: 12, volume_type: gp3, size_gb: 200, age_days: 60}
     # Load balancer for a removed service
     - {type: unused_alb, account_id: '843364045248', count: 1, age_days: 45, tags: {env: staging}}
+
+# Split cost allocation data for the container workloads. Off by default in
+# CURGen; this preset turns it on so EKS pods and ECS tasks are attributed to
+# their host's cost.
+output:
+  split_cost_allocation: true
 
 # Weekly and business-hours rhythm.
 patterns:
@@ -85,6 +96,8 @@ scripted_events:
   # Clusters
   - {hour: 0, action: create_eks_clusters, account_id: '906422495758', count: 1, cluster_name: kelp-prod, kubernetes_version: '1.31', tags: {team: platform, env: prod, service: eks, CostCenter: CC-810}}
   - {hour: 0, action: create_eks_clusters, account_id: '843364045248', count: 1, cluster_name: kelp-staging, kubernetes_version: '1.31', tags: {team: platform, env: staging, service: eks, CostCenter: CC-890}}
+  # ECS batch fleet: its hosts are the instances tagged ecs-cluster above
+  - {hour: 0, action: create_ecs_clusters, account_id: '906422495758', count: 1, cluster_name: kelp-batch, tags: {team: platform, env: prod, service: batch, CostCenter: CC-810}}
   # NAT: cross-AZ image pulls and egress
   - {hour: 0, action: create_nat_gateways, account_id: '906422495758', count: 3, tags: {team: platform, env: prod, service: network, CostCenter: CC-810}}
   - {hour: 0, action: create_nat_gateways, account_id: '843364045248', count: 1, tags: {team: platform, env: staging, service: network, CostCenter: CC-890}}
@@ -95,6 +108,7 @@ scripted_events:
   - {hour: 1, action: create_eks_nodegroups, account_id: '906422495758', count: 1, cluster_name: kelp-prod, nodegroup_name: memory, instance_types: [r6i.2xlarge], desired_size: 8, min_size: 6, max_size: 16, disk_size: 200, tags: {team: platform, env: prod, service: nodes-memory, CostCenter: CC-810}}
   - {hour: 1, action: create_eks_nodegroups, account_id: '906422495758', count: 1, cluster_name: kelp-prod, nodegroup_name: compute, instance_types: [c6i.4xlarge], desired_size: 6, min_size: 4, max_size: 12, disk_size: 200, tags: {team: platform, env: prod, service: nodes-compute, CostCenter: CC-810}}
   - {hour: 1, action: create_eks_nodegroups, account_id: '843364045248', count: 1, cluster_name: kelp-staging, nodegroup_name: general, instance_types: [m6i.xlarge], desired_size: 6, min_size: 3, max_size: 10, disk_size: 100, tags: {team: platform, env: staging, service: nodes-general, CostCenter: CC-890}}
+  - {hour: 1, action: create_ecs_services, account_id: '906422495758', count: 1, cluster_name: kelp-batch, service_name: report-worker, launch_type: EC2, desired_size: 6, cpu: '1024', memory: '2048', tags: {team: platform, env: prod, service: batch, CostCenter: CC-810}}
   - {hour: 1, action: update_load_balancers, count: 6, selector: 'resource_type=elb,tag:service=ingress,tag:env=prod', lcu_hours: 40}
   - {hour: 1, action: update_nat_gateways, count: 3, selector: 'tag:service=network,tag:env=prod', data_transfer_gb: 60}
   - {hour: 1, action: update_nat_gateways, count: 1, selector: 'tag:service=network,tag:env=staging', data_transfer_gb: 10}

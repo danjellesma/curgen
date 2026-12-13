@@ -21,7 +21,7 @@ nav = [
     { "Run and customize a scenario" = "guides/running-scenarios.md" },
     { "Use the data with your tool" = "guides/using-the-data.md" },
     { "Test anomaly detection" = "guides/anomaly-detection.md" },
-    { "CUR-only and FOCUS output" = "guides/output-options.md" },
+    { "Output, FOCUS and split cost" = "guides/output-options.md" },
     { "Simulate a longer period" = "guides/longer-periods.md" },
   ] },
   { "Advanced" = [

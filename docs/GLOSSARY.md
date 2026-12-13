@@ -188,6 +188,15 @@ FOCUS `Credit`/`Adjustment`/`Tax` rows and ground-truth `billing_adjustment` rec
 [Scenarios](scenarios.md#credits) and the
 [output spec](OUTPUT_FORMAT_SPEC.md#credit-refund-and-tax-line-items).
 
+### Split cost allocation
+AWS's way of attributing a container host's cost to the pods or tasks that ran on it, using the
+`split_line_item_*` columns. CURGen renders it opt-in (`output.split_cost_allocation` /
+`--split-cost-allocation`): each EKS node-group hour and each ECS-on-EC2 host hour gains zero-cost
+`AmazonEKS` / `AmazonECS` rows carrying the allocation, so grouping by workload totals the host's
+bill while invoice totals stay put. The pod and task inventory is synthesized, not simulated; see
+[Split cost allocation](OUTPUT_FORMAT_SPEC.md#split-cost-allocation-opt-in) for what is and is not
+modelled.
+
 ---
 
 ## Scenario authoring — the inputs

@@ -456,6 +456,7 @@ class TestManifestOutputBlock:
             "focus_enabled": False,
             "focus_versions": [],
             "focus_granularity": None,
+            "split_cost_allocation": False,
             "focus_files": [],
         }
 
@@ -468,6 +469,7 @@ class TestManifestOutputBlock:
         assert output["focus_enabled"] is False
         assert output["focus_versions"] == []
         assert output["focus_granularity"] is None
+        assert output["split_cost_allocation"] is False
         assert output["focus_files"] == []
 
     def test_fidelity_aggregated_is_recorded(self, scenario_path: str, tmp_path: Path) -> None:
@@ -515,6 +517,44 @@ class TestManifestOutputBlock:
         assert output["focus_versions"] == []
         assert output["focus_granularity"] is None
         assert output["focus_files"] == []
+
+    def test_split_cost_allocation_flag_is_recorded(
+        self, scenario_path: str, tmp_path: Path
+    ) -> None:
+        """--split-cost-allocation turns split cost rows on and is recorded."""
+        run_dir = self._run(scenario_path, tmp_path, "--split-cost-allocation")
+        output = self._manifest(run_dir)["output"]
+
+        assert output["split_cost_allocation"] is True
+        # It is a CUR-only feature: the other output switches are untouched.
+        assert output["focus_enabled"] is False
+        assert output["cur"]["aggregation_enabled"] is False
+
+    def test_no_split_cost_allocation_flag_is_recorded(
+        self, scenario_path: str, tmp_path: Path
+    ) -> None:
+        """--no-split-cost-allocation forces it off and is recorded as false."""
+        run_dir = self._run(scenario_path, tmp_path, "--no-split-cost-allocation")
+        output = self._manifest(run_dir)["output"]
+
+        assert output["split_cost_allocation"] is False
+
+    def test_no_split_cost_allocation_beats_the_scenario(
+        self, scenario_path: str, tmp_path: Path
+    ) -> None:
+        """A scenario that enables split cost is overridden by --no-split-cost-allocation."""
+        scenario = tmp_path / "split_scenario.yaml"
+        scenario.write_text(
+            Path(scenario_path).read_text(encoding="utf-8")
+            + "\noutput:\n  split_cost_allocation: true\n",
+            encoding="utf-8",
+        )
+
+        default_run = self._run(str(scenario), tmp_path / "default")
+        assert self._manifest(default_run)["output"]["split_cost_allocation"] is True
+
+        overridden = self._run(str(scenario), tmp_path / "overridden", "--no-split-cost-allocation")
+        assert self._manifest(overridden)["output"]["split_cost_allocation"] is False
 
     def test_focus_version_implies_focus(self, scenario_path: str, tmp_path: Path) -> None:
         """--focus-version 1.4 alone turns FOCUS on and records that version."""

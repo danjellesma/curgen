@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.18
+**Version:** 3.19
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.19 | 2026-12-13 | CUR 2.0 can emit split cost allocation data, opt-in via `output.split_cost_allocation` / `--split-cost-allocation` (off by default). An EKS node-group hour and an ECS-on-EC2 host hour each gain one zero-cost `AmazonEKS` / `AmazonECS` row per synthesized pod or task per vCPU and GB hour, filling the eleven `split_line_item_*` columns; the host rows themselves keep them null. The split is apportioned from each host hour's amortized (effective) cost, so commitment coverage is carried through, and its `net_` pair is apportioned from the net effective cost, so a declared EDP or private-pricing discount lowers the net split without moving the gross one; `Credit`, `Refund` and `Tax` rows never enter a host's cost basis. Invoice totals are unchanged and FOCUS output is unchanged; with the flag off the run writes the same rows and Parquet bytes as before (the eleven columns were already present as typed nulls, and only their `in_scope` metadata flips to `true`). `manifest.json` records the switch, which `--split-cost-allocation` / `--no-split-cost-allocation` override. |
 | 3.18 | 2026-12-13 | EDP and private-pricing discounts are simulated: a scenario declares a `discount:` block (a default rate, per-service overrides and an `include_marketplace` opt-in). CUR 2.0 keeps the gross in `line_item_unblended_cost`, fills `discount_total_discount` and the `discount` map, makes every `*_net_*` column net of the rate and adds one negative `EdpDiscount` / `PrivateRateDiscount` line item per discounted charge (`discount` and `discount_total_discount` are now in scope); FOCUS bills the reduced price inside the charge, with `ListCost` staying public. Credits, refunds and tax compose with it: both of their bases are the charge after the discount. A run without a `discount:` block is unchanged. |
 | 3.17 | 2026-12-13 | Credits, refunds and tax are simulated. A scenario declares them under `credits:`, `refunds:` and `tax:`; CUR 2.0 emits `Credit`, `Refund` and `Tax` line items (`line_item_tax_type` is now in scope), FOCUS emits `Credit`, `Adjustment` and `Tax` rows, and ground truth adds the `billing_adjustment` record type. All three compute the money with one shared function, so their totals reconcile. A run with none of the three lists is unchanged. |
 | 3.16 | 2026-12-12 | FOCUS service identity now follows the AWS product code CUR 2.0 emits as `line_item_product_code`, as AWS's own FOCUS export does. EBS volumes, NAT Gateways and EKS node groups are all billed under `AmazonEC2`, so their `ServiceName`/`ServiceCategory`/`ServiceSubcategory` are now `Amazon Elastic Compute Cloud` / `Compute` / `Virtual Machines`, and their `SkuId` changes with the service-name input. Marketplace rows are unchanged. FOCUS also gains an opt-in daily granularity (`output.focus_granularity` / `--focus-granularity`), independent of `--fidelity`, and `manifest.json` records the effective `focus_granularity`. |
@@ -129,7 +130,7 @@ Off by default (`--fidelity full`). Turn it on with `--fidelity aggregated` or w
 
 The schema is **pinned as committed data** in `schemas/cur2_columns.json` and built by `curgen.schemas.cur2_schema()` — it is never hand-derived in code, so that file is the source of truth, not this document. Every column is written to the file, in pinned order; columns CURGen doesn't populate are still present, typed, and `null` (CUR 2.0 consumers expect the full data dictionary, not a subset).
 
-Which columns CURGen populates, and how many, is generated from that pinned file into the [schema reference](reference/schema.md): it lists every column with its type, its scope and its description, so a scope change shows up there rather than in a hand-maintained table here. In outline: cost, rate, usage, resource, pricing, commitment and tag columns are populated; split cost allocation, capacity reservations, cost categories, bundled discounts and the data-transfer/`fee` product fields are not, and stay typed nulls.
+Which columns CURGen populates, and how many, is generated from that pinned file into the [schema reference](reference/schema.md): it lists every column with its type, its scope and its description, so a scope change shows up there rather than in a hand-maintained table here. In outline: cost, rate, usage, resource, pricing, commitment, discount and tag columns are populated; capacity reservations, cost categories, the bundled discount and the data-transfer/`fee` product fields are not, and stay typed nulls. The eleven `split_line_item_*` columns are in scope but carry values only on the opt-in split cost rows, so a default run leaves them null (see [Split cost allocation](#split-cost-allocation-opt-in)).
 
 ### Commitment line items
 
@@ -157,6 +158,32 @@ Which columns CURGen populates, and how many, is generated from that pinned file
 - Across a billing period, the sum of `DiscountedUsage.reservation_effective_cost` plus `RIFee`'s unused recurring and unused amortized-upfront amounts equals that period's `RIFee` recurring plus amortized-upfront fee.
 
 **No commitments.** A run with an empty commitment ledger keeps every row `Usage` and is byte-identical to a run produced before commitment simulation existed.
+
+### Split cost allocation (opt-in)
+
+Off by default. Turn it on with `--split-cost-allocation` or with `output.split_cost_allocation: true` in the scenario (`--no-split-cost-allocation` forces it off). It adds **attribution rows without adding cost**: every row described here is an extra line item whose cost and rate columns are all zero, so invoice totals, ground truth and FOCUS output are unchanged. A run with the flag off writes exactly the rows, values and Parquet bytes it wrote before the feature: the eleven columns were already present as typed nulls, and only their scope metadata changed.
+
+Two host shapes are split, both from the same interval ledger as the rest of CUR:
+
+| Host | What is split | Parent resource |
+|---|---|---|
+| An EKS node group | Every pod on the group, per vCPU and GB hour | The node group's ARN (`arn:aws:eks:...:nodegroup/...`), whose EC2 `BoxUsage` line items are the rows that bill the nodes |
+| An EC2 instance tagged `ecs-cluster` | Every task of an EC2-launch ECS service in that cluster, per vCPU and GB hour | The instance's own `i-…` resource ID |
+
+Each split row is `line_item_line_item_type = Usage` under product code `AmazonEKS` or `AmazonECS`, with a region-prefixed usage type (`EKS-EC2-vCPU-Hours`, `EKS-EC2-GB-Hours`, `ECS-EC2-vCPU-Hours`, `ECS-EC2-GB-Hours`), the pod or task ARN as `line_item_resource_id`, and `line_item_usage_amount` = the split usage. Account, region, Availability Zone, operation, billing period and payer account are copied from the parent host row; `line_item_line_item_description` reads `$0.00 per EKS split vCPU-hour` (and so on) because the row costs nothing. `resource_tags` / `tags` carry the parent's customer tags merged with the workload's own labels (`aws:eks:namespace`, `aws:eks:workload-name`, `aws:ecs:serviceName`, ...), customer tags with the usual key prefixes. In `resource_tags` the AWS-generated labels are keyed the CUR 2.0 way, in snake case under `aws_` (`aws_eks_namespace`, `aws_ecs_service_name`); in `tags` they keep the `resourceTags/aws:...` form.
+
+The eleven `split_line_item_*` columns report the allocation of the host's own cost: `parent_resource_id`, the reserved and actual usage of the dimension, `split_usage`, `split_usage_ratio`, and the `split_cost` / `unused_cost` pairs on three bases. For a host hour that has rows, `Σ(split_cost + unused_cost)` across them equals that hour's **amortized (effective) cost**, summed over the host's own rows: `line_item_unblended_cost` on `Usage` rows, `reservation_effective_cost` on `DiscountedUsage` rows and `savings_plan_savings_plan_effective_cost` on `SavingsPlanCoveredUsage` rows (a `SavingsPlanNegation` row contributes zero). The `net_` pair is the same sum on the net variants (`reservation_net_effective_cost`, `savings_plan_net_savings_plan_effective_cost`), falling back to the gross figure where a row carries no net value, and so it is net of a declared [`discount`](#discounts) as well; the `public_on_demand_` pair sums `pricing_public_on_demand_cost`. So a host hour covered by a Reserved Instance or Savings Plan is split at what the coverage actually cost, not at its list price, and its `net_` pair is what the account actually pays for it.
+
+What is deliberately not modelled:
+
+- **The workload inventory is synthesized.** The bundled pricing snapshot has no pod or task inventory, so the pods on a node group and their request sizes are derived deterministically from the scenario seed and the host's resource ID; only their per-hour actual usage moves within the hour. ECS tasks come from each service's own running count, CPU and memory.
+- **A node group is one parent row.** Its nodes bill as aggregated `AmazonEC2` `BoxUsage` line items, so `split_line_item_parent_resource_id` is the node-group ARN, never an `i-…` ID, and the group's capacity is the total of the instance types its desired size pays for.
+- **Only EC2-hosted ECS capacity is split.** A Fargate service's tasks already bill as their own `AmazonECS` line items, so they get no split rows, matching AWS.
+- **The cost basis is amortized, not billed.** The split divides the host hour's effective cost, which for a covered hour is the commitment's amortized cost, while the host's own rows carry their `line_item_unblended_cost` (zero for RI-covered usage, offset by a negation row for Savings Plan coverage). Reconcile the split columns against the effective-basis sum above, not against `line_item_unblended_cost` alone. A [`discount`](#discounts) moves only the `net_` pair: the host's net effective cost is already net of the rate, so the net split follows it while the gross split stays at list minus commitment coverage. `Credit`, `Refund` and `Tax` rows never enter the basis, even when a refund names the resource it reverses: they bill an account-and-product amount, not a host's usage.
+- **Unused cost is spread over the workloads.** AWS reports the host's unallocated cost as `unused_cost`; CURGen distributes it across that dimension's rows in proportion to their ratios, so grouping by pod still totals the host's bill.
+- **vCPU and memory are weighted 9:1**, roughly as AWS's own split cost data weights the two dimensions, and memory is estimated from the instance type name.
+- **A host hour with no workload emits no rows, and is not attributed.** Before a service's first task starts, the host bills but nothing is placed on it, so that hour's cost stays entirely on the host's own line item and a day's split total can fall short of the host's day total by those hours. Every hour that does have rows reconciles exactly.
+- **Split rows stay hourly.** They do not follow `--fidelity aggregated`: a pre-cutoff day still renders its split rows per hour while the host's own rows are one daily row, so under that fidelity reconcile the split columns against the host's rows at the **day** level (the day's hourly split rows total its daily host row), not hour by hour.
 
 ### AWS Marketplace line items
 
@@ -403,7 +430,7 @@ FOCUS output is complete for what CURGen simulates. Everything below follows fro
 | Columns | Null because |
 |---|---|
 | `ChargeClass` | CURGen emits no corrections to a closed billing period. FOCUS requires `ChargeClass` to be null on every row that is not a correction, so this column is conformant, not missing. |
-| `AllocatedMethodId`, `AllocatedMethodDetails`, `AllocatedResourceId`, `AllocatedResourceName`, `AllocatedTags`, and (1.5 only) `AllocatedServiceName` | Split cost allocation (for example, shared EKS/ECS cluster cost split across workloads) is not modelled. |
+| `AllocatedMethodId`, `AllocatedMethodDetails`, `AllocatedResourceId`, `AllocatedResourceName`, `AllocatedTags`, and (1.5 only) `AllocatedServiceName` | FOCUS output never carries split cost allocation, even when CUR 2.0 does (`output.split_cost_allocation`): the split rows are a CUR 2.0 construct and FOCUS keeps its own one-row-per-charge shape. |
 | `CredentialId`, `PrincipalId`, `RequesterDetails` (1.5 only) | CURGen does not model request credentials, IAM principals or request-context properties. |
 | `CapacityReservationId`, `CapacityReservationStatus` | Capacity reservations are not modelled. |
 | `ContractApplied` | CURGen applies a scenario-level discount rate rather than modelling contract commitments, so there is no contract for a charge to reference (see [Discounts](#discounts)). |
@@ -728,12 +755,13 @@ Generated by `FluxDirector._generate_manifest()` (`src/curgen/director/core.py`)
 | `output.focus_enabled` | boolean | Whether the run wrote FOCUS output |
 | `output.focus_versions` | array | FOCUS spec versions written, in canonical order (`1.4` before `1.5`); empty when FOCUS is off, even though the scenario config may still name `["1.5"]` |
 | `output.focus_granularity` | string or null | Effective FOCUS row granularity, `hourly` or `daily`; `null` when FOCUS is off, even though the scenario config still carries its default |
+| `output.split_cost_allocation` | boolean | Whether CUR 2.0 output carried split cost allocation rows (`--split-cost-allocation`); `false` unless the scenario or the flag turned it on |
 | `output.focus_files` | array | Run-relative POSIX paths of the FOCUS Parquet files written, sorted; empty when FOCUS is off |
 | `expected_cost_changes` | array | One entry per scripted event (`hour`, `action`, `expected_delta_source`) |
 | `diagnostics` | object | `zero_match_events` (scripted events whose selector matched nothing), `refused_actions` (one `{hour, action, selector, resource_id, resource_type, state}` per selected resource the action declined to change) and `pricing_fallbacks` (`[service, region, key]` lookups that fell back to a default price). Any is non-empty when the run silently degraded; `curgen run --strict` exits `3` if any is |
 
 `output` records the **effective** values — what the run actually used after CLI overrides such as
-`--no-ground-truth`, `--fidelity`, `--focus` and `--focus-granularity` — not the scenario file's
+`--no-ground-truth`, `--fidelity`, `--focus`, `--focus-granularity` and `--split-cost-allocation` — not the scenario file's
 raw settings. It is additive: no existing field was renamed or removed, so consumers that ignore it
 are unaffected. Use `focus_versions`, `focus_granularity` and `focus_files` instead of globbing
 `focus/data/BILLING_PERIOD=*/*.parquet` to discover FOCUS output.

@@ -512,6 +512,9 @@ class DirectorCoreMixin:
             "focus_granularity": (
                 output_config.focus_granularity if output_config.focus_enabled else None
             ),
+            # Opt-in split cost allocation rows in CUR 2.0 output. False when the
+            # run emitted none, which is the default.
+            "split_cost_allocation": output_config.split_cost_allocation,
             "focus_files": [],
         }
         if output_config.focus_enabled:

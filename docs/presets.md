@@ -59,5 +59,5 @@ curgen run --preset medium --days 90 --start 2026-01-01 --seed 7 --output ./data
 Use `--days` and `--start` when the period matters, as described in
 [Simulate a longer period](guides/longer-periods.md). Set `--seed` when you want a different run
 that is still reproducible. To change what gets written, see
-[CUR-only and FOCUS output](guides/output-options.md). The [CLI reference](reference/cli.md) has
+[Output, FOCUS and split cost](guides/output-options.md). The [CLI reference](reference/cli.md) has
 every flag.

@@ -931,7 +931,7 @@
     "column_name": "split_line_item_actual_usage",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "split_line_item",
     "description": "**Table configuration:** Added by: INCLUDE SPLIT COST ALLOCATION DATA The usage for vCPU, memory, or accelerator resources (based on lineItem/UsageType) you incurred for the specified time period for the Amazon ECS task or Kubernetes pod."
   },
@@ -939,7 +939,7 @@
     "column_name": "split_line_item_net_split_cost",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "split_line_item",
     "description": "**Table configuration:** Added by: INCLUDE SPLIT COST ALLOCATION DATA The effective cost for Amazon ECS tasks or Kubernetes pods after all discounts have been applied. This column is included in your report only when your account has a discount in the applicable billing period."
   },
@@ -947,7 +947,7 @@
     "column_name": "split_line_item_net_unused_cost",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "split_line_item",
     "description": "**Table configuration:** Added by: INCLUDE SPLIT COST ALLOCATION DATA The effective unused cost for Amazon ECS tasks or Kubernetes pods after all discounts have been applied. This column is included in your report only when your account has a discount in the applicable billing period."
   },
@@ -955,7 +955,7 @@
     "column_name": "split_line_item_parent_resource_id",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "split_line_item",
     "description": "**Table configuration:** Added by: INCLUDE SPLIT COST ALLOCATION DATA The resource ID of the parent EC2 instance associated with the Amazon ECS task or Amazon EKS pod (referenced in the lineItem/ResourceId column). The parent resource ID implies that the ECS task or Kubernetes pod workload for the specified time period ran on the parent EC2 instance. This applies only for Amazon ECS tasks or Kubernetes pods with EC2 launch type."
   },
@@ -963,7 +963,7 @@
     "column_name": "split_line_item_public_on_demand_split_cost",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "split_line_item",
     "description": "**Table configuration:** Added by: INCLUDE SPLIT COST ALLOCATION DATA The cost for vCPU or memory (based on lineItem/UsageType) allocated for the time period to the Amazon ECS task or Kubernetes pod based on public On-Demand Instance rates (referenced in the pricing/publicOnDemandRate column)."
   },
@@ -971,7 +971,7 @@
     "column_name": "split_line_item_public_on_demand_unused_cost",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "split_line_item",
     "description": "**Table configuration:** Added by: INCLUDE SPLIT COST ALLOCATION DATA The unused cost for vCPU or memory (based on lineItem/UsageType) allocated for the time period to the Amazon ECS task or Kubernetes pod based on public On-Demand Instance rates. Unused costs are costs associated with resources (CPU or memory) on the EC2 instance (referenced in the splitLineItem/ParentResourceIdcolumn) that were not utilized for the specified time period."
   },
@@ -979,7 +979,7 @@
     "column_name": "split_line_item_reserved_usage",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "split_line_item",
     "description": "**Table configuration:** Added by: INCLUDE SPLIT COST ALLOCATION DATA The usage for vCPU, memory, or accelerator resources (based on lineItem/UsageType) that you configured for the specified time period for the Amazon ECS task or Kubernetes pod."
   },
@@ -987,7 +987,7 @@
     "column_name": "split_line_item_split_cost",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "split_line_item",
     "description": "**Table configuration:** Added by: INCLUDE SPLIT COST ALLOCATION DATA The cost for vCPU or memory (based on lineItem/UsageType) allocated for the time period to the Amazon ECS task or Kubernetes pod. This includes amortized costs if the EC2 instance (referenced in the splitLineItem/parentResourceId column) has upfront or partial upfront charges for reservations or Savings Plans."
   },
@@ -995,7 +995,7 @@
     "column_name": "split_line_item_split_usage",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "split_line_item",
     "description": "**Table configuration:** Added by: INCLUDE SPLIT COST ALLOCATION DATA The usage for vCPU or memory (based on lineItem/UsageType) allocated for the specified time period to the Amazon ECS task or Kubernetes pod. This is defined as the maximum usage of splitLineItem/ReservedUsage or splitLineItem/ActualUsage."
   },
@@ -1003,7 +1003,7 @@
     "column_name": "split_line_item_split_usage_ratio",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "split_line_item",
     "description": "**Table configuration:** Added by: INCLUDE SPLIT COST ALLOCATION DATA The ratio of vCPU, memory, or accelerator resources (based on lineItem/UsageType) allocated to the Amazon ECS task or Kubernetes pod compared to the overall CPU, memory, or accelerator resources available on the EC2 instance (referenced in the splitLineItem/ParentResourceId column)."
   },
@@ -1011,7 +1011,7 @@
     "column_name": "split_line_item_unused_cost",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "split_line_item",
     "description": "**Table configuration:** Added by: INCLUDE SPLIT COST ALLOCATION DATA The unused cost for vCPU, memory, or accelerator resources (based on lineItem/UsageType) allocated for the time period to the Amazon ECS task or Kubernetes pod. Unused costs are costs associated with resources (CPU, memory, or accelerator resources) on the EC2 instance (referenced in the splitLineItem/ParentResourceId column) that were not utilized for the specified time period. This includes amortized costs if the EC2 instance (splitLineItem/parentResourceId) has upfront or partial upfront charges for reservations or Savings Plans."
   },

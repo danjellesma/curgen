@@ -155,6 +155,22 @@ class TestFocusGranularityConfig:
         assert config.cur.aggregation_enabled is False
 
 
+class TestSplitCostAllocationConfig:
+    """CUR split cost allocation rows are opt-in and off by default."""
+
+    def test_defaults_to_off(self) -> None:
+        assert OutputConfig().split_cost_allocation is False
+
+    def test_can_be_enabled(self) -> None:
+        assert OutputConfig(split_cost_allocation=True).split_cost_allocation is True
+
+    def test_is_independent_of_focus(self) -> None:
+        """Enabling split cost allocation emits no FOCUS output."""
+        config = OutputConfig(split_cost_allocation=True)
+        assert config.focus_enabled is False
+        assert config.cur.aggregation_enabled is False
+
+
 class TestCUROutputConfig:
     """Test CUR-specific output configuration."""
 

@@ -18,7 +18,7 @@ the event timestamp, and rendering splits it into hourly rows over
 Column population policy: the pinned schema carries all 131 CUR 2.0 data
 dictionary columns; only in-scope columns for which this simulator has data
 are populated, and every out-of-scope column (``discount_bundled_discount``,
-``capacity_reservation_*``, ``split_line_item_*``, ...) is left null.
+``capacity_reservation_*``, ...) is left null.
 ``line_item_line_item_type``, ``pricing_term`` and the public on-demand
 cost/rate columns are carried per row (instead of being constant for the whole
 export), so commitment line items (``DiscountedUsage``,
@@ -33,6 +33,18 @@ rows. A run with no declared adjustments never builds an accumulator, so its
 output is byte-identical to before. A declared discount is folded in before the
 accumulation: the base a credit or tax applies to is the charge after discount,
 the discount line items included, exactly as FOCUS bills it.
+
+Split cost allocation is an optional fourth pass, on only when the scenario sets
+``output.split_cost_allocation`` (``--split-cost-allocation``): every EKS
+node-group hour and every ECS-on-EC2 host hour gains one zero-cost
+``AmazonEKS`` / ``AmazonECS`` row per synthesized pod or task per vCPU and GB
+hour, carrying the ``split_line_item_*`` columns, and the host hour's amortized
+cost -- what its own rows bill once commitments are applied -- is apportioned
+across them (see :mod:`curgen.split_cost`). The rows carry zero costs, so
+invoice totals never move, and a run with the flag off writes exactly the rows,
+values and Parquet bytes it wrote before the feature existed: the eleven
+``split_line_item_*`` columns were already present in the pinned schema as typed
+nulls, and only their scope metadata changed.
 
 Commitment allocation is a second pass over the expanded ledger, run only when
 the commitment ledger is non-empty: every hour is allocated through Reserved
@@ -65,6 +77,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -78,6 +91,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from curgen.adjustments import (
+    ADJUSTMENT_LINE_ITEM_TYPES,
     AdjustmentCategory,
     AdjustmentRecord,
     BaseCostAccumulator,
@@ -118,6 +132,7 @@ from curgen.hourly import (
     rechunk,
     window_width,
 )
+from curgen.instance_specs import instance_spec
 from curgen.line_item_descriptions import describe_usage
 from curgen.marketplace import (
     MARKETPLACE_BILLING_ENTITY,
@@ -129,11 +144,20 @@ from curgen.observers.base import Observer
 from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, settings_for_compression, write_batches
 from curgen.scenario import resolve_payer_account_ids
 from curgen.schemas import cur2_schema
-from curgen.usage_types import S3_STORAGE_USAGE
+from curgen.split_cost import (
+    Host,
+    SplitRow,
+    Workload,
+    allocate,
+    ecs_task_workloads,
+    place_ecs_tasks,
+    synthesize_eks_pods,
+)
+from curgen.usage_types import S3_STORAGE_USAGE, regional
 from curgen.zones import resolve_availability_zone
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator, Mapping, Sequence
+    from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 
     from curgen.commitments.models import Commitment
     from curgen.models import Resource, ResourceState
@@ -490,6 +514,13 @@ def _interval_usage_items(
 #: 262,144-row groups vs 0.72 GB at 65,536). It divides the row-group size, so
 #: the writer still emits full row groups (see :func:`_rechunk`).
 _RENDER_CHUNK_ROWS = DEFAULT_ROW_GROUP_SIZE // 4
+
+#: Longest window the split cost pass renders at once, when the flag is on.
+#: Split rows are generated per window in Python (a pod carries a dozen hash
+#: lookups), and a wide run would otherwise pick a window of hundreds of hours
+#: and materialize a million rows at once. A day bounds that, and the file's
+#: chunk layout is unchanged because :func:`_rechunk` re-cuts every window.
+_SPLIT_WINDOW_WIDTH = timedelta(hours=24)
 _HOURLY_SORT_KEY = ["usage_start", "resource_id", "usage_type", "product_code"]
 #: Columns of every block of rows handed to rendering, hourly or daily, in
 #: one order so blocks can be concatenated.
@@ -880,6 +911,101 @@ def _resource_tags_column(hourly: pl.DataFrame, tags_per_interval: pa.Array[Any]
     return _map_array_from_struct_list(gathered)
 
 
+@cache
+def _split_tag_key(prefix: str, key: str) -> str:
+    """Render one split cost row tag key for a tag column.
+
+    Customer tags take ``prefix`` as usual. AWS-generated split cost allocation
+    labels (``aws:eks:namespace``, ``aws:ecs:serviceName``, ...) are not user
+    tags: CUR 2.0 ``resource_tags`` keys them as snake case under ``aws_``
+    (``aws_eks_namespace``, ``aws_ecs_service_name``), while the legacy-style
+    ``tags`` column keeps the raw ``resourceTags/aws:...`` form.
+
+    Args:
+        prefix: ``user_`` for ``resource_tags``, ``resourceTags/`` for ``tags``.
+        key: The tag key as recorded on the workload or host.
+
+    Cached: a tag key is rendered once per block rather than once per row, and
+    the AWS-generated branch runs a regular expression.
+
+    Returns:
+        The rendered key.
+    """
+    if key.startswith("aws:") and prefix == "user_":
+        body = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", key[len("aws:") :])
+        return "aws_" + re.sub(r"[^A-Za-z0-9]+", "_", body).lower()
+    return f"{prefix}{key}"
+
+
+@cache
+def _split_tag_blob(
+    host_tags: tuple[tuple[str, str], ...], workload_tags: tuple[tuple[str, str], ...]
+) -> str:
+    """Encode one split cost row's merged tag list.
+
+    Cached: a pod or task keeps the same tags for every hour it bills, so the
+    merge happens once per workload rather than once per row.
+
+    Args:
+        host_tags: The parent host's filtered customer tags.
+        workload_tags: The pod's or task's own labels, as sorted items.
+
+    Returns:
+        ``key<sep>value<entry>...``, or ``""`` for an untagged workload.
+    """
+    tags = dict(host_tags)
+    tags.update(workload_tags)
+    return _SPLIT_TAG_ENTRY_SEPARATOR.join(
+        f"{key}{_SPLIT_TAG_PAIR_SEPARATOR}{value}" for key, value in sorted(tags.items())
+    )
+
+
+def _decode_split_tags(blob: str) -> list[tuple[str, str]]:
+    """Decode a :func:`_split_tag_blob` string back into ``(key, value)`` pairs."""
+    pairs: list[tuple[str, str]] = []
+    if not blob:
+        return pairs
+    for entry in blob.split(_SPLIT_TAG_ENTRY_SEPARATOR):
+        key, _, value = entry.partition(_SPLIT_TAG_PAIR_SEPARATOR)
+        pairs.append((key, value))
+    return pairs
+
+
+def _split_tags_column(hourly: pl.DataFrame, *, prefix: str) -> pa.Array[Any]:
+    """Build a per-row tag map from split cost rows' own tag lists.
+
+    A split cost row's tags are its parent host's customer tags merged with the
+    pod's or task's own labels, so they cannot come from the dense per-interval
+    tag array (which is keyed on ``interval_idx``). Only split cost rows carry
+    ``_split_tags``; every other row is null there and keeps the interval's
+    tags through :func:`pyarrow.compute.coalesce` at the call site.
+
+    Args:
+        hourly: The hourly rows chunk, with the encoded ``_split_tags`` column.
+        prefix: Prepended to every key, matching the column being built
+            (``user_`` for ``resource_tags``, ``resourceTags/`` for ``tags``).
+
+    Returns:
+        The tag column as a ``map<string, string>`` pyarrow array.
+    """
+    blobs = [blob or "" for blob in cast("list[str | None]", hourly["_split_tags"].to_list())]
+    # One map entry list per distinct tag set: a block holds many rows per pod or
+    # task but only a handful of distinct tag sets, so the struct arrays are
+    # built once and gathered by index instead of per row.
+    unique = list(dict.fromkeys(blobs))
+    positions = {blob: index for index, blob in enumerate(unique)}
+    mapped = pa.array(
+        [
+            [(_split_tag_key(prefix, key), value) for key, value in _decode_split_tags(blob)]
+            or None
+            for blob in unique
+        ],
+        type=_TAG_LIST_STRUCT_TYPE,
+    )
+    indices = pa.array([positions[blob] for blob in blobs], type=pa.int64())
+    return _map_array_from_struct_list(pc.take(mapped, indices))
+
+
 def _formatted_rate_column(value_array: pa.Array[Any]) -> pa.Array[Any]:
     """Format a float column as ``f"{value:.10f}"`` strings, vectorized.
 
@@ -1131,6 +1257,11 @@ def _with_derived_product_columns(
             .then(_resolved_availability_zone(hourly))
             .otherwise(None)
         )
+    if "_split_availability_zone" in hourly.columns:
+        # Split cost rows inherit the parent host's zone: AmazonEKS and
+        # AmazonECS are regional products, and the pod or task ARN's own bytes
+        # would derive a different (wrong) zone.
+        availability_zone = pl.coalesce([availability_zone, pl.col("_split_availability_zone")])
     enriched = hourly.with_columns(
         product_location=pl.col("region"),
         product_location_type=pl.lit(_DEFAULT_LOCATION_TYPE),
@@ -1206,7 +1337,8 @@ def _with_discounted_nets(frame: pl.DataFrame) -> pl.DataFrame:
     the group prefix (``reservation_net_effective_cost`` beside
     ``reservation_effective_cost``), so the twin is the name with its one
     ``_net_`` segment removed. A null net stays null; the two base
-    ``line_item_net_*`` columns are built in :func:`_build_cur2_table`.
+    ``line_item_net_*`` columns are built in :func:`_build_cur2_table`. The split
+    cost columns are the one exception, and are left alone: see below.
 
     Args:
         frame: A chunk of hourly or daily rows, carrying ``discount_rate``.
@@ -1214,7 +1346,16 @@ def _with_discounted_nets(frame: pl.DataFrame) -> pl.DataFrame:
     Returns:
         The frame with its net columns scaled.
     """
-    net_columns = [name for name in frame.columns if "_net_" in name]
+    # ``split_line_item_net_*`` is not a gross twin scaled by the rate: a split
+    # row's net pair is apportioned from the host hour's own net effective cost,
+    # which is already net of the discount, and the row itself carries no
+    # ``discount_rate``. Recomputing it from ``split_line_item_*cost`` would
+    # replace the net basis with the gross one.
+    net_columns = [
+        name
+        for name in frame.columns
+        if "_net_" in name and not name.startswith("split_line_item_")
+    ]
     if not net_columns:
         return frame
     factor = 1.0 - pl.col("discount_rate")
@@ -1602,7 +1743,26 @@ def _build_cur2_table(
         null_string = pa.scalar(None, type=pa.string())
         pricing_rate_code_col = pc.if_else(is_discount_row, null_string, pricing_rate_code_col)
         pricing_rate_id_col = pc.if_else(is_discount_row, null_string, pricing_rate_id_col)
-    tags_col = _resource_tags_column(hourly, all_tags_per_interval)
+    if "_split_tags" in hourly.columns:
+        # Split cost rows carry their own tag list (the parent host's customer
+        # tags merged with the pod's or task's), which no per-interval tag array
+        # can express. Their ``interval_idx`` points at a tag-less sentinel
+        # interval, so the gathered array is null for exactly those rows and
+        # ``coalesce`` picks the row's own tags.
+        split_tag_columns = {
+            prefix: _split_tags_column(hourly, prefix=prefix)
+            for prefix in ("user_", "resourceTags/")
+        }
+        resource_tags_col = pc.coalesce(
+            _resource_tags_column(hourly, tags_per_interval), split_tag_columns["user_"]
+        )
+        tags_col = pc.coalesce(
+            _resource_tags_column(hourly, all_tags_per_interval),
+            split_tag_columns["resourceTags/"],
+        )
+    else:
+        resource_tags_col = _resource_tags_column(hourly, tags_per_interval)
+        tags_col = _resource_tags_column(hourly, all_tags_per_interval)
 
     data: dict[str, Any] = {
         "bill_bill_type": _constant("bill_bill_type", _DEFAULT_BILL_TYPE),
@@ -1655,7 +1815,7 @@ def _build_cur2_table(
         "product_servicecode": product_codes,
         "product_sku": product_sku_col,
         "product_usagetype": usage_types,
-        "resource_tags": _resource_tags_column(hourly, tags_per_interval),
+        "resource_tags": resource_tags_col,
         "tags": tags_col,
     }
     if discount is not None and is_discount_row is not None:
@@ -2641,6 +2801,497 @@ class _CommitmentRenderContext:
     marketplace_codes: tuple[str, ...] = ()
 
 
+#: The eleven ``split_line_item_*`` CUR 2.0 columns, in pinned-file order. All
+#: but the parent resource ID are doubles.
+_SPLIT_COST_COLUMNS: tuple[str, ...] = (
+    "split_line_item_parent_resource_id",
+    "split_line_item_reserved_usage",
+    "split_line_item_actual_usage",
+    "split_line_item_split_usage",
+    "split_line_item_split_usage_ratio",
+    "split_line_item_split_cost",
+    "split_line_item_unused_cost",
+    "split_line_item_net_split_cost",
+    "split_line_item_net_unused_cost",
+    "split_line_item_public_on_demand_split_cost",
+    "split_line_item_public_on_demand_unused_cost",
+)
+
+#: The one ``split_line_item_*`` column that is a string.
+_SPLIT_STRING_COLUMNS: tuple[str, ...] = ("split_line_item_parent_resource_id",)
+
+#: Renderer-only columns a split cost row carries: the parent host's
+#: Availability Zone (AmazonEKS/AmazonECS are regional, and the pod ARN's own
+#: bytes would derive a different zone) and the row's merged tag list.
+_SPLIT_EXTRA_COLUMNS: tuple[str, ...] = ("_split_availability_zone", "_split_tags")
+
+#: A split cost row's merged tag list travels as one encoded string: a host's
+#: tags are constant across the hundreds of hours a pod runs, so encoding once
+#: per workload and decoding once per distinct list at render time keeps the
+#: per-row cost to a lookup instead of building a tag map per row.
+_SPLIT_TAG_DTYPE = pl.String
+
+#: Separators for the encoded tag list. They never occur in a tag key or value.
+_SPLIT_TAG_ENTRY_SEPARATOR = "\x1e"
+_SPLIT_TAG_PAIR_SEPARATOR = "\x1f"
+
+#: ``pricing_unit`` for a split cost row: ``line_item_usage_amount`` is vCPU or
+#: GB hours.
+_SPLIT_PRICING_UNIT = "Hrs"
+
+#: CURGen platform label per container host kind, used in the product code and
+#: the line item description.
+_SPLIT_PLATFORM: dict[str, str] = {"eks": "EKS", "ecs": "ECS"}
+
+#: Schema of one synthetic split cost row. It is a superset of the usage-row
+#: columns the renderer reads, so a block of split rows can be merged with a
+#: block of usage rows before rendering.
+_SPLIT_ROW_DTYPE: dict[str, Any] = {
+    "resource_id": pl.String,
+    "account_id": pl.String,
+    "region": pl.String,
+    "product_code": pl.String,
+    "usage_type": pl.String,
+    "operation": pl.String,
+    "quantity": pl.Float64,
+    "rate": pl.Float64,
+    "pricing_unit": pl.String,
+    "hourly_cost": pl.Float64,
+    "instance_type": pl.String,
+    "volume_type": pl.String,
+    "memory_size": pl.String,
+    "billing_mode": pl.String,
+    "lb_type": pl.String,
+    "interval_idx": pl.Int64,
+    "line_item_type": pl.String,
+    "pricing_term": pl.String,
+    "public_on_demand_cost": pl.Float64,
+    "public_on_demand_rate": pl.Float64,
+    "usage_start": pl.Datetime("us", "UTC"),
+    "usage_end": pl.Datetime("us", "UTC"),
+    "line_item_line_item_description": pl.String,
+    "_split_availability_zone": pl.String,
+    "_split_tags": _SPLIT_TAG_DTYPE,
+    **{name: pl.Float64 for name in _SPLIT_COST_COLUMNS if name not in _SPLIT_STRING_COLUMNS},
+    **dict.fromkeys(_SPLIT_STRING_COLUMNS, pl.String),
+}
+
+#: The columns :meth:`CUR2Observer._merge_split_rows` guarantees on every block
+#: of a split-cost run, so blocks stay concatenable (and the file's schema
+#: uniform) even in a window that produced no split rows.
+_SPLIT_MERGE_DTYPE: dict[str, Any] = {
+    name: dtype
+    for name, dtype in _SPLIT_ROW_DTYPE.items()
+    if name in (*_SPLIT_COST_COLUMNS, *_SPLIT_EXTRA_COLUMNS, "line_item_line_item_description")
+}
+
+
+#: Columns a host hour's effective (amortized) cost comes from, per line item
+#: type. AWS's split cost allocation data divides amortized cost, so a Reserved
+#: Instance's or Savings Plan's coverage has to be carried through rather than
+#: the public on-demand figure the interval was priced at.
+_EFFECTIVE_COST_COLUMN_BY_TYPE: dict[str, str] = {
+    "DiscountedUsage": "reservation_effective_cost",
+    "SavingsPlanCoveredUsage": "savings_plan_savings_plan_effective_cost",
+    # A negation row exists to cancel its covered row's on-demand charge; its
+    # Savings Plan effective cost is zero, so it contributes nothing.
+    "SavingsPlanNegation": "savings_plan_savings_plan_effective_cost",
+}
+
+#: The ``net_`` twin of each column above. A scenario ``discount`` scales both
+#: this and the split figure by ``1 - rate`` (see :func:`_host_hour_costs`), so
+#: the split's ``net_`` pair stays what the host's own net columns bill.
+_NET_COST_COLUMN_BY_TYPE: dict[str, str] = {
+    "DiscountedUsage": "reservation_net_effective_cost",
+    "SavingsPlanCoveredUsage": "savings_plan_net_savings_plan_effective_cost",
+    "SavingsPlanNegation": "savings_plan_net_savings_plan_effective_cost",
+}
+
+#: Line item types that never enter a host hour's cost basis, whatever resource
+#: ID they carry. The adjustment types (``Credit``, ``Refund``, ``Tax``) bill an
+#: account-and-product amount rather than a resource's usage -- a refund may name
+#: the resource it reverses, which makes it look like a host row -- and a
+#: discount line item mirrors the identity of the charge it discounts, resource
+#: included, while billing the rate it removes. Counting either would move a
+#: host's split off the amortized cost its own rows bill.
+_NON_BASIS_LINE_ITEM_TYPES: tuple[str, ...] = ADJUSTMENT_LINE_ITEM_TYPES
+
+
+@dataclass(frozen=True)
+class _HostCost:
+    """One host hour's rendered cost, after commitment allocation.
+
+    Attributes:
+        effective: Amortized (effective) cost of the hour: the unblended cost of
+            plain ``Usage`` rows and the effective cost of committed ones.
+        net: The same on the net basis -- net of any declared discount, as the
+            host's own ``*_net_*`` columns are -- falling back to ``effective``
+            where the row carries no net figure.
+        public_on_demand: What the hour would have cost at public on-demand
+            rates.
+        operation: The parent row's operation, copied onto every split row.
+    """
+
+    effective: float
+    net: float
+    public_on_demand: float
+    operation: str
+
+
+@dataclass(frozen=True)
+class _EksNodeGroupSpan:
+    """An EKS node group's capacity over one closed billing interval.
+
+    The tag list and Availability Zone are resolved once here, per interval,
+    rather than once per billed hour: they can only change when the interval
+    does, and a node group can span hundreds of hours.
+    """
+
+    start: datetime
+    end: datetime
+    account_id: str
+    region: str
+    cluster_name: str
+    vcpu: float
+    memory_gib: float
+    node_count: int
+    tags: tuple[tuple[str, str], ...]
+    availability_zone: str | None
+
+
+@dataclass(frozen=True)
+class _EcsHostSpan:
+    """One EC2 instance's capacity, as an ECS cluster host, over one interval."""
+
+    start: datetime
+    end: datetime
+    account_id: str
+    region: str
+    cluster_name: str
+    vcpu: float
+    memory_gib: float
+    tags: tuple[tuple[str, str], ...]
+    availability_zone: str | None
+
+
+@dataclass(frozen=True)
+class _EcsServiceSpan:
+    """An EC2-launch ECS service's task shape over one closed interval."""
+
+    start: datetime
+    end: datetime
+    cluster_name: str
+    service_name: str
+    resource_id: str
+    running_count: int
+    cpu: str
+    memory: str
+
+
+#: Any host span: the two span types share the ``start``/``end`` pair.
+_Span = _EksNodeGroupSpan | _EcsHostSpan
+
+
+@dataclass(frozen=True)
+class _SplitContext:
+    """Everything the split cost pass needs, resolved once per run.
+
+    Host *costs* are deliberately absent: they are read from each rendered
+    window's own rows, so a Reserved Instance or Savings Plan that covered a
+    host hour is reflected in the split and no run-wide (host, hour) mapping has
+    to be materialised.
+
+    Attributes:
+        sim_start: Start of the simulation window, the origin of ``hour_index``.
+        eks_hosts: Node group ARN -> its capacity spans, in interval order.
+        ecs_hosts: ``(account, region, cluster)`` -> instance ID -> capacity
+            spans. Only instances whose customer tag ``ecs-cluster`` names a
+            cluster that runs an EC2-launch service.
+        ecs_cluster_of: Instance ID -> the cluster key it is a host of, so a
+            rendered EC2 row can be recognised as an ECS host without scanning
+            every cluster.
+        ecs_services: ``(account, region, cluster)`` -> EC2-launch service spans.
+    """
+
+    sim_start: datetime
+    eks_hosts: dict[str, tuple[_EksNodeGroupSpan, ...]]
+    ecs_hosts: dict[tuple[str, str, str], dict[str, tuple[_EcsHostSpan, ...]]]
+    ecs_cluster_of: dict[str, tuple[str, str, str]]
+    ecs_services: dict[tuple[str, str, str], tuple[_EcsServiceSpan, ...]]
+
+    @property
+    def has_hosts(self) -> bool:
+        """Whether the run has any container host to split at all."""
+        return bool(self.eks_hosts or self.ecs_hosts)
+
+
+def _column_or_null(frame: pl.DataFrame, name: str) -> pl.Expr:
+    """Return ``name`` as a float expression, or a typed null when the frame lacks it.
+
+    A commitment-free block carries none of the ``reservation_*`` /
+    ``savings_plan_*`` columns, so the cost expression has to tolerate their
+    absence rather than special-casing the caller.
+    """
+    if name in frame.columns:
+        return pl.col(name).cast(pl.Float64)
+    return pl.lit(None, dtype=pl.Float64)
+
+
+def _cost_basis_expression(
+    frame: pl.DataFrame, column_by_type: Mapping[str, str], default: str
+) -> pl.Expr:
+    """Build the per-row cost expression for one basis.
+
+    A row's cost comes from the column its ``line_item_type`` implies -- a
+    ``DiscountedUsage`` row bills nothing unblended and carries its amortized
+    cost in ``reservation_effective_cost`` -- and from ``default`` otherwise,
+    falling back to ``default`` again when the type-specific column is null.
+
+    Args:
+        frame: The rows being priced.
+        column_by_type: Column name per line item type.
+        default: Column to read for every other line item type.
+
+    Returns:
+        A float expression with one value per row.
+    """
+    fallback = _column_or_null(frame, default)
+    expression = fallback
+    for line_item_type, column in column_by_type.items():
+        expression = (
+            pl.when(pl.col("line_item_type") == line_item_type)
+            .then(_column_or_null(frame, column))
+            .otherwise(expression)
+        )
+    return expression.fill_null(fallback)
+
+
+def _host_hour_costs(
+    frame: pl.DataFrame,
+    host_ids: Collection[str],
+    discount: DiscountPolicy | None = None,
+) -> dict[tuple[str, datetime], _HostCost]:
+    """Sum one rendered window's rows into its host hours.
+
+    Every line item of a host hour contributes its cost on three bases --
+    amortized (effective), net and public on-demand -- so a host hour split by
+    scale-up, by a second instance type or by commitment coverage still reads as
+    one number, and the split rows reconcile to what the host's own rows bill.
+    Only the frame's host rows are considered: the work is proportional to the
+    window's host hours, not to the run.
+
+    The net basis is net of a declared ``discount``, exactly as the rendered
+    ``*_net_*`` columns are: a charge's net amount is its gross twin times
+    ``1 - rate``, so the split's ``net_`` pair reconciles to the host's net
+    effective cost rather than to its gross one. A run without a discount takes
+    no such scaling, so ``net`` still equals ``effective`` there.
+
+    Args:
+        frame: One window's rendered rows, one hour per row.
+        host_ids: Resource IDs of every container host in the run.
+        discount: The scenario's resolved discount, or ``None``. Only its line
+            item type and the row's own ``discount_rate`` matter here.
+
+    Returns:
+        ``(resource_id, hour)`` -> the hour's costs, empty when the window holds
+        no host rows.
+    """
+    if frame.height == 0 or not host_ids:
+        return {}
+    excluded = (
+        _NON_BASIS_LINE_ITEM_TYPES
+        if discount is None
+        else (
+            *_NON_BASIS_LINE_ITEM_TYPES,
+            discount.line_item_type,
+        )
+    )
+    effective = _cost_basis_expression(frame, _EFFECTIVE_COST_COLUMN_BY_TYPE, "hourly_cost")
+    net = _cost_basis_expression(
+        frame, _NET_COST_COLUMN_BY_TYPE, "line_item_net_unblended_cost"
+    ).fill_null(effective)
+    if discount is not None:
+        # Same arithmetic the renderer applies to every ``*_net_*`` column; a
+        # null rate means "not discounted" (see ``_with_discounted_nets``).
+        net = net * (1.0 - pl.col("discount_rate").cast(pl.Float64).fill_null(0.0))
+    grouped = (
+        frame.filter(
+            pl.col("resource_id").is_in(sorted(host_ids))
+            & ~pl.col("line_item_type").is_in(list(excluded))
+        )
+        .select(
+            pl.col("resource_id"),
+            pl.col("usage_start"),
+            pl.col("operation"),
+            effective=effective,
+            net=net,
+            public_on_demand=pl.col("public_on_demand_cost").cast(pl.Float64).fill_null(0.0),
+        )
+        .group_by(["resource_id", "usage_start"])
+        .agg(
+            effective=pl.col("effective").sum(),
+            net=pl.col("net").sum(),
+            public_on_demand=pl.col("public_on_demand").sum(),
+            operation=pl.col("operation").first(),
+        )
+    )
+    return {
+        (resource_id, usage_start): _HostCost(
+            effective=float(effective_cost),
+            net=float(net_cost),
+            public_on_demand=float(public_on_demand_cost),
+            operation=str(operation or ""),
+        )
+        for resource_id, usage_start, effective_cost, net_cost, public_on_demand_cost, operation in (
+            grouped.iter_rows()
+        )
+    }
+
+
+def _hour_index(sim_start: datetime, hour: datetime) -> int:
+    """Return ``hour``'s offset in whole hours from the simulation start."""
+    return int((hour - sim_start) // timedelta(hours=1))
+
+
+def _eks_cluster_from_nodegroup_arn(resource_id: str) -> str:
+    """Return the cluster name embedded in a node group ARN.
+
+    A node group ARN is
+    ``arn:aws:eks:{region}:{account}:nodegroup/{cluster}/{group}/{uuid}``.
+    """
+    parts = resource_id.split("/")
+    return parts[1] if len(parts) > 1 else ""
+
+
+def _ecs_names_from_service_arn(resource_id: str) -> tuple[str, str]:
+    """Return ``(cluster, service)`` names from an ECS service ARN."""
+    parts = resource_id.split("/")
+    if len(parts) >= 3:
+        return parts[-2], parts[-1]
+    return "", parts[-1] if parts else ""
+
+
+def _node_group_capacity(instance_types: Sequence[str], desired_size: int) -> tuple[float, float]:
+    """Total vCPU and memory of a node group, over pricing's node distribution.
+
+    :meth:`curgen.pricing.PricingLoader._price_eks_nodegroup_uncached` splits
+    ``desired_size`` evenly over the instance types, giving the remainder to the
+    first type and at least one node of each type. Capacity has to follow the
+    same distribution or the synthesized pods would not fit the nodes the bill
+    actually pays for.
+
+    Args:
+        instance_types: The node group's instance types.
+        desired_size: The node group's desired node count.
+
+    Returns:
+        ``(vcpu, memory_gib)`` summed over all nodes.
+    """
+    if not instance_types:
+        return 0.0, 0.0
+    per_type = max(1, desired_size // len(instance_types))
+    remainder = desired_size % len(instance_types)
+    vcpu = 0.0
+    memory_gib = 0.0
+    for index, instance_type in enumerate(instance_types):
+        nodes = per_type + (remainder if index == 0 else 0)
+        spec = instance_spec(instance_type)
+        vcpu += spec.vcpu * nodes
+        memory_gib += spec.memory_gib * nodes
+    return vcpu, memory_gib
+
+
+def _span_at(spans: Sequence[_Span], hour: datetime) -> _Span | None:
+    """Return the span covering ``hour``, or ``None``."""
+    for span in spans:
+        if span.start <= hour < span.end:
+            return span
+    return None
+
+
+def _split_row_records(
+    rows: Sequence[SplitRow],
+    *,
+    host: Host,
+    span: _Span,
+    cost: _HostCost,
+    hour: datetime,
+    kind: str,
+    interval_idx: int,
+) -> list[dict[str, Any]]:
+    """Turn one host hour's split rows into CUR 2.0 row dicts.
+
+    Every cost and rate column is zero: the host's own row already bills the
+    money, and a split row only reports how that money divides, so invoice
+    totals are unchanged by the feature.
+
+    Args:
+        rows: The host hour's split rows, from :func:`curgen.split_cost.allocate`.
+        host: The host, which supplies the parent ID, account and region.
+        span: The host's interval span, whose tags and zone every row copies.
+        cost: The host hour's rendered cost, whose operation every row copies.
+        hour: The hour start the rows bill.
+        kind: ``"eks"`` or ``"ecs"``.
+        interval_idx: Index of the tag-less sentinel interval a split row points
+            at, so the per-interval tag gather is null for it and the renderer
+            falls back to the row's own tags.
+
+    Returns:
+        One CUR 2.0 row dict per split row.
+    """
+    platform = _SPLIT_PLATFORM[kind]
+    product_code = f"Amazon{platform}"
+    own_tags: tuple[tuple[str, str], ...] = span.tags
+    records: list[dict[str, Any]] = []
+    for row in rows:
+        records.append(
+            {
+                "resource_id": row.resource_id,
+                "account_id": host.account_id,
+                "region": host.region,
+                "product_code": product_code,
+                "usage_type": regional(row.usage_type_suffix, host.region),
+                "operation": cost.operation,
+                "quantity": row.split_usage,
+                "rate": 0.0,
+                "pricing_unit": _SPLIT_PRICING_UNIT,
+                "hourly_cost": 0.0,
+                "instance_type": "",
+                "volume_type": "",
+                "memory_size": "",
+                "billing_mode": "",
+                "lb_type": "",
+                # A split cost row belongs to no billing interval; its tags come
+                # from ``_split_tags`` (see ``_split_tags_column``), and this
+                # sentinel index makes the per-interval gather null for it.
+                "interval_idx": interval_idx,
+                "line_item_type": _DEFAULT_LINE_ITEM_TYPE,
+                "pricing_term": _DEFAULT_PRICING_TERM,
+                "public_on_demand_cost": 0.0,
+                "public_on_demand_rate": 0.0,
+                "usage_start": hour,
+                "usage_end": hour + timedelta(hours=1),
+                "line_item_line_item_description": (
+                    f"$0.00 per {platform} split {row.dimension}-hour"
+                ),
+                "_split_availability_zone": span.availability_zone,
+                "_split_tags": _split_tag_blob(own_tags, tuple(row.tags.items())),
+                "split_line_item_parent_resource_id": row.parent_resource_id,
+                "split_line_item_reserved_usage": row.reserved_usage,
+                "split_line_item_actual_usage": row.actual_usage,
+                "split_line_item_split_usage": row.split_usage,
+                "split_line_item_split_usage_ratio": row.split_usage_ratio,
+                "split_line_item_split_cost": row.split_cost,
+                "split_line_item_unused_cost": row.unused_cost,
+                "split_line_item_net_split_cost": row.net_split_cost,
+                "split_line_item_net_unused_cost": row.net_unused_cost,
+                "split_line_item_public_on_demand_split_cost": row.public_on_demand_split_cost,
+                "split_line_item_public_on_demand_unused_cost": row.public_on_demand_unused_cost,
+            }
+        )
+    return records
+
+
 class CUR2Observer(Observer):
     """Observer that renders the billing-interval ledger into CUR 2.0 Parquet.
 
@@ -2735,6 +3386,15 @@ class CUR2Observer(Observer):
         #: discounted charge; a scenario without a ``discount`` block resolves to
         #: ``None`` and its output is unchanged.
         self._discount = resolve_discount(scenario)
+        #: Whether CUR 2.0 output carries split cost allocation rows
+        #: (``output.split_cost_allocation``, off by default).
+        self._split_cost_allocation = scenario.output.split_cost_allocation
+        #: Per-run split cost state, built at finalize and only when the flag is
+        #: on, so a default run does no split cost work at all.
+        self._split_context: _SplitContext | None = None
+        #: ``interval_idx`` of the tag-less sentinel interval every split cost
+        #: row points at (see :meth:`_split_rows_for_block`).
+        self._split_tag_index = 0
 
     def invoice_id(self, period_start: datetime) -> str:
         """Deterministic invoice ID for one billing period (see :func:`invoice_id_for`).
@@ -2819,6 +3479,11 @@ class CUR2Observer(Observer):
         ``cur2/metadata/BILLING_PERIOD=YYYY-MM/``. A row belongs to the month
         its usage starts in. Every month the run touches gets a file, empty
         or not.
+
+        With ``output.split_cost_allocation``, the per-run split cost state is
+        resolved here (see :meth:`_build_split_context`) and each window's
+        zero-cost ``AmazonEKS`` / ``AmazonECS`` rows are merged into its blocks
+        as they render, so at most one window of them is resident at a time.
         """
         intervals = [
             interval for interval in self.interval_ledger.closed_intervals if interval.is_billable
@@ -2852,6 +3517,12 @@ class CUR2Observer(Observer):
             tag_set=pl.col("interval_idx").replace_strict(tag_set_of, return_dtype=pl.Int64)
         )
         width = _window_width(anchored)
+        if self._split_cost_allocation:
+            # Split rows are generated per window, so cap the window even when
+            # the ledger is sparse enough that the row-group sizing would ask
+            # for a much wider one. Chunking re-cuts every window, so the file
+            # is unchanged either way.
+            width = min(width, _SPLIT_WINDOW_WIDTH)
 
         # Commitment allocation is a second pass over the expanded ledger. A
         # commitment-free run takes none of it: no provider, no allocator, no
@@ -2868,6 +3539,14 @@ class CUR2Observer(Observer):
             commitment_context = self._build_commitment_context(
                 usage, fee_tag_index, tag_set_of=tag_set_of, intervals=intervals
             )
+
+        if self._split_cost_allocation:
+            # Split rows carry their own tags, so they all point at one tag-less
+            # sentinel interval: the per-interval tag gather is then null for
+            # them and the renderer falls back to the row's own list.
+            self._split_tag_index = max(tags_by_interval, default=-1) + 1
+            tags_by_interval[self._split_tag_index] = ()
+            self._split_context = self._build_split_context(intervals)
 
         rows_written = 0
         # One accumulator for the whole run: credits carry across periods, and
@@ -3061,6 +3740,325 @@ class CUR2Observer(Observer):
             marketplace_codes=tuple(sorted(self._marketplace_products)),
         )
 
+    def _build_split_context(self, intervals: Sequence[BillingInterval]) -> _SplitContext:
+        """Resolve every container host in the run, from the interval ledger alone.
+
+        Node groups and ECS services come from their closed intervals, and ECS
+        hosts from EC2 intervals whose customer tag ``ecs-cluster`` names a
+        cluster that runs an EC2-launch service in the same account and region.
+        Each span resolves its tag list and Availability Zone once, so the
+        per-window work is a lookup rather than a re-resolution.
+
+        Host costs are not gathered here: they come from the rendered rows of
+        each window (see :func:`_host_hour_costs`), which is what makes the split
+        reflect the amortized cost a commitment actually covered.
+
+        Args:
+            intervals: The billable intervals, in ``interval_idx`` order.
+
+        Returns:
+            The per-run split cost context.
+        """
+        eks_hosts: dict[str, list[_EksNodeGroupSpan]] = {}
+        ecs_services: dict[tuple[str, str, str], list[_EcsServiceSpan]] = {}
+        cluster_keys: set[tuple[str, str, str]] = set()
+        for interval in intervals:
+            service = interval.resource_type
+            if service in ("eks_nodegroup", "nodegroup"):
+                instance_types = (
+                    list(interval.key[4])
+                    if len(interval.key) > 4 and isinstance(interval.key[4], (list, tuple))
+                    else ["t3.medium"]
+                )
+                desired_size = int(interval.key[5]) if len(interval.key) > 5 else 2
+                vcpu, memory_gib = _node_group_capacity(instance_types, desired_size)
+                eks_hosts.setdefault(interval.resource_id, []).append(
+                    _EksNodeGroupSpan(
+                        start=_ensure_utc(interval.start_time),
+                        end=_ensure_utc(interval.end_time),
+                        account_id=interval.account_id,
+                        region=interval.region,
+                        cluster_name=_eks_cluster_from_nodegroup_arn(interval.resource_id),
+                        vcpu=vcpu,
+                        memory_gib=memory_gib,
+                        node_count=max(desired_size, 0),
+                        tags=tuple(sorted(filter_customer_tags(dict(interval.tags)).items())),
+                        availability_zone=resolve_availability_zone(
+                            interval.resource_id, interval.region, interval.availability_zone
+                        ),
+                    )
+                )
+            elif service == "ecs_service":
+                # Fargate tasks are not split: AWS allocates only EC2-hosted
+                # container capacity, and a Fargate task's cost is already its
+                # own line item.
+                launch_type = str(interval.key[4]) if len(interval.key) > 4 else "FARGATE"
+                if launch_type != "EC2":
+                    continue
+                cluster_name, service_name = _ecs_names_from_service_arn(interval.resource_id)
+                cluster_key = (interval.account_id, interval.region, cluster_name)
+                cluster_keys.add(cluster_key)
+                ecs_services.setdefault(cluster_key, []).append(
+                    _EcsServiceSpan(
+                        start=_ensure_utc(interval.start_time),
+                        end=_ensure_utc(interval.end_time),
+                        cluster_name=cluster_name,
+                        service_name=service_name,
+                        resource_id=interval.resource_id,
+                        running_count=int(interval.key[5]) if len(interval.key) > 5 else 1,
+                        cpu=str(interval.key[6]) if len(interval.key) > 6 else "256",
+                        memory=str(interval.key[7]) if len(interval.key) > 7 else "512",
+                    )
+                )
+        ecs_hosts: dict[tuple[str, str, str], dict[str, list[_EcsHostSpan]]] = {}
+        ecs_cluster_of: dict[str, tuple[str, str, str]] = {}
+        for interval in intervals:
+            if interval.resource_type != "ec2":
+                continue
+            tagged_cluster = dict(interval.tags).get("ecs-cluster")
+            if not tagged_cluster:
+                continue
+            cluster_key = (interval.account_id, interval.region, tagged_cluster)
+            if cluster_key not in cluster_keys:
+                continue
+            spec = instance_spec(str(interval.key[3]) if len(interval.key) > 3 else "")
+            ecs_hosts.setdefault(cluster_key, {}).setdefault(interval.resource_id, []).append(
+                _EcsHostSpan(
+                    start=_ensure_utc(interval.start_time),
+                    end=_ensure_utc(interval.end_time),
+                    account_id=interval.account_id,
+                    region=interval.region,
+                    cluster_name=tagged_cluster,
+                    vcpu=spec.vcpu,
+                    memory_gib=spec.memory_gib,
+                    tags=tuple(sorted(filter_customer_tags(dict(interval.tags)).items())),
+                    availability_zone=resolve_availability_zone(
+                        interval.resource_id, interval.region, interval.availability_zone
+                    ),
+                )
+            )
+            ecs_cluster_of.setdefault(interval.resource_id, cluster_key)
+        return _SplitContext(
+            sim_start=self._sim_start,
+            eks_hosts={name: tuple(spans) for name, spans in eks_hosts.items()},
+            ecs_hosts={
+                key: {name: tuple(spans) for name, spans in hosts.items()}
+                for key, hosts in ecs_hosts.items()
+            },
+            ecs_cluster_of=ecs_cluster_of,
+            ecs_services={key: tuple(spans) for key, spans in ecs_services.items()},
+        )
+
+    def _eks_split_rows(
+        self, context: _SplitContext, costs: Mapping[tuple[str, datetime], _HostCost]
+    ) -> list[dict[str, Any]]:
+        """Render one window's EKS split rows, one node group hour at a time.
+
+        Args:
+            context: The per-run split cost state.
+            costs: The window's host hours, from :func:`_host_hour_costs`.
+
+        Returns:
+            CUR 2.0 row dicts for every pod on every node group hour.
+        """
+        records: list[dict[str, Any]] = []
+        for key in sorted(costs):
+            resource_id, hour = key
+            spans = context.eks_hosts.get(resource_id)
+            if not spans:
+                continue
+            span = _span_at(spans, hour)
+            if not isinstance(span, _EksNodeGroupSpan):
+                continue
+            cost = costs[key]
+            host = Host(
+                resource_id=resource_id,
+                account_id=span.account_id,
+                region=span.region,
+                kind="eks",
+                cluster_name=span.cluster_name,
+                vcpu=span.vcpu,
+                memory_gib=span.memory_gib,
+                unblended_cost=cost.effective,
+                net_cost=cost.net,
+                public_on_demand_cost=cost.public_on_demand,
+                node_count=span.node_count,
+            )
+            workloads = synthesize_eks_pods(self._seed, host, _hour_index(context.sim_start, hour))
+            records.extend(
+                _split_row_records(
+                    allocate(host, workloads),
+                    host=host,
+                    span=span,
+                    cost=cost,
+                    hour=hour,
+                    kind="eks",
+                    interval_idx=self._split_tag_index,
+                )
+            )
+        return records
+
+    def _ecs_split_rows(
+        self, context: _SplitContext, costs: Mapping[tuple[str, datetime], _HostCost]
+    ) -> list[dict[str, Any]]:
+        """Render one window's ECS split rows, one cluster hour at a time.
+
+        Tasks are packed across every host of the cluster that is running in
+        that hour (see :func:`curgen.split_cost.place_ecs_tasks`), then each
+        host's cost is allocated over the tasks placed on it. A cluster hour
+        with no hosts, or with no running tasks, produces no rows.
+
+        Args:
+            context: The per-run split cost state.
+            costs: The window's host hours, from :func:`_host_hour_costs`.
+
+        Returns:
+            CUR 2.0 row dicts for every task on every host hour.
+        """
+        hosts_by_cluster_hour: dict[
+            tuple[tuple[str, str, str], datetime], list[tuple[str, _EcsHostSpan, _HostCost]]
+        ] = {}
+        for key in sorted(costs):
+            resource_id, hour = key
+            cluster_key = context.ecs_cluster_of.get(resource_id)
+            if cluster_key is None:
+                continue
+            spans = context.ecs_hosts.get(cluster_key, {}).get(resource_id)
+            if not spans:
+                continue
+            span = _span_at(spans, hour)
+            if not isinstance(span, _EcsHostSpan):
+                continue
+            hosts_by_cluster_hour.setdefault((cluster_key, hour), []).append(
+                (resource_id, span, costs[key])
+            )
+
+        records: list[dict[str, Any]] = []
+        for cluster_key, hour in sorted(hosts_by_cluster_hour):
+            hour_index = _hour_index(context.sim_start, hour)
+            tasks: list[Workload] = []
+            for service in context.ecs_services.get(cluster_key, ()):
+                if not service.start <= hour < service.end:
+                    continue
+                tasks.extend(
+                    ecs_task_workloads(
+                        self._seed,
+                        service.cluster_name,
+                        service.service_name,
+                        service.resource_id,
+                        cluster_key[0],
+                        cluster_key[1],
+                        service.running_count,
+                        service.cpu,
+                        service.memory,
+                        hour_index,
+                    )
+                )
+            if not tasks:
+                continue
+            host_objects: dict[str, Host] = {}
+            host_spans: dict[str, tuple[_EcsHostSpan, _HostCost]] = {}
+            for resource_id, span, cost in hosts_by_cluster_hour[(cluster_key, hour)]:
+                host_objects[resource_id] = Host(
+                    resource_id=resource_id,
+                    account_id=span.account_id,
+                    region=span.region,
+                    kind="ecs",
+                    cluster_name=span.cluster_name,
+                    vcpu=span.vcpu,
+                    memory_gib=span.memory_gib,
+                    unblended_cost=cost.effective,
+                    net_cost=cost.net,
+                    public_on_demand_cost=cost.public_on_demand,
+                )
+                host_spans[resource_id] = (span, cost)
+            placed = place_ecs_tasks(tasks, list(host_objects.values()))
+            for resource_id in sorted(placed):
+                host = host_objects[resource_id]
+                span, cost = host_spans[resource_id]
+                records.extend(
+                    _split_row_records(
+                        allocate(host, placed[resource_id]),
+                        host=host,
+                        span=span,
+                        cost=cost,
+                        hour=hour,
+                        kind="ecs",
+                        interval_idx=self._split_tag_index,
+                    )
+                )
+        return records
+
+    def _split_rows_for_block(self, hourly_rows: pl.DataFrame | None) -> pl.DataFrame:
+        """Build one rendered block's split cost rows as a renderable frame.
+
+        The host costs come from these rows, read on both bases: gross amortized
+        cost for ``split_line_item_*`` and net effective cost for its ``net_``
+        pair, scaled by the scenario's discount exactly as the rendered net
+        columns are (see :func:`_host_hour_costs`). Adjustment and discount line
+        items are left out of both, so a credit, refund, tax or discount row can
+        never shift a host's basis.
+
+        Args:
+            hourly_rows: The block's *hourly* rows -- the same rows the block
+                renders, before any daily rollup -- so a covered host hour is
+                priced at its amortized cost. ``None`` for a block with no
+                hourly source (the monthly ``RIFee`` rows).
+
+        Returns:
+            A frame in :data:`_SPLIT_ROW_DTYPE`, sorted by usage start,
+            resource and usage type. Empty (with that schema) when there is
+            nothing to split.
+        """
+        context = self._split_context
+        if context is None or hourly_rows is None or not context.has_hosts:
+            return pl.DataFrame(schema=_SPLIT_ROW_DTYPE)
+        host_ids = set(context.eks_hosts) | set(context.ecs_cluster_of)
+        costs = _host_hour_costs(hourly_rows, host_ids, self._discount)
+        if not costs:
+            return pl.DataFrame(schema=_SPLIT_ROW_DTYPE)
+        records = self._eks_split_rows(context, costs)
+        records.extend(self._ecs_split_rows(context, costs))
+        if not records:
+            return pl.DataFrame(schema=_SPLIT_ROW_DTYPE)
+        frame = pl.DataFrame(records, schema=_SPLIT_ROW_DTYPE)
+        return frame.sort(["usage_start", "resource_id", "usage_type"])
+
+    def _merge_split_rows(
+        self, block: pl.DataFrame, hourly_rows: pl.DataFrame | None = None
+    ) -> pl.DataFrame:
+        """Merge a block's split cost rows into it.
+
+        Rows are interleaved by ``usage_start`` so the file stays ordered; the
+        sort is stable, so the block's own order (which the caller already
+        sorted with a total key) survives. Every block of a split cost run gains
+        the split columns as typed nulls even when it has no split rows, in one
+        fixed order, so chunks stay concatenable and the file has one schema.
+
+        Args:
+            block: The block's rows, already sorted.
+            hourly_rows: The block's hourly rows, before any daily rollup, which
+                the split cost is read from -- the block itself when it is
+                already hourly, ``None`` when it has no hourly source.
+
+        Returns:
+            The block with its split rows merged in. ``block`` itself when split
+            cost allocation is off.
+        """
+        if not self._split_cost_allocation:
+            return block
+        split = self._split_rows_for_block(hourly_rows)
+        merged = block
+        if split.height:
+            merged = pl.concat([block, split], how="diagonal_relaxed").sort(
+                _HOURLY_SORT_KEY, nulls_last=False, maintain_order=True
+            )
+        for name, dtype in _SPLIT_MERGE_DTYPE.items():
+            if name not in merged.columns:
+                merged = merged.with_columns(pl.lit(None, dtype=dtype).alias(name))
+        extra = [name for name in _SPLIT_MERGE_DTYPE if name not in block.columns]
+        return merged.select([*block.columns, *extra])
+
     def _period_rows(
         self,
         anchored: pl.DataFrame,
@@ -3090,7 +4088,11 @@ class CUR2Observer(Observer):
                 zero-commitment fast path.
 
         Yields:
-            Blocks of rows for :func:`_iter_cur2_tables`.
+            Blocks of rows for :func:`_iter_cur2_tables`. With split cost
+            allocation on, each window's split cost rows are merged into its
+            block (see :meth:`_merge_split_rows`), which is why the aggregated
+            path steps day-aligned windows rather than yielding one block per
+            period.
         """
         start, end = period
         if commitment_context is not None:
@@ -3104,10 +4106,32 @@ class CUR2Observer(Observer):
             return
         if self._hourly_cutoff is not None and self._hourly_cutoff > start:
             split = min(self._hourly_cutoff, end)
-            daily = _daily_rows(anchored, start, split)
-            if daily.height:
-                yield daily
+            if self._split_cost_allocation:
+                # Day by day rather than one block per period, so each day's
+                # split rows are read from its hourly rows before the rollup.
+                for window_start, window_end in iter_day_aligned_windows(start, split, width):
+                    hourly = next(
+                        _iter_hourly_windows(
+                            anchored, window_start, window_end, window_end - window_start
+                        ),
+                        None,
+                    )
+                    rows = self._merge_split_rows(
+                        _daily_rows(anchored, window_start, window_end), hourly
+                    )
+                    if rows.height:
+                        yield rows
+            else:
+                daily = _daily_rows(anchored, start, split)
+                if daily.height:
+                    yield daily
             start = split
+        if self._split_cost_allocation:
+            for frame in _iter_hourly_windows(anchored, start, end, width):
+                rows = self._merge_split_rows(frame, frame)
+                if rows.height:
+                    yield rows
+            return
         yield from _iter_hourly_windows(anchored, start, end, width)
 
     def _commitment_period_rows(
@@ -3199,26 +4223,30 @@ class CUR2Observer(Observer):
         split = start if cutoff is None or cutoff <= start else min(cutoff, end)
         if split > start:
             for window_start, window_end in iter_day_aligned_windows(start, split, width):
-                rows = _daily_commitment_rows(
-                    allocate_rows(window_start, window_end), context.tag_set_of
+                hourly = allocate_rows(window_start, window_end)
+                rows = self._merge_split_rows(
+                    _daily_commitment_rows(hourly, context.tag_set_of), hourly
                 )
                 if rows.height:
                     yield rows
         window_start = split
         while window_start < end:
             window_end = min(window_start + width, end)
-            rows = allocate_rows(window_start, window_end)
+            hourly = allocate_rows(window_start, window_end)
+            rows = self._merge_split_rows(hourly, hourly)
             if rows.height:
                 yield rows
             window_start = window_end
 
         ri_fees = accumulator.finalize()
         if ri_fees:
-            fee_rows = _commitment_row_frame(
-                [],
-                ri_fees,
-                product_meta_by_interval=context.product_meta_by_interval,
-                fee_tag_index=context.fee_tag_index,
+            fee_rows = self._merge_split_rows(
+                _commitment_row_frame(
+                    [],
+                    ri_fees,
+                    product_meta_by_interval=context.product_meta_by_interval,
+                    fee_tag_index=context.fee_tag_index,
+                )
             )
             if fee_rows.height:
                 yield self._with_discount_rate(fee_rows, context)
