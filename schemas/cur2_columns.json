@@ -75,7 +75,7 @@
     "column_name": "discount",
     "type": "mapmap<string, double>",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "discount",
     "description": "**Table configuration:** Removed by: INCLUDE MANUAL DISCOUNT COMPATIBILITY A \"struct\" column containing key-value pairs of any specific discounts that apply to this line item. The keys correspond to a discount type and the values correspond to either the discount value or other information. The values in this column are either data type \"numeric\" or \"string\" depending on the specific key. The keys of this column can be queried as individual columns by using the dot operator. For more information, see Data query. This column is not available when \"Manual discount compatibility\" is enabled. When it's enabled, discounts are populated as separate line items and not in this column."
   },
@@ -91,7 +91,7 @@
     "column_name": "discount_total_discount",
     "type": "double",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "discount",
     "description": "**Table configuration:** Removed by: `INCLUDE MANUAL DISCOUNT COMPATIBILITY` The sum of all the discount columns for the corresponding line item. This column is not available when \"Manual discount compatibility\" is enabled. When it's enabled, discounts are populated as separate line items and not in this column."
   },

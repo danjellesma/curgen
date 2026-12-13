@@ -29,10 +29,12 @@ if TYPE_CHECKING:
     from curgen.scenario import ScenarioConfig
 
 #: Every ``service`` value a CURGen charge can carry: one per billable resource type
-#: (``Resource.resource_type``). These are the keys ``discount.services`` accepts. The set
-#: mirrors the resource types ``curgen.expansion._priced_interval_line_items`` prices and that
-#: ``curgen.focus_metadata.FOCUS_SERVICE_INFO`` is keyed by, and ``tests/test_discounts.py``
-#: fails if the three drift apart.
+#: (``Resource.resource_type``). These are the keys ``discount.services`` accepts, and the value
+#: each renderer resolves a charge's rate with -- ``resource_type``, never the AWS product code or
+#: a FOCUS display name. The set mirrors the resource types ``curgen.expansion`` prices, and
+#: ``tests/test_discounts.py`` fails if the two drift apart. FOCUS metadata is keyed by product
+#: code (:data:`curgen.focus_metadata.FOCUS_SERVICE_INFO`), which is a different vocabulary, so it
+#: is not compared here.
 #:
 #: Marketplace is deliberately absent. It is not an AWS service and
 #: ``DiscountConfig.include_marketplace`` is how it is discounted, because a per-service key

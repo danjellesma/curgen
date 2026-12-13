@@ -11,6 +11,7 @@ across every service are built separately; nothing here asserts output.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -23,10 +24,13 @@ from curgen.discounts import (
     DiscountPolicy,
     resolve_discount,
 )
-from curgen.focus_metadata import FOCUS_SERVICE_INFO
 from curgen.scenario import ScenarioConfig, ScenarioValidationError, load_scenario
 
 ACCOUNT_ID = "123456789012"
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+#: The module whose per-service branches are the authoritative billable vocabulary.
+EXPANSION_SOURCE = REPO_ROOT / "src" / "curgen" / "expansion.py"
 
 
 def _base_scenario(**overrides: Any) -> dict[str, Any]:
@@ -276,14 +280,36 @@ def test_rates_are_fractions_not_percentages(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_vocabulary_matches_the_billable_resource_types() -> None:
-    """Drift guard: the valid keys are exactly the services the renderers bill for.
+def _priced_resource_types() -> set[str]:
+    """Return every ``Resource.resource_type`` value ``expansion.py`` prices.
 
-    ``FOCUS_SERVICE_INFO`` is keyed by every ``Resource.resource_type`` a charge can carry,
-    which is the same value ``curgen.observers.cur2`` puts in its ``service`` column. A new
-    billable service that lands there without landing here would be undiscountable.
+    ``get_interval_cur_metadata`` and ``_priced_interval_line_items`` branch on
+    ``svc == "<resource_type>"`` (or ``svc in ("<resource_type>", "<alias>")``, the
+    canonical spelling first), and there is no runtime registry of billable types, so
+    the source is scanned -- the same drift guard ``tests/test_focus_metadata.py``
+    uses for the product codes.
     """
-    assert frozenset(FOCUS_SERVICE_INFO) == DISCOUNTABLE_SERVICES
+    source = EXPANSION_SOURCE.read_text(encoding="utf-8")
+    found = set(re.findall(r'svc == "([^"]+)"', source))
+    for alternatives in re.finditer(r"svc in \(([^)]+)\)", source):
+        first = re.search(r'"([^"]+)"', alternatives.group(1))
+        if first is not None:
+            found.add(first.group(1))
+    return found
+
+
+def test_vocabulary_matches_the_billable_resource_types() -> None:
+    """Drift guard: the valid keys are exactly the resource types the renderers bill for.
+
+    A discount rate is resolved with ``Resource.resource_type`` -- the value CUR 2.0 puts in
+    its ``service`` column -- so that is the vocabulary ``DISCOUNTABLE_SERVICES`` has to
+    track. ``FOCUS_SERVICE_INFO`` is keyed by AWS product code instead (EBS, NAT Gateways and
+    EKS node groups all bill as ``AmazonEC2``), so it says nothing about which keys are
+    billable; ``tests/test_focus_metadata.py`` pins *that* table to the product codes. A new
+    billable service that lands in ``expansion.py`` without landing here would be
+    undiscountable.
+    """
+    assert _priced_resource_types() == DISCOUNTABLE_SERVICES
 
 
 def test_marketplace_is_not_in_the_vocabulary() -> None:
