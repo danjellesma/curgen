@@ -27,6 +27,7 @@ from curgen.models import (
     CloudFrontState,
     CloudWatchLogsResource,
     CloudWatchLogsState,
+    DataTransferResource,
     DynamoDBResource,
     EBSResource,
     EBSState,
@@ -77,6 +78,18 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
     - Universal prefix: (state, account_id, region, ...) or (state, sub_state, account_id, region, ...)
     - Plus per-service priced attributes.
     """
+    if isinstance(resource, DataTransferResource):
+        return (
+            resource.state,
+            resource.account_id,
+            resource.region,
+            resource.gb_per_hour,
+            resource.from_zone,
+            resource.to_zone,
+            resource.from_region_code,
+            resource.to_region_code,
+        )
+
     if isinstance(resource, EC2Resource):
         return (
             resource.state,
@@ -417,6 +430,7 @@ def is_billable(
     """Determine whether a resource or interval key represents a billable state.
 
     Conditions:
+    - Data transfer: ResourceState.ACTIVE and gb_per_hour > 0
     - EC2: ResourceState.RUNNING
     - EBS: ResourceState.RUNNING and ebs_state in (AVAILABLE, IN_USE)
     - S3: ResourceState.ACTIVE and s3_state == ACTIVE
@@ -458,6 +472,9 @@ def is_billable(
     guessing. Call ``is_billable(resource=...)`` for EBS/S3.
     """
     if resource is not None:
+        if isinstance(resource, DataTransferResource):
+            return resource.state in (ResourceState.ACTIVE, "active") and resource.gb_per_hour > 0
+
         if isinstance(resource, EC2Resource):
             return resource.state in (ResourceState.RUNNING, "running")
 

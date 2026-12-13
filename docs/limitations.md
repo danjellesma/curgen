@@ -85,12 +85,12 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   mapping lands. CloudFront edge-geography prefixes are the only remaining difference.
 - **Some columns are out of scope, not merely null.** The remaining always-null columns are
   `discount_bundled_discount`, the `capacity_reservation_*` columns,
-  `line_item_user_identifier`, `line_item_iam_principal`, `cost_category`, `product_comment`, the
-  `product_fee_*` family and the `product_from_*`/`product_to_*` families.
-  `schemas/cur2_columns.json` marks those columns `in_scope: false`; the
-  [schema reference](reference/schema.md) lists what is in scope. The eleven `split_line_item_*`
-  columns are in scope but are written only on opt-in split cost rows, so a default run leaves
-  them null.
+  `line_item_user_identifier`, `line_item_iam_principal`, `cost_category`, `product_comment` and
+  the `product_fee_*` family. `schemas/cur2_columns.json` marks those columns `in_scope: false`;
+  the [schema reference](reference/schema.md) lists what is in scope. Two families are in scope but
+  are only ever populated conditionally: the eleven `split_line_item_*` columns appear on opt-in
+  split cost rows, and the six `product_from_*` / `product_to_*` columns only on scenario-declared
+  [inter-AZ transfer](scenarios.md#inter-az-data-transfer) rows. A default run leaves both null.
 - **Tag maps use the CUR 2.0 key prefixes.** `resource_tags` keys are `user_`-prefixed (for
   example `user_Environment`), and the combined `tags` column mirrors them with `resourceTags/`
   (for example `resourceTags/Environment`). Tag-based allocation queries should use those
@@ -98,13 +98,16 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
 - **SKUs, rate IDs and product families are synthetic.** `product_sku`, `product_instanceSKU`,
   `pricing_rate_code` and `pricing_rate_id` are stable hashes of the fields AWS documents, not
   AWS's own identifiers, and `product_product_family` is a CURGen display label.
-- **Availability zones spread across the region; inter-AZ traffic is not modelled.** Zonal
-  products bill in a real zone of their region, chosen from the resource ID, so the placement is
-  fixed by the seed and spreads resources across the region's zones; a scenario can pin one zone
-  per baseline resource group or scripted launch. Regional and global products leave
-  `line_item_availability_zone` null. Data transfer between zones is not priced separately — every
-  zone bills at its region's rates. Zone names are the ones an account sees, not physical zone
-  IDs: AWS maps each account's `us-east-1a` to a different physical zone, so two accounts' `a`
+- **Availability zones spread across the region; inter-AZ traffic is billed only when a scenario
+  declares it.** Zonal products bill in a real zone of their region, chosen from the resource ID, so
+  the placement is fixed by the seed and spreads resources across the region's zones; a scenario can
+  pin one zone per baseline resource group or scripted launch. Regional and global products leave
+  `line_item_availability_zone` null. Inter-AZ data transfer is modelled only for
+  [`traffic.inter_az`](scenarios.md#inter-az-data-transfer) flows: a declared flow bills its
+  GB/hour in both directions at the regional rate, while traffic no flow declares — between two
+  resources, or within one zone — is still not inferred. A flow's groups are bound when it starts,
+  so a resource created later never joins it. Zone names are the ones an account sees, not physical
+  zone IDs: AWS maps each account's `us-east-1a` to a different physical zone, so two accounts' `a`
   zones are not the same hardware. The instance fields are populated only for products that have
   an instance type.
 - **Line item descriptions are generated, not AWS's own text.** Every row's

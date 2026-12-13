@@ -1875,6 +1875,122 @@ class BaselineConfig(BaseModel):
     waste: list[WastePattern] = Field(default_factory=list, description="Waste patterns to detect")
 
 
+class TrafficPatternConfig(BaseModel):
+    """Curve describing how a traffic flow's GB/hour varies over time.
+
+    The fields mirror :class:`curgen.expansion.UsageGeneratorSpec`, so a
+    scenario author sets the same names the vectorized usage-expansion path
+    uses. ``gb_per_hour`` on the flow is the curve's base value.
+
+    Attributes:
+        type: Curve shape (constant, linear, step, seasonal, seeded_random).
+        amplitude: Peak amplitude for seasonal variation, in GB/hour.
+        period_hours: Period of seasonal variation, in hours.
+        growth_rate: Linear growth per hour, or the step's height.
+        step_hour: Hour (from the flow's start) where a step curve changes.
+        noise_scale: Magnitude of seeded-random fluctuation, in GB/hour.
+        seed: Seed for the deterministic noise stream.
+        min_gb_per_hour: Optional lower clamp, in GB/hour.
+        max_gb_per_hour: Optional upper clamp, in GB/hour.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: str = Field(default="constant", description="Curve shape")
+    amplitude: float = Field(default=0.0, description="Seasonal amplitude in GB/hour")
+    period_hours: float = Field(default=24.0, gt=0, description="Seasonal period in hours")
+    growth_rate: float = Field(default=0.0, description="Linear growth per hour, or step height")
+    step_hour: float = Field(default=12.0, ge=0, description="Step threshold in flow hours")
+    noise_scale: float = Field(default=0.0, ge=0, description="Seeded noise magnitude")
+    seed: int | None = Field(default=None, description="Seed for seeded_random noise")
+    min_gb_per_hour: float | None = Field(default=None, ge=0, description="Lower clamp")
+    max_gb_per_hour: float | None = Field(default=None, ge=0, description="Upper clamp")
+
+    @field_validator("type")
+    @classmethod
+    def validate_type(cls, v: str) -> str:
+        """Validate that the pattern type is one the evaluator understands."""
+        valid_types = {"constant", "linear", "step", "seasonal", "seeded_random"}
+        if v not in valid_types:
+            raise ValueError(
+                f"Invalid traffic pattern type '{v}'. Must be one of: {', '.join(sorted(valid_types))}"
+            )
+        return v
+
+    @model_validator(mode="after")
+    def validate_bounds(self) -> TrafficPatternConfig:
+        """Reject a lower clamp above the upper clamp, which can never be met."""
+        if (
+            self.min_gb_per_hour is not None
+            and self.max_gb_per_hour is not None
+            and self.min_gb_per_hour > self.max_gb_per_hour
+        ):
+            raise ValueError(
+                "min_gb_per_hour must be less than or equal to max_gb_per_hour "
+                f"({self.min_gb_per_hour} > {self.max_gb_per_hour})"
+            )
+        return self
+
+
+class InterAZTransferConfig(BaseModel):
+    """One declared inter-Availability-Zone traffic flow.
+
+    Attributes:
+        name: Optional unique flow name, used in diagnostic messages.
+        from_selector: Selector for the source resource group.
+        to_selector: Selector for the destination resource group.
+        gb_per_hour: Base one-way GB per hour between the groups.
+        start_hour: Simulation hour the flow begins.
+        end_hour: Simulation hour the flow ends, or ``None`` for the run's end.
+        account_id: Optional account filter applied to both groups.
+        pattern: Optional curve for ``gb_per_hour`` over time.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, description="Optional unique flow name")
+    from_selector: str = Field(..., description="Selector selecting the source group")
+    to_selector: str = Field(..., description="Selector selecting the destination group")
+    gb_per_hour: float = Field(..., gt=0, description="Base one-way GB per hour")
+    start_hour: int = Field(default=0, ge=0, description="Hour the flow starts")
+    end_hour: int | None = Field(default=None, description="Hour the flow ends")
+    account_id: str | None = Field(default=None, description="Account both groups must belong to")
+    pattern: TrafficPatternConfig = Field(
+        default_factory=TrafficPatternConfig, description="Curve for the GB/hour value"
+    )
+
+    @field_validator("from_selector", "to_selector")
+    @classmethod
+    def validate_selector(cls, v: str) -> str:
+        """Validate that each selector only uses recognized selector keys."""
+        validated = _validate_selector_field(v)
+        assert validated is not None
+        return validated
+
+    @field_validator("account_id")
+    @classmethod
+    def validate_account_id(cls, v: str | None) -> str | None:
+        """Validate an account filter when one is supplied."""
+        if v is None:
+            return v
+        return _validate_account_id_format(v)
+
+
+class TrafficConfig(BaseModel):
+    """Scenario-declared network traffic blocks.
+
+    Attributes:
+        inter_az: Inter-Availability-Zone flows, priced at AWS's regional
+            data-transfer rate in both directions.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    inter_az: list[InterAZTransferConfig] = Field(
+        default_factory=list, description="Inter-AZ transfer flows"
+    )
+
+
 class ScenarioConfig(BaseModel):
     """Root configuration for a CURGen simulation scenario.
 
@@ -1955,6 +2071,9 @@ class ScenarioConfig(BaseModel):
     )
     baseline: BaselineConfig | None = Field(
         default=None, description="Pre-existing resources at simulation start"
+    )
+    traffic: TrafficConfig | None = Field(
+        default=None, description="Declared inter-AZ data transfer flows"
     )
     patterns: list[SchedulePattern] = Field(
         default_factory=list, description="Recurring schedule patterns"
@@ -2037,6 +2156,45 @@ class ScenarioConfig(BaseModel):
                 raise ValueError(
                     f"{label} starts at hour {subscription.start_hour}, at or after the "
                     f"simulation duration ({duration_hours} hours), so it would never bill."
+                )
+        return self
+
+    @model_validator(mode="after")
+    def validate_traffic(self) -> ScenarioConfig:
+        """Reject a traffic flow that cannot bill as declared.
+
+        Each flow selects two zonal groups, so its names must be unique, its
+        account filter must be declared, and its start must fall inside the run.
+        An ``end_hour`` beyond the run is accepted and truncated by the run
+        end, matching how recurring patterns may run off the end. The groups
+        themselves are resolved at runtime, when the flow starts, because the
+        estate can change before then.
+        """
+        if self.traffic is None:
+            return self
+        declared = {account.id for account in self.simulation.accounts}
+        duration_hours = self.simulation.duration_hours
+        seen: set[str] = set()
+        for index, flow in enumerate(self.traffic.inter_az):
+            label = f"Traffic flow {flow.name!r} (traffic.inter_az[{index}])"
+            if flow.name is not None:
+                if flow.name in seen:
+                    raise ValueError(f"{label} reuses a name; flow names must be unique.")
+                seen.add(flow.name)
+            if flow.account_id is not None and flow.account_id not in declared:
+                raise ValueError(
+                    f"{label} has account_id {flow.account_id!r}, which is not a declared "
+                    f"account id. Declared accounts: {', '.join(sorted(declared))}."
+                )
+            if flow.start_hour >= duration_hours:
+                raise ValueError(
+                    f"{label} starts at hour {flow.start_hour}, at or after the simulation "
+                    f"duration ({duration_hours} hours), so it would never bill."
+                )
+            if flow.end_hour is not None and flow.end_hour <= flow.start_hour:
+                raise ValueError(
+                    f"{label} has end_hour {flow.end_hour}, which must be greater than "
+                    f"start_hour {flow.start_hour}."
                 )
         return self
 

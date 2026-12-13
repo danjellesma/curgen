@@ -140,6 +140,9 @@ class DirectorCoreMixin:
         #: Stochastic terminate/stop/delete draws that found no eligible resource. Normal
         #: churn on a small estate, so reported in the CLI summary but not a diagnostic.
         self.stochastic_skipped: int = 0
+        #: Runtime state of each declared inter-AZ traffic flow (see
+        #: curgen.director.services.data_transfer), built lazily on the first hour tick.
+        self._traffic_states: list[Any] = []
 
         # Interval ledger for tracking billing intervals
         self._interval_ledger: IntervalLedger = IntervalLedger()
@@ -571,6 +574,7 @@ from curgen.director.services.bedrock import BedrockDirectorMixin  # noqa: E402
 from curgen.director.services.cloudfront import CloudFrontDirectorMixin  # noqa: E402
 from curgen.director.services.cloudwatch_logs import CloudWatchLogsDirectorMixin  # noqa: E402
 from curgen.director.services.commitments import CommitmentDirectorMixin  # noqa: E402
+from curgen.director.services.data_transfer import TrafficDirectorMixin  # noqa: E402
 from curgen.director.services.dynamodb import DynamoDBDirectorMixin  # noqa: E402
 from curgen.director.services.ebs import EBSDirectorMixin  # noqa: E402
 from curgen.director.services.ec2 import EC2DirectorMixin  # noqa: E402
@@ -613,6 +617,7 @@ class FluxDirector(
     SecretsManagerDirectorMixin,
     KMSDirectorMixin,
     CommitmentDirectorMixin,
+    TrafficDirectorMixin,
     DirectorCoreMixin,
 ):
     """Orchestrates the CURGen discrete-event simulation.
@@ -1835,6 +1840,9 @@ class FluxDirector(
 
             # Execute any scripted events for this hour
             self._execute_scripted_events(hour)
+
+            # Re-price declared inter-AZ traffic for this hour
+            self._update_traffic(hour, current_time)
 
             # Notify observers of hour boundary
             self._notify_hour_boundary(hour, current_time)

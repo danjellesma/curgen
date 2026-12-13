@@ -10,7 +10,7 @@ FOCUS columns also carry the specification's requirement level — `Mandatory`, 
 
 ## CUR 2.0 — 131 columns
 
-115 in scope, 16 present-but-null. File: `schemas/cur2_columns.json`.
+121 in scope, 10 present-but-null. File: `schemas/cur2_columns.json`.
 
 | Group | In scope / total | Columns |
 |---|---|---|
@@ -21,7 +21,7 @@ FOCUS columns also carry the specification's requirement level — `Mandatory`, 
 | `identity` | 2 / 2 | `identity_line_item_id`, `identity_time_interval` |
 | `line_item` | 23 / 25 | `line_item_availability_zone`, `line_item_blended_cost`, `line_item_blended_rate`, `line_item_currency_code`, `line_item_iam_principal`, `line_item_legal_entity`, `line_item_line_item_description`, `line_item_line_item_type`, `line_item_net_unblended_cost`, `line_item_net_unblended_rate`, `line_item_normalization_factor`, `line_item_normalized_usage_amount`, `line_item_operation`, `line_item_product_code`, `line_item_resource_id`, `line_item_tax_type`, `line_item_unblended_cost`, `line_item_unblended_rate`, `line_item_usage_account_id`, `line_item_usage_account_name`, `line_item_usage_amount`, `line_item_usage_end_date`, `line_item_usage_start_date`, `line_item_usage_type`, `line_item_user_identifier` |
 | `pricing` | 10 / 10 | `pricing_currency`, `pricing_lease_contract_length`, `pricing_offering_class`, `pricing_public_on_demand_cost`, `pricing_public_on_demand_rate`, `pricing_purchase_option`, `pricing_rate_code`, `pricing_rate_id`, `pricing_term`, `pricing_unit` |
-| `product` | 13 / 22 | `product`, `product_comment`, `product_fee_code`, `product_fee_description`, `product_from_location`, `product_from_location_type`, `product_from_region_code`, `product_instanceSKU`, `product_instance_family`, `product_instance_type`, `product_location`, `product_location_type`, `product_operation`, `product_pricing_unit`, `product_product_family`, `product_region_code`, `product_servicecode`, `product_sku`, `product_to_location`, `product_to_location_type`, `product_to_region_code`, `product_usagetype` |
+| `product` | 19 / 22 | `product`, `product_comment`, `product_fee_code`, `product_fee_description`, `product_from_location`, `product_from_location_type`, `product_from_region_code`, `product_instanceSKU`, `product_instance_family`, `product_instance_type`, `product_location`, `product_location_type`, `product_operation`, `product_pricing_unit`, `product_product_family`, `product_region_code`, `product_servicecode`, `product_sku`, `product_to_location`, `product_to_location_type`, `product_to_region_code`, `product_usagetype` |
 | `reservation` | 27 / 27 | `reservation_amortized_upfront_cost_for_usage`, `reservation_amortized_upfront_fee_for_billing_period`, `reservation_availability_zone`, `reservation_effective_cost`, `reservation_end_time`, `reservation_modification_status`, `reservation_net_amortized_upfront_cost_for_usage`, `reservation_net_amortized_upfront_fee_for_billing_period`, `reservation_net_effective_cost`, `reservation_net_recurring_fee_for_usage`, `reservation_net_unused_amortized_upfront_fee_for_billing_period`, `reservation_net_unused_recurring_fee`, `reservation_net_upfront_value`, `reservation_normalized_units_per_reservation`, `reservation_number_of_reservations`, `reservation_recurring_fee_for_usage`, `reservation_reservation_a_r_n`, `reservation_start_time`, `reservation_subscription_id`, `reservation_total_reserved_normalized_units`, `reservation_total_reserved_units`, `reservation_units_per_reservation`, `reservation_unused_amortized_upfront_fee_for_billing_period`, `reservation_unused_normalized_unit_quantity`, `reservation_unused_quantity`, `reservation_unused_recurring_fee`, `reservation_upfront_value` |
 | `resource_tags` | 1 / 1 | `resource_tags` |
 | `savings_plan` | 17 / 17 | `savings_plan_amortized_upfront_commitment_for_billing_period`, `savings_plan_end_time`, `savings_plan_instance_type_family`, `savings_plan_net_amortized_upfront_commitment_for_billing_period`, `savings_plan_net_recurring_commitment_for_billing_period`, `savings_plan_net_savings_plan_effective_cost`, `savings_plan_offering_type`, `savings_plan_payment_option`, `savings_plan_purchase_term`, `savings_plan_recurring_commitment_for_billing_period`, `savings_plan_region`, `savings_plan_savings_plan_a_r_n`, `savings_plan_savings_plan_effective_cost`, `savings_plan_savings_plan_rate`, `savings_plan_start_time`, `savings_plan_total_commitment_to_date`, `savings_plan_used_commitment` |
@@ -86,9 +86,9 @@ FOCUS columns also carry the specification's requirement level — `Mandatory`, 
 | `product_comment` | `string` | no | A comment regarding the product. |
 | `product_fee_code` | `string` | no | The code that refers to the fee. |
 | `product_fee_description` | `string` | no | The description for the product fee. |
-| `product_from_location` | `string` | no | Describes the location where the usage originated from. |
-| `product_from_location_type` | `string` | no | Describes the location type where the usage originated from. |
-| `product_from_region_code` | `string` | no | Describes the source Region code for the AWS service. |
+| `product_from_location` | `string` | yes | Describes the location where the usage originated from. |
+| `product_from_location_type` | `string` | yes | Describes the location type where the usage originated from. |
+| `product_from_region_code` | `string` | yes | Describes the source Region code for the AWS service. |
 | `product_instanceSKU` | `string` | yes | The SKU of the product instance |
 | `product_instance_family` | `string` | yes | Describes your Amazon EC2 instance family. Amazon EC2 provides you with a large number of options across 10 different instance types, each with one or more size options, organized into distinct instance families optimized for different types of applications. |
 | `product_instance_type` | `string` | yes | Describes the instance type, size, and family, which define the CPU, networking, and storage capacity of your instance. |
@@ -100,9 +100,9 @@ FOCUS columns also carry the specification's requirement level — `Mandatory`, 
 | `product_region_code` | `string` | yes | A Region is a physical location around the world where data centers are clustered. AWS calls each group of logical data centers an Availability Zone (AZ). Each AWS Region consists of multiple, isolated, and physically separate AZs within a geographical area. The Region code attribute has the same name as an AWS Region, and specifies where the AWS service is available. |
 | `product_sku` | `string` | yes | A unique code for a product. The SKU is created by combining the `ProductCode`, `UsageType`, and `Operation`. For size-flexible RIs, the SKU uses the instance that was used. For example, if you used a `t2.micro` instance and AWS applied a `t2.small` RI discount to the usage, the line item SKU is created with the `t2.micro`. |
 | `product_servicecode` | `string` | yes | This identifies the specific AWS service to the customer as a unique short abbreviation. |
-| `product_to_location_type` | `string` | no | Describes the destination location of the service usage. |
-| `product_to_location` | `string` | no | Describes the location usage destination. |
-| `product_to_region_code` | `string` | no | Describes the source Region code for the AWS service. |
+| `product_to_location_type` | `string` | yes | Describes the destination location of the service usage. |
+| `product_to_location` | `string` | yes | Describes the location usage destination. |
+| `product_to_region_code` | `string` | yes | Describes the source Region code for the AWS service. |
 | `product_usagetype` | `string` | yes | Describes the usage details of the line item. |
 | `reservation_amortized_upfront_cost_for_usage` | `double` | yes | The initial upfront payment for all upfront RIs and partial upfront RIs amortized for usage time. The value is equal to: RIAmortizedUpfrontFeeForBillingPeriod \* The normalized usage amount for DiscountedUsage line items / The normalized usage amount for the RIFee. Because there are no upfront payments for no upfront RIs, the value for a no upfront RI is 0. We don't provide this value for Dedicated Host reservations at this time. The change will be made in a future update. |
 | `reservation_amortized_upfront_fee_for_billing_period` | `double` | yes | Describes how much of the upfront fee for this reservation is costing you for the billing period. The initial upfront payment for all upfront RIs and partial upfront RIs, amortized over this month. Because there are no upfront fees for no upfront RIs, the value for no upfront RIs is `0`. We don't provide this value for Dedicated Host reservations at this time. The change will be made in a future update. |

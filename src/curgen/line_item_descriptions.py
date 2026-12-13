@@ -285,6 +285,16 @@ def _scaled_wording(row: _Row, table: Mapping[str, tuple[int, str]]) -> str | No
     return f"{format_rate(row.rate, scale)} {wording}"
 
 
+def _ec2_data_transfer_regional(row: _Row) -> str | None:
+    """EC2 regional data transfer between Availability Zones, per GB."""
+    if row.base != "DataTransfer-Regional-Bytes":
+        return None
+    return (
+        f"{format_rate(row.rate)} per GB - regional data transfer - in/out/between "
+        "EC2 AZs or using elastic IPs or ELB"
+    )
+
+
 def _ec2_box_usage(row: _Row) -> str | None:
     """On Demand instance hours with a typed usage type, e.g. ``BoxUsage:m5.large``."""
     if not row.base.startswith("BoxUsage:"):
@@ -632,6 +642,7 @@ _RULES: Final[dict[str, tuple[_Rule, ...]]] = {
         _ec2_ebs_throughput,
         _ec2_ebs_snapshot,
         _ec2_nat_gateway,
+        _ec2_data_transfer_regional,
     ),
     "AWSELB": (_elb_load_balancer, _elb_capacity_unit),
     "AmazonRDS": (

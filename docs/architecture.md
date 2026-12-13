@@ -112,7 +112,7 @@ The measured payoff is two orders of magnitude fewer ledger records on stable re
 
 The same event stream feeds two observers:
 
-- **`CUR2Observer`** — renders the CUR 2.0 bill. 131 pinned columns, of which 81 are in scope.
+- **`CUR2Observer`** — renders the CUR 2.0 bill. 131 pinned columns, of which 121 are in scope.
 - **`GroundTruthObserver`** — renders the answer key: a `state_change` record per transition with
   its `cost_delta`, and an `hourly_checkpoint` per hour with the running total.
 

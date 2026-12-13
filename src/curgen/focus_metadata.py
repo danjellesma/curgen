@@ -177,7 +177,7 @@ def focus_region_name(region: str) -> str:
 #: Resource types that FOCUS treats as zonal. Everything else is regional or
 #: global and must leave ``AvailabilityZone`` null.
 ZONAL_RESOURCE_TYPES: frozenset[str] = frozenset(
-    {"ec2", "ebs", "rds", "elasticache", "opensearch", "redshift", "natgateway"}
+    {"ec2", "ebs", "rds", "elasticache", "opensearch", "redshift", "natgateway", "data_transfer"}
 )
 
 

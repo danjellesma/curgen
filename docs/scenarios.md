@@ -34,6 +34,7 @@ running them, changing a run from the command line, and the most common edits.
 | `tax` | no | Tax applied to the net charge base, per billing entity (see below) |
 | `discount` | no | An EDP or private-pricing discount off every service's public rate (see below) |
 | `support` | no | An AWS Support plan fee billed monthly on AWS charges (see below) |
+| `traffic` | no | Declared inter-AZ data transfer flows (see below) |
 | `output` | no | Only `ground_truth_enabled` affects anything (see below) |
 | `scenario_name` | no | Used for the run directory name and the output banner |
 | `version` | no | Free-form |
@@ -171,6 +172,73 @@ on an event to put every resource that event creates in one zone:
 The zone has to exist in the region the event resolves to; a zone from another region is a run
 error naming the event and hour. Pinning changes no resource IDs or random draws, so it moves
 billing only. Baseline resource groups take the same key (see [baseline](#baseline)).
+
+### Inter-AZ data transfer
+
+Zones only matter for cost once traffic crosses between them. A scenario declares those flows
+under `traffic.inter_az`; nothing else about network traffic is inferred (see
+[Limitations](limitations.md#cost-model)).
+
+```yaml
+baseline:
+  resources:
+    - service: ec2
+      count: 4
+      instance_type: m5.large
+      availability_zone: us-east-1a
+      tags: {role: web}
+    - service: rds
+      count: 2
+      db_instance_class: db.r5.large
+      engine: postgres
+      availability_zone: us-east-1b
+      tags: {role: db}
+
+traffic:
+  inter_az:
+    - name: web-to-db                 # optional; unique when supplied
+      from_selector: "tag:role=web"
+      to_selector: "tag:role=db"
+      gb_per_hour: 10.0               # one-way GB/hour between the groups
+      start_hour: 0                   # default 0
+      end_hour: 24                    # default: the end of the simulation
+      pattern:                        # optional; default constant
+        type: seasonal
+        amplitude: 4.0
+        period_hours: 24
+```
+
+**Groups are selectors over zonal resources.** `from_selector` and `to_selector` use the same
+grammar as every other selector ([reference/selectors.md](reference/selectors.md)), but only
+products that bill in a zone can join a group: EC2, EBS, RDS, ElastiCache, OpenSearch and Redshift.
+A regional or global product has no zone to pair, so a selector that matches only those leaves the
+group empty. `account_id` narrows both groups to one account when a bill spans several.
+
+**Groups bind once, when the flow starts.** The selectors run at `start_hour` and their result is
+final: a resource created afterwards never joins the flow, and the zone pairs the flow found stay
+its zone pairs for its whole window. A flow whose group selects nothing, or whose two groups are
+confined to a single zone, is skipped with a warning rather than silently billing nothing — it is
+a `zero_match_events` diagnostic whose action is `inter_az_traffic`, so `--strict` exits 3 on it.
+
+**Zone pairs split the volume and are billed both ways.** Each distinct source zone and each
+distinct destination zone contributes one representative resource, and the hourly volume is divided
+equally across the pairs whose zones differ; pairs within one zone carry no traffic. Every differing
+pair is billed in **both** directions at AWS's regional data-transfer rate, as `AmazonEC2`
+`DataTransfer-Regional-Bytes` usage. The sender row's `line_item_availability_zone` is the source
+zone and the receiver row's is the destination zone, and those are the only rows that populate the
+six `product_from_*` / `product_to_*` columns. In the example above, four web instances in
+`us-east-1a` and two databases in `us-east-1b` make one differing pair, so the flow bills 10 GB out
+and 10 GB back per hour.
+
+**`pattern` shapes the hourly volume.** Omitted, the volume is a constant `gb_per_hour`. `type` is
+`constant`, `linear`, `step`, `seasonal` or `seeded_random`, and the remaining keys tune the types
+that use them (`amplitude`, `period_hours`, `growth_rate`, `step_hour`, `noise_scale`, `seed`, and
+the `min_gb_per_hour` / `max_gb_per_hour` clamps). The pattern is evaluated against hours since
+`start_hour`, is clamped at zero, and produces the hourly volume that is then split across the zone
+pairs — so `gb_per_hour` is the rate the pattern modulates, not a fixed transfer.
+
+How these rows look column by column is in the [Output Format Spec](OUTPUT_FORMAT_SPEC.md), and
+which columns are in scope in the [schema reference](reference/schema.md).
 
 ### The hour offset
 

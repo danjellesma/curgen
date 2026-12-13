@@ -71,6 +71,7 @@ from curgen.models import (
     BedrockResource,
     CloudFrontDistributionResource,
     CloudWatchLogsResource,
+    DataTransferResource,
     DynamoDBResource,
     EBSResource,
     EC2Resource,
@@ -370,6 +371,13 @@ class GroundTruthObserver(Observer):
         Returns:
             The hourly cost in USD. Returns 0.0 for unsupported resource types.
         """
+        if isinstance(resource, DataTransferResource):
+            return sum_line_items(
+                self.pricing_loader.price_regional_data_transfer(
+                    gb_per_hour=resource.gb_per_hour,
+                    region=resource.region,
+                )
+            )
         if isinstance(resource, EC2Resource):
             return sum_line_items(
                 self.pricing_loader.price_ec2(

@@ -40,7 +40,8 @@
         "sqs": {"$ref": "#/$defs/regions", "x-offers": ["AWSQueueService"], "additionalProperties": {"$ref": "#/$defs/sqs"}}
       }
     },
-    "platform_premiums": {"$ref": "#/$defs/platform_premiums"}
+    "platform_premiums": {"$ref": "#/$defs/platform_premiums"},
+    "data_transfer": {"$ref": "#/$defs/data_transfer"}
   },
   "if": {"properties": {"version": {"pattern": "^2\\.(1|[2-9]|[1-9][0-9])\\."}}},
   "then": {"required": ["provenance"]},
@@ -249,6 +250,15 @@
       "description": "Map of instance type to its Linux/Shared on-demand price. Every type AWS sells in the region. Other operating systems and tenancies are priced from the top-level platform_premiums.",
       "propertyNames": {"pattern": "^[a-z0-9-]+\\.[a-z0-9-]+$"},
       "additionalProperties": {"$ref": "#/$defs/ec2_entry"}
+    },
+    "data_transfer": {
+      "type": "object",
+      "description": "Top-level, beside services and not per region: AWS's regional data-transfer rate. AWS charges the same per-GB rate in each direction between Availability Zones of one region, with no volume tiers, so one value covers every standard region.",
+      "additionalProperties": false,
+      "required": ["regional_per_gb"],
+      "properties": {
+        "regional_per_gb": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB transferred between Availability Zones, each direction"}
+      }
     },
     "platform_premiums": {
       "type": "object",

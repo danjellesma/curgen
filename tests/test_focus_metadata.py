@@ -304,7 +304,18 @@ class TestAvailabilityZone:
     def test_zonal_types_resolve_the_resource_zone(self) -> None:
         """Every zonal type reports the zone the shared resolver picks."""
         assert (
-            frozenset({"ec2", "ebs", "rds", "elasticache", "opensearch", "redshift", "natgateway"})
+            frozenset(
+                {
+                    "ec2",
+                    "ebs",
+                    "rds",
+                    "elasticache",
+                    "opensearch",
+                    "redshift",
+                    "natgateway",
+                    "data_transfer",
+                }
+            )
             == ZONAL_RESOURCE_TYPES
         )
         for resource_type in ZONAL_RESOURCE_TYPES:

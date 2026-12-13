@@ -64,7 +64,7 @@ ACCOUNT_ID = "123456789012"
 REGION = "us-east-1"
 
 #: Resource types that genuinely have no display name in the data model.
-_NO_NAME_TYPES = frozenset({"ecs_task", "kms", "natgateway"})
+_NO_NAME_TYPES = frozenset({"data_transfer", "ecs_task", "kms", "natgateway"})
 
 _AWS_USAGE_VOCABULARY = ("usage_type", "usagetype", "operation")
 

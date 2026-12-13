@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Scenario-declared inter-AZ data transfer
+
+- **A scenario can now declare inter-Availability-Zone data transfer**
+  ([#39](https://github.com/danjellesma/curgen/issues/39)) with a top-level `traffic.inter_az` list.
+  Each flow selects a source and a destination group of zonal resources by selector, a one-way
+  `gb_per_hour`, an optional hourly window (`start_hour`, `end_hour`), an optional `account_id`
+  filter and an optional `pattern` (`constant`, `linear`, `step`, `seasonal` or `seeded_random`,
+  with its amplitude, period, step, noise, seed and min/max clamps). Selectors bind once when the
+  flow starts and only EC2, EBS, RDS, ElastiCache, OpenSearch and Redshift can join a group; each
+  distinct source zone and destination zone contributes one representative resource, and the hourly
+  volume is split equally across the zone pairs whose zones differ. The pattern runs against hours
+  since `start_hour` and is clamped at zero.
+- **Every differing pair is billed in both directions**, at AWS's regional data-transfer rate, as
+  `AmazonEC2` `DataTransfer-Regional-Bytes` usage: the sender row's `line_item_availability_zone` is
+  the source zone and the receiver row's is the destination zone. Those rows are the only rows that
+  populate `product_from_location`, `product_from_location_type`, `product_from_region_code`,
+  `product_to_location`, `product_to_location_type` and `product_to_region_code`, which are now in
+  scope in the pinned CUR 2.0 schema and stay null everywhere else. A flow whose group selects
+  nothing, or whose groups sit in one zone, is skipped with a warning and a `zero_match_events`
+  diagnostic whose action is `inter_az_traffic`. Scenarios without the block are unchanged, and
+  traffic no flow declares is still not inferred.
+
 ### AWS Support plan fees
 
 - **A scenario can now simulate an AWS Support plan fee**
@@ -255,7 +277,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   zonal Reserved Instance is made to cover the instances it is meant to cover —
   `teaching/reserved_instances.yaml` pins its c5 launch events to `us-east-1a`. No resource IDs,
   random draws, prices or row counts change; `line_item_availability_zone` and which zonal RIs
-  cover which usage do. Inter-AZ data transfer is still not modelled.
+  cover which usage do. Inter-AZ data transfer is still not inferred from the placement; it is
+  billed only when a scenario declares a flow
+  (see [above](#scenario-declared-inter-az-data-transfer)).
 - **CloudFront line items use the CUR 2.0 edge-usage spelling**: `line_item_usage_type` is now
   `US-Requests-Tier2-HTTPS` / `US-DataTransfer-Out-Bytes`, with the edge-geography prefix
   (`US-`, `EU-`, `JP-` ...) of the rates the region uses, and `line_item_operation` is `GET`,
