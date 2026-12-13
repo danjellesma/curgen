@@ -183,7 +183,8 @@ def print_header(
         rows.append(("Fidelity", line))
     if scenario.output.focus_enabled:
         versions = ", ".join(f"v{version}" for version in scenario.output.focus_versions)
-        rows.append(("FOCUS", f"{versions} Parquet will also be written"))
+        granularity = " (daily rows)" if scenario.output.focus_granularity == "daily" else ""
+        rows.append(("FOCUS", f"{versions} Parquet will also be written{granularity}"))
     if not ground_truth:
         rows.append(("Ground truth", "off (CUR only)"))
     for key, value in rows:
@@ -387,6 +388,7 @@ def run_simulation(
     ground_truth: bool | None = None,
     focus: bool | None = None,
     focus_versions: Sequence[str] | None = None,
+    focus_granularity: str | None = None,
     *,
     quiet: bool = False,
     days: int | None = None,
@@ -424,6 +426,10 @@ def run_simulation(
             set). A non-``None`` value replaces that list and, when ``focus`` is
             also ``None``, implies FOCUS output. An explicit ``--no-focus``
             (``focus=False``) still wins.
+        focus_granularity: ``"hourly"`` or ``"daily"`` FOCUS rows. ``None``
+            (the default) keeps ``output.focus_granularity``. A non-``None``
+            value overrides it and, when ``focus`` is also ``None``, implies
+            FOCUS output. An explicit ``--no-focus`` still wins.
         quiet: Print nothing but errors and the final output path.
         days: Override the simulated duration, in days.
         start: Override ``simulation.start_date`` (``YYYY-MM-DD``).
@@ -459,6 +465,14 @@ def run_simulation(
     # to write it, so it implies --focus; an explicit --no-focus still wins below.
     if focus_versions is not None:
         scenario.output.focus_versions = normalize_focus_versions(focus_versions)
+        if focus is None:
+            scenario.output.focus_enabled = True
+    if focus_granularity is not None:
+        if focus_granularity not in ("hourly", "daily"):
+            raise ValueError(
+                f"Unknown FOCUS granularity {focus_granularity!r}; supported: hourly, daily"
+            )
+        scenario.output.focus_granularity = "daily" if focus_granularity == "daily" else "hourly"
         if focus is None:
             scenario.output.focus_enabled = True
     if focus is not None:
@@ -850,6 +864,17 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     run_parser.add_argument(
+        "--focus-granularity",
+        choices=("hourly", "daily"),
+        default=None,
+        help=(
+            "FOCUS row granularity. daily rolls every one-hour charge period up to its "
+            "UTC day; one-off and longer rows are unchanged. Implies --focus unless "
+            "--no-focus is given. Default: the scenario's output.focus_granularity, "
+            "which is hourly unless set"
+        ),
+    )
+    run_parser.add_argument(
         "-v",
         "--verbose",
         action="count",
@@ -1080,6 +1105,7 @@ def main(argv: list[str] | None = None) -> int:
             ground_truth=args.ground_truth,
             focus=args.focus,
             focus_versions=args.focus_versions,
+            focus_granularity=args.focus_granularity,
             quiet=args.quiet,
             days=args.days,
             start=args.start,

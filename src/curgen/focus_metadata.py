@@ -1,13 +1,17 @@
-"""Vendor-neutral FOCUS v1.4 metadata for AWS resource types.
+"""Vendor-neutral FOCUS v1.4 metadata for AWS product codes.
 
 Single source of truth for the values the FOCUS renderer must emit that are
 *not* derivable from AWS CUR vocabular: service identity, region display
 names, the zonal/regional split, and the AWS-usage-type to FOCUS-Unit-Format
 mapping.
 
-Keeping these here rather than inside the observer or the expansion module
-means the conformance tests can assert against the same tables the renderer
-uses, and a new resource type only has to be registered once.
+Service identity is keyed by the AWS product code (``AmazonEC2``, ``AWSELB``,
+...) that CUR 2.0 emits as ``line_item_product_code``, mirroring how AWS's own
+FOCUS export names services: everything billed under one product code carries
+one FOCUS service identity. Keeping these here rather than inside the observer
+or the expansion module means the conformance tests can assert against the
+same tables the renderer uses, and a new product code only has to be
+registered once.
 
 Decision D0 still applies: nothing in this module exposes CUR vocabulary
 (``usage_type``, ``operation``) to callers. The unit map deliberately
@@ -24,7 +28,7 @@ from curgen.zones import resolve_availability_zone
 
 @dataclass(frozen=True)
 class FocusServiceInfo:
-    """Vendor-neutral service identity for one ``resource_type``.
+    """Vendor-neutral service identity for one AWS product code.
 
     Attributes:
         name: Human-readable service name, e.g. ``"Amazon Elastic Compute Cloud"``.
@@ -38,72 +42,76 @@ class FocusServiceInfo:
     subcategory: str
 
 
-#: Resource type -> FOCUS service identity. Keyed by ``Resource.resource_type``
-#: (not CUR's ``product_code``) so services that share a CUR product code still
-#: resolve to distinct FOCUS identities -- NAT Gateway and EC2 both bill under
-#: ``AmazonEC2`` but are different FOCUS services.
+#: AWS product code -> FOCUS service identity. Keyed by the value CUR 2.0 emits
+#: as ``line_item_product_code`` (see
+#: :func:`curgen.expansion.get_interval_cur_metadata`), because AWS's own FOCUS
+#: export names a service after the product it bills under. That means EBS
+#: volumes, NAT Gateways and EKS node groups -- all billed under ``AmazonEC2`` --
+#: carry ``Amazon Elastic Compute Cloud``/``Compute``/``Virtual Machines``, and
+#: a resource type never gets a service identity of its own.
 #:
 #: Categories and subcategories follow the FOCUS v1.4 allowed values. Note that
-#: FOCUS does not have a "Containers" *category*: EKS/ECS are Compute services
-#: with the ``Containers`` subcategory.
+#: FOCUS does not have a "Containers" *category*: EKS control-plane and ECS
+#: usage are Compute services with the ``Containers`` subcategory.
 FOCUS_SERVICE_INFO: dict[str, FocusServiceInfo] = {
-    "ec2": FocusServiceInfo("Amazon Elastic Compute Cloud", "Compute", "Virtual Machines"),
-    "elb": FocusServiceInfo(
+    "AmazonEC2": FocusServiceInfo("Amazon Elastic Compute Cloud", "Compute", "Virtual Machines"),
+    "AWSELB": FocusServiceInfo(
         "Amazon Elastic Load Balancing", "Networking", "Application Networking"
     ),
-    "ebs": FocusServiceInfo("Amazon Elastic Block Store", "Storage", "Block Storage"),
-    "lambda": FocusServiceInfo("AWS Lambda", "Compute", "Serverless Compute"),
-    "dynamodb": FocusServiceInfo("Amazon DynamoDB", "Databases", "NoSQL Databases"),
-    "eks_cluster": FocusServiceInfo("Amazon Elastic Kubernetes Service", "Compute", "Containers"),
-    "eks_nodegroup": FocusServiceInfo("Amazon Elastic Kubernetes Service", "Compute", "Containers"),
-    "ecs_service": FocusServiceInfo("Amazon Elastic Container Service", "Compute", "Containers"),
-    "ecs_task": FocusServiceInfo("Amazon Elastic Container Service", "Compute", "Containers"),
-    "elasticache": FocusServiceInfo("Amazon ElastiCache", "Databases", "Caching"),
-    "redshift": FocusServiceInfo("Amazon Redshift", "Databases", "Data Warehouses"),
-    "opensearch": FocusServiceInfo("Amazon OpenSearch Service", "Analytics", "Search"),
-    "rds": FocusServiceInfo(
+    "AWSLambda": FocusServiceInfo("AWS Lambda", "Compute", "Serverless Compute"),
+    "AmazonDynamoDB": FocusServiceInfo("Amazon DynamoDB", "Databases", "NoSQL Databases"),
+    "AmazonEKS": FocusServiceInfo("Amazon Elastic Kubernetes Service", "Compute", "Containers"),
+    "AmazonECS": FocusServiceInfo("Amazon Elastic Container Service", "Compute", "Containers"),
+    "AmazonElastiCache": FocusServiceInfo("Amazon ElastiCache", "Databases", "Caching"),
+    "AmazonRedshift": FocusServiceInfo("Amazon Redshift", "Databases", "Data Warehouses"),
+    "AmazonES": FocusServiceInfo("Amazon OpenSearch Service", "Analytics", "Search"),
+    "AmazonRDS": FocusServiceInfo(
         "Amazon Relational Database Service", "Databases", "Relational Databases"
     ),
-    "s3": FocusServiceInfo("Amazon Simple Storage Service", "Storage", "Object Storage"),
-    "sqs": FocusServiceInfo("Amazon Simple Queue Service", "Integration", "Messaging"),
-    "sns": FocusServiceInfo("Amazon Simple Notification Service", "Integration", "Messaging"),
-    "natgateway": FocusServiceInfo(
-        "Amazon Virtual Private Cloud", "Networking", "Network Connectivity"
-    ),
-    "cloudfront": FocusServiceInfo("Amazon CloudFront", "Networking", "Content Delivery"),
-    "cloudwatchlogs": FocusServiceInfo(
+    "AmazonS3": FocusServiceInfo("Amazon Simple Storage Service", "Storage", "Object Storage"),
+    "AWSQueueService": FocusServiceInfo("Amazon Simple Queue Service", "Integration", "Messaging"),
+    "AmazonSNS": FocusServiceInfo("Amazon Simple Notification Service", "Integration", "Messaging"),
+    "AmazonCloudFront": FocusServiceInfo("Amazon CloudFront", "Networking", "Content Delivery"),
+    "AmazonCloudWatch": FocusServiceInfo(
         "Amazon CloudWatch", "Management and Governance", "Observability"
     ),
     # KMS decision: FOCUS has no key-management subcategory, so KMS maps to
     # Security / Secret Management alongside Secrets Manager. The alternative,
     # "Other (Security)", would erase the fact that KMS is key material at
     # rest; "Secret Management" is the closest semantic match.
-    "kms": FocusServiceInfo("AWS Key Management Service", "Security", "Secret Management"),
-    "apigateway": FocusServiceInfo("Amazon API Gateway", "Integration", "API Management"),
-    "secretsmanager": FocusServiceInfo("AWS Secrets Manager", "Security", "Secret Management"),
-    "bedrock": FocusServiceInfo("Amazon Bedrock", "AI and Machine Learning", "AI Platforms"),
+    "AWSKMS": FocusServiceInfo("AWS Key Management Service", "Security", "Secret Management"),
+    "AmazonApiGateway": FocusServiceInfo("Amazon API Gateway", "Integration", "API Management"),
+    "AWSSecretsManager": FocusServiceInfo("AWS Secrets Manager", "Security", "Secret Management"),
+    "AmazonBedrock": FocusServiceInfo("Amazon Bedrock", "AI and Machine Learning", "AI Platforms"),
 }
 
-#: Identity for resource types the taxonomy does not know yet. The subcategory
+#: Lower-cased view of :data:`FOCUS_SERVICE_INFO` for the lookup below. Derived,
+#: not a second table: every entry comes from the mapping above.
+_FOCUS_SERVICE_INFO_BY_LOWER: dict[str, FocusServiceInfo] = {
+    product_code.lower(): info for product_code, info in FOCUS_SERVICE_INFO.items()
+}
+
+#: Identity for product codes the taxonomy does not know yet. The subcategory
 #: must be the allowed ``Other (Other)`` spelling, not bare ``"Other"``.
 _FOCUS_DEFAULT_SERVICE_INFO = FocusServiceInfo("AWS", "Other", "Other (Other)")
 
 
-def focus_service_info(resource_type: str) -> FocusServiceInfo:
-    """Resolve a resource type to its FOCUS service identity.
+def focus_service_info(product_code: str) -> FocusServiceInfo:
+    """Resolve an AWS product code to its FOCUS service identity.
 
     Args:
-        resource_type: A ``Resource.resource_type`` value. Matching is
-            case-insensitive and treats ``-`` as ``_``.
+        product_code: The ``line_item_product_code`` CUR 2.0 emits for the
+            usage, e.g. ``"AmazonEC2"``. Matching is case-insensitive.
 
     Returns:
         The registered identity, or the ``Other``/``Other (Other)`` fallback
-        for an unknown type. The fallback is a valid FOCUS identity rather
-        than an error so new resource types render conformantly before their
+        for an unknown code. The fallback is a valid FOCUS identity rather
+        than an error so a new product code renders conformantly before its
         taxonomy entry lands.
     """
-    key = resource_type.lower().replace("-", "_")
-    return FOCUS_SERVICE_INFO.get(key, _FOCUS_DEFAULT_SERVICE_INFO)
+    return _FOCUS_SERVICE_INFO_BY_LOWER.get(
+        product_code.strip().lower(), _FOCUS_DEFAULT_SERVICE_INFO
+    )
 
 
 #: AWS region code -> AWS human-readable name, for the 36 standard regions in

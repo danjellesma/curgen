@@ -71,6 +71,7 @@ __all__ = [
     "PeriodRIAccumulator",
     "RIHourAllocationResult",
     "allocate_ris_for_hour",
+    "product_code_for_service",
     "ri_covers_row",
 ]
 
@@ -139,6 +140,26 @@ def _product_code(service: str) -> str:
             miss means the two lists drifted apart.
     """
     return _PRODUCT_CODES[service]
+
+
+def product_code_for_service(service: str) -> str:
+    """Return the AWS product code a commitment-eligible service bills under.
+
+    Public alias of :func:`_product_code`, so a renderer that has to name the
+    service behind a commitment (FOCUS does, for purchase and unused rows) uses
+    the same product-code mapping the allocator matches usage against instead
+    of a second table.
+
+    Args:
+        service: The CURGen service code carried by the commitment.
+
+    Returns:
+        The AWS product code, e.g. ``AmazonEC2``.
+
+    Raises:
+        KeyError: If the service has no product code.
+    """
+    return _product_code(service)
 
 
 def _resolved_payer(account_id: str, payer_account_ids: Mapping[str, str]) -> str:

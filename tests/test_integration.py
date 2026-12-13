@@ -192,6 +192,7 @@ class TestOutputFilesExist:
             },
             "focus_enabled": False,
             "focus_versions": [],
+            "focus_granularity": None,
             "focus_files": [],
         }
         # No existing key was renamed or removed.

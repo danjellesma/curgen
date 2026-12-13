@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.16 | 2026-12-12 | FOCUS service identity now follows the AWS product code CUR 2.0 emits as `line_item_product_code`, as AWS's own FOCUS export does. EBS volumes, NAT Gateways and EKS node groups are all billed under `AmazonEC2`, so their `ServiceName`/`ServiceCategory`/`ServiceSubcategory` are now `Amazon Elastic Compute Cloud` / `Compute` / `Virtual Machines`, and their `SkuId` changes with the service-name input. Marketplace rows are unchanged. FOCUS also gains an opt-in daily granularity (`output.focus_granularity` / `--focus-granularity`), independent of `--fidelity`, and `manifest.json` records the effective `focus_granularity`. |
 | 3.15 | 2026-12-10 | The manifest gains an additive top-level `output` block recording the run's effective output configuration after CLI overrides: `ground_truth_enabled`, `cur` (`aggregation_enabled`, `hourly_window_days`, `compression`), `focus_enabled`, the `focus_versions` actually written (empty when FOCUS is off) and the sorted run-relative `focus_files`. No existing key changes. |
 | 3.14 | 2026-12-10 | CUR 2.0 data files name the codec actually written (`curgen-cur2-00001.<codec>.parquet`), selected by `output.cur.compression`; `zstd` at level 7 remains the default, so default output is byte-identical. The manifest needs no new field because `dataFiles` follows the path, and FOCUS output is unchanged. |
 | 3.13 | 2026-12-10 | FOCUS output is version-selectable: spec versions 1.4 and 1.5, with 1.5 the default, via `--focus-version` / `output.focus_versions`. One file and one manifest per requested version, sharing the existing monthly partition directories; a run may write either or both from one ledger expansion. `curgen query` gains `focus_v1_4` / `focus_v1_5` views and points `focus` at the highest version present. Default FOCUS filenames now carry `v1_5`; `curgen-focus-v1_4.parquet` is written only when 1.4 is requested. |
@@ -326,9 +327,9 @@ CURGen also renders FOCUS through `FocusObserver` (`src/curgen/observers/focus.p
 
 v1.5 is v1.4 plus four `Conditional` columns CURGen does not populate: `AllocatedServiceName`, `CredentialId`, `PrincipalId` and `RequesterDetails`. There is no official changelog for the 1.5 column list yet, so the delta was established by diffing the published v1.4 and v1.5 column lists.
 
-Like `CUR2Observer`, it is ledger-driven: rendering happens once, in `finalize()`, one calendar month at a time. Within a month it expands one window of hours at a time and streams Arrow chunks to that month's file, so no step holds the whole run's rows in memory. That ledger expansion and any commitment allocation happen **once per period, however many versions are requested**. Each rendered chunk is then projected into every requested version: one more Arrow table build and one more file write per version, but no second pass over the ledger.
+Like `CUR2Observer`, it is ledger-driven: rendering happens once, in `finalize()`, one calendar month at a time. Within a month it expands one window of hours at a time and streams Arrow chunks to that month's file, so no step holds the whole run's rows in memory. Under the daily granularity it steps day-aligned windows and rolls each window up before rendering the next, so a UTC day is never split and at most one window of hourly rows is resident. That ledger expansion and any commitment allocation happen **once per period, however many versions are requested**. Each rendered chunk is then projected into every requested version: one more Arrow table build and one more file write per version, but no second pass over the ledger.
 
-It is **off by default**. Turn it on with `curgen run --focus` or with `output.focus_enabled: true` in the scenario; `--no-focus` forces it off. Choose versions with the repeatable `--focus-version VERSION` flag or with `output.focus_versions` (a list; default `["1.5"]`, canonical order `1.4` then `1.5`). `--focus-version` implies `--focus`, and an explicit `--no-focus` still wins. `--focus-version 1.4 --focus-version 1.5` writes both files, plus both manifests, in every month's partition. It renders from the same interval ledger as CUR 2.0, so:
+It is **off by default**. Turn it on with `curgen run --focus` or with `output.focus_enabled: true` in the scenario; `--no-focus` forces it off. Choose versions with the repeatable `--focus-version VERSION` flag or with `output.focus_versions` (a list; default `["1.5"]`, canonical order `1.4` then `1.5`). `--focus-version` implies `--focus`, and an explicit `--no-focus` still wins. `--focus-version 1.4 --focus-version 1.5` writes both files, plus both manifests, in every month's partition. Choose row granularity with `--focus-granularity {hourly,daily}` or `output.focus_granularity` (default `hourly`); it also implies `--focus`, and `--no-focus` still wins. It renders from the same interval ledger as CUR 2.0, so:
 
 - **CUR is unaffected.** Turning FOCUS on never changes a CUR byte.
 - **Costs agree.** FOCUS renders from the same ledger as CUR 2.0, and each cost basis (`BilledCost`, `EffectiveCost`, `ListCost`) reconciles to the corresponding CUR total over a billing period (see Commitment charges).
@@ -336,7 +337,7 @@ It is **off by default**. Turn it on with `curgen run --focus` or with `output.f
 
 One difference from CUR remains:
 
-- **Always hourly.** FOCUS ignores `--fidelity aggregated`. Under aggregation, FOCUS and CUR have different row counts, but the same totals.
+- **Granularity is independent.** FOCUS ignores `--fidelity` / `output.cur.aggregation_enabled`. With the default `hourly` granularity every row is one hour. With `daily`, every row whose charge period is one hour is rolled up to its UTC day, including commitment-covered, unused-commitment, hourly recurring-fee and hourly Marketplace rows; rows that are already one-off or longer than an hour pass through unchanged, and a one-time purchase stays one row. Daily totals equal the hourly totals exactly; only the row shape changes.
 
 ### Commitment charges
 
@@ -381,7 +382,7 @@ FOCUS output is complete for what CURGen simulates. Everything below follows fro
 
 **Charge categories.** Rows are `Usage` or `Purchase` (see [Commitment charges](#commitment-charges)). `Tax`, `Credit` and `Adjustment` rows are not generated, and neither are refunds.
 
-**Service identity.** `ServiceName`, `ServiceCategory` and `ServiceSubcategory` describe the service a user would recognize, keyed by resource type. EBS volumes are `Amazon Elastic Block Store`, NAT Gateways are `Amazon Virtual Private Cloud`, and EKS node groups are `Amazon Elastic Kubernetes Service`, even though AWS bills all three under the `AmazonEC2` product code, as CURGen's CUR 2.0 output does. Join on `SkuId` or `ResourceId` to match CUR 2.0 rows, not on the service name.
+**Service identity.** `ServiceName`, `ServiceCategory` and `ServiceSubcategory` follow the AWS product code CUR 2.0 emits as `line_item_product_code`, the same way AWS's own FOCUS export names services. Every row billed under `AmazonEC2` is therefore `Amazon Elastic Compute Cloud` / `Compute` / `Virtual Machines` -- EC2 instances, EBS volumes, NAT Gateways and EKS node groups alike. `AmazonEKS` is `Amazon Elastic Kubernetes Service` (the control plane), and `AmazonECS` is `Amazon Elastic Container Service`. Marketplace rows keep the listing's product name. `SkuId` is derived from the service name, among other inputs, so it changes wherever the service name does; match FOCUS to CUR 2.0 on `ResourceId`.
 
 **Validation.** The upstream `focus-validator` (run by `make focus-validate`) targets the 1.4 rule set and passes except for two rules that ask for `PublisherName` and `ProviderName`. Neither is part of the 65-column FOCUS v1.4 or 69-column v1.5 Cost and Usage dataset. The validator pins older DuckDB and Polars versions than CURGen uses, so it runs in an isolated `uvx` environment; it validates the v1.4 file, so run with `--focus-version 1.4` for that check.
 
@@ -402,7 +403,7 @@ focus/
 └── README.md                          # names the version(s) written
 ```
 
-There is one partition per calendar month that the simulation window `[start, end)` overlaps, even if no usage falls in it, and one data file plus one manifest per requested version inside that partition. A row belongs to the month its `ChargePeriodStart` falls in; rows are hourly and months start on the hour, so no row spans two months. `BillingPeriodStart` / `BillingPeriodEnd` are the full calendar month (first of the month 00:00 UTC to the first of the next month), even when the run covers only part of it. `InvoiceId` is `curgen-<seed>-<YYYYMM>`, one invoice per month, and `InvoiceDetailId` is unique within an invoice.
+There is one partition per calendar month that the simulation window `[start, end)` overlaps, even if no usage falls in it, and one data file plus one manifest per requested version inside that partition. A row belongs to the month its `ChargePeriodStart` falls in. Hourly rows start on the hour, so they never cross a month; a daily row is a UTC day or less and never crosses one either. The only rows that span further are the pass-through monthly commitment fees, whose `ChargePeriodEnd` may be the first instant of the next month. `BillingPeriodStart` / `BillingPeriodEnd` are the full calendar month (first of the month 00:00 UTC to the first of the next month), even when the run covers only part of it. `InvoiceId` is `curgen-<seed>-<YYYYMM>`, one invoice per month, and `InvoiceDetailId` is unique within an invoice.
 
 Each `curgen-focus-Manifest-v<version>.json` holds:
 
@@ -642,6 +643,7 @@ Generated by `FluxDirector._generate_manifest()` (`src/curgen/director/core.py`)
     },
     "focus_enabled": false,
     "focus_versions": [],
+    "focus_granularity": null,
     "focus_files": []
   },
   "expected_cost_changes": [
@@ -676,14 +678,15 @@ Generated by `FluxDirector._generate_manifest()` (`src/curgen/director/core.py`)
 | `output.cur.compression` | string | Parquet codec used for the CUR 2.0 data files |
 | `output.focus_enabled` | boolean | Whether the run wrote FOCUS output |
 | `output.focus_versions` | array | FOCUS spec versions written, in canonical order (`1.4` before `1.5`); empty when FOCUS is off, even though the scenario config may still name `["1.5"]` |
+| `output.focus_granularity` | string or null | Effective FOCUS row granularity, `hourly` or `daily`; `null` when FOCUS is off, even though the scenario config still carries its default |
 | `output.focus_files` | array | Run-relative POSIX paths of the FOCUS Parquet files written, sorted; empty when FOCUS is off |
 | `expected_cost_changes` | array | One entry per scripted event (`hour`, `action`, `expected_delta_source`) |
 | `diagnostics` | object | `zero_match_events` (scripted events whose selector matched nothing), `refused_actions` (one `{hour, action, selector, resource_id, resource_type, state}` per selected resource the action declined to change) and `pricing_fallbacks` (`[service, region, key]` lookups that fell back to a default price). Any is non-empty when the run silently degraded; `curgen run --strict` exits `3` if any is |
 
 `output` records the **effective** values — what the run actually used after CLI overrides such as
-`--no-ground-truth`, `--fidelity` and `--focus` — not the scenario file's raw settings. It is
-additive: no existing field was renamed or removed, so consumers that ignore it are unaffected.
-Use `focus_versions` and `focus_files` instead of globbing
+`--no-ground-truth`, `--fidelity`, `--focus` and `--focus-granularity` — not the scenario file's
+raw settings. It is additive: no existing field was renamed or removed, so consumers that ignore it
+are unaffected. Use `focus_versions`, `focus_granularity` and `focus_files` instead of globbing
 `focus/data/BILLING_PERIOD=*/*.parquet` to discover FOCUS output.
 
 The manifest carries no per-event cost. It is not exactly computable per event — see [Limitations](limitations.md#correctness-and-reproducibility) — so per-transition deltas live only in `ground_truth/*.jsonl` (§2), which `expected_delta_source` points to.

@@ -80,6 +80,7 @@ from curgen.cur2_files import CUR2_DIRNAME
 from curgen.expansion import get_interval_cur_metadata, get_interval_line_items
 from curgen.hourly import (
     anchored_intervals,
+    iter_day_aligned_windows,
     iter_hourly_windows,
     rechunk,
     window_width,
@@ -456,8 +457,6 @@ def _iter_hourly_windows(
         sort_key=_HOURLY_SORT_KEY,
     )
 
-
-_DAY = timedelta(days=1)
 
 #: Columns a daily row is grouped by: every attribute that reaches a CUR
 #: column, plus ``tag_set``. Grouping by ``rate`` keeps a mid-day price change
@@ -1838,39 +1837,8 @@ def _daily_commitment_sort_key(columns: Sequence[str]) -> list[str]:
 def _iter_day_aligned_windows(
     start: datetime, end: datetime, width: timedelta
 ) -> Iterator[tuple[datetime, datetime]]:
-    """Step ``[start, end)`` in windows that never split a UTC day.
-
-    The aggregated commitment path turns each window into one row per UTC day,
-    so a day that straddled two windows would emit two partial rows for the
-    same day -- breaking the "one row per day" contract and the ``usage_start``
-    ordering that concatenating windows relies on. The first window therefore
-    ends at the next UTC midnight (a run that starts mid-day bills a partial
-    first day), and the rest are whole days, with the last clamped at ``end``.
-    ``width`` only sets how many whole days fit in a window, so the same
-    row-group sizing logic drives both fidelities.
-
-    Args:
-        start: First instant to window (UTC).
-        end: Exclusive end of the range (UTC); normally the hourly cutoff,
-            itself a midnight.
-        width: Preferred window width from :func:`curgen.hourly.window_width`.
-
-    Yields:
-        Consecutive ``(window_start, window_end)`` pairs covering ``[start, end)``.
-    """
-    if start >= end:
-        return
-    first_midnight = start.replace(hour=0, minute=0, second=0, microsecond=0) + _DAY
-    first_end = min(first_midnight, end)
-    if first_end > start:
-        yield start, first_end
-        start = first_end
-    days = max(1, int(width.total_seconds() // 86400))
-    step = timedelta(days=days)
-    while start < end:
-        window_end = min(start + step, end)
-        yield start, window_end
-        start = window_end
+    """CUR 2.0's name for :func:`curgen.hourly.iter_day_aligned_windows`."""
+    return iter_day_aligned_windows(start, end, width)
 
 
 def _daily_commitment_rows(frame: pl.DataFrame, tag_set_of: Mapping[int, int]) -> pl.DataFrame:

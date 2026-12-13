@@ -1094,12 +1094,15 @@ class _IntervalFocusMetadata:
     """Resolved vendor-neutral FOCUS attributes and base pricing for an interval.
 
     Deliberately excludes ``usage_type`` and ``operation``: those are CUR
-    (AWS) vocabulary and must not leak into a FOCUS renderer.
+    (AWS) vocabulary and must not leak into a FOCUS renderer. ``product_code``
+    is kept because it is the input AWS's own FOCUS mapping names a service
+    after, not because a renderer should emit it.
     """
 
     service_name: str
     service_category: str
     service_subcategory: str
+    product_code: str
     resource_type: str
     region: str
     base_cost: float
@@ -1107,36 +1110,39 @@ class _IntervalFocusMetadata:
     pricing_unit: str
 
 
-# Service identity is resolved by resource type (not CUR's `product_code`) so
-# that services sharing a CUR product code (e.g. NAT Gateway and EC2 both bill
-# under "AmazonEC2") still resolve to distinct FOCUS service identities. The
-# table lives in `curgen.focus_metadata` so the renderer and its conformance
-# tests share one source of truth.
 def get_interval_focus_metadata(
     interval: BillingInterval,
     pricing_loader: PricingLoader,
+    product_code: str | None = None,
 ) -> _IntervalFocusMetadata:
     """Resolve vendor-neutral FOCUS attributes and base pricing for an interval.
 
     Reuses :func:`get_interval_cur_metadata`'s per-service pricing resolution
     internally (same module, not exported to renderers) but strips away
-    CUR-vocabulary fields (``usage_type``, CUR's ``product_code``) before
-    returning, so a FOCUS renderer importing only this function never has
-    access to AWS-line-item-shaped data.
+    CUR-vocabulary fields (``usage_type``) before returning, so a FOCUS
+    renderer importing only this function never has access to
+    AWS-line-item-shaped data. The service identity comes from the AWS product
+    code the interval bills under, the same mapping AWS's own FOCUS export
+    uses, so every row billed under ``AmazonEC2`` -- EBS volumes and NAT
+    Gateways included -- names the same service.
 
     Args:
         interval: The closed billing interval to resolve.
         pricing_loader: Loader for AWS pricing data.
+        product_code: The interval's already-resolved CUR product code, when
+            the caller has it. ``None`` re-resolves it from ``pricing_loader``.
 
     Returns:
         The resolved vendor-neutral per-interval FOCUS metadata.
     """
     cur_meta = get_interval_cur_metadata(interval, pricing_loader)
-    service = focus_service_info(interval.resource_type)
+    resolved_code = cur_meta.product_code if product_code is None else product_code
+    service = focus_service_info(resolved_code)
     return _IntervalFocusMetadata(
         service_name=service.name,
         service_category=service.category,
         service_subcategory=service.subcategory,
+        product_code=resolved_code,
         resource_type=interval.resource_type,
         region=interval.region,
         base_cost=cur_meta.base_cost,

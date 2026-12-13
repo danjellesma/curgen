@@ -507,6 +507,11 @@ class DirectorCoreMixin:
             "focus_versions": (
                 list(output_config.focus_versions) if output_config.focus_enabled else []
             ),
+            # Effective granularity of the FOCUS rows written, and null when no
+            # FOCUS output is written (the config still carries its default).
+            "focus_granularity": (
+                output_config.focus_granularity if output_config.focus_enabled else None
+            ),
             "focus_files": [],
         }
         if output_config.focus_enabled:

@@ -573,6 +573,15 @@ output:
   [measurement](benchmarks.md#snappy-vs-zstd-measured-2026-12-10) has the figures. FOCUS output
   (any spec version) is unaffected and always writes zstd-7
   ([#43](https://github.com/danjellesma/curgen/issues/43)).
+- **`focus_enabled`** (default `false`) — write FOCUS Parquet under `focus/` as well. `--focus` /
+  `--no-focus` override it. FOCUS is rendered from the same ledger as CUR, so turning it on never
+  changes a CUR byte.
+- **`focus_versions`** (default `["1.5"]`) — FOCUS spec versions to write, in canonical order.
+  `--focus-version` sets the list from the command line and implies `--focus`.
+- **`focus_granularity`** (default `hourly`) — `hourly` or `daily`. `daily` rolls every one-hour
+  charge period up to its UTC day; one-off and longer rows are unchanged. It is independent of
+  `cur.aggregation_enabled`: neither setting changes the other's output. `--focus-granularity`
+  overrides it and implies `--focus`.
 
 Every `output:` key now takes effect.
 

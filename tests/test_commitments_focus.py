@@ -563,8 +563,10 @@ class TestSavingsPlanRendering:
             "Amazon Elastic Compute Cloud",
             "Amazon Elastic Container Service",
             "AWS Lambda",
-            "Amazon Elastic Kubernetes Service",
         } <= covered_services
+        # EKS node-group hours bill under ``AmazonEC2``, so the plan covers them
+        # as EC2 usage and no EKS service name appears on a committed row.
+        assert "Amazon Elastic Kubernetes Service" not in covered_services
 
         # Spot Fargate bills the same usage type as on-demand Fargate; only the
         # ``spot`` product attribute distinguishes it, and a plan never covers it.

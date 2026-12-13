@@ -46,6 +46,18 @@ curgen run --preset startup --focus-version 1.4 --focus-version 1.5
 `output.focus_versions: ["1.4", "1.5"]` instead (it needs `output.focus_enabled: true`; the
 default is `["1.5"]`).
 
+Rows are hourly by default. For one row per UTC day, ask for daily granularity:
+
+```bash
+curgen run --preset startup --focus --focus-granularity daily
+```
+
+`--focus-granularity` implies `--focus` too, and `--no-focus` still wins. In a scenario, set
+`output.focus_granularity: daily`. Daily rolls each one-hour charge period up to its UTC day,
+including commitment-covered, unused-commitment and hourly recurring rows; a one-off purchase or a
+monthly fee stays as it is. Totals are unchanged: sum either file and you get the same costs and
+quantities.
+
 This adds a `focus/` directory with `curgen-focus-v1_5.parquet` (or `curgen-focus-v1_4.parquet` for
 the pinned version) in each monthly partition, and a `focus` view for `curgen query`:
 
@@ -71,7 +83,10 @@ changes a CUR byte.
   partitions as `focus_v1_4` / `focus_v1_5` plus a `focus` view over the highest. The renderer expands a window of hours at a time, so peak memory no longer scales with
   the whole run; [Benchmarks](../benchmarks.md#focus-cost) has a measurement. The remaining cost
   is CPU and output size, not memory.
-- **It is always hourly**, and it ignores `--fidelity aggregated`.
+- **Granularity is its own choice.** FOCUS does not follow `--fidelity aggregated`. It is hourly
+  by default, and `--focus-granularity daily` (or `output.focus_granularity: daily`) rolls each
+  one-hour charge period up to its UTC day. The two settings are independent: either can be daily
+  without the other, and daily FOCUS keeps the same totals as hourly FOCUS.
 - **Asking for more versions costs more files, not another pass.** The ledger is expanded (and any
   commitment allocation run) once per period; each requested version then adds one Arrow table
   build and one file write, and both files carry identical rows and costs.

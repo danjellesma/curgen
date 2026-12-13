@@ -31,6 +31,7 @@ Generated from the argparse parsers in `src/curgen/cli.py`, so this table cannot
 | `--ground-truth` | off | Force ground-truth output on, overriding output.ground_truth_enabled: false |
 | `--focus`, `--no-focus` | unset | Also emit FOCUS Parquet under focus/ (--no-focus to force it off). Versions come from output.focus_versions / --focus-version, default 1.5. Default: the scenario's output.focus_enabled, which is off unless set |
 | `--focus-version` | unset, one of `1.4`, `1.5` | FOCUS spec version to write; repeat for more than one (e.g. --focus-version 1.4 --focus-version 1.5). Implies --focus unless --no-focus is given. Default: the scenario's output.focus_versions, which is 1.5 (latest) unless set |
+| `--focus-granularity` | unset, one of `hourly`, `daily` | FOCUS row granularity. daily rolls every one-hour charge period up to its UTC day; one-off and longer rows are unchanged. Implies --focus unless --no-focus is given. Default: the scenario's output.focus_granularity, which is hourly unless set |
 | `-v`, `--verbose` | `0` | More log output on stderr (-v info, -vv debug) |
 | `-q`, `--quiet` | off | Only log errors on stderr |
 
