@@ -34,6 +34,7 @@ from curgen.marketplace import MarketplaceSubscriptionConfig
 from curgen.parquet_writer import ParquetCompression
 from curgen.schemas import LATEST_FOCUS_VERSION, SUPPORTED_FOCUS_VERSIONS
 from curgen.selector import validate_selector_string
+from curgen.support import SupportConfig, resolve_support
 
 logger = logging.getLogger(__name__)
 
@@ -1902,6 +1903,8 @@ class ScenarioConfig(BaseModel):
             :mod:`curgen.adjustments`).
         discount: EDP or private-pricing discount off every service's public rate (see
             :mod:`curgen.discounts`).
+        support: AWS Support plan billed monthly on AWS charges (see
+            :mod:`curgen.support`).
         baseline: Optional pre-existing resources at simulation start.
         tagging_policy: Optional tagging compliance configuration.
         output: Output format configuration.
@@ -1945,6 +1948,10 @@ class ScenarioConfig(BaseModel):
     discount: DiscountConfig | None = Field(
         default=None,
         description="EDP or private-pricing discount applied to every service's public rate",
+    )
+    support: SupportConfig | None = Field(
+        default=None,
+        description="AWS Support plan billed monthly on the account's AWS charges",
     )
     baseline: BaselineConfig | None = Field(
         default=None, description="Pre-existing resources at simulation start"
@@ -2042,6 +2049,17 @@ class ScenarioConfig(BaseModel):
         message the run would otherwise fail with.
         """
         resolve_adjustments(self)
+        return self
+
+    @model_validator(mode="after")
+    def validate_support(self) -> ScenarioConfig:
+        """Reject a support block that cannot bill as declared.
+
+        Delegates to :func:`curgen.support.resolve_support`, the same resolver the
+        renderers use, so an undeclared billing account fails at load time with the
+        message the run would otherwise fail with.
+        """
+        resolve_support(self)
         return self
 
     @model_validator(mode="after")

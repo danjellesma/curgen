@@ -62,6 +62,13 @@ gross twin times ``1 - rate``, the charged row records its saving in
 discounted charge so the discount is also a row. A run without a discount never
 takes that path, so its output is byte-for-byte what it was before.
 
+A scenario ``support`` block (``curgen.support``) adds one AWS Support plan-fee
+``Usage`` row per billing period, after that period's usage and adjustment rows.
+The fee is computed from the period's *gross* AWS charges -- the negative
+discount rows are filtered out of its base -- while the rendered row is netted
+by the scenario discount like any other charge. A run without a support plan
+never builds the accumulator or emits the row, so its output is unchanged.
+
 Trap guarded here: the legacy observer smuggles ``_cpu`` and ``_memory``
 through ``resource.tags`` for ECS sizing. Underscore-prefixed keys are
 simulator plumbing, not customer allocation data, and are filtered out before
@@ -153,6 +160,14 @@ from curgen.split_cost import (
     place_ecs_tasks,
     synthesize_eks_pods,
 )
+from curgen.support import (
+    SUPPORT_PRODUCT_CODE_PREFIX,
+    SupportCharge,
+    SupportPolicy,
+    compute_period_support,
+    credit_total_for_period,
+    resolve_support,
+)
 from curgen.usage_types import S3_STORAGE_USAGE, regional
 from curgen.zones import resolve_availability_zone
 
@@ -226,6 +241,9 @@ _PRODUCT_FAMILY_BY_PRODUCT_CODE: dict[str, str] = {
     "AmazonEC2": "Compute Instance",
     "AWSELB": "Load Balancer",
     "AWSLambda": "Lambda",
+    "AWSSupportBusiness": "Support",
+    "AWSSupportDeveloper": "Support",
+    "AWSSupportEnterprise": "Support",
     "AmazonDynamoDB": "Database",
     "AmazonEKS": "Container Service",
     "AmazonECS": "Container Service",
@@ -1907,10 +1925,12 @@ def _iter_cur2_tables(
 
 def _record_base_costs(
     frame: pl.DataFrame,
-    accumulator: BaseCostAccumulator,
+    accumulator: BaseCostAccumulator | None,
     period: tuple[datetime, datetime],
     marketplace_codes: Mapping[str, tuple[str, str]],
     discount: DiscountPolicy | None = None,
+    *,
+    support_costs: BaseCostAccumulator | None = None,
 ) -> None:
     """Fold one rendered window's charges into the run's adjustment buckets.
 
@@ -1929,59 +1949,99 @@ def _record_base_costs(
     fees are never credit-eligible, so their discount must not lower the
     eligible base, only the tax base.
 
+    ``support_costs``, when given, receives the *gross* charge per bucket: the
+    negative discount rows and any support line are filtered out, so the AWS
+    Support fee base stays what the account spent before discounts. Marketplace
+    rows stay in the bucket; :func:`curgen.support.compute_period_support`
+    excludes them unless the policy opts in.
+
     Args:
         frame: A block of rendered row columns (hourly or rolled up to a day),
             with the discount rows already interleaved when one is declared.
-        accumulator: The run's adjustment accumulator.
+        accumulator: The run's adjustment accumulator, or ``None`` when the
+            scenario declares no adjustments.
         period: The block's billing period ``(start, exclusive end)``.
         marketplace_codes: Marketplace product code -> listing details; those
             rows bill under the AWS Marketplace entity.
         discount: The scenario's resolved discount, or ``None``. Its presence is
             what makes a discount row's own amount credit-eligible.
+        support_costs: The gross-charge accumulator the support fee base reads,
+            or ``None`` when the scenario declares no support plan.
     """
-    if frame.height == 0:
+    if frame.height == 0 or (accumulator is None and support_costs is None):
         return
     is_marketplace = (
         pl.col("product_code").is_in(sorted(marketplace_codes))
         if marketplace_codes
         else pl.lit(False)
     )
-    if discount is not None and _CREDIT_BASE_COLUMN in frame.columns:
-        eligible_cost = (
-            pl.when(is_marketplace)
-            .then(pl.lit(0.0))
-            .otherwise(
-                pl.when(pl.col("line_item_type") == discount.line_item_type)
-                .then(-(pl.col(_CREDIT_BASE_COLUMN) * pl.col("discount_rate")))
-                .otherwise(pl.col(_CREDIT_BASE_COLUMN))
+    columns: dict[str, pl.Expr] = {
+        "day": pl.col("usage_start").dt.date(),
+        "billing_entity": pl.when(is_marketplace)
+        .then(pl.lit(MARKETPLACE_BILLING_ENTITY))
+        .otherwise(pl.lit(_DEFAULT_BILLING_ENTITY)),
+    }
+    if accumulator is not None:
+        if discount is not None and _CREDIT_BASE_COLUMN in frame.columns:
+            eligible_cost = (
+                pl.when(is_marketplace)
+                .then(pl.lit(0.0))
+                .otherwise(
+                    pl.when(pl.col("line_item_type") == discount.line_item_type)
+                    .then(-(pl.col(_CREDIT_BASE_COLUMN) * pl.col("discount_rate")))
+                    .otherwise(pl.col(_CREDIT_BASE_COLUMN))
+                )
             )
+        else:
+            credit_eligible = ~is_marketplace & ~pl.col("line_item_type").is_in(
+                sorted(_UPFRONT_FEE_LINE_ITEM_TYPES)
+            )
+            eligible_cost = pl.when(credit_eligible).then(pl.col("hourly_cost")).otherwise(0.0)
+        columns["eligible_cost"] = eligible_cost
+    if support_costs is not None:
+        # The gross base: exclude the scenario's own negative discount rows and
+        # any support line already present, so neither can shrink the fee.
+        excluded = pl.col("product_code").str.starts_with(SUPPORT_PRODUCT_CODE_PREFIX)
+        if discount is not None:
+            excluded = excluded | (pl.col("line_item_type") == discount.line_item_type)
+        columns["support_cost"] = pl.when(excluded).then(0.0).otherwise(pl.col("hourly_cost"))
+    grouped_by = frame.with_columns(**columns).group_by(
+        ["account_id", "product_code", "billing_entity", "day"]
+    )
+    if accumulator is not None and support_costs is not None:
+        grouped = grouped_by.agg(
+            pl.col("hourly_cost").sum().alias("charge"),
+            pl.col("eligible_cost").sum().alias("eligible"),
+            pl.col("support_cost").sum().alias("support_charge"),
+        )
+    elif accumulator is not None:
+        grouped = grouped_by.agg(
+            pl.col("hourly_cost").sum().alias("charge"),
+            pl.col("eligible_cost").sum().alias("eligible"),
         )
     else:
-        credit_eligible = ~is_marketplace & ~pl.col("line_item_type").is_in(
-            sorted(_UPFRONT_FEE_LINE_ITEM_TYPES)
-        )
-        eligible_cost = pl.when(credit_eligible).then(pl.col("hourly_cost")).otherwise(0.0)
-    grouped = (
-        frame.with_columns(
-            day=pl.col("usage_start").dt.date(),
-            billing_entity=pl.when(is_marketplace)
-            .then(pl.lit(MARKETPLACE_BILLING_ENTITY))
-            .otherwise(pl.lit(_DEFAULT_BILLING_ENTITY)),
-            eligible_cost=eligible_cost,
-        )
-        .group_by(["account_id", "product_code", "billing_entity", "day"])
-        .agg(charge=pl.col("hourly_cost").sum(), eligible=pl.col("eligible_cost").sum())
-    )
+        grouped = grouped_by.agg(pl.col("support_cost").sum().alias("support_charge"))
     for record in grouped.iter_rows(named=True):
-        accumulator.add(
-            period_start=period[0],
-            account_id=str(record["account_id"]),
-            product_code=str(record["product_code"]),
-            billing_entity=str(record["billing_entity"]),
-            usage_date=record["day"],
-            amount=float(record["charge"]),
-            eligible=float(record["eligible"]),
-        )
+        if accumulator is not None:
+            accumulator.add(
+                period_start=period[0],
+                account_id=str(record["account_id"]),
+                product_code=str(record["product_code"]),
+                billing_entity=str(record["billing_entity"]),
+                usage_date=record["day"],
+                amount=float(record["charge"]),
+                eligible=float(record["eligible"]),
+            )
+        if support_costs is not None:
+            support_costs.add(
+                period_start=period[0],
+                account_id=str(record["account_id"]),
+                product_code=str(record["product_code"]),
+                billing_entity=str(record["billing_entity"]),
+                usage_date=record["day"],
+                amount=float(record["support_charge"]),
+                eligible=0,
+            )
 
 
 def _billed_resources(frame: pl.DataFrame) -> set[tuple[str, str, str]]:
@@ -2122,6 +2182,115 @@ def _build_adjustment_table(
         elif isinstance(column, list):
             data[field.name] = pa.array(column, type=field.type)
     return pa.Table.from_pydict(data, schema=schema)
+
+
+def _build_support_table(
+    charge: SupportCharge,
+    policy: SupportPolicy,
+    discount: DiscountPolicy | None,
+    *,
+    account_names: Mapping[str, str],
+    payer_account_ids: Mapping[str, str],
+    billing_period: tuple[datetime, datetime],
+    invoice_id: str,
+    row_offset: int,
+    usage_start: datetime,
+    usage_end: datetime,
+) -> pa.Table:
+    """Assemble one billing period's AWS Support charge into a CUR 2.0 table.
+
+    Support is a monthly plan fee rather than usage, so the row is synthesized
+    outside the interval ledger: one ``Usage`` line item billed to the policy's
+    billing account, with a quantity of one and the gross fee as its rate and
+    cost. The charge period is the part of the calendar month the simulation
+    covers, while ``bill_billing_period_*`` stays the full month, exactly as
+    every other row of the period does.
+
+    A scenario discount nets the row like any other charge: the gross
+    ``line_item_unblended_cost`` stays the plan fee, every ``*_net_*`` column is
+    scaled by ``1 - rate``, and one negative ``EdpDiscount`` /
+    ``PrivateRateDiscount`` row is interleaved after it. That is why the frame
+    is routed through :func:`_with_discount_rows` and then through the ordinary
+    :func:`_build_cur2_table`, which keeps identity IDs, the ``product`` map and
+    schema conformance identical to a usage row.
+
+    Args:
+        charge: The period's computed support charge.
+        policy: The resolved support policy, supplying the product code, name,
+            description and billing account.
+        discount: The scenario's resolved discount, or ``None``.
+        account_names: Account display names keyed by account ID.
+        payer_account_ids: Effective payer account ID keyed by member account ID.
+        billing_period: The period's ``(start, exclusive end)``.
+        invoice_id: The period's deterministic invoice ID.
+        row_offset: Rows already written in this period, so
+            ``identity_line_item_id`` continues the period's numbering.
+        usage_start: First hour of the charge period.
+        usage_end: Exclusive end of the charge period.
+
+    Returns:
+        A pyarrow table with exactly the pinned CUR 2.0 schema.
+    """
+    fee = float(charge.fee)
+    discount_rate = (
+        0.0
+        if discount is None
+        else discount.rate_for(policy.discount_service_key, marketplace=False)
+    )
+    frame = pl.DataFrame(
+        [
+            {
+                "resource_id": None,
+                "account_id": policy.billing_account,
+                "region": "",
+                "availability_zone_pin": None,
+                "start_time": usage_start,
+                "end_time": usage_end,
+                "product_code": policy.product_code,
+                "usage_type": "Dollar",
+                "operation": "Support",
+                "quantity": 1.0,
+                "rate": fee,
+                "pricing_unit": "Dollar",
+                "hourly_cost": fee,
+                "instance_type": "",
+                "volume_type": "",
+                "memory_size": "",
+                "billing_mode": "",
+                "lb_type": "",
+                "interval_idx": -1,
+                "line_item_type": _DEFAULT_LINE_ITEM_TYPE,
+                "pricing_term": _DEFAULT_PRICING_TERM,
+                "public_on_demand_cost": fee,
+                "public_on_demand_rate": fee,
+                "discount_rate": discount_rate,
+                "usage_start": usage_start,
+                "usage_end": usage_end,
+                "product_name": policy.product_name,
+                "line_item_line_item_description": policy.line_item_description,
+            }
+        ],
+        schema={
+            **_INTERVAL_USAGE_DTYPE,
+            "usage_start": pl.Datetime("us", "UTC"),
+            "usage_end": pl.Datetime("us", "UTC"),
+            "product_name": pl.String,
+            "line_item_line_item_description": pl.String,
+        },
+    )
+    if discount is not None and discount_rate > 0:
+        frame = _with_discount_rows(frame, discount)
+    return _build_cur2_table(
+        frame,
+        tags_per_interval=_tags_per_interval_array({}, prefix="user_"),
+        all_tags_per_interval=_tags_per_interval_array({}, prefix="resourceTags/"),
+        account_names=account_names,
+        payer_account_ids=payer_account_ids,
+        billing_period=billing_period,
+        invoice_id=invoice_id,
+        row_offset=row_offset,
+        discount=discount,
+    )
 
 
 #: CUR 2.0 spells a commitment's timestamps as UTC ISO-8601 strings.
@@ -3313,6 +3482,8 @@ class CUR2Observer(Observer):
             built lazily at finalize only when the ledger is non-empty.
         discount: The scenario's resolved discount policy, or ``None`` when the
             scenario declares none -- in which case output is unchanged.
+        support: The scenario's resolved AWS Support policy, or ``None`` when the
+            scenario declares no plan -- in which case output is unchanged.
     """
 
     def __init__(
@@ -3386,6 +3557,11 @@ class CUR2Observer(Observer):
         #: discounted charge; a scenario without a ``discount`` block resolves to
         #: ``None`` and its output is unchanged.
         self._discount = resolve_discount(scenario)
+        #: The scenario's AWS Support plan, or ``None``. When set, each billing
+        #: period gains one plan-fee line item; a scenario without a ``support``
+        #: block (or with ``plan: none``) resolves to ``None`` and its output is
+        #: byte-identical to before.
+        self._support: SupportPolicy | None = resolve_support(scenario)
         #: Whether CUR 2.0 output carries split cost allocation rows
         #: (``output.split_cost_allocation``, off by default).
         self._split_cost_allocation = scenario.output.split_cost_allocation
@@ -3484,6 +3660,10 @@ class CUR2Observer(Observer):
         resolved here (see :meth:`_build_split_context`) and each window's
         zero-cost ``AmazonEKS`` / ``AmazonECS`` rows are merged into its blocks
         as they render, so at most one window of them is resident at a time.
+
+        With a ``support`` block, each period also gains one AWS Support plan-fee
+        row (and its discount row) after that period's usage and adjustment rows
+        (see :meth:`_with_period_tail`).
         """
         intervals = [
             interval for interval in self.interval_ledger.closed_intervals if interval.is_billable
@@ -3556,6 +3736,13 @@ class CUR2Observer(Observer):
         accumulator: BaseCostAccumulator | None = (
             None if self._adjustments.is_empty else BaseCostAccumulator()
         )
+        #: Gross AWS charges, one accumulator for the whole run. Built only when
+        #: a support plan is declared: the fee is a monthly figure, so every
+        #: period's base has to be summed until that period is complete.
+        support_costs: BaseCostAccumulator | None = (
+            None if self._support is None else BaseCostAccumulator()
+        )
+        needs_billing = support_costs is not None or not self._adjustments.is_empty
         if accumulator is not None:
             validate_refund_resources(self._adjustments, _billed_resources(anchored))
         for period in self._billing_periods:
@@ -3567,12 +3754,15 @@ class CUR2Observer(Observer):
                 # discounts, before chunking, so window and row-group sizing
                 # see the rows they will actually write.
                 blocks = (_with_discount_rows(block, self._discount) for block in blocks)
-            if accumulator is not None:
+            if needs_billing:
                 # Accumulate the interleaved blocks, so the base the adjustments
                 # are computed from is the gross charge plus the negative
                 # discount row that offsets it -- the charge after discount,
-                # exactly as FOCUS bills it.
-                blocks = self._accumulating_frames(blocks, accumulator, period)
+                # exactly as FOCUS bills it -- while the support fee base keeps
+                # the gross charge with the discount rows filtered out.
+                blocks = self._accumulating_frames(
+                    blocks, accumulator, period, support_costs=support_costs
+                )
             tables = _iter_cur2_tables(
                 blocks,
                 tags_by_interval=tags_by_interval,
@@ -3584,85 +3774,136 @@ class CUR2Observer(Observer):
                 marketplace_products=self._marketplace_products,
                 discount=self._discount,
             )
-            if accumulator is not None:
-                tables = self._with_adjustment_table(
-                    tables, accumulator, period, row_offset=rows_written
+            if needs_billing:
+                tables = self._with_period_tail(
+                    tables,
+                    accumulator,
+                    period,
+                    row_offset=rows_written,
+                    support_costs=support_costs,
                 )
             rows_written += self._write_period(period, tables)
 
     def _accumulating_frames(
         self,
         frames: Iterable[pl.DataFrame],
-        accumulator: BaseCostAccumulator,
+        accumulator: BaseCostAccumulator | None,
         period: tuple[datetime, datetime],
+        *,
+        support_costs: BaseCostAccumulator | None = None,
     ) -> Iterator[pl.DataFrame]:
         """Pass period rows through untouched while folding their costs in.
 
         Args:
             frames: The period's row blocks from :meth:`_period_rows`.
-            accumulator: The run's adjustment accumulator.
+            accumulator: The run's adjustment accumulator, or ``None`` when the
+                scenario declares no adjustments.
             period: The period those blocks belong to.
+            support_costs: The gross-charge accumulator the support fee base
+                reads, or ``None`` when the scenario declares no support plan.
 
         Yields:
             The same blocks, in order.
         """
         for frame in frames:
             _record_base_costs(
-                frame, accumulator, period, self._marketplace_products, self._discount
+                frame,
+                accumulator,
+                period,
+                self._marketplace_products,
+                self._discount,
+                support_costs=support_costs,
             )
             yield frame
 
-    def _with_adjustment_table(
+    def _with_period_tail(
         self,
         tables: Iterable[pa.Table],
-        accumulator: BaseCostAccumulator,
+        accumulator: BaseCostAccumulator | None,
         period: tuple[datetime, datetime],
         *,
         row_offset: int,
+        support_costs: BaseCostAccumulator | None,
     ) -> Iterator[pa.Table]:
-        """Yield a period's rendered tables, then its adjustment line items.
+        """Yield a period's rendered tables, then its adjustment and support rows.
 
         The adjustment records are computed only once the period's charges have
         been streamed -- the tax base is a whole-period figure -- and are
-        written after them, so the file keeps its usage-first order. Their
-        identity IDs continue the period's numbering, which is known exactly
-        because the tables are consumed here.
+        written after them, so the file keeps its usage-first order. The period's
+        AWS Support charge follows the adjustment rows for the same reason: its
+        fee base is every charge the period billed. Their identity IDs continue
+        the period's numbering, which is known exactly because the tables are
+        consumed here.
 
         Args:
             tables: The period's rendered tables, in row order.
             accumulator: The run's adjustment accumulator, already fed with
-                this period's charges.
+                this period's charges, or ``None`` when no adjustments are
+                declared.
             period: The period's ``(start, exclusive end)``.
             row_offset: Rows written in earlier periods.
+            support_costs: The gross-charge accumulator, already fed with this
+                period's charges, or ``None`` when no support plan is declared.
 
         Yields:
             The period's tables, then one adjustment table when the period has
-            any adjustment record.
+            any adjustment record, then one support table when a plan is
+            declared.
         """
         written = 0
         for table in tables:
             written += table.num_rows
             yield table
-        records, self._adjustment_state = compute_adjustments(
-            self._adjustments,
-            period_start=period[0],
-            period_end=period[1],
-            run_start=self._sim_start,
-            run_end=self._sim_end,
-            costs=accumulator.costs,
-            state=self._adjustment_state,
-        )
-        if not records:
-            return
-        yield _build_adjustment_table(
-            records,
-            account_names=self._account_names,
-            payer_account_ids=self._payer_account_ids,
-            billing_period=period,
-            invoice_id=self.invoice_id(period[0]),
-            row_offset=row_offset + written,
-            marketplace_products=self._marketplace_products,
-        )
+        next_row = row_offset + written
+        period_records: Sequence[AdjustmentRecord] = []
+        if accumulator is not None:
+            period_records, self._adjustment_state = compute_adjustments(
+                self._adjustments,
+                period_start=period[0],
+                period_end=period[1],
+                run_start=self._sim_start,
+                run_end=self._sim_end,
+                costs=accumulator.costs,
+                state=self._adjustment_state,
+            )
+            if period_records:
+                adjustment_table = _build_adjustment_table(
+                    period_records,
+                    account_names=self._account_names,
+                    payer_account_ids=self._payer_account_ids,
+                    billing_period=period,
+                    invoice_id=self.invoice_id(period[0]),
+                    row_offset=next_row,
+                    marketplace_products=self._marketplace_products,
+                )
+                next_row += adjustment_table.num_rows
+                yield adjustment_table
+        if support_costs is not None:
+            # Guarded by finalize: support_costs exists only when a policy does.
+            assert self._support is not None
+            credit_total = (
+                credit_total_for_period(period_records, self._support)
+                if period_records
+                else Decimal(0)
+            )
+            charge = compute_period_support(
+                self._support,
+                costs=support_costs.costs,
+                period_start=period[0],
+                credit_total=credit_total,
+            )
+            yield _build_support_table(
+                charge,
+                self._support,
+                self._discount,
+                account_names=self._account_names,
+                payer_account_ids=self._payer_account_ids,
+                billing_period=period,
+                invoice_id=self.invoice_id(period[0]),
+                row_offset=next_row,
+                usage_start=max(period[0], self._sim_start),
+                usage_end=min(period[1], self._sim_end),
+            )
 
     def _build_commitment_context(
         self,
