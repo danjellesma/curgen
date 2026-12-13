@@ -73,6 +73,16 @@ import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from curgen.adjustments import (
+    AWS_BILLING_ENTITY,
+    AdjustmentCategory,
+    AdjustmentRecord,
+    BaseCostAccumulator,
+    compute_adjustments,
+    initial_state,
+    resolve_adjustments,
+    validate_refund_resources,
+)
 from curgen.billing_interval import BillingInterval, IntervalLedger
 from curgen.billing_periods import (
     ISO_FORMAT,
@@ -125,6 +135,7 @@ from curgen.hourly import (
     window_width,
 )
 from curgen.marketplace import (
+    MARKETPLACE_BILLING_ENTITY,
     MarketplaceCharge,
     MarketplacePricing,
     MarketplaceSubscription,
@@ -170,6 +181,15 @@ _DEFAULT_SUB_ACCOUNT_TYPE = "Account"
 #: FOCUS charge shapes a commitment-aware run renders (see the module docstring).
 _CHARGE_CATEGORY_USAGE = "Usage"
 _CHARGE_CATEGORY_PURCHASE = "Purchase"
+#: The charge categories the three adjustment kinds render as.
+_CHARGE_CATEGORY_CREDIT = "Credit"
+_CHARGE_CATEGORY_ADJUSTMENT = "Adjustment"
+_CHARGE_CATEGORY_TAX = "Tax"
+_ADJUSTMENT_CHARGE_CATEGORY: dict[AdjustmentCategory, str] = {
+    AdjustmentCategory.CREDIT: _CHARGE_CATEGORY_CREDIT,
+    AdjustmentCategory.REFUND: _CHARGE_CATEGORY_ADJUSTMENT,
+    AdjustmentCategory.TAX: _CHARGE_CATEGORY_TAX,
+}
 _FREQUENCY_USAGE_BASED = "Usage-Based"
 _FREQUENCY_ONE_TIME = "One-Time"
 _FREQUENCY_RECURRING = "Recurring"
@@ -185,6 +205,10 @@ _DISCOUNT_CATEGORY_SPEND = "Spend"
 #: keeps its unit across every row it appears on (FOCUS C-008-M).
 _UNIT_NORMALIZED = "Normalized Units"
 _UNIT_SPEND = _DEFAULT_CURRENCY
+
+#: Commitment row types that are upfront cash purchases: billed, but never
+#: credit-eligible, unlike usage and recurring-fee rows.
+_UPFRONT_FEE_LINE_ITEM_TYPES = frozenset({"Fee", "SavingsPlanUpfrontFee"})
 
 #: ``CommitmentDiscountType`` labels, as AWS names the products.
 _TYPE_RESERVED_INSTANCE = "Reserved Instance"
@@ -319,6 +343,7 @@ _INTERVAL_USAGE_DTYPE: dict[str, Any] = {
     "service_category": pl.String,
     "service_subcategory": pl.String,
     "resource_type": pl.String,
+    "product_code": pl.String,
     "quantity": pl.Float64,
     "rate": pl.Float64,
     "hourly_cost": pl.Float64,
@@ -346,6 +371,9 @@ class _IntervalUsage:
         service_category: FOCUS ``ServiceCategory``.
         service_subcategory: FOCUS ``ServiceSubcategory``.
         resource_type: Simulator's internal resource type (e.g. ``ec2``).
+        product_code: The CUR product code the interval bills under. It never
+            reaches a FOCUS column; the adjustment calculation keys charges by
+            it, so all three renderers agree on what a tax entry taxes.
         quantity: Real usage quantity for this line item (FOCUS
             ``ConsumedQuantity``/``PricingQuantity`` -- this simulator does
             not distinguish the two).
@@ -382,6 +410,7 @@ class _IntervalUsage:
     service_category: str
     service_subcategory: str
     resource_type: str
+    product_code: str
     quantity: float
     rate: float
     hourly_cost: float
@@ -607,6 +636,7 @@ def _interval_usage_items(
                 service_category=meta.service_category,
                 service_subcategory=meta.service_subcategory,
                 resource_type=meta.resource_type,
+                product_code=meta.product_code,
                 quantity=float(item.quantity),
                 rate=float(item.rate),
                 hourly_cost=float(item.cost),
@@ -1105,12 +1135,38 @@ is not amortized.
 """
 
 
+_FOCUS_ADJUSTMENTS_README = """
+## Credits, refunds and tax
+
+This run also declares billing adjustments, which the caveat above (written for
+the standard dataset) does not cover. Their rows use the remaining FOCUS charge
+categories:
+
+- `Credit` rows apply a declared USD balance to eligible AWS usage and
+  recurring-fee charges. They are never applied to upfront fees or Marketplace
+  charges, and the balance carries across billing periods.
+- `Adjustment` rows are refunds: one negative charge on a declared account and
+  product code, dated inside the run.
+- `Tax` rows apply a declared rate to the period's net charges per account,
+  product code and billing entity, after credits and refunds. Several tax
+  entries tax the same base independently.
+
+Every adjustment row is `ChargeFrequency == "One-Time"`. Unit prices,
+quantities and the `Sku*` columns are null, because nothing was consumed at a
+price, and every cost metric (`BilledCost`, `EffectiveCost`, `ListCost`,
+`ContractedCost`, `PricingCurrencyEffectiveCost`) equals the signed amount.
+`ChargeClass` stays null: an adjustment is not a correction to a closed billing
+period.
+"""
+
+
 def write_focus_thinness_readme(
     output_dir: Path,
     versions: Sequence[str],
     *,
     has_commitments: bool = False,
     has_marketplace: bool = False,
+    has_adjustments: bool = False,
 ) -> Path:
     """Write the FOCUS caveat statement alongside the FOCUS output.
 
@@ -1128,6 +1184,7 @@ def write_focus_thinness_readme(
         versions: The FOCUS spec versions written in this directory.
         has_commitments: Whether the run's commitment ledger was non-empty.
         has_marketplace: Whether the run declared Marketplace subscriptions.
+        has_adjustments: Whether the run declared credits, refunds or tax.
 
     Returns:
         The path of the written README file.
@@ -1139,6 +1196,8 @@ def write_focus_thinness_readme(
     text = template.format(versions=versions_text)
     if has_marketplace:
         text += _FOCUS_MARKETPLACE_README
+    if has_adjustments:
+        text += _FOCUS_ADJUSTMENTS_README
     path.write_text(text, encoding="utf-8")
     return path
 
@@ -1945,6 +2004,194 @@ def _marketplace_row_values(
     return values
 
 
+def _adjustment_row_values(
+    record: AdjustmentRecord,
+    *,
+    accounts: Mapping[str, ResolvedAccount],
+    marketplace: Mapping[str, tuple[str, str]],
+) -> dict[str, Any]:
+    """Render one adjustment record as FOCUS columns.
+
+    FOCUS expresses the three adjustments directly as charge categories:
+    ``Credit``, ``Adjustment`` (a refund) and ``Tax``. The record's amount is
+    every cost metric: nothing was consumed at a price, so the unit prices,
+    quantities and SKU columns stay null, and ``ChargeFrequency`` is
+    ``One-Time`` for all three.
+
+    Args:
+        record: The computed adjustment record.
+        accounts: Resolved scenario accounts.
+        marketplace: Marketplace product code -> ``(seller, product name)``, so
+            a Marketplace row keeps the listing's identity.
+
+    Returns:
+        The row's FOCUS column values.
+    """
+    listing = marketplace.get(record.product_code)
+    if listing is None:
+        service = focus_service_info(record.product_code)
+    else:
+        _, product_name = listing
+        service = FocusServiceInfo(
+            product_name,
+            _MARKETPLACE_SERVICE_CATEGORY,
+            _MARKETPLACE_SERVICE_SUBCATEGORY,
+        )
+    amount = _quantize(record.amount)
+    values: dict[str, Any] = {
+        **_focus_identity_columns(
+            account_id=record.account_id,
+            region=None,
+            availability_zone=None,
+            service=service,
+            resource_id=record.resource_id,
+            resource_name=None,
+            resource_type=None,
+            tags=None,
+            accounts=accounts,
+        ),
+        "ChargeCategory": _ADJUSTMENT_CHARGE_CATEGORY[record.category],
+        "ChargeDescription": record.description,
+        "ChargeFrequency": _FREQUENCY_ONE_TIME,
+        "ChargePeriodStart": record.usage_start,
+        "ChargePeriodEnd": record.usage_end,
+        "BilledCost": amount,
+        "EffectiveCost": amount,
+        "ListCost": amount,
+        "ContractedCost": amount,
+        "PricingCurrencyEffectiveCost": amount,
+    }
+    if listing is not None:
+        values["HostProviderName"] = None
+        values["ServiceProviderName"] = listing[0]
+    return values
+
+
+def _record_frame_costs(
+    frame: pl.DataFrame,
+    accumulator: BaseCostAccumulator,
+    period: tuple[datetime, datetime],
+) -> None:
+    """Fold one rendered window's charges into the adjustment buckets.
+
+    These frames are the on-demand fast path's rows: every one is AWS usage, so
+    the whole charge is credit-eligible and the billing entity is AWS. Rows are
+    grouped before they reach Python, so the cost is one accumulator call per
+    (account, product code, day).
+
+    Args:
+        frame: A block of rendered row columns (hourly or rolled up to a day).
+        accumulator: The run's adjustment accumulator.
+        period: The block's billing period ``(start, exclusive end)``.
+    """
+    if frame.height == 0:
+        return
+    grouped = (
+        frame.with_columns(day=pl.col("usage_start").dt.date())
+        .group_by(["account_id", "product_code", "day"])
+        .agg(charge=pl.col("hourly_cost").sum())
+    )
+    for row in grouped.iter_rows(named=True):
+        accumulator.add(
+            period_start=period[0],
+            account_id=str(row["account_id"]),
+            product_code=str(row["product_code"]),
+            billing_entity=AWS_BILLING_ENTITY,
+            usage_date=row["day"],
+            amount=float(row["charge"]),
+            eligible=float(row["charge"]),
+        )
+
+
+def _record_fee_rows(
+    fees: Iterable[CommitmentFeeRow],
+    accumulator: BaseCostAccumulator,
+) -> None:
+    """Fold period-end commitment fee rows into the adjustment buckets.
+
+    Reservations bill their recurring cash once per calendar month, as a
+    ``RIFee`` row emitted after the period's windows, so they never reach
+    :func:`_record_allocation_costs`.
+
+    Args:
+        fees: The period's ``RIFee`` rows from
+            :meth:`~curgen.commitments.ri_allocator.PeriodRIAccumulator.finalize`.
+        accumulator: The run's adjustment accumulator.
+    """
+    for fee in fees:
+        eligible = (
+            Decimal(0) if fee.line_item_type in _UPFRONT_FEE_LINE_ITEM_TYPES else fee.unblended_cost
+        )
+        accumulator.add(
+            period_start=_ensure_utc(fee.usage_start).replace(
+                day=1, hour=0, minute=0, second=0, microsecond=0
+            ),
+            account_id=fee.account_id,
+            product_code=fee.product_code,
+            billing_entity=AWS_BILLING_ENTITY,
+            usage_date=_ensure_utc(fee.usage_start).date(),
+            amount=fee.unblended_cost,
+            eligible=eligible,
+        )
+
+
+def _record_allocation_costs(
+    result: WindowAllocationResult,
+    accumulator: BaseCostAccumulator,
+    period: tuple[datetime, datetime],
+) -> None:
+    """Fold one window's allocation into the adjustment buckets.
+
+    The allocator's rows are the same records CUR 2.0 renders, so both
+    renderers key identical base costs by (period, account, product code,
+    entity, day). Upfront cash fees are billed but are never credit-eligible.
+
+    Args:
+        result: The window's :class:`~curgen.commitments.engine.WindowAllocationResult`.
+        accumulator: The run's adjustment accumulator.
+        period: The window's billing period ``(start, exclusive end)``.
+    """
+    buckets: dict[tuple[str, str, Any], list[Decimal]] = {}
+    rows: list[AllocatedUsageRow | CommitmentFeeRow] = [
+        *result.allocated_rows,
+        *result.sp_recurring_fee_rows,
+        *result.upfront_fee_rows,
+    ]
+    for row in rows:
+        key = (row.account_id, row.product_code, _ensure_utc(row.usage_start).date())
+        bucket = buckets.setdefault(key, [Decimal(0), Decimal(0)])
+        bucket[0] += row.unblended_cost
+        if row.line_item_type not in _UPFRONT_FEE_LINE_ITEM_TYPES:
+            bucket[1] += row.unblended_cost
+        if isinstance(row, AllocatedUsageRow):
+            accumulator.note_resource(row.account_id, row.product_code, row.resource_id)
+    for key in sorted(buckets):
+        account_id, product_code, day = key
+        charge, eligible = buckets[key]
+        accumulator.add(
+            period_start=period[0],
+            account_id=account_id,
+            product_code=product_code,
+            billing_entity=AWS_BILLING_ENTITY,
+            usage_date=day,
+            amount=charge,
+            eligible=eligible,
+        )
+
+
+def _billed_resources(frame: pl.DataFrame) -> set[tuple[str, str, str]]:
+    """The ``(account, product code, resource)`` triples a run's intervals bill."""
+    rows = (
+        frame.filter(pl.col("resource_id") != "")
+        .select("account_id", "product_code", "resource_id")
+        .unique()
+    )
+    return {
+        (str(account), str(product), str(resource))
+        for account, product, resource in rows.iter_rows()
+    }
+
+
 def _build_commitment_focus_table(
     rows: Sequence[dict[str, Any]],
     *,
@@ -1994,6 +2241,12 @@ class FocusObserver(Observer):
     One Parquet file is written per requested FOCUS spec version, all projected
     from the same expanded ledger, so adding a version adds files but never a
     second allocator or render pass.
+
+    Declared credits, refunds and tax are rendered as ``Credit``,
+    ``Adjustment`` and ``Tax`` rows after each period's other rows, computed by
+    the shared function in :mod:`curgen.adjustments` from the same base costs
+    CUR 2.0 and ground truth feed it. A run with no declared adjustments never
+    builds the accumulator, so its output is byte-identical to before.
 
     Attributes:
         output_dir: Directory where the FOCUS output will be written.
@@ -2077,6 +2330,16 @@ class FocusObserver(Observer):
         self._marketplace: tuple[MarketplaceSubscription, ...] = resolve_marketplace_subscriptions(
             scenario
         )
+        #: Marketplace product code -> (seller, product name), so an adjustment
+        #: row on a listing keeps that listing's service identity.
+        self._marketplace_products: dict[str, tuple[str, str]] = {
+            subscription.product_code: (subscription.seller, subscription.product_name)
+            for subscription in self._marketplace
+        }
+        #: Declared credits, refunds and tax entries (see :mod:`curgen.adjustments`).
+        self._adjustments = resolve_adjustments(scenario)
+        #: Remaining credit balances, carried from period to period.
+        self._adjustment_state = initial_state(self._adjustments)
 
     def invoice_id(self, period_start: datetime) -> str:
         """Deterministic invoice ID for one billing period, the same one CUR 2.0 uses.
@@ -2175,6 +2438,16 @@ class FocusObserver(Observer):
         # an ARN-derived name where one is genuine and returns null otherwise.
         resources_by_id = self.world_state.resources
 
+        # One accumulator for the whole run when the scenario declares
+        # adjustments: credits carry across periods, and a refund naming a
+        # resource is validated against every period before anything is
+        # written. A run without adjustments keeps the untouched fast path.
+        accumulator: BaseCostAccumulator | None = (
+            None if self._adjustments.is_empty else BaseCostAccumulator()
+        )
+        if accumulator is not None:
+            validate_refund_resources(self._adjustments, _billed_resources(anchored))
+
         if self.commitment_ledger.is_empty:
             for period in self._billing_periods:
                 if self.granularity == "daily":
@@ -2184,6 +2457,7 @@ class FocusObserver(Observer):
                         width,
                         tags_by_interval=tags_by_interval,
                         resources=resources_by_id,
+                        accumulator=accumulator,
                     )
                 else:
                     windows = iter_hourly_windows(
@@ -2194,6 +2468,8 @@ class FocusObserver(Observer):
                         row_columns=_ROW_COLUMNS,
                         sort_key=_HOURLY_SORT_KEY,
                     )
+                    if accumulator is not None:
+                        windows = self._accumulating_windows(windows, accumulator, period)
                     tables = _iter_focus_tables(
                         rechunk(windows, _RENDER_CHUNK_ROWS),
                         tags_by_interval=tags_by_interval,
@@ -2203,12 +2479,15 @@ class FocusObserver(Observer):
                         invoice_id=self.invoice_id(period[0]),
                         row_offset=0,
                     )
-                self._write_period(period, self._period_tables(period, tables))
+                self._write_period(
+                    period, self._period_tables(period, tables, accumulator=accumulator)
+                )
 
             write_focus_thinness_readme(
                 self.output_dir / _FOCUS_OUTPUT_DIRNAME,
                 self.versions,
                 has_marketplace=bool(self._marketplace),
+                has_adjustments=not self._adjustments.is_empty,
             )
             return
 
@@ -2221,18 +2500,24 @@ class FocusObserver(Observer):
                 context,
                 tags_by_interval=tags_by_interval,
                 resources=resources_by_id,
+                accumulator=accumulator,
             )
-            self._write_period(period, self._period_tables(period, tables))
+            self._write_period(period, self._period_tables(period, tables, accumulator=accumulator))
 
         write_focus_thinness_readme(
             self.output_dir / _FOCUS_OUTPUT_DIRNAME,
             self.versions,
             has_commitments=True,
             has_marketplace=bool(self._marketplace),
+            has_adjustments=not self._adjustments.is_empty,
         )
 
     def _period_tables(
-        self, period: tuple[datetime, datetime], tables: Iterable[pa.Table]
+        self,
+        period: tuple[datetime, datetime],
+        tables: Iterable[pa.Table],
+        *,
+        accumulator: BaseCostAccumulator | None = None,
     ) -> Iterator[pa.Table]:
         """Finish a period's table stream for the configured granularity.
 
@@ -2241,9 +2526,17 @@ class FocusObserver(Observer):
         been rolled up (which merges and reorders rows), so its IDs are
         reassigned here, in one pass, in row order.
 
+        Adjustment rows are appended after the period's usage, commitment and
+        Marketplace rows. They are already one row per period (or per refund
+        hour), so a rollup leaves them unchanged; they are renumbered with
+        everything else when the granularity is daily.
+
         Args:
             period: The billing period's ``(start, exclusive end)``.
-            tables: The period's rendered tables, without Marketplace rows.
+            tables: The period's rendered tables, without Marketplace or
+                adjustment rows.
+            accumulator: The run's adjustment accumulator, when the scenario
+                declares adjustments.
 
         Returns:
             The stream :meth:`_write_period` should write.
@@ -2253,9 +2546,84 @@ class FocusObserver(Observer):
             tables,
             daily=self.granularity == "daily",
         )
+        stream: Iterable[pa.Table] = with_marketplace
+        if accumulator is not None:
+            stream = self._with_adjustment_rows(period, with_marketplace, accumulator)
         if self.granularity != "daily":
-            return with_marketplace
-        return _renumber_invoice_details(with_marketplace, self.invoice_id(period[0]))
+            return iter(stream)
+        return _renumber_invoice_details(stream, self.invoice_id(period[0]))
+
+    def _accumulating_windows(
+        self,
+        windows: Iterable[pl.DataFrame],
+        accumulator: BaseCostAccumulator,
+        period: tuple[datetime, datetime],
+    ) -> Iterator[pl.DataFrame]:
+        """Pass period windows through while folding their charges into the buckets."""
+        for frame in windows:
+            _record_frame_costs(frame, accumulator, period)
+            yield frame
+
+    def _with_adjustment_rows(
+        self,
+        period: tuple[datetime, datetime],
+        tables: Iterable[pa.Table],
+        accumulator: BaseCostAccumulator,
+    ) -> Iterator[pa.Table]:
+        """Yield a period's tables, then its credit, refund and tax rows.
+
+        The period's Marketplace charges are folded into the buckets here too,
+        because those rows never pass through the usage frames. Once every row
+        of the period has been streamed, the shared calculation runs and its
+        records are rendered. Their ``InvoiceDetailId`` continues from the
+        rows already emitted in the period.
+
+        Args:
+            period: The billing period's ``(start, exclusive end)``.
+            tables: The period's rendered tables (Marketplace rows included).
+            accumulator: The run's adjustment accumulator.
+
+        Yields:
+            ``tables``, then one adjustment table when the period has records.
+        """
+        start = max(_ensure_utc(period[0]), self._sim_start)
+        end = min(_ensure_utc(period[1]), self._sim_end)
+        for charge in marketplace_charges(self._marketplace, start, end):
+            accumulator.add(
+                period_start=period[0],
+                account_id=charge.subscription.account_id,
+                product_code=charge.subscription.product_code,
+                billing_entity=MARKETPLACE_BILLING_ENTITY,
+                usage_date=charge.start.date(),
+                amount=charge.amount,
+            )
+        written = 0
+        for table in tables:
+            written += table.num_rows
+            yield table
+        records, self._adjustment_state = compute_adjustments(
+            self._adjustments,
+            period_start=period[0],
+            period_end=period[1],
+            run_start=self._sim_start,
+            run_end=self._sim_end,
+            costs=accumulator.costs,
+            state=self._adjustment_state,
+        )
+        if not records:
+            return
+        rows = [
+            _adjustment_row_values(
+                record, accounts=self._accounts, marketplace=self._marketplace_products
+            )
+            for record in records
+        ]
+        yield _build_commitment_focus_table(
+            rows,
+            billing_period=period,
+            invoice_id=self.invoice_id(period[0]),
+            row_offset=written,
+        )
 
     def _daily_usage_tables(
         self,
@@ -2265,6 +2633,7 @@ class FocusObserver(Observer):
         *,
         tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
         resources: Mapping[str, Resource],
+        accumulator: BaseCostAccumulator | None = None,
     ) -> Iterator[pa.Table]:
         """Render one period's on-demand usage as one rolled-up table per day window.
 
@@ -2292,6 +2661,8 @@ class FocusObserver(Observer):
                 row_columns=_ROW_COLUMNS,
                 sort_key=_HOURLY_SORT_KEY,
             )
+            if accumulator is not None:
+                windows = self._accumulating_windows(windows, accumulator, period)
             chunk = _concat_tables(
                 _iter_focus_tables(
                     rechunk(windows, _RENDER_CHUNK_ROWS),
@@ -2399,6 +2770,7 @@ class FocusObserver(Observer):
         *,
         tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
         resources: Mapping[str, Resource],
+        accumulator: BaseCostAccumulator | None = None,
     ) -> Iterator[pa.Table]:
         """Allocate one billing period's hours and yield its FOCUS tables.
 
@@ -2431,7 +2803,7 @@ class FocusObserver(Observer):
             return
 
         daily = self.granularity == "daily"
-        accumulator = PeriodRIAccumulator(period_start=start, period_end=end)
+        ri_accumulator = PeriodRIAccumulator(period_start=start, period_end=end)
         invoice_id = self.invoice_id(period[0])
         row_offset = 0
         windows: Iterator[tuple[datetime, datetime]] = (
@@ -2453,9 +2825,11 @@ class FocusObserver(Observer):
                 window_end=window_end,
                 payer_account_ids=self._payer_account_ids,
                 pricing_provider=context.pricing_provider,
-                ri_accumulator=accumulator,
+                ri_accumulator=ri_accumulator,
                 ri_od_rates=context.ri_od_rates,
             )
+            if accumulator is not None:
+                _record_allocation_costs(result, accumulator, period)
             rows = _window_rows(
                 result,
                 context=context,
@@ -2473,9 +2847,10 @@ class FocusObserver(Observer):
                 row_offset += table.num_rows
                 yield _roll_up_daily(table) if daily else table
 
-        monthly_rows = _monthly_ri_purchase_rows(
-            accumulator.finalize(), context=context, accounts=self._accounts
-        )
+        fees = ri_accumulator.finalize()
+        if accumulator is not None:
+            _record_fee_rows(fees, accumulator)
+        monthly_rows = _monthly_ri_purchase_rows(fees, context=context, accounts=self._accounts)
         if monthly_rows:
             yield _build_commitment_focus_table(
                 monthly_rows,

@@ -6,6 +6,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Credits, refunds and tax line items
+
+- **A scenario can now declare credits, refunds and tax**
+  ([#17](https://github.com/danjellesma/curgen/issues/17)), the three adjustments a real invoice
+  carries beside its charges. Three new optional top-level lists:
+  - `credits`: a USD balance applied to eligible AWS usage and recurring-fee charges, never to
+    upfront fees or Marketplace rows. Applied day by day, soonest-expiring first, limited to the
+    declared accounts and product codes, with the balance carried across billing periods.
+  - `refunds`: a one-off negative charge on a declared account and product code, dated inside the
+    run. An optional `resource_id` must be a resource that account billed under that product code,
+    or the run fails with a clear error.
+  - `tax`: a rate on the period's net charges per `(account, product code, billing entity)`, after
+    credits and refunds; `billing_entity` is `AWS` (default) or `AWS Marketplace`, and several
+    entries tax the same base independently.
+
+  CUR 2.0 emits `Credit`, `Refund` and `Tax` line items, with `line_item_tax_type` populated on tax
+  rows (that pinned column is now in scope) and `bill_bill_type` `Refund` on refund rows; FOCUS
+  emits the `Credit`, `Adjustment` and `Tax` charge categories, with `ChargeFrequency` `One-Time`
+  and every cost metric equal to the signed amount; ground truth adds the `billing_adjustment`
+  record type. One shared function (`curgen.adjustments.compute_adjustments`) computes the money for
+  all three from base costs each renderer keys the same way, so CUR 2.0, FOCUS and ground truth
+  reconcile to the cent. Hourly checkpoints keep their meaning: their totals are charges *before*
+  adjustments. Daily and aggregated fidelity reproduce the hourly adjustment rows exactly, and the
+  `curgen run` summary's Spend is net of them while Top services ignores them. A scenario with none
+  of the three lists takes the untouched fast path and produces byte-identical output. Pinned by
+  `tests/test_adjustments.py`, and `scenarios/teaching/billing_adjustments.yaml` ships as the
+  worked example.
+
 ### FOCUS service names follow the AWS product code, and daily rows are opt-in
 
 - **FOCUS `ServiceName` now follows the AWS product code, as AWS's own FOCUS export does**

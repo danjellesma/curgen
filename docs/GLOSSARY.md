@@ -167,6 +167,16 @@ Third-party software bought through AWS. It appears on the same bill but under a
 the usual exclusion when measuring commitment coverage. A scenario declares subscriptions under
 `marketplace_subscriptions` ([Scenarios](scenarios.md#marketplace_subscriptions)).
 
+### Credit, refund and tax
+The three billing adjustments CURGen can declare. A **credit** is a USD balance applied to eligible
+AWS usage and recurring-fee charges (never upfront fees or Marketplace), applied day by day,
+soonest-expiring first, with the balance carried across billing periods. A **refund** is a one-off
+negative charge on an account and product code. **Tax** is a rate on a period's net charges per
+account, product code and billing entity, after credits and refunds. They render as CUR 2.0
+`Credit`/`Refund`/`Tax` line items, FOCUS `Credit`/`Adjustment`/`Tax` rows and ground-truth
+`billing_adjustment` records. See [Scenarios](scenarios.md#credits) and the
+[output spec](OUTPUT_FORMAT_SPEC.md#credit-refund-and-tax-line-items).
+
 ---
 
 ## Scenario authoring — the inputs

@@ -19,7 +19,7 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   1.5) and ground truth, including cross-account sharing, expiry, EC2 OS and
   tenancy matching, and daily aggregation. **Not modelled:** EDP/private discounts
   (`net != non-net`), convertible RI exchanges, capacity reservations, split cost allocation,
-  DynamoDB reserved capacity, EC2 Spot, credits, refunds and tax.
+  DynamoDB reserved capacity and EC2 Spot.
 - **AWS Marketplace subscriptions are flat fees.** A scenario can declare hourly or monthly
   Marketplace subscriptions, billed under `bill_billing_entity = "AWS Marketplace"` with the
   seller as legal entity and never covered by a commitment. Each one is a single fixed fee:
@@ -27,8 +27,17 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   and Marketplace AMI software charges tied to an EC2 instance are not modelled. Their default usage
   types and product codes are CURGen's own spellings. See
   [AWS Marketplace line items](OUTPUT_FORMAT_SPEC.md#aws-marketplace-line-items).
-- **`line_item_line_item_type` is `Usage` for on-demand usage, plus the commitment line-item
-  types.** That covers `Fee`, `RIFee`, `DiscountedUsage` and the `SavingsPlan*` rows.
+- **Credits, refunds and tax are declared, not generated.** A scenario lists them under
+  `credits:`, `refunds:` and `tax:`, and they render as `Credit`, `Refund` and `Tax` line items
+  (FOCUS `Credit`, `Adjustment`, `Tax`). The amounts are computed from the run's own charges, but
+  CURGen does not decide *when* AWS would grant a credit or levy a tax: there are no promotional
+  credits, no service-credit lifecycle and no tax jurisdiction rules. A credit is a USD balance
+  applied to eligible AWS usage and recurring fees, refunds are one-off, and tax is a flat rate on
+  a net base per account, product code and billing entity. See
+  [Credits, refunds and tax](OUTPUT_FORMAT_SPEC.md#credit-refund-and-tax-line-items).
+- **`line_item_line_item_type` is `Usage` for on-demand usage, plus the commitment and
+  adjustment line-item types.** That covers `Fee`, `RIFee`, `DiscountedUsage`, the
+  `SavingsPlan*` rows, and `Credit`, `Refund` and `Tax` when declared.
 - **Usage types are region-prefixed.** Outside us-east-1, `line_item_usage_type` carries the
   AWS region code (`USW2-BoxUsage:...`, `EU-Requests-Tier1`, `APS1-NatGateway-Hours`);
   us-east-1 is unprefixed except API Gateway and Secrets Manager (`USE1-`) and KMS (the full
@@ -36,7 +45,7 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   mapping lands. CloudFront edge-geography prefixes are the only remaining difference.
 - **Some columns are out of scope, not merely null.** The remaining always-null columns are the
   `discount_*` family, the `split_line_item_*` columns (split cost allocation), the
-  `capacity_reservation_*` columns, `line_item_tax_type`, `line_item_user_identifier`,
+  `capacity_reservation_*` columns, `line_item_user_identifier`,
   `line_item_iam_principal`, `cost_category`, `product_comment`, the `product_fee_*` family and
   the `product_from_*`/`product_to_*` families. `schemas/cur2_columns.json` marks those columns `in_scope: false`; the
   [schema reference](reference/schema.md) lists what is in scope.

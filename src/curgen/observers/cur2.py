@@ -24,6 +24,14 @@ cost/rate columns are carried per row (instead of being constant for the whole
 export), so commitment line items (``DiscountedUsage``,
 ``SavingsPlanCoveredUsage``, fee rows, ...) can be rendered.
 
+Credits, refunds and tax are rendered as adjustment line items at the end of
+each billing period, after its usage, commitment and Marketplace rows. While the
+period streams, every row is folded into the shared adjustment accumulator in
+:mod:`curgen.adjustments`; once the period is complete, one shared calculation
+turns those base costs into the period's ``Credit``, ``Refund`` and ``Tax``
+rows. A run with no declared adjustments never builds an accumulator, so its
+output is byte-identical to before.
+
 Commitment allocation is a second pass over the expanded ledger, run only when
 the commitment ledger is non-empty: every hour is allocated through Reserved
 Instances, then Savings Plans, then public On-Demand, and the resulting
@@ -59,6 +67,15 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
+from curgen.adjustments import (
+    AdjustmentCategory,
+    AdjustmentRecord,
+    BaseCostAccumulator,
+    compute_adjustments,
+    initial_state,
+    resolve_adjustments,
+    validate_refund_resources,
+)
 from curgen.billing_interval import BillingInterval, IntervalLedger, filter_customer_tags
 from curgen.billing_periods import (
     ISO_FORMAT,
@@ -120,6 +137,17 @@ _DEFAULT_LINE_ITEM_TYPE = "Usage"
 _DEFAULT_PRICING_TERM = "On-Demand"
 _DEFAULT_LEGAL_ENTITY = "Amazon Web Services, Inc."
 _DEFAULT_LOCATION_TYPE = "AWS Region"
+
+#: ``line_item_line_item_type`` an adjustment row carries, by category.
+_ADJUSTMENT_LINE_ITEM_TYPE: dict[AdjustmentCategory, str] = {
+    AdjustmentCategory.CREDIT: "Credit",
+    AdjustmentCategory.REFUND: "Refund",
+    AdjustmentCategory.TAX: "Tax",
+}
+
+#: Commitment row types that are upfront cash purchases. They are billed but
+#: are never credit-eligible, unlike usage and recurring-fee rows.
+_UPFRONT_FEE_LINE_ITEM_TYPES = frozenset({"Fee", "SavingsPlanUpfrontFee"})
 
 
 # AWS names a Parquet chunk ``<export-name>-<NNNNN>.snappy.parquet``. CURGen
@@ -1404,6 +1432,200 @@ def _iter_cur2_tables(
         offset += chunk.height
 
 
+def _record_base_costs(
+    frame: pl.DataFrame,
+    accumulator: BaseCostAccumulator,
+    period: tuple[datetime, datetime],
+    marketplace_codes: Mapping[str, tuple[str, str]],
+) -> None:
+    """Fold one rendered window's charges into the run's adjustment buckets.
+
+    Only ``line_item_line_item_type``, the billing entity and whether a row is
+    a usage/recurring charge or an upfront fee matter here: the credit base
+    excludes upfront fees and every Marketplace row, while the tax base keeps
+    everything. Rows are grouped before they reach Python, so a million-row
+    window costs one accumulator call per (account, product code, entity, day).
+
+    Args:
+        frame: A block of rendered row columns (hourly or rolled up to a day).
+        accumulator: The run's adjustment accumulator.
+        period: The block's billing period ``(start, exclusive end)``.
+        marketplace_codes: Marketplace product code -> listing details; those
+            rows bill under the AWS Marketplace entity.
+    """
+    if frame.height == 0:
+        return
+    is_marketplace = (
+        pl.col("product_code").is_in(sorted(marketplace_codes))
+        if marketplace_codes
+        else pl.lit(False)
+    )
+    credit_eligible = ~is_marketplace & ~pl.col("line_item_type").is_in(
+        sorted(_UPFRONT_FEE_LINE_ITEM_TYPES)
+    )
+    grouped = (
+        frame.with_columns(
+            day=pl.col("usage_start").dt.date(),
+            billing_entity=pl.when(is_marketplace)
+            .then(pl.lit(MARKETPLACE_BILLING_ENTITY))
+            .otherwise(pl.lit(_DEFAULT_BILLING_ENTITY)),
+            eligible_cost=pl.when(credit_eligible).then(pl.col("hourly_cost")).otherwise(0.0),
+        )
+        .group_by(["account_id", "product_code", "billing_entity", "day"])
+        .agg(charge=pl.col("hourly_cost").sum(), eligible=pl.col("eligible_cost").sum())
+    )
+    for record in grouped.iter_rows(named=True):
+        accumulator.add(
+            period_start=period[0],
+            account_id=str(record["account_id"]),
+            product_code=str(record["product_code"]),
+            billing_entity=str(record["billing_entity"]),
+            usage_date=record["day"],
+            amount=float(record["charge"]),
+            eligible=float(record["eligible"]),
+        )
+
+
+def _billed_resources(frame: pl.DataFrame) -> set[tuple[str, str, str]]:
+    """The ``(account, product code, resource)`` triples a frame's rows bill.
+
+    Used to validate a refund that names a resource, before anything is
+    written.
+
+    Args:
+        frame: Anchored interval rows, which carry every interval's resource,
+            account and product code.
+
+    Returns:
+        The triples whose ``resource_id`` is not empty.
+    """
+    rows = (
+        frame.filter(pl.col("resource_id") != "")
+        .select("account_id", "product_code", "resource_id")
+        .unique()
+    )
+    return {
+        (str(account), str(product), str(resource))
+        for account, product, resource in rows.iter_rows()
+    }
+
+
+def _build_adjustment_table(
+    records: Sequence[AdjustmentRecord],
+    *,
+    account_names: Mapping[str, str],
+    payer_account_ids: Mapping[str, str],
+    billing_period: tuple[datetime, datetime],
+    invoice_id: str,
+    row_offset: int,
+    marketplace_products: Mapping[str, tuple[str, str]] | None = None,
+) -> pa.Table:
+    """Assemble credit, refund and tax records into a CUR 2.0 table.
+
+    These rows bypass the interval ledger entirely: each is one synthetic line
+    item whose charge period is the billing period (credits and tax) or one hour
+    on the refund's date. Every cost column holds the signed amount, the public
+    on-demand cost is zero (nothing was consumed at list price), and the row
+    type, tax type and bill type carry the adjustment identity.
+
+    Args:
+        records: The period's adjustment records, in order.
+        account_names: Account display names keyed by account ID.
+        payer_account_ids: Effective payer account ID keyed by member account ID.
+        billing_period: The period's ``(start, exclusive end)``.
+        invoice_id: The period's deterministic invoice ID.
+        row_offset: Rows already written in this period, so
+            ``identity_line_item_id`` continues the period's numbering.
+        marketplace_products: Marketplace product code -> ``(seller, product
+            name)``, so a tax row on a listing keeps that listing's identity.
+
+    Returns:
+        A pyarrow table with exactly the pinned CUR 2.0 schema.
+    """
+    schema = cur2_schema()
+    n = len(records)
+    period_start = _ensure_utc(billing_period[0])
+    period_end = _ensure_utc(billing_period[1])
+    amounts = [float(record.amount) for record in records]
+    rate_strings = _formatted_rate_column(pa.array(amounts, type=pa.float64()))
+    products = marketplace_products or {}
+    sellers = {code: seller for code, (seller, _) in products.items()}
+    names = {code: name for code, (_, name) in products.items()}
+
+    def _values(column: str) -> list[Any]:
+        return [getattr(record, column) for record in records]
+
+    data: dict[str, Any] = {
+        "bill_bill_type": [
+            "Refund" if record.category is AdjustmentCategory.REFUND else _DEFAULT_BILL_TYPE
+            for record in records
+        ],
+        "bill_billing_entity": _values("billing_entity"),
+        "bill_billing_period_end_date": [period_end] * n,
+        "bill_billing_period_start_date": [period_start] * n,
+        "bill_invoice_id": [invoice_id] * n,
+        "bill_invoicing_entity": [_DEFAULT_INVOICING_ENTITY] * n,
+        "bill_payer_account_id": [payer_account_ids.get(record.account_id) for record in records],
+        "bill_payer_account_name": [
+            account_names.get(payer_account_ids.get(record.account_id) or "") for record in records
+        ],
+        "identity_line_item_id": [str(row_offset + ordinal) for ordinal in range(1, n + 1)],
+        "identity_time_interval": [
+            f"{record.usage_start.strftime(_ISO_FORMAT)}/{record.usage_end.strftime(_ISO_FORMAT)}"
+            for record in records
+        ],
+        "line_item_blended_cost": amounts,
+        "line_item_blended_rate": rate_strings,
+        "line_item_currency_code": [_DEFAULT_CURRENCY] * n,
+        "line_item_legal_entity": [
+            sellers.get(record.product_code, _DEFAULT_LEGAL_ENTITY) for record in records
+        ],
+        "line_item_line_item_description": [record.description for record in records],
+        "line_item_line_item_type": [
+            _ADJUSTMENT_LINE_ITEM_TYPE[record.category] for record in records
+        ],
+        "line_item_net_unblended_cost": amounts,
+        "line_item_net_unblended_rate": rate_strings,
+        "line_item_product_code": _values("product_code"),
+        "line_item_resource_id": _values("resource_id"),
+        "line_item_tax_type": _values("tax_type"),
+        "line_item_unblended_cost": amounts,
+        "line_item_unblended_rate": rate_strings,
+        "line_item_usage_account_id": _values("account_id"),
+        "line_item_usage_account_name": [
+            account_names.get(record.account_id) for record in records
+        ],
+        "line_item_usage_amount": [1.0] * n,
+        "line_item_usage_end_date": _values("usage_end"),
+        "line_item_usage_start_date": _values("usage_start"),
+        "pricing_currency": [_DEFAULT_CURRENCY] * n,
+        "pricing_public_on_demand_cost": [0.0] * n,
+        "pricing_public_on_demand_rate": _formatted_rate_column(
+            pa.array([0.0] * n, type=pa.float64())
+        ),
+        "product_servicecode": _values("product_code"),
+        "product": _product_map_column(
+            pl.DataFrame(
+                {
+                    "product_code": [record.product_code for record in records],
+                    **(
+                        {"product_name": [names.get(record.product_code, "") for record in records]}
+                        if names
+                        else {}
+                    ),
+                }
+            )
+        ),
+    }
+    for field in schema:
+        column = data.get(field.name)
+        if column is None:
+            data[field.name] = pa.nulls(n, type=field.type)
+        elif isinstance(column, list):
+            data[field.name] = pa.array(column, type=field.type)
+    return pa.Table.from_pydict(data, schema=schema)
+
+
 #: CUR 2.0 spells a commitment's timestamps as UTC ISO-8601 strings.
 _CUR2_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -2134,6 +2356,10 @@ class CUR2Observer(Observer):
             subscription.product_code: (subscription.seller, subscription.product_name)
             for subscription in self._marketplace
         }
+        #: Declared credits, refunds and tax entries (see :mod:`curgen.adjustments`).
+        self._adjustments = resolve_adjustments(scenario)
+        #: Remaining credit balances, carried from period to period.
+        self._adjustment_state = initial_state(self._adjustments)
 
     def invoice_id(self, period_start: datetime) -> str:
         """Deterministic invoice ID for one billing period (see :func:`invoice_id_for`).
@@ -2269,9 +2495,23 @@ class CUR2Observer(Observer):
             )
 
         rows_written = 0
+        # One accumulator for the whole run: credits carry across periods, and
+        # refund resource IDs are validated against every period before any
+        # adjustment is written. Runs without adjustments take the untouched
+        # fast path.
+        accumulator: BaseCostAccumulator | None = (
+            None if self._adjustments.is_empty else BaseCostAccumulator()
+        )
+        if accumulator is not None:
+            validate_refund_resources(self._adjustments, _billed_resources(anchored))
         for period in self._billing_periods:
+            frames = self._period_rows(
+                anchored, period, width, commitment_context=commitment_context
+            )
+            if accumulator is not None:
+                frames = self._accumulating_frames(frames, accumulator, period)
             tables = _iter_cur2_tables(
-                self._period_rows(anchored, period, width, commitment_context=commitment_context),
+                frames,
                 tags_by_interval=tags_by_interval,
                 account_names=self._account_names,
                 payer_account_ids=self._payer_account_ids,
@@ -2280,7 +2520,83 @@ class CUR2Observer(Observer):
                 row_offset=rows_written,
                 marketplace_products=self._marketplace_products,
             )
+            if accumulator is not None:
+                tables = self._with_adjustment_table(
+                    tables, accumulator, period, row_offset=rows_written
+                )
             rows_written += self._write_period(period, tables)
+
+    def _accumulating_frames(
+        self,
+        frames: Iterable[pl.DataFrame],
+        accumulator: BaseCostAccumulator,
+        period: tuple[datetime, datetime],
+    ) -> Iterator[pl.DataFrame]:
+        """Pass period rows through untouched while folding their costs in.
+
+        Args:
+            frames: The period's row blocks from :meth:`_period_rows`.
+            accumulator: The run's adjustment accumulator.
+            period: The period those blocks belong to.
+
+        Yields:
+            The same blocks, in order.
+        """
+        for frame in frames:
+            _record_base_costs(frame, accumulator, period, self._marketplace_products)
+            yield frame
+
+    def _with_adjustment_table(
+        self,
+        tables: Iterable[pa.Table],
+        accumulator: BaseCostAccumulator,
+        period: tuple[datetime, datetime],
+        *,
+        row_offset: int,
+    ) -> Iterator[pa.Table]:
+        """Yield a period's rendered tables, then its adjustment line items.
+
+        The adjustment records are computed only once the period's charges have
+        been streamed -- the tax base is a whole-period figure -- and are
+        written after them, so the file keeps its usage-first order. Their
+        identity IDs continue the period's numbering, which is known exactly
+        because the tables are consumed here.
+
+        Args:
+            tables: The period's rendered tables, in row order.
+            accumulator: The run's adjustment accumulator, already fed with
+                this period's charges.
+            period: The period's ``(start, exclusive end)``.
+            row_offset: Rows written in earlier periods.
+
+        Yields:
+            The period's tables, then one adjustment table when the period has
+            any adjustment record.
+        """
+        written = 0
+        for table in tables:
+            written += table.num_rows
+            yield table
+        records, self._adjustment_state = compute_adjustments(
+            self._adjustments,
+            period_start=period[0],
+            period_end=period[1],
+            run_start=self._sim_start,
+            run_end=self._sim_end,
+            costs=accumulator.costs,
+            state=self._adjustment_state,
+        )
+        if not records:
+            return
+        yield _build_adjustment_table(
+            records,
+            account_names=self._account_names,
+            payer_account_ids=self._payer_account_ids,
+            billing_period=period,
+            invoice_id=self.invoice_id(period[0]),
+            row_offset=row_offset + written,
+            marketplace_products=self._marketplace_products,
+        )
 
     def _build_commitment_context(
         self,

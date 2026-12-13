@@ -78,6 +78,7 @@ SCENARIOS = [
     "production_realistic_full.yaml",
     "teaching/attribution_shift.yaml",
     "teaching/baseline_example.yaml",
+    "teaching/billing_adjustments.yaml",
     "teaching/consolidated_billing.yaml",
     "teaching/cost_change_detection.yaml",
     "teaching/cost_spike_scenarios.yaml",

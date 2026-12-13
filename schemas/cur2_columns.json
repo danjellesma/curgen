@@ -243,7 +243,7 @@
     "column_name": "line_item_tax_type",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "line_item",
     "description": "The type of tax that AWS applied to this line item."
   },

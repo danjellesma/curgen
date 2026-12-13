@@ -3,6 +3,11 @@
 This observer generates the "answer key" data that contains known cost deltas
 for validating cost-change-detection logic. It records both individual state
 changes and hourly checkpoints with expected cost calculations.
+
+A scenario that declares credits, refunds or tax also gets ``billing_adjustment``
+records, computed at finalize by the same function CUR 2.0 and FOCUS use. The
+hourly checkpoints keep their meaning throughout: their totals are charges
+before adjustments, and the adjustment records carry the rest.
 """
 
 from __future__ import annotations
@@ -13,13 +18,24 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, TextIO
+from typing import TYPE_CHECKING, Any, TextIO
 
 if TYPE_CHECKING:
-    from curgen.commitments.engine import HourCommitmentSummary
+    from curgen.commitments.engine import HourAllocationResult, HourCommitmentSummary
     from curgen.commitments.models import Commitment
 
+from curgen.adjustments import (
+    AWS_BILLING_ENTITY,
+    EMPTY_ADJUSTMENTS,
+    AdjustmentRecord,
+    BaseCostAccumulator,
+    ResolvedAdjustments,
+    compute_adjustments,
+    initial_state,
+    validate_refund_resources,
+)
 from curgen.billing_interval import BillingInterval, extract_billing_key, is_billable
+from curgen.billing_periods import calendar_billing_periods
 from curgen.commitments.adapter import (
     instance_type_from_usage_type,
     resolve_ri_on_demand_rates,
@@ -29,11 +45,13 @@ from curgen.commitments.engine import allocate_hour
 from curgen.commitments.models import CommitmentLedger, ReservedInstanceCommitment
 from curgen.commitments.pricing import CommitmentPricingProvider
 from curgen.commitments.records import HourlyUsageRow
+from curgen.commitments.ri_allocator import product_code_for_service
 from curgen.expansion import get_interval_cur_metadata, get_interval_line_items
 from curgen.marketplace import (
     MARKETPLACE_BILLING_ENTITY,
     MarketplacePricing,
     MarketplaceSubscription,
+    marketplace_charges,
 )
 from curgen.models import (
     APIGatewayResource,
@@ -64,6 +82,7 @@ from curgen.models import (
 )
 from curgen.observers.base import Observer
 from curgen.pricing import PricingLoader, sum_line_items
+from curgen.scenario import SimulationConfig
 from curgen.world import WorldState
 from curgen.zones import resolve_availability_zone
 
@@ -73,6 +92,11 @@ from curgen.zones import resolve_availability_zone
 _ZONAL_PRODUCT_CODES = frozenset(
     {"AmazonEC2", "AmazonRDS", "AmazonElastiCache", "AmazonES", "AmazonRedshift"}
 )
+
+
+#: Commitment row types that are upfront cash purchases: billed, but never
+#: credit-eligible, unlike usage and recurring-fee rows.
+_UPFRONT_FEE_LINE_ITEM_TYPES = frozenset({"Fee", "SavingsPlanUpfrontFee"})
 
 
 def _optional_float(value: Decimal | None) -> float | None:
@@ -125,6 +149,8 @@ class GroundTruthObserver(Observer):
         payer_account_ids: Mapping[str, str] | None = None,
         commitment_pricing: CommitmentPricingProvider | None = None,
         marketplace_subscriptions: Sequence[MarketplaceSubscription] = (),
+        adjustments: ResolvedAdjustments = EMPTY_ADJUSTMENTS,
+        simulation: SimulationConfig | None = None,
     ) -> None:
         """Initialize the GroundTruthObserver.
 
@@ -147,6 +173,18 @@ class GroundTruthObserver(Observer):
                 :func:`curgen.marketplace.resolve_marketplace_subscriptions`).
                 Hourly fees count towards each checkpoint's total; starts,
                 cancellations and monthly fees are recorded as events.
+            adjustments: The scenario's resolved credits, refunds and tax
+                entries (see :func:`curgen.adjustments.resolve_adjustments`).
+                When any are declared the observer also writes
+                ``billing_adjustment`` records, computed from the same base
+                costs CUR 2.0 and FOCUS use, so all three reconcile.
+            simulation: The run's simulation configuration, which supplies the
+                billing periods the adjustments are bucketed by. Required when
+                ``adjustments`` is non-empty.
+
+        Raises:
+            ValueError: If ``adjustments`` declares entries but ``simulation``
+                is not given, since the periods could not be resolved.
         """
         super().__init__(output_dir, world_state)
         self.pricing_loader = pricing_loader
@@ -175,6 +213,32 @@ class GroundTruthObserver(Observer):
         # the state transition alone.
         self._billed_cost: dict[str, float] = {}
         self._marketplace = tuple(marketplace_subscriptions)
+        self._adjustments = adjustments
+        if not adjustments.is_empty and simulation is None:
+            raise ValueError(
+                "GroundTruthObserver needs the simulation configuration to bill credits, "
+                "refunds or tax: the adjustment rows are bucketed by billing period."
+            )
+        #: Charges collected per (period, account, product code, entity, day),
+        #: only when the scenario declares adjustments. ``None`` keeps the
+        #: plain on-demand fast path untouched.
+        self._base_costs: BaseCostAccumulator | None = (
+            None if adjustments.is_empty else BaseCostAccumulator()
+        )
+        #: Remaining credit balances, carried from period to period.
+        self._adjustment_state = initial_state(adjustments)
+        self._sim_start: datetime | None = None
+        self._sim_end: datetime | None = None
+        self._billing_periods: list[tuple[datetime, datetime]] = []
+        #: ``(period start, commitment id)`` -> ``[first billed hour, recurring cash]``.
+        #: Reservations bill their recurring fee once per period, as a CUR 2.0
+        #: ``RIFee`` row, so ground truth has to fold the hourly tallies the
+        #: same way before the tax base is computed.
+        self._ri_recurring_fees: dict[tuple[datetime, str], list[Any]] = {}
+        if simulation is not None:
+            self._sim_start = self._ensure_utc(simulation.start_date)
+            self._sim_end = self._sim_start + timedelta(hours=simulation.duration_hours)
+            self._billing_periods = calendar_billing_periods(self._sim_start, self._sim_end)
         # Hour start -> the Marketplace events that happen on that boundary,
         # in emission order: starts, then monthly charges, then cancellations.
         self._marketplace_schedule: dict[datetime, list[tuple[str, MarketplaceSubscription]]] = {}
@@ -551,7 +615,7 @@ class GroundTruthObserver(Observer):
     def _commitment_aware_summary(
         self, hour_start: datetime, hour_end: datetime
     ) -> HourCommitmentSummary:
-        """Allocate one UTC hour of usage through the commitment ledger.
+        """Summarize one UTC hour of usage allocated through the commitment ledger.
 
         Args:
             hour_start: Start of the hour (UTC).
@@ -561,10 +625,28 @@ class GroundTruthObserver(Observer):
             The engine's :class:`~curgen.commitments.engine.HourCommitmentSummary`
             for the hour.
         """
+        return self._commitment_aware_allocation(hour_start, hour_end).summary
+
+    def _commitment_aware_allocation(
+        self, hour_start: datetime, hour_end: datetime
+    ) -> HourAllocationResult:
+        """Allocate one UTC hour of usage through the commitment ledger.
+
+        The full result is returned, not only its summary, because the
+        adjustment calculation needs the hour's per-line-item charged amounts,
+        the same records CUR 2.0 renders.
+
+        Args:
+            hour_start: Start of the hour (UTC).
+            hour_end: End of the hour (UTC), normally ``hour_start + 1h``.
+
+        Returns:
+            The engine's :class:`~curgen.commitments.engine.HourAllocationResult`.
+        """
         rows = self._hourly_usage_rows(hour_start, hour_end)
         if self._commitment_pricing is None:
             self._commitment_pricing = CommitmentPricingProvider()
-        result = allocate_hour(
+        return allocate_hour(
             rows,
             self.commitment_ledger,
             hour_start=hour_start,
@@ -573,7 +655,6 @@ class GroundTruthObserver(Observer):
             pricing_provider=self._commitment_pricing,
             ri_od_rates=self._ri_on_demand_rates(),
         )
-        return result.summary
 
     def _ri_on_demand_rates(self) -> dict[str, Decimal]:
         """Return the per-RI public on-demand rates used for RI allocation.
@@ -666,6 +747,83 @@ class GroundTruthObserver(Observer):
                     )
                 )
         return rows
+
+    def _period_start_for(self, value: datetime) -> datetime:
+        """Start of the calendar billing period containing ``value``."""
+        moment = self._ensure_utc(value)
+        return moment.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+    def _accumulate_resources(
+        self,
+        hour_start: datetime,
+        hour_end: datetime,
+        allocation: HourAllocationResult | None = None,
+    ) -> None:
+        """Fold one hour's charges into the adjustment buckets.
+
+        Commitment-free runs price the hour from the same line items the bill
+        decomposes into; a commitment-aware run reuses the allocation the
+        checkpoint already computed, so ground truth keys exactly the amounts
+        CUR 2.0 renders. Does nothing unless the scenario declares adjustments.
+
+        Args:
+            hour_start: Start of the hour (UTC).
+            hour_end: End of the hour (UTC).
+            allocation: The hour's allocation, when the ledger is non-empty.
+        """
+        accumulator = self._base_costs
+        if accumulator is None:
+            return
+        if allocation is None:
+            for row in self._hourly_usage_rows(hour_start, hour_end):
+                amount = row.quantity * row.od_rate
+                accumulator.add(
+                    period_start=self._period_start_for(row.usage_start),
+                    account_id=row.account_id,
+                    product_code=row.product_code,
+                    billing_entity=AWS_BILLING_ENTITY,
+                    usage_date=self._ensure_utc(row.usage_start).date(),
+                    amount=amount,
+                    eligible=amount,
+                    resource_id=row.resource_id,
+                )
+            return
+        for allocated in allocation.allocated_rows:
+            accumulator.add(
+                period_start=self._period_start_for(allocated.usage_start),
+                account_id=allocated.account_id,
+                product_code=allocated.product_code,
+                billing_entity=AWS_BILLING_ENTITY,
+                usage_date=self._ensure_utc(allocated.usage_start).date(),
+                amount=allocated.unblended_cost,
+                eligible=allocated.unblended_cost,
+                resource_id=allocated.resource_id,
+            )
+        for tally in allocation.ri_tallies:
+            key = (self._period_start_for(tally.usage_start), tally.commitment_id)
+            entry = self._ri_recurring_fees.get(key)
+            if entry is None:
+                self._ri_recurring_fees[key] = [
+                    self._ensure_utc(tally.usage_start),
+                    tally.total_recurring_fee,
+                ]
+            else:
+                entry[1] += tally.total_recurring_fee
+        for fee in (*allocation.sp_recurring_fee_rows, *allocation.upfront_fee_rows):
+            eligible = (
+                Decimal(0)
+                if fee.line_item_type in _UPFRONT_FEE_LINE_ITEM_TYPES
+                else fee.unblended_cost
+            )
+            accumulator.add(
+                period_start=self._period_start_for(fee.usage_start),
+                account_id=fee.account_id,
+                product_code=fee.product_code,
+                billing_entity=AWS_BILLING_ENTITY,
+                usage_date=self._ensure_utc(fee.usage_start).date(),
+                amount=fee.unblended_cost,
+                eligible=eligible,
+            )
 
     @staticmethod
     def _ensure_utc(timestamp: datetime) -> datetime:
@@ -805,8 +963,11 @@ class GroundTruthObserver(Observer):
         """
         self._ensure_file_for_date(timestamp)
         marketplace_cost = self._record_marketplace_events(timestamp)
+        hour_start = self._ensure_utc(timestamp)
+        hour_end = hour_start + timedelta(hours=1)
 
         if self.commitment_ledger.is_empty:
+            self._accumulate_resources(hour_start, hour_end)
             total_expected_cost = self._calculate_total_expected_cost() + marketplace_cost
             cost_delta_from_previous = total_expected_cost - self.previous_hour_cost
             active_resources = len(self.world_state.get_active_resources())
@@ -830,9 +991,6 @@ class GroundTruthObserver(Observer):
             self.changes_this_hour = 0
             return
 
-        hour_start = self._ensure_utc(timestamp)
-        hour_end = hour_start + timedelta(hours=1)
-
         # A commitment whose term ended inside the hour just closed expires
         # naturally. Report it once, before the checkpoint that already bills
         # the hour without it; scripted expiries are deduped by commitment id.
@@ -843,7 +1001,9 @@ class GroundTruthObserver(Observer):
             if hour_start - timedelta(hours=1) < end_time <= hour_start:
                 self.on_commitment_event("commitment_expiration", commitment, timestamp)
 
-        summary = self._commitment_aware_summary(hour_start, hour_end)
+        allocation = self._commitment_aware_allocation(hour_start, hour_end)
+        summary = allocation.summary
+        self._accumulate_resources(hour_start, hour_end, allocation=allocation)
         # Marketplace charges never touch a commitment, so they add to every
         # total alike and leave the savings, utilization and coverage alone.
         total_expected_cost = float(summary.total_amortized_cost) + marketplace_cost
@@ -1109,15 +1269,110 @@ class GroundTruthObserver(Observer):
 
         anomalies_path.write_text(json.dumps(metadata, indent=2))
 
+    def _adjustment_record(self, record: AdjustmentRecord) -> dict[str, object]:
+        """Build the JSONL record for one credit, refund or tax line item.
+
+        Args:
+            record: The computed adjustment record.
+
+        Returns:
+            The record to write. ``tax_type`` and ``resource_id`` are present
+            but null on the records where they do not apply.
+        """
+        return {
+            "timestamp": record.usage_start.isoformat(),
+            "event_type": "billing_adjustment",
+            "category": record.category.value,
+            "name": record.name,
+            "period": record.period_start.date().isoformat(),
+            "account_id": record.account_id,
+            "product_code": record.product_code,
+            "billing_entity": record.billing_entity,
+            "amount": float(record.amount),
+            "tax_type": record.tax_type,
+            "resource_id": record.resource_id,
+        }
+
+    def _write_adjustment_records(self) -> None:
+        """Write every credit, refund and tax record, period by period.
+
+        The amounts come from :func:`curgen.adjustments.compute_adjustments`
+        over the same base costs CUR 2.0 and FOCUS use, so the three outputs
+        reconcile. Refunds naming a resource are validated here, once every
+        hour has billed: a name that never billed fails the run before any
+        adjustment is written.
+        """
+        accumulator = self._base_costs
+        assert accumulator is not None  # guarded by __init__
+        assert self._sim_start is not None and self._sim_end is not None
+        validate_refund_resources(self._adjustments, accumulator.resources)
+        commitments_by_id = {
+            commitment.commitment_id: commitment
+            for commitment in self.commitment_ledger.commitments
+        }
+        for (period_start, commitment_id), (first_hour, recurring) in sorted(
+            self._ri_recurring_fees.items()
+        ):
+            commitment = commitments_by_id.get(commitment_id)
+            if commitment is None or recurring <= 0:
+                continue
+            assert isinstance(commitment, ReservedInstanceCommitment)
+            accumulator.add(
+                period_start=period_start,
+                account_id=commitment.owner_account_id,
+                product_code=product_code_for_service(commitment.service),
+                billing_entity=AWS_BILLING_ENTITY,
+                usage_date=first_hour.date(),
+                amount=recurring,
+                eligible=recurring,
+            )
+        records: list[dict[str, object]] = []
+        for period in self._billing_periods:
+            # The same charge list FOCUS renders, so both tax the same base.
+            for charge in marketplace_charges(
+                self._marketplace,
+                max(period[0], self._sim_start),
+                min(period[1], self._sim_end),
+            ):
+                accumulator.add(
+                    period_start=period[0],
+                    account_id=charge.subscription.account_id,
+                    product_code=charge.subscription.product_code,
+                    billing_entity=MARKETPLACE_BILLING_ENTITY,
+                    usage_date=charge.start.date(),
+                    amount=charge.amount,
+                )
+            period_records, self._adjustment_state = compute_adjustments(
+                self._adjustments,
+                period_start=period[0],
+                period_end=period[1],
+                run_start=self._sim_start,
+                run_end=self._sim_end,
+                costs=accumulator.costs,
+                state=self._adjustment_state,
+            )
+            records.extend(self._adjustment_record(record) for record in period_records)
+        if not records:
+            return
+        for record in records:
+            self._ensure_file_for_date(datetime.fromisoformat(str(record["timestamp"])))
+            self._write_record(record)
+
     def finalize(self) -> None:
         """Finalize and flush all output data.
 
-        Writes anomaly metadata if anomaly definitions were set, then
-        closes the currently open output file.
+        Writes anomaly metadata if anomaly definitions were set, then any
+        credit, refund and tax records, then closes the currently open output
+        file. The hourly checkpoints keep their meaning throughout: their
+        totals are the run's charges *before* adjustments, and the
+        ``billing_adjustment`` records carry the adjustments themselves.
         Thread-safe: writes are serialized by a lock.
         """
         if self._anomaly_definitions:
             self.write_anomaly_metadata(self._anomaly_definitions)
+
+        if not self._adjustments.is_empty:
+            self._write_adjustment_records()
 
         with self._file_lock:
             if self.current_file is not None:

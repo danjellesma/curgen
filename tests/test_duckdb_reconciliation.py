@@ -61,6 +61,10 @@ class TestHeadlineReconciliation:
                     usage_hour AS hour,
                     SUM(line_item_unblended_cost) AS cur_cost
                 FROM cur2
+                -- Credits, refunds and tax are not resource charges, so they
+                -- have no resource-hour counterpart in the answer key.
+                WHERE coalesce(line_item_line_item_type, '') NOT IN
+                    ('Credit', 'Refund', 'Tax')
                 GROUP BY line_item_resource_id, usage_hour
             )
             SELECT
@@ -94,6 +98,8 @@ class TestHeadlineReconciliation:
             WITH cur_hourly AS (
                 SELECT usage_hour AS hour, SUM(line_item_unblended_cost) AS cur_cost
                 FROM cur2
+                WHERE coalesce(line_item_line_item_type, '') NOT IN
+                    ('Credit', 'Refund', 'Tax')
                 GROUP BY usage_hour
             ),
             gt_hourly AS (

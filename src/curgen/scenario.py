@@ -18,6 +18,7 @@ from typing import Annotated, Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from curgen.adjustments import CreditConfig, RefundConfig, TaxConfig, resolve_adjustments
 from curgen.commitments.models import (
     RI_SERVICES,
     CommitmentTerm,
@@ -1873,6 +1874,12 @@ class ScenarioConfig(BaseModel):
         commitments: Reserved Instances and Savings Plans the simulation holds.
         marketplace_subscriptions: AWS Marketplace subscriptions (see
             :mod:`curgen.marketplace`).
+        credits: Credits applied to eligible AWS charges (see
+            :mod:`curgen.adjustments`).
+        refunds: Refunds billed back against an account and product code (see
+            :mod:`curgen.adjustments`).
+        tax: Tax entries applied to the net charge base (see
+            :mod:`curgen.adjustments`).
         baseline: Optional pre-existing resources at simulation start.
         tagging_policy: Optional tagging compliance configuration.
         output: Output format configuration.
@@ -1900,6 +1907,18 @@ class ScenarioConfig(BaseModel):
     marketplace_subscriptions: list[MarketplaceSubscriptionConfig] = Field(
         default_factory=list,
         description="AWS Marketplace subscriptions billed under the AWS Marketplace entity",
+    )
+    credits: list[CreditConfig] = Field(
+        default_factory=list,
+        description="Credits applied to eligible AWS usage and recurring-fee charges",
+    )
+    refunds: list[RefundConfig] = Field(
+        default_factory=list,
+        description="Refunds billed back against an account and product code",
+    )
+    tax: list[TaxConfig] = Field(
+        default_factory=list,
+        description="Tax entries applied to the net charge base per billing entity",
     )
     baseline: BaselineConfig | None = Field(
         default=None, description="Pre-existing resources at simulation start"
@@ -1986,6 +2005,17 @@ class ScenarioConfig(BaseModel):
                     f"{label} starts at hour {subscription.start_hour}, at or after the "
                     f"simulation duration ({duration_hours} hours), so it would never bill."
                 )
+        return self
+
+    @model_validator(mode="after")
+    def validate_adjustments(self) -> ScenarioConfig:
+        """Reject a credit, refund or tax entry that cannot be billed as declared.
+
+        Delegates to :func:`curgen.adjustments.resolve_adjustments`, the same
+        resolver the renderers use, so a typo fails at load time with the same
+        message the run would otherwise fail with.
+        """
+        resolve_adjustments(self)
         return self
 
     @model_validator(mode="after")
