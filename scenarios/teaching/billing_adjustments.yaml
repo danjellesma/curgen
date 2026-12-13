@@ -1,0 +1,117 @@
+# Billing Adjustments Teaching Scenario
+#
+# Purpose: show how credits, refunds and tax land in CUR 2.0, FOCUS and ground
+# truth next to ordinary usage, and that all three agree on the money.
+#
+# What this scenario teaches:
+#   1. A credit is a USD balance applied to eligible AWS charges, never to
+#      upfront fees or Marketplace rows. It is applied day by day, soonest
+#      expiring first, and its balance carries from one billing period into
+#      the next.
+#   2. A credit's `account_ids` / `product_codes` filters and its `expires`
+#      date decide which charges it may touch. The `prod-ec2-credit` below
+#      covers only account 100000000001's EC2 usage and stops on 2024-02-02;
+#      `staging-credit` covers only the staging account and has no expiry.
+#   3. A refund is a one-off negative charge on a declared account and product
+#      code, dated inside the run. It lowers that key's tax base.
+#   4. Tax is a rate on the period's net charges per (account, product code,
+#      billing entity), after credits and refunds. Several tax entries tax the
+#      same base independently: `USSalesTax` taxes AWS charges and `VAT` taxes
+#      AWS Marketplace charges, without compounding.
+#
+# Expected cost behavior (us-east-1):
+#   Throughout:  two m5.large in Prod ($0.192/hr) and three t3.micro in Staging
+#                ($0.0312/hr), plus an hourly Marketplace subscription at
+#                $0.50/hr billed under the AWS Marketplace entity.
+#   2024-01-30:  the run starts mid-day, so January's first period is partial.
+#   2024-01-31:  `goodwill-refund` credits $0.40 back to Prod's EC2 spend.
+#   2024-02-01:  a new billing period: `prod-ec2-credit` (balance still left)
+#                and `staging-credit` carry over; the Marketplace VAT starts a
+#                fresh tax base.
+#   2024-02-02:  `prod-ec2-credit` expires, so later usage is no longer
+#                eligible for it.
+#
+# Shipped for tests and readers; the credit, refund and tax semantics are
+# pinned by `tests/test_adjustments.py`.
+
+scenario_name: "Billing adjustments"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-30T06:00:00"
+  duration_hours: 96  # 4 days, crossing into February
+  accounts:
+    - id: "100000000001"
+      name: "Prod"
+      regions:
+        - "us-east-1"
+    - id: "100000000002"
+      name: "Staging"
+      regions:
+        - "us-east-1"
+
+marketplace_subscriptions:
+  - name: "observability"
+    product_name: "Acme Observability Pro"
+    seller: "Acme Monitoring, Inc."
+    hourly_fee: "0.50"
+    tags:
+      Team: "platform"
+
+credits:
+  # A filtered, expiring credit whose balance outlives its first period, so it
+  # is partly used in January and the rest carries into February.
+  - name: "prod-ec2-credit"
+    amount: "12.00"
+    start: 2024-01-30
+    expires: 2024-02-02
+    account_ids:
+      - "100000000001"
+    product_codes:
+      - "AmazonEC2"
+
+  # An unfiltered credit on one account: it can touch any of Staging's AWS
+  # charges and never expires inside the run.
+  - name: "staging-credit"
+    amount: "1.00"
+    account_ids:
+      - "100000000002"
+
+refunds:
+  # A refund on Prod's EC2 spend, dated inside the January period.
+  - name: "goodwill-refund"
+    amount: "0.40"
+    date: 2024-01-31
+    account_id: "100000000001"
+    product_code: "AmazonEC2"
+
+tax:
+  # Sales tax on AWS's own charges, every account.
+  - tax_type: "USSalesTax"
+    rate: "0.08"
+  # VAT on third-party Marketplace charges. A separate base, taxed after its
+  # own charges and untouched by credits or refunds of AWS charges.
+  - tax_type: "VAT"
+    rate: "0.20"
+    billing_entity: "AWS Marketplace"
+
+scripted_events:
+  - hour: 0
+    action: launch_instances
+    account_id: "100000000001"
+    count: 2
+    instance_type: m5.large
+    tags:
+      Environment: "production"
+      Workload: "api"
+
+  - hour: 0
+    action: launch_instances
+    account_id: "100000000002"
+    count: 3
+    instance_type: t3.micro
+    tags:
+      Environment: "staging"
+      Workload: "api"

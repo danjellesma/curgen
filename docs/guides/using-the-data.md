@@ -67,7 +67,12 @@ We have not tested this end to end against Athena, so treat it as a starting poi
 
 - **Every column is present, but many are null.** A column being in the schema doesn't mean it
   has data. See [Limitations](../limitations.md#cost-model).
-- **Everything is on-demand.** There are no Reserved Instance, Savings Plan, credit or tax rows,
-  so tooling that handles those paths gets no coverage here.
+- **Everything is on-demand unless a scenario says otherwise.** Reserved Instances, Savings Plans,
+  Marketplace subscriptions, a negotiated discount, credits, refunds and tax only appear when a
+  scenario declares them, so a default run exercises none of those code paths.
+- **A discount is two rows in CUR 2.0 and one netted row in FOCUS.** CUR 2.0 keeps the gross in
+  `line_item_unblended_cost` and adds a negative `EdpDiscount`/`PrivateRateDiscount` line item, so
+  gross plus discount is what the account pays; FOCUS bills the reduced price in `BilledCost` and
+  leaves `ListCost` alone. Match them on totals, not per row.
 - **Dates are real dates in the simulated period**, not today's. Use `--start` to set them.
 - **Use `--seed` in test fixtures** so a fixture regenerates identically.

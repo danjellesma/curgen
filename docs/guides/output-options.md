@@ -90,14 +90,15 @@ changes a CUR byte.
 - **Asking for more versions costs more files, not another pass.** The ledger is expanded (and any
   commitment allocation run) once per period; each requested version then adds one Arrow table
   build and one file write, and both files carry identical rows and costs.
-- **A passing FOCUS validator only proves the structure is right.** On a commitment-free run with
-  no discount, `EffectiveCost`, `BilledCost`, `ContractedCost` and `ListCost` are equal on every
-  row, and every `ChargeCategory` is `Usage`. A run with commitments carries `Usage` and `Purchase`
-  charges, `Standard` and `Committed` pricing categories, `Used` and `Unused` commitment statuses,
-  and its three cost bases reconcile to the CUR 2.0 totals. A scenario that declares a
-  [`discount`](../scenarios.md#discount) is modelled: EDP and private-pricing rates lower the charge
-  itself, and credits, refunds, tax, capacity reservations and split cost allocation remain out of
-  scope, with their columns present but null.
+- **A passing FOCUS validator only proves the structure is right.** On a commitment-free run,
+  `EffectiveCost`, `BilledCost`, `ContractedCost` and `ListCost` are equal on every row unless the
+  scenario declares a [`discount`](../scenarios.md#discount) or a credit, and every `ChargeCategory`
+  is `Usage`. A run with commitments carries `Usage` and `Purchase` charges, `Standard` and
+  `Committed` pricing categories, `Used` and `Unused` commitment statuses, and its three cost bases
+  reconcile to the CUR 2.0 totals. A scenario that declares a discount is modelled as reduced
+  pricing inside each charge, and one that declares credits, refunds or tax also carries the
+  `Credit`, `Adjustment` and `Tax` charge categories. Capacity reservations and split cost
+  allocation remain out of scope; their columns are present but null.
   Each run writes a `focus/README.md` that repeats this and names the version(s) written, and
   [Known gaps](../OUTPUT_FORMAT_SPEC.md#known-gaps) has the full list.
 - **It is off by default.** FOCUS adds CPU time and output size to every run, and most CURGen

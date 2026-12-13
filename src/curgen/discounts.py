@@ -68,6 +68,19 @@ DISCOUNTABLE_SERVICES: frozenset[str] = frozenset(
 )
 
 
+#: Line-item types that are never discounted, whichever renderer is drawing
+#: them. A Savings Plan's ``SavingsPlanCoveredUsage`` row bills the public
+#: on-demand cost of what the plan covered and the ``SavingsPlanNegation``
+#: paired with it cancels that cost exactly, so the pair already reconciles to
+#: nothing: discounting either would invent a charge from a row that nets to
+#: zero. CUR 2.0 renders no discount line item for them either, which is what
+#: keeps its gross-plus-discount-row total equal to FOCUS's netted one.
+DISCOUNT_EXEMPT_LINE_ITEM_TYPES: tuple[str, ...] = (
+    "SavingsPlanCoveredUsage",
+    "SavingsPlanNegation",
+)
+
+
 class DiscountConfig(BaseModel):
     """A private discount declared under ``discount:``.
 

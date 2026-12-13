@@ -22,6 +22,7 @@ import duckdb
 import yaml
 
 from curgen import __version__
+from curgen.adjustments import resolve_adjustments
 from curgen.console import (
     ProgressMode,
     ProgressReporter,
@@ -33,6 +34,7 @@ from curgen.console import (
 )
 from curgen.cur2_files import CUR2_DIRNAME, cur2_parquet_files
 from curgen.director import FluxDirector
+from curgen.discounts import resolve_discount
 from curgen.focus_files import focus_parquet_files, focus_versions_present
 from curgen.marketplace import resolve_marketplace_subscriptions
 from curgen.observers.cur2 import CUR2Observer
@@ -215,9 +217,13 @@ def summarize_spend(output_dir: Path) -> dict[str, Any] | None:
         row = conn.execute(
             f"SELECT count(*), coalesce(sum(line_item_unblended_cost), 0) FROM {source}"
         ).fetchone()
+        # Adjustment rows carry no service spend of their own: a credit or tax
+        # line names the product code it corrects, so ranking services by them
+        # would invent a winner. They still count in the net total above.
         top = conn.execute(
             f"SELECT coalesce(product_servicecode, line_item_product_code, 'unknown') AS svc, "
             f"sum(line_item_unblended_cost) AS cost FROM {source} "
+            "WHERE coalesce(line_item_line_item_type, '') NOT IN ('Credit', 'Refund', 'Tax') "
             "GROUP BY 1 ORDER BY 2 DESC LIMIT 3"
         ).fetchall()
     finally:
@@ -559,6 +565,9 @@ def run_simulation(
             commitment_ledger=director.commitment_ledger,
             payer_account_ids=resolve_payer_account_ids(scenario.simulation.accounts),
             marketplace_subscriptions=resolve_marketplace_subscriptions(scenario),
+            adjustments=resolve_adjustments(scenario),
+            simulation=scenario.simulation,
+            discount=resolve_discount(scenario),
         )
         if scenario.anomalies:
             ground_truth_observer.set_anomaly_definitions(scenario.anomalies)

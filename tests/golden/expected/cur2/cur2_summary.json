@@ -171,6 +171,10 @@
       "non_null_rows": 693
     },
     {
+      "column": "line_item_tax_type",
+      "non_null_rows": 0
+    },
+    {
       "column": "line_item_unblended_rate",
       "non_null_rows": 693
     },

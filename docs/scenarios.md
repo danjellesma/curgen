@@ -29,6 +29,9 @@ running them, changing a run from the command line, and the most common edits.
 | `anomalies` | no | Labelled cost events, written to `ground_truth/anomalies.json` |
 | `commitments` | no | Reserved Instances and Savings Plans the scenario holds (see below) |
 | `marketplace_subscriptions` | no | AWS Marketplace software billed under the AWS Marketplace entity (see below) |
+| `credits` | no | Credits applied to eligible AWS charges (see below) |
+| `refunds` | no | Refunds billed back against an account and product code (see below) |
+| `tax` | no | Tax applied to the net charge base, per billing entity (see below) |
 | `discount` | no | An EDP or private-pricing discount off every service's public rate (see below) |
 | `output` | no | Only `ground_truth_enabled` affects anything (see below) |
 | `scenario_name` | no | Used for the run directory name and the output banner |
@@ -507,9 +510,10 @@ same payer. The owner is served first, then linked members; see
 ## `marketplace_subscriptions`
 
 Third-party software bought through AWS Marketplace. AWS bills it, but under a separate billing
-entity, with the seller as seller of record and at a price no commitment or discount touches. Use
-this section to test tooling that splits Marketplace spend from AWS spend, or that must leave it
-out of commitment coverage.
+entity, with the seller as seller of record. No commitment ever touches a Marketplace charge, and no
+discount does unless the scenario sets [`discount.include_marketplace`](#discount). Use this section
+to test tooling that splits Marketplace spend from AWS spend, or that must leave it out of
+commitment coverage.
 
 ```yaml
 marketplace_subscriptions:
@@ -551,6 +555,74 @@ commitment every hour and still covers none of the Marketplace rows.
 
 ---
 
+## `credits`
+
+A credit is a USD balance a scenario grants against eligible charges. It is applied to the run's
+own AWS-entity usage and recurring-fee rows, never to upfront fees or Marketplace rows, so a credit
+still leaves those intact. When the scenario also declares a [`discount`](#discount), the eligible
+amount is the charge *after* the discount: CUR 2.0's `EdpDiscount`/`PrivateRateDiscount` line items
+are part of the base, and FOCUS's netted `BilledCost` is. A discount on an upfront fee lowers the tax
+base but never the credit-eligible amount, because a fee was never credit-eligible to begin with.
+
+```yaml
+credits:
+  - name: "launch-credit"          # unique; also the line-item description
+    amount: "12.00"                # USD balance for the whole run
+    start: 2024-01-30              # first eligible day; default: the run's start date
+    expires: 2024-02-02            # first ineligible day; omit to keep it live to the end
+    account_ids: ["100000000001"]  # omit for every account
+    product_codes: ["AmazonEC2"]   # omit for every product code
+```
+
+Credits are applied day by day, in date order. When two credits could pay for the same charge the
+soonest-expiring one goes first, and declaration order breaks a tie. A credit never uses more than
+its remaining balance or the eligible cost in front of it, so two credits never pay for the same
+charge, and the balance carries from one billing period into the next. Each (period, credit,
+account, product code) becomes one negative `Credit` line item.
+
+## `refunds`
+
+A refund is a one-off negative charge on one account and product code, dated inside the run.
+
+```yaml
+refunds:
+  - name: "goodwill-refund"
+    amount: "0.40"                 # USD refunded, rendered negative
+    date: 2024-01-31               # must fall inside the run
+    account_id: "100000000001"     # a declared account
+    product_code: "AmazonEC2"
+    resource_id: "i-0123..."       # optional; must be a resource this account billed
+```
+
+A refund becomes one `Refund` line item, one hour long on its date, and it lowers that key's tax
+base. `resource_id` is checked against the run: naming a resource that account never billed under
+that product code fails the run with an error rather than inventing a row.
+
+## `tax`
+
+Tax is a rate applied to a period's net charges per `(account, product code, billing entity)`,
+after credits and refunds.
+
+```yaml
+tax:
+  - tax_type: "USSalesTax"
+    rate: "0.08"                   # a fraction: 0.08 is 8%
+  - tax_type: "VAT"
+    rate: "0.20"
+    billing_entity: "AWS Marketplace"   # default: "AWS"
+    account_ids: ["100000000001"]       # optional; omit to tax every account
+```
+
+Each tax entry taxes the same base independently, so two entries do not compound. A key whose net
+base is zero or negative gets no `Tax` row. Marketplace charges are a separate base from AWS's own:
+they are taxed only by an entry naming the Marketplace entity, and AWS credits and refunds never
+reduce it. A declared [`discount`](#discount) is already applied: tax is charged on the
+after-discount charge, after credits and refunds, in CUR 2.0, FOCUS and ground truth alike.
+
+How the rows appear in CUR 2.0, FOCUS and ground truth is in the
+[Output Format Spec](OUTPUT_FORMAT_SPEC.md#credit-refund-and-tax-line-items).
+`teaching/billing_adjustments.yaml` uses all three across a month boundary.
+
 ## `discount`
 
 An agreed price below AWS's public on-demand rates: an Enterprise Discount Program (EDP)
@@ -582,9 +654,13 @@ columns; `private_rate` does the same with `PrivateRateDiscount` and `private_ra
 
 In FOCUS the discount is reduced pricing inside the charge: `BilledCost`, `ContractedCost` and
 `EffectiveCost` are the public amount net of the agreed rate, while `ListCost` stays the public
-price. [Discounts](OUTPUT_FORMAT_SPEC.md#discounts) has the column-by-column detail, including why
-per-row `BilledCost` is not comparable with CUR 2.0's gross `line_item_unblended_cost` even though
-the totals reconcile.
+price. In CUR 2.0 the charge keeps its gross amount and the discount becomes its own negative
+`EdpDiscount`/`PrivateRateDiscount` row, so gross minus the discount is net. Either way a credit or
+tax declared alongside it applies to the after-discount charge (see [`credits`](#credits) and
+[`tax`](#tax)), so declaring a discount lowers them.
+[Discounts](OUTPUT_FORMAT_SPEC.md#discounts) has the column-by-column detail, including why per-row
+`BilledCost` is not comparable with CUR 2.0's gross `line_item_unblended_cost` even though the
+totals reconcile.
 
 A discount is declared, not scripted: no action changes it and it draws nothing from the
 scenario's random seed, so adding one never changes any other row. A discount whose every rate is
@@ -643,6 +719,12 @@ the offending path:
 - invalid region prefix; `duration_hours` outside 1–8760; empty accounts list
 - invalid baseline `service` or `waste.type`; invalid anomaly `severity`
 - `rate_per_day` negative or reversed; instance-type weights not summing to ~1.0
+- a credit or refund with a duplicate name or a date outside the run; a credit, refund or tax
+  entry naming an undeclared account; a credit expiry at or before its start; a tax rate outside
+  (0, 1)
+- a `discount.services` key that is not a service CURGen bills for, or a discount rate outside
+  `0 <= rate < 100`
+- credits, refunds or tax in a run whose `start_date` is not on the hour
 
 Validate early and often with `--dry-run`, which loads and compiles the whole scenario without
 simulating.
@@ -675,6 +757,7 @@ not examples.
 | `teaching/savings_plans.yaml` | EC2 Instance and Compute SPs, covered/negation pairs, a finite hourly commitment |
 | `teaching/consolidated_commitments.yaml` | RI and SP sharing across a payer hierarchy |
 | `teaching/marketplace.yaml` | Hourly and monthly AWS Marketplace subscriptions that a Savings Plan never covers, across a month boundary |
+| `teaching/billing_adjustments.yaml` | Two credits (filtered, expiring, carried across a month), a refund, and AWS plus Marketplace tax |
 | `teaching/edp_discount.yaml` | An EDP discount with a per-service override, applied to usage and a Savings Plan fee but not to Marketplace |
 | `teaching/commitment_anomalies.yaml` | Three labelled commitment anomalies: RI expiry, underutilised RI after rightsizing, instance-family drift missing an EC2 Instance SP |
 | `archetypes/saas_startup.yaml` | Baseline + waste + patterns + anomalies + stochastic, all together |

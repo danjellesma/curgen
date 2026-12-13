@@ -18,14 +18,17 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   and Redshift RIs plus Compute and EC2 Instance Savings Plans appear in CUR 2.0, FOCUS (1.4 and
   1.5) and ground truth, including cross-account sharing, expiry, EC2 OS and
   tenancy matching, and daily aggregation. **Not modelled:** convertible RI exchanges, capacity
-  reservations, split cost allocation, DynamoDB reserved capacity, EC2 Spot, refunds and tax.
+  reservations, split cost allocation, DynamoDB reserved capacity and EC2 Spot.
 - **EDP and private-pricing discounts are a scenario-level rate.** A scenario may declare a
   default percentage off every service's public rate, per-service overrides, and whether it reaches
   AWS Marketplace spend. CUR 2.0 keeps the gross in `line_item_unblended_cost` and adds the discount
   as its own negative line item; FOCUS reflects it as reduced pricing inside the charge, so
   `BilledCost`, `ContractedCost` and `EffectiveCost` are net of the rate while `ListCost` stays the
   public price. Both renderers' totals agree; per-row `BilledCost` vs `line_item_unblended_cost` does
-  not. **Not modelled:** tiered or service-specific agreement terms, a discount applied
+  not. Credits, refunds and tax declared alongside a discount apply to the after-discount charge.
+  Ground truth's hourly checkpoints stay at the public rate, as they do before credits and tax;
+  only its `billing_adjustment` records are computed from the after-discount base.
+  **Not modelled:** tiered or service-specific agreement terms, a discount applied
   retroactively to a closed billing period, and private offers that apply to Marketplace charges
   only.
 - **AWS Marketplace subscriptions are flat fees.** A scenario can declare hourly or monthly
@@ -35,8 +38,19 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   and Marketplace AMI software charges tied to an EC2 instance are not modelled. Their default usage
   types and product codes are CURGen's own spellings. See
   [AWS Marketplace line items](OUTPUT_FORMAT_SPEC.md#aws-marketplace-line-items).
-- **`line_item_line_item_type` is `Usage` for on-demand usage, plus the commitment line-item
-  types.** That covers `Fee`, `RIFee`, `DiscountedUsage` and the `SavingsPlan*` rows.
+- **Credits, refunds and tax are declared, not generated.** A scenario lists them under
+  `credits:`, `refunds:` and `tax:`, and they render as `Credit`, `Refund` and `Tax` line items
+  (FOCUS `Credit`, `Adjustment`, `Tax`). The amounts are computed from the run's own charges, but
+  CURGen does not decide *when* AWS would grant a credit or levy a tax: there are no promotional
+  credits, no service-credit lifecycle and no tax jurisdiction rules. A credit is a USD balance
+  applied to eligible AWS usage and recurring fees, refunds are one-off, and tax is a flat rate on
+  a net base per account, product code and billing entity. With a
+  [`discount`](scenarios.md#discount) declared, that eligible amount and that tax base are the
+  charge after the discount, though a discount on an upfront fee never lowers the credit-eligible
+  amount. See [Credits, refunds and tax](OUTPUT_FORMAT_SPEC.md#credit-refund-and-tax-line-items).
+- **`line_item_line_item_type` is `Usage` for on-demand usage, plus the commitment and
+  adjustment line-item types.** That covers `Fee`, `RIFee`, `DiscountedUsage`, the
+  `SavingsPlan*` rows, and `Credit`, `Refund` and `Tax` when declared.
 - **Usage types are region-prefixed.** Outside us-east-1, `line_item_usage_type` carries the
   AWS region code (`USW2-BoxUsage:...`, `EU-Requests-Tier1`, `APS1-NatGateway-Hours`);
   us-east-1 is unprefixed except API Gateway and Secrets Manager (`USE1-`) and KMS (the full
@@ -44,7 +58,7 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   mapping lands. CloudFront edge-geography prefixes are the only remaining difference.
 - **Some columns are out of scope, not merely null.** The remaining always-null columns are
   `discount_bundled_discount`, the `split_line_item_*` columns (split cost allocation), the
-  `capacity_reservation_*` columns, `line_item_tax_type`, `line_item_user_identifier`,
+  `capacity_reservation_*` columns, `line_item_user_identifier`,
   `line_item_iam_principal`, `cost_category`, `product_comment`, the `product_fee_*` family and
   the `product_from_*`/`product_to_*` families. `schemas/cur2_columns.json` marks those columns `in_scope: false`; the
   [schema reference](reference/schema.md) lists what is in scope.
