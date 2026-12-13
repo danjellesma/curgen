@@ -52,6 +52,9 @@ def _expected_hourly_rate(region: str) -> float:
 
 def _run_scenario(output_dir: Path) -> None:
     scenario = load_scenario(SCENARIO_PATH)
+    # This test compares published per-region rates against the priced
+    # quantity the scenario declares, so leave the quantities flat.
+    scenario.demand.enabled = False
     director = FluxDirector(
         scenario=scenario,
         output_dir=output_dir,

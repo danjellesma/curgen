@@ -16,6 +16,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import polars as pl
 import pytest
 
 from curgen.billing_interval import BillingInterval, IntervalLedger
@@ -28,7 +29,13 @@ from curgen.commitments.models import (
 from curgen.cur2_files import cur2_parquet_files, read_cur2_table
 from curgen.director import FluxDirector
 from curgen.models import EC2Resource, ResourceState
-from curgen.observers.cur2 import CUR2Observer, hourly_cutoff
+from curgen.observers.cur2 import (
+    CUR2Observer,
+    _anchored_intervals,
+    _daily_rows,
+    _IntervalUsage,
+    hourly_cutoff,
+)
 from curgen.pricing import PricingLoader
 from curgen.scenario import (
     AccountConfig,
@@ -85,6 +92,59 @@ def _ec2(start: datetime, **tags: str) -> EC2Resource:
         instance_type="t3.micro",
         launch_time=start,
     )
+
+
+def _irregular_interval_frame(hours: int = 24 * 10, resources: int = 6) -> pl.DataFrame:
+    """An interval frame whose per-hour quantities all differ.
+
+    Deliberately irregular: every group's addends differ in value *and* in
+    count (intervals span 1-24 hours), because that is what makes an f64 group
+    sum depend on Polars' reduction order -- equal addends sum to the same
+    float in any order, so a uniform frame would not exercise the bug.
+
+    Args:
+        hours: Timeline length to spread the intervals over.
+        resources: Number of distinct resources (and so groups) to build.
+
+    Returns:
+        Anchored intervals, with a constant ``tag_set`` like the observer's own
+        frame (``_daily_rows`` needs it in the group key).
+    """
+    start = T0.replace(tzinfo=UTC)
+    records = []
+    for resource in range(resources):
+        hour = (resource * 5) % 12
+        while hour < hours:
+            length = 1 + (resource + hour) % 24
+            quantity = 1.0 + (resource * 37 + hour) % 97 / 8.0 + hour * 0.0137
+            records.append(
+                _IntervalUsage(
+                    resource_id=f"i-{resource}",
+                    account_id=ACCOUNT_ID,
+                    region=REGION,
+                    start_time=start + timedelta(hours=hour),
+                    end_time=start + timedelta(hours=hour + length),
+                    product_code="AmazonEC2",
+                    usage_type="BoxUsage:t3.micro",
+                    operation="RunInstances",
+                    quantity=quantity,
+                    rate=0.0042,
+                    pricing_unit="Hrs",
+                    hourly_cost=quantity * 0.0042,
+                    instance_type="t3.micro",
+                    volume_type="",
+                    memory_size="",
+                    billing_mode="",
+                    lb_type="",
+                    interval_idx=resource,
+                    line_item_type="Usage",
+                    pricing_term="On-Demand",
+                    public_on_demand_cost=quantity * 0.0042,
+                    public_on_demand_rate=0.0042,
+                )
+            )
+            hour += length + 1
+    return _anchored_intervals(records).with_columns(tag_set=pl.lit(0, dtype=pl.Int64))
 
 
 def _render(tmp_path: Path, scenario: ScenarioConfig, ledger: IntervalLedger) -> list[dict]:
@@ -233,6 +293,28 @@ class TestDailyRows:
             assert last_instant.month == row["line_item_usage_start_date"].month, row[
                 "identity_time_interval"
             ]
+
+    def test_same_frame_rolls_up_identically_every_time(self) -> None:
+        """Guards the demand-curve determinism bug in the daily rollup.
+
+        ``_daily_rows`` used to sum ``quantity * hours`` and the two cost
+        products as f64. f64 addition is not associative, so once the hourly
+        addends differed -- which a demand curve makes them do -- Polars'
+        reduction order showed through in the last bit, and two same-seed
+        aggregated runs wrote different Parquet bytes
+        (``TestAggregatedMatchesFull::test_aggregated_output_is_deterministic``
+        catches the full-run symptom). Rolling up one identical frame three
+        times must give identical rows, not merely the same row order; compare
+        exact tuples so a last-bit difference cannot hide inside a tolerance.
+        """
+        frame = _irregular_interval_frame()
+        end = T0.replace(tzinfo=UTC) + timedelta(days=11)
+
+        results = [_daily_rows(frame, T0.replace(tzinfo=UTC), end) for _ in range(3)]
+
+        assert results[0].height > 0
+        for other in results[1:]:
+            assert results[0].rows() == other.rows()
 
 
 @pytest.mark.slow

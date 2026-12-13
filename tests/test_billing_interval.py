@@ -82,6 +82,7 @@ from curgen.scenario import (
     AccountConfig,
     BaselineConfig,
     BaselineResource,
+    DemandConfig,
     ScenarioConfig,
     ScriptedEvent,
     SimulationConfig,
@@ -1667,6 +1668,9 @@ class TestDirectorIntervalIntegration:
                 ],
             ),
             seed=99,
+            # This test pins the capacity each scripted event sets, so it has
+            # to see the declared values rather than demand-scaled ones.
+            demand=DemandConfig(enabled=False),
             baseline=BaselineConfig(
                 resources=[
                     BaselineResource(service="dynamodb", count=1, table_name="config-table"),

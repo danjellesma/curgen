@@ -674,6 +674,9 @@ class TestLambdaInvocationDrivenBilling:
                         {"id": "123456789012", "name": "test-account", "regions": ["us-east-1"]}
                     ],
                 },
+                # This test pins the quantity each invoke_functions event sets;
+                # the demand curve would scale it away from the declared value.
+                "demand": {"enabled": False},
                 "scripted_events": [
                     {
                         "hour": 0,
@@ -810,6 +813,9 @@ class TestLambdaInvocationDrivenBilling:
                         {"id": "123456789012", "name": "test-account", "regions": ["us-east-1"]}
                     ],
                 },
+                # The baseline's invocations are the quantity this test prices;
+                # leave them flat rather than demand-scaled.
+                "demand": {"enabled": False},
                 "baseline": {
                     "resources": [
                         {

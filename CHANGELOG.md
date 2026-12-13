@@ -28,6 +28,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   diagnostic whose action is `inter_az_traffic`. Scenarios without the block are unchanged, and
   traffic no flow declares is still not inferred.
 
+### Realistic demand curve for non-EC2 usage
+
+- **Non-EC2 metered usage now varies by default.** A new top-level `demand:` block, on unless the
+  scenario opts out, gives every service but EC2 a demand curve: weekdays above weekends,
+  business hours above off hours, and one noise draw per resource per UTC day, so resources do
+  not move in lockstep. The services that move are Lambda, NAT Gateway, CloudFront, API Gateway,
+  SQS, SNS, KMS, Secrets Manager, CloudWatch Logs, Bedrock, ELB, DynamoDB, ECS services, EKS node
+  groups and S3. Capacity that autoscales in reality -- DynamoDB provisioned capacity, ECS task
+  count, EKS node group size -- follows a damped curve at half the swing of request volume.
+  **This is a behaviour change:** a scenario that does not opt out bills different quantities
+  than it did before.
+- **Storage grows instead of following the week.** S3 bucket bytes and CloudWatch Logs retained
+  bytes grow by `storage_growth_pct_per_month` (3% by default) once per UTC day, with a small
+  jitter, rather than swinging with weekday traffic.
+- **The curve is tuned or switched off from the scenario.** The `demand:` block takes
+  `enabled`, `weekend_factor`, `business_hours_utc`, `off_hours_factor`, `noise` and
+  `storage_growth_pct_per_month`, plus per-resource-type `overrides` for the service families
+  that behave differently. `demand: {enabled: false}` restores the previous flat behaviour
+  byte-for-byte: every metered attribute keeps whatever its create or update path gave it. The
+  keys and defaults are documented in `docs/scenarios.md`.
+- **The curve is coarse and reproducible.** It is recomputed at most three times a UTC day --
+  midnight, the business-hours start and the business-hours end -- so a resource gains at most a
+  couple of extra billing intervals a day, not one per hour, and rendered hours stay piecewise
+  flat. The multiplier is the product of a weekday/weekend factor, a business-hours/off-hours
+  factor and a per-resource noise draw, floored at 0.05, and it moves the *quantity* on the
+  resource rather than the rate. CUR 2.0, FOCUS and
+  ground truth render the same interval ledger, so quantities, costs and the answer key agree by
+  construction. Ground truth gains `state_change` records with `cause: "demand"`, which is what
+  keeps per-event `cost_delta` values integrating exactly to the hourly checkpoints.
+- **Scripted events still win for the hour they fire.** A scripted `update_*` event becomes the
+  new baseline and the curve resumes from that level instead of compounding on top of it.
+  `patterns` compile into scripted events and compose the same way, so a scenario that already
+  encodes a weekly rhythm will show both effects layered.
+- **No new columns, no schema change, no new CLI flag.** A scenario that pins exact flat
+  per-hour quantities is unaffected once it sets `demand: {enabled: false}`.
+
 ### AWS Support plan fees
 
 - **A scenario can now simulate an AWS Support plan fee**

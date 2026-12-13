@@ -29,6 +29,7 @@ from curgen.commitments.models import (
 )
 from curgen.commitments.normalization import parse_instance_family_and_size
 from curgen.data import data_root
+from curgen.demand import DEMAND_VARIABLE_SERVICES, DemandOverride, DemandPolicy
 from curgen.discounts import DISCOUNTABLE_SERVICES, DiscountConfig
 from curgen.marketplace import MarketplaceSubscriptionConfig
 from curgen.parquet_writer import ParquetCompression
@@ -1991,6 +1992,168 @@ class TrafficConfig(BaseModel):
     )
 
 
+def _validate_business_hours_window(
+    value: tuple[int, int] | None,
+) -> tuple[int, int] | None:
+    """Reject a business-hours window that is empty, reversed or out of range.
+
+    ``0 <= start < end <= 24`` is what makes the three-block day (off hours, business hours,
+    off hours) always well defined. ``24`` is a legal end, so business hours may run to the end
+    of the UTC day.
+
+    Args:
+        value: The ``(start, end)`` UTC hour pair as declared, or ``None``.
+
+    Returns:
+        ``value`` unchanged.
+
+    Raises:
+        ValueError: If the window is empty, reversed or out of range. The message names the
+            offending value; Pydantic's location prefix already names the field.
+    """
+    if value is None:
+        return value
+    start, end = value
+    if not 0 <= start < end <= 24:
+        raise ValueError(
+            f"business_hours_utc is {value}, but it must satisfy 0 <= start < end <= 24 "
+            "(start inclusive, end exclusive)"
+        )
+    return value
+
+
+class DemandOverrideConfig(BaseModel):
+    """Per-resource-type overrides of the ``demand:`` block.
+
+    Every knob is optional and ``None`` inherits the block's default, so an override restates
+    only what one service family does differently.
+
+    Attributes:
+        weekend_factor: Multiplier on Saturday and Sunday instead of ``1.0``, ``0 <= x <= 1``.
+        business_hours_utc: ``(start, end)`` UTC hours, start inclusive and end exclusive.
+        off_hours_factor: Multiplier outside business hours, ``0 <= x <= 1``.
+        noise: Half-width of the per-resource, per-day noise, ``0 <= x <= 1``.
+        storage_growth_pct_per_month: Monthly compound growth of storage, ``0 <= x <= 100``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    weekend_factor: float | None = Field(
+        default=None, ge=0, le=1, description="Multiplier applied on Saturday and Sunday"
+    )
+    business_hours_utc: tuple[int, int] | None = Field(
+        default=None,
+        description="Business hours as (start, end) UTC, start inclusive and end exclusive",
+    )
+    off_hours_factor: float | None = Field(
+        default=None, ge=0, le=1, description="Multiplier applied outside business hours"
+    )
+    noise: float | None = Field(
+        default=None,
+        ge=0,
+        le=1,
+        description="Half-width of the uniform per-resource, per-day noise",
+    )
+    storage_growth_pct_per_month: float | None = Field(
+        default=None,
+        ge=0,
+        le=100,
+        description="Monthly compound growth of storage attributes",
+    )
+
+    @field_validator("business_hours_utc")
+    @classmethod
+    def validate_override_business_hours(cls, v: tuple[int, int] | None) -> tuple[int, int] | None:
+        """Reject an override's business-hours window that is empty or out of range."""
+        return _validate_business_hours_window(v)
+
+
+class DemandConfig(BaseModel):
+    """Demand curve applied to the metered attributes of every non-EC2 resource.
+
+    A real bill is not flat. Weekday traffic beats weekend traffic, business hours beat the
+    night, every resource carries its own day-to-day noise, and the capacity behind a managed
+    service autoscales with load. This block is on by default, so a scenario that says nothing
+    still gets a realistic curve; ``demand: {enabled: false}`` restores flat quantities, where
+    every metered attribute keeps whatever its create or update path gave it.
+
+    See :mod:`curgen.demand` for the pure curve and the services it varies.
+
+    Attributes:
+        enabled: Whether the demand process runs at all.
+        weekend_factor: Multiplier on Saturday and Sunday, against ``1.0`` on weekdays.
+        business_hours_utc: ``(start, end)`` UTC hours, start inclusive and end exclusive.
+            Defaults to a US business day, ``(13, 23)``.
+        off_hours_factor: Multiplier outside business hours.
+        noise: Half-width of the uniform per-resource, per-day noise.
+        storage_growth_pct_per_month: Monthly compound growth of storage attributes.
+        overrides: Per-resource-type overrides, keyed by the ``resource_type`` CURGen models
+            (``lambda``, ``s3``, ...). Only the resource types the demand process can vary are
+            accepted.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(default=True, description="Enable the demand process")
+    weekend_factor: float = Field(
+        default=0.55, ge=0, le=1, description="Multiplier on Saturday and Sunday"
+    )
+    business_hours_utc: tuple[int, int] = Field(
+        default=(13, 23),
+        description="Business hours as (start, end) UTC, start inclusive and end exclusive",
+    )
+    off_hours_factor: float = Field(
+        default=0.6, ge=0, le=1, description="Multiplier outside business hours"
+    )
+    noise: float = Field(
+        default=0.12,
+        ge=0,
+        le=1,
+        description="Half-width of the uniform per-resource, per-day noise",
+    )
+    storage_growth_pct_per_month: float = Field(
+        default=3.0, ge=0, le=100, description="Monthly compound growth of storage attributes"
+    )
+    overrides: dict[str, DemandOverrideConfig] = Field(
+        default_factory=dict,
+        description="Per-resource-type overrides, keyed by resource type",
+    )
+
+    @field_validator("business_hours_utc")
+    @classmethod
+    def validate_business_hours(cls, v: tuple[int, int]) -> tuple[int, int]:
+        """Reject a business-hours window that is empty or out of range."""
+        validated = _validate_business_hours_window(v)
+        assert validated is not None  # a required field cannot be None here
+        return validated
+
+    def to_policy(self) -> DemandPolicy:
+        """Convert this block into the frozen dataclass the simulation and renderers use.
+
+        Returns:
+            The equivalent :class:`curgen.demand.DemandPolicy`, with every override converted
+            too.
+        """
+        return DemandPolicy(
+            enabled=self.enabled,
+            weekend_factor=self.weekend_factor,
+            business_hours_utc=self.business_hours_utc,
+            off_hours_factor=self.off_hours_factor,
+            noise=self.noise,
+            storage_growth_pct_per_month=self.storage_growth_pct_per_month,
+            overrides={
+                resource_type: DemandOverride(
+                    weekend_factor=override.weekend_factor,
+                    business_hours_utc=override.business_hours_utc,
+                    off_hours_factor=override.off_hours_factor,
+                    noise=override.noise,
+                    storage_growth_pct_per_month=override.storage_growth_pct_per_month,
+                )
+                for resource_type, override in self.overrides.items()
+            },
+        )
+
+
 class ScenarioConfig(BaseModel):
     """Root configuration for a CURGen simulation scenario.
 
@@ -2019,6 +2182,9 @@ class ScenarioConfig(BaseModel):
             :mod:`curgen.adjustments`).
         discount: EDP or private-pricing discount off every service's public rate (see
             :mod:`curgen.discounts`).
+        demand: Demand curve applied to the metered attributes of every non-EC2 resource (see
+            :mod:`curgen.demand`). On by default; ``demand: {enabled: false}`` restores flat
+            quantities.
         support: AWS Support plan billed monthly on AWS charges (see
             :mod:`curgen.support`).
         baseline: Optional pre-existing resources at simulation start.
@@ -2064,6 +2230,14 @@ class ScenarioConfig(BaseModel):
     discount: DiscountConfig | None = Field(
         default=None,
         description="EDP or private-pricing discount applied to every service's public rate",
+    )
+    demand: DemandConfig = Field(
+        default_factory=DemandConfig,
+        description=(
+            "Demand curve applied to the metered attributes of every non-EC2 resource: "
+            "weekday/weekend, business hours, per-resource noise and autoscaling. On by "
+            "default; set demand.enabled to false for flat quantities."
+        ),
     )
     support: SupportConfig | None = Field(
         default=None,
@@ -2239,6 +2413,24 @@ class ScenarioConfig(BaseModel):
                 f"discount.services has key {service!r}, which is not a service CURGen bills "
                 f"for. Valid services: {valid}. Marketplace charges are covered by "
                 "include_marketplace, not by a services key."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_demand_overrides(self) -> ScenarioConfig:
+        """Reject a demand override keyed by a resource type the demand process cannot vary.
+
+        ``demand.overrides`` is keyed by ``Resource.resource_type``, and only the types with a
+        metered attribute in their billing key have anything for a curve to move. A typo would
+        otherwise silently do nothing, leaving the service on the default policy.
+        """
+        valid = ", ".join(sorted(DEMAND_VARIABLE_SERVICES))
+        for resource_type in sorted(self.demand.overrides):
+            if resource_type in DEMAND_VARIABLE_SERVICES:
+                continue
+            raise ValueError(
+                f"demand.overrides has key {resource_type!r}, which is not a resource type the "
+                f"demand process varies. Valid resource types: {valid}."
             )
         return self
 

@@ -1,0 +1,325 @@
+"""Demand process: how busy a metered resource is, hour by hour.
+
+A static CURGen estate bills the same quantity every hour of every day for everything except
+EC2: a Lambda function's ``invocations_per_hour``, a queue's ``monthly_requests`` or a bucket's
+``storage_bytes`` come from the attributes captured in the interval billing key and only move
+when a scripted ``update_*`` event fires. A real bill does not look like that. Weekday traffic
+is several times weekend traffic, business hours peak against off hours, every resource carries
+its own day-to-day noise, and the capacity behind a managed service autoscales with load but
+never as far as the load itself because the provider absorbs the spikes.
+
+This module is the pure, stateless half of that: a :class:`DemandPolicy` (the scenario knobs),
+:func:`demand_block_start` (which demand block a timestamp belongs to),
+:func:`demand_factor` (that block's multiplier for one resource) and
+:func:`storage_daily_growth` (the much slower trend storage follows). Nothing here touches world
+state, reads the clock or draws from a random generator, so the same inputs always produce the
+same number and a scenario stays byte-reproducible. The stateful side -- capturing a baseline,
+applying the factor and routing the new value through the interval ledger -- lives in
+:mod:`curgen.director.demand`.
+
+The multiplier is applied by mutating the resource's metered attributes before an hour is
+rendered, never by scaling a price at render time. CUR 2.0 reports a *quantity* and a *rate*,
+and so does FOCUS, so a demand curve has to move the quantity: a render-time multiplier would
+have to be applied identically by the CUR 2.0 observer, the FOCUS observer, ground truth and
+the commitment allocators, or the three outputs would stop reconciling. Mutating the attribute
+also means a scripted ``update_*`` event, a demand change and a state change all take the one
+billing-change path the interval ledger already understands.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+
+#: Domain tag mixed into the elastic factor's hash. Each independent draw family gets its own
+#: tag so storage noise is not correlated with the weekly/daily factor for the same resource.
+_FACTOR_DOMAIN = "curgen.demand.factor"
+
+#: Domain tag for the per-day storage noise draw.
+_STORAGE_DOMAIN = "curgen.demand.storage"
+
+#: Days a month is averaged over when :func:`storage_daily_growth` turns a monthly growth rate
+#: into a daily one. A fixed 30 keeps the curve smooth and deterministic; using the real length
+#: of each month would make growth depend on the calendar.
+_DAYS_PER_MONTH = 30.0
+
+#: Every ``Resource.resource_type`` the demand process varies: the keys a ``demand.overrides``
+#: block may name, and the services :mod:`curgen.director.demand` has an attribute table row
+#: for. Each one has a metered attribute in its billing key that a real estate does not hold
+#: constant. Services priced by a flat fee or a fixed instance count -- EC2, EBS, RDS,
+#: ElastiCache, OpenSearch, Redshift, the EKS cluster fee, ECS tasks, the KMS key fee and
+#: Secrets Manager's per-secret fee -- are deliberately absent: there is nothing for a demand
+#: curve to move.
+DEMAND_VARIABLE_SERVICES: frozenset[str] = frozenset(
+    {
+        "apigateway",
+        "bedrock",
+        "cloudfront",
+        "cloudwatchlogs",
+        "dynamodb",
+        "ecs_service",
+        "eks_nodegroup",
+        "elb",
+        "kms",
+        "lambda",
+        "natgateway",
+        "s3",
+        "secretsmanager",
+        "sns",
+        "sqs",
+    }
+)
+
+
+@dataclass(frozen=True)
+class DemandOverride:
+    """Per-resource-type overrides of :class:`DemandPolicy`.
+
+    Every field is optional and ``None`` means "inherit the base policy", so an override only
+    has to restate the knobs a service family differs on -- a queue whose weekend factor is
+    milder than the account default, for example.
+
+    Attributes:
+        weekend_factor: Multiplier applied on Saturday and Sunday instead of ``1.0``.
+        business_hours_utc: ``(start, end)`` UTC hours, start inclusive and end exclusive.
+        off_hours_factor: Multiplier outside :attr:`business_hours_utc`.
+        noise: Half-width of the uniform per-resource, per-day noise, so ``0.12`` means
+            ``+-12%``.
+        storage_growth_pct_per_month: Compound monthly growth of storage attributes.
+    """
+
+    weekend_factor: float | None = None
+    business_hours_utc: tuple[int, int] | None = None
+    off_hours_factor: float | None = None
+    noise: float | None = None
+    storage_growth_pct_per_month: float | None = None
+
+
+@dataclass(frozen=True)
+class DemandPolicy:
+    """The resolved demand curve for one run, with per-resource-type overrides.
+
+    Attributes:
+        enabled: Whether the demand process runs at all. ``False`` restores flat quantities:
+            every metered attribute keeps the value its create/update path gave it.
+        weekend_factor: Multiplier on Saturday and Sunday, against ``1.0`` on weekdays.
+        business_hours_utc: ``(start, end)`` UTC hours of the working day, start inclusive and
+            end exclusive. ``(13, 23)`` is a US business day, so off hours cover the UTC night.
+        off_hours_factor: Multiplier outside business hours.
+        noise: Half-width of the uniform per-resource, per-day noise. One draw per resource per
+            UTC day, so services and resources do not move in lockstep.
+        storage_growth_pct_per_month: Monthly compound growth of storage attributes (bucket
+            bytes, log bytes kept). Storage does not follow the weekly cycle -- it accumulates.
+        min_factor: Floor on the combined multiplier, so a resource never collapses to nothing
+            at the bottom of a weekend night.
+        overrides: Per-``resource_type`` overrides, keyed by ``Resource.resource_type``.
+    """
+
+    enabled: bool = True
+    weekend_factor: float = 0.55
+    business_hours_utc: tuple[int, int] = (13, 23)
+    off_hours_factor: float = 0.6
+    noise: float = 0.12
+    storage_growth_pct_per_month: float = 3.0
+    min_factor: float = 0.05
+    overrides: Mapping[str, DemandOverride] = field(default_factory=dict)
+
+    def for_resource_type(self, resource_type: str) -> DemandPolicy:
+        """Return this policy with ``resource_type``'s override merged in.
+
+        Args:
+            resource_type: The ``Resource.resource_type`` the multiplier is for.
+
+        Returns:
+            A new frozen policy whose non-``None`` override fields replace this one's, with
+            :attr:`overrides` cleared because the merge has already happened. A resource type
+            with no override returns ``self`` unchanged, so the common case allocates nothing.
+        """
+        override = self.overrides.get(resource_type)
+        if override is None:
+            return self
+        merged: dict[str, object] = {}
+        for name in (
+            "weekend_factor",
+            "business_hours_utc",
+            "off_hours_factor",
+            "noise",
+            "storage_growth_pct_per_month",
+        ):
+            value = getattr(override, name)
+            if value is not None:
+                merged[name] = value
+        # ``overrides`` is passed explicitly so dataclasses.replace keeps the field's mapping
+        # type rather than inheriting a stale dict from this instance.
+        merged["overrides"] = {}
+        return replace(self, **merged)  # type: ignore[arg-type]
+
+
+def _as_utc(timestamp: datetime) -> datetime:
+    """Return ``timestamp`` as an aware UTC datetime.
+
+    Args:
+        timestamp: An aware datetime in any zone, or a naive one already meant as UTC.
+
+    Returns:
+        The same instant with ``tzinfo=UTC``. A naive input is assumed to be UTC, which is what
+        every simulation timestamp already is.
+    """
+    if timestamp.tzinfo is None:
+        return timestamp.replace(tzinfo=UTC)
+    return timestamp.astimezone(UTC)
+
+
+def _unit_draw(*parts: object) -> float:
+    """Return a stable pseudo-random value in ``[0, 1)`` for ``parts``.
+
+    The draw is ``blake2b`` over the parts joined with ``|``, so it is identical across
+    processes, hash seeds and platforms: Python's :func:`hash` is not, and neither is any
+    generator that carries state between calls.
+
+    Args:
+        *parts: The values that identify the draw, e.g. a domain tag, a seed and a resource id.
+
+    Returns:
+        A float in ``[0, 1)``, uniformly distributed over 2**64 buckets.
+    """
+    payload = "|".join(str(part) for part in parts)
+    digest = hashlib.blake2b(payload.encode("utf-8"), digest_size=8).digest()
+    return int.from_bytes(digest, "big") / 2**64
+
+
+def demand_block_start(
+    now_utc: datetime,
+    policy: DemandPolicy,
+    *,
+    resource_type: str | None = None,
+) -> datetime:
+    """Return the start of the demand block that contains ``now_utc``.
+
+    The day is cut at the policy's business-hours boundaries, so a UTC day has at most three
+    blocks: the off-hours block from midnight to the business-hours start, the business block
+    itself, and the off-hours block after it. The multiplier is constant inside a block, which
+    is what keeps a resource's billing intervals to a handful of splits a day.
+
+    Args:
+        now_utc: The timestamp to place. Aware in any zone, or naive UTC.
+        policy: The base policy, before ``resource_type``'s override is merged in.
+        resource_type: The resource's ``Resource.resource_type``, when the caller has one.
+
+    Returns:
+        An aware UTC datetime at ``00:00``, ``business_start:00`` or ``business_end:00`` of
+        ``now_utc``'s date.
+    """
+    now = _as_utc(now_utc)
+    resolved = policy.for_resource_type(resource_type) if resource_type is not None else policy
+    start_hour, end_hour = resolved.business_hours_utc
+    if now.hour < start_hour:
+        return now.replace(hour=0, minute=0, second=0, microsecond=0)
+    if now.hour < end_hour:
+        return now.replace(hour=start_hour, minute=0, second=0, microsecond=0)
+    return now.replace(hour=end_hour, minute=0, second=0, microsecond=0)
+
+
+def demand_factor(
+    policy: DemandPolicy,
+    seed: int,
+    resource_id: str,
+    block_start_utc: datetime,
+    *,
+    resource_type: str | None = None,
+) -> float:
+    """Return ``resource_id``'s multiplier for one demand block.
+
+    The multiplier is the product of three independent parts: whether the block's date is a
+    weekend, whether the block's hour is inside business hours, and a per-resource, per-day
+    noise draw. Two resources on the same day share the first two and differ only in the third,
+    so they do not move in lockstep.
+
+    Args:
+        policy: The base policy, before ``resource_type``'s override is merged in.
+        seed: The scenario seed, so two scenarios differ but each is reproducible.
+        resource_id: The resource's id; the noise draw is per resource, not per service.
+        block_start_utc: A demand block start, as returned by :func:`demand_block_start`.
+        resource_type: The resource's ``Resource.resource_type``, when the caller has one.
+
+    Returns:
+        The multiplier, floored at ``policy.min_factor``, or exactly ``1.0`` when the policy is
+        disabled.
+    """
+    resolved = policy.for_resource_type(resource_type) if resource_type is not None else policy
+    if not resolved.enabled:
+        return 1.0
+    block = _as_utc(block_start_utc)
+    day_factor = resolved.weekend_factor if block.date().weekday() >= 5 else 1.0
+    start_hour, end_hour = resolved.business_hours_utc
+    hours_factor = 1.0 if start_hour <= block.hour < end_hour else resolved.off_hours_factor
+    draw = _unit_draw(_FACTOR_DOMAIN, seed, resource_id, block.date().isoformat())
+    noise_factor = 1.0 + resolved.noise * (2.0 * draw - 1.0)
+    return max(resolved.min_factor, day_factor * hours_factor * noise_factor)
+
+
+def damped(factor: float, damping: float = 0.5) -> float:
+    """Pull a request-volume multiplier part of the way back toward ``1.0``.
+
+    Capacity autoscales against load but never one-for-one: a managed table's provisioned
+    capacity, a container service's task count or a node group's size follows the shape of the
+    curve without its full swing, because scaling is throttled and the provider both absorbs
+    short spikes and leaves headroom.
+
+    Args:
+        factor: The demand multiplier to damp.
+        damping: How much of the swing to keep. ``0.5`` keeps half.
+
+    Returns:
+        ``1.0 + damping * (factor - 1.0)``.
+    """
+    return 1.0 + damping * (factor - 1.0)
+
+
+def storage_daily_growth(
+    policy: DemandPolicy,
+    *,
+    resource_type: str | None = None,
+) -> float:
+    """Return the once-a-day growth factor for storage attributes.
+
+    Storage accumulates rather than following the working week: a bucket's bytes or a log
+    group's retained bytes grow a little every day, and only shrink when retention or a delete
+    says so. A monthly percentage is turned into a daily compound rate so a 30-day month grows
+    by exactly the declared percentage.
+
+    Args:
+        policy: The base policy, before ``resource_type``'s override is merged in.
+        resource_type: The resource's ``Resource.resource_type``, when the caller has one.
+
+    Returns:
+        ``(1 + pct / 100) ** (1 / 30)``.
+    """
+    resolved = policy.for_resource_type(resource_type) if resource_type is not None else policy
+    return math.pow(1.0 + resolved.storage_growth_pct_per_month / 100.0, 1.0 / _DAYS_PER_MONTH)
+
+
+def storage_noise_unit(
+    seed: int,
+    resource_id: str,
+    day_utc: datetime,
+) -> float:
+    """Return ``resource_id``'s storage noise draw for one UTC day, in ``[-1, 1)``.
+
+    Storage uses its own hash domain so its noise is not the elastic factor's noise wearing a
+    different hat: a bucketing accident that made the two coincide would make a day of growth
+    look like a traffic swing.
+
+    Args:
+        seed: The scenario seed.
+        resource_id: The resource's id.
+        day_utc: Any timestamp on the day to draw for.
+
+    Returns:
+        A float in ``[-1, 1)``.
+    """
+    draw = _unit_draw(_STORAGE_DOMAIN, seed, resource_id, _as_utc(day_utc).date().isoformat())
+    return 2.0 * draw - 1.0

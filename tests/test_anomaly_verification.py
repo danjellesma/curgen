@@ -543,6 +543,10 @@ def _measure_anomaly(scenario_path: Path, name: str, tmp_path: Path) -> tuple[fl
     for keep in (True, False):
         raw = yaml.safe_load(scenario_path.read_text())
         raw["simulation"]["duration_hours"] = horizon
+        # The annotated deltas describe the cost the anomaly adds at the
+        # scenario's declared capacity; the demand curve would damp the
+        # DynamoDB capacity (and so the measured delta) away from it.
+        raw["demand"] = {"enabled": False}
         raw["scripted_events"] = [e for e in raw.get("scripted_events", []) if e["hour"] < horizon]
         raw["anomalies"] = [
             a
