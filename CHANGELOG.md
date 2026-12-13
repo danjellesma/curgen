@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### FOCUS service names follow the AWS product code, and daily rows are opt-in
+
+- **FOCUS `ServiceName` now follows the AWS product code, as AWS's own FOCUS export does**
+  ([#29](https://github.com/danjellesma/curgen/issues/29)). `FOCUS_SERVICE_INFO` /
+  `focus_service_info` in `src/curgen/focus_metadata.py` are keyed by the value CUR 2.0 emits as
+  `line_item_product_code` instead of by resource type, and that code is plumbed through
+  `get_interval_focus_metadata`, the interval rows, `_build_sku_index`, `_commitment_service` and
+  the commitment usage rows. **Compatibility change:** EBS volumes, NAT Gateways and EKS node
+  groups are all billed under `AmazonEC2`, so their `ServiceName` / `ServiceCategory` /
+  `ServiceSubcategory` are now `Amazon Elastic Compute Cloud` / `Compute` / `Virtual Machines`
+  (previously `Amazon Elastic Block Store` / `Storage` / `Block Storage`, `Amazon Virtual Private
+  Cloud` / `Networking` / `Network Connectivity`, and `Amazon Elastic Kubernetes Service` /
+  `Compute` / `Containers`). `SkuId` is derived from the service name and `SkuPriceId` from
+  `SkuId`, so both change on exactly those rows. Costs and quantities are unchanged. Marketplace
+  rows and Savings Plan identity are unchanged. Anything that filters or joins on the old service
+  names or SKU IDs needs updating.
+- **FOCUS gains opt-in daily granularity**
+  ([#29](https://github.com/danjellesma/curgen/issues/29)): `output.focus_granularity`
+  (`"hourly"`, the default, or `"daily"`) and `--focus-granularity {hourly,daily}`, which implies
+  `--focus` exactly as `--focus-version` does. It is independent of `--fidelity` /
+  `cur.aggregation_enabled`, so neither setting changes the other's output. Daily rolls every
+  one-hour charge period up to its UTC day -- usage, covered and unused commitment, hourly recurring
+  fees and hourly Marketplace rows -- while one-off purchases, monthly fees and other rows longer
+  than an hour pass through untouched. Daily totals equal hourly totals exactly. `manifest.json`'s
+  additive `output` block gains `focus_granularity`: the effective value when FOCUS is written,
+  `null` otherwise. Rows are still hourly by default.
+
 ### Manifest records the run's output configuration
 
 - **`manifest.json` gains an additive `output` block**

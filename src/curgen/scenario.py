@@ -846,6 +846,14 @@ class OutputConfig(BaseModel):
             emit several files from a single run. Has no effect unless
             ``focus_enabled`` is true. ``--focus-version`` on ``curgen run``
             sets this list after loading the scenario.
+        focus_granularity: Time granularity of the FOCUS rows, ``"hourly"``
+            (the default) or ``"daily"``. ``"daily"`` rolls every one-hour
+            charge period up to its UTC day, including commitment usage,
+            unused-commitment and hourly recurring rows; one-off and longer
+            rows pass through unchanged. Independent of
+            ``cur.aggregation_enabled``/``--fidelity``: CUR output never changes.
+            Has no effect unless ``focus_enabled`` is true.
+            ``--focus-granularity`` on ``curgen run`` overrides it.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -856,6 +864,10 @@ class OutputConfig(BaseModel):
     focus_versions: list[str] = Field(
         default_factory=lambda: [LATEST_FOCUS_VERSION],
         description="FOCUS spec versions to write when FOCUS output is enabled",
+    )
+    focus_granularity: Literal["hourly", "daily"] = Field(
+        default="hourly",
+        description="Time granularity of FOCUS rows when FOCUS output is enabled",
     )
 
     @field_validator("focus_versions")

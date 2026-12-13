@@ -226,12 +226,13 @@ class TestNoAwsVocabularyLeakage:
         for vocab in _AWS_VOCAB_SUBSTRINGS:
             assert not any(vocab in name.lower() for name in field_names), (field_names, vocab)
 
-    def test_nat_gateway_resolves_to_distinct_service_identity_from_ec2(self) -> None:
-        """NAT Gateway and EC2 share a CUR product code but must differ in FOCUS.
+    def test_nat_gateway_and_ec2_share_the_amazon_ec2_identity(self) -> None:
+        """NAT Gateway and EC2 both bill under AmazonEC2, so FOCUS names EC2.
 
         This is the concrete case the vendor-neutral resolver exists for: it is
-        keyed by ``resource_type`` (not CUR's ``product_code``), so services
-        that collapse onto the same AWS product code still resolve distinctly.
+        keyed by CUR's ``product_code`` (not ``resource_type``), so the two
+        resource types collapse onto the same AWS service, as they do in AWS's
+        own FOCUS export.
         """
         ec2 = make_ec2("i-nat-cmp")
         nat = NATGatewayResource(
@@ -255,7 +256,8 @@ class TestNoAwsVocabularyLeakage:
         pricing = PricingLoader()
         ec2_meta = get_interval_focus_metadata(ec2_ledger.closed_intervals[0], pricing)
         nat_meta = get_interval_focus_metadata(nat_ledger.closed_intervals[0], pricing)
-        assert ec2_meta.service_name != nat_meta.service_name
+        assert ec2_meta.product_code == nat_meta.product_code == "AmazonEC2"
+        assert ec2_meta.service_name == nat_meta.service_name == "Amazon Elastic Compute Cloud"
 
 
 class TestFocusThinnessInvariants:

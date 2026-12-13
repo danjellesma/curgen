@@ -103,7 +103,7 @@ from curgen.commitments.records import (
     CommitmentFeeRow,
     RIHourTally,
 )
-from curgen.commitments.ri_allocator import PeriodRIAccumulator
+from curgen.commitments.ri_allocator import PeriodRIAccumulator, product_code_for_service
 from curgen.expansion import (
     get_interval_focus_metadata,
     get_interval_line_items,
@@ -119,6 +119,7 @@ from curgen.focus_metadata import (
 from curgen.focus_names import charge_description, resource_display_name
 from curgen.hourly import (
     anchored_intervals,
+    iter_day_aligned_windows,
     iter_hourly_windows,
     rechunk,
     window_width,
@@ -214,6 +215,32 @@ _ZERO_COST = Decimal("0")
 #: commitments in 700+ window calls. One window per day bounds that, and it
 #: never widens a window that already has usage to size from.
 _COMMITMENT_IDLE_WINDOW = timedelta(hours=24)
+
+#: FOCUS cost and quantity columns whose values are sums over time. Every other
+#: column is an identity attribute and is kept in the daily group key, unit
+#: prices included: a mid-day price change then stays two rows for that day,
+#: each still satisfying ``cost == quantity * unit price``.
+_ADDITIVE_COLUMNS: frozenset[str] = frozenset(
+    {
+        "BilledCost",
+        "CommitmentDiscountQuantity",
+        "ConsumedQuantity",
+        "ContractedCost",
+        "EffectiveCost",
+        "ListCost",
+        "PricingCurrencyEffectiveCost",
+        "PricingQuantity",
+    }
+)
+
+#: The longest charge period a daily rollup merges. A one-hour row is exactly
+#: what the hourly renderer emits for usage, unused commitment and hourly
+#: recurring fees; longer rows (a monthly reservation fee) and one-off charges
+#: pass through untouched.
+_ROLLUP_PERIOD = timedelta(hours=1)
+
+#: FOCUS row granularities the observer accepts.
+_FOCUS_GRANULARITIES = ("hourly", "daily")
 
 
 #: Literal prefixes for the synthetic, vendor-neutral SKU identifiers. FOCUS
@@ -894,6 +921,137 @@ def _project_focus_table(table: pa.Table, version: str) -> pa.Table:
     return pa.Table.from_arrays(arrays, schema=schema)
 
 
+def _concat_tables(tables: Iterable[pa.Table]) -> pa.Table | None:
+    """Concatenate a window's rendered blocks, or ``None`` when all are empty."""
+    parts = [table for table in tables if table.num_rows]
+    if not parts:
+        return None
+    return pa.concat_tables(parts)
+
+
+def _cast_to_schema(table: pa.Table, schema: pa.Schema) -> pa.Table:
+    """Cast a Polars-produced table back to ``schema``, column by column."""
+    return pa.Table.from_arrays(
+        [table.column(field.name).cast(field.type) for field in schema], schema=schema
+    )
+
+
+def _roll_up_daily(table: pa.Table) -> pa.Table:
+    """Roll one day-aligned window of rendered rows up to one row per UTC day.
+
+    Every column that is not a cost or quantity is an identity attribute and
+    joins the group key, unit prices included, so a mid-day price change stays
+    two rows, each still ``cost == quantity * unit price``. The additive
+    columns are summed by Polars as exact ``Decimal`` values (never through
+    ``float``), and ``ChargePeriodStart`` / ``ChargePeriodEnd`` span the hours
+    actually billed in the day, following CUR 2.0's daily rows. A one-off
+    charge, or any row already longer than an hour, passes through unchanged.
+
+    ``InvoiceDetailId`` is carried only as a deterministic tie-breaker for the
+    sort; the caller renumbers it across the whole billing period, because
+    rolling rows up necessarily drops and reorders some of the hourly IDs.
+
+    Args:
+        table: One day-aligned window's rows, built with the render base
+            version's pinned schema.
+
+    Returns:
+        The window's rows, one per distinct group and UTC day, ordered by
+        ``ChargePeriodStart``, then every non-additive column, then the original
+        detail ID. Same schema as ``table``.
+    """
+    if table.num_rows == 0:
+        return table
+    schema = table.schema
+    frame = pl.from_arrow(table)
+    assert isinstance(frame, pl.DataFrame)
+    grouped = [
+        name
+        for name in schema.names
+        if name not in _ADDITIVE_COLUMNS
+        and name not in ("ChargePeriodStart", "ChargePeriodEnd", "InvoiceDetailId")
+    ]
+    rollable = (pl.col("ChargeFrequency") != _FREQUENCY_ONE_TIME) & (
+        (pl.col("ChargePeriodEnd") - pl.col("ChargePeriodStart"))
+        <= pl.duration(microseconds=_ROLLUP_PERIOD // timedelta(microseconds=1))
+    )
+    tagged = frame.with_columns(
+        __order=pl.col("InvoiceDetailId"),
+        __day=pl.col("ChargePeriodStart").dt.truncate("1d"),
+    )
+    rolled = (
+        tagged.filter(rollable)
+        .group_by([*grouped, "__day"])
+        .agg(
+            # Polars sums an all-null group to 0, but FOCUS requires a column such
+            # as ``ConsumedQuantity`` to stay null where hourly rows left it null.
+            *(
+                pl.when(pl.col(name).count() > 0).then(pl.col(name).sum()).alias(name)
+                for name in sorted(_ADDITIVE_COLUMNS)
+            ),
+            InvoiceDetailId=pl.col("InvoiceDetailId").min(),
+            ChargePeriodStart=pl.col("ChargePeriodStart").min(),
+            ChargePeriodEnd=pl.col("ChargePeriodEnd").max(),
+            __order=pl.col("__order").min(),
+        )
+    )
+    combined = pl.concat(
+        [tagged.filter(~rollable), rolled],
+        how="diagonal_relaxed",
+    )
+    assert isinstance(combined, pl.DataFrame)
+    ordered = combined.select([*schema.names, "__order"]).sort(
+        ["ChargePeriodStart", *grouped, "__order"],
+        nulls_last=False,
+        maintain_order=True,
+    )
+    return _cast_to_schema(ordered.select(schema.names).to_arrow(), schema)
+
+
+def _renumber_invoice_details(tables: Iterable[pa.Table], invoice_id: str) -> Iterator[pa.Table]:
+    """Renumber ``InvoiceDetailId`` across a period's rolled tables.
+
+    A rollup merges and reorders rows, so the IDs the hourly builder assigned
+    no longer describe the file. This assigns ``<invoice_id>-00000001`` upward
+    in the order the tables are yielded, which is deterministic because every
+    table was built from a total sort order.
+
+    Args:
+        tables: The period's rolled tables, in row order.
+        invoice_id: The period's deterministic invoice ID.
+
+    Yields:
+        The same tables with the column replaced.
+    """
+    offset = 0
+    for table in tables:
+        count = table.num_rows
+        if count:
+            index = table.schema.get_field_index("InvoiceDetailId")
+            field = table.schema.field(index)
+            detail_ids = pa.array(
+                [
+                    f"{invoice_id}-{ordinal:08d}"
+                    for ordinal in range(offset + 1, offset + count + 1)
+                ],
+                type=field.type,
+            )
+            table = table.set_column(index, field, detail_ids)
+            offset += count
+        yield table
+
+
+def _iter_hourly_period_windows(
+    start: datetime, end: datetime, width: timedelta
+) -> Iterator[tuple[datetime, datetime]]:
+    """Step ``[start, end)`` in consecutive windows of ``width``."""
+    window_start = start
+    while window_start < end:
+        window_end = min(window_start + width, end)
+        yield window_start, window_end
+        window_start = window_end
+
+
 def _write_period_tables(
     focus_dir: Path, partition: str, tables: Iterable[pa.Table], versions: Sequence[str]
 ) -> dict[str, tuple[Path, int]]:
@@ -1059,20 +1217,33 @@ class _SkuIndex:
         return self.by_unit.get((interval_idx, pricing_unit))
 
 
-def _build_sku_index(items: Iterable[IntervalLineItem]) -> _SkuIndex:
+def _build_sku_index(items: Iterable[IntervalLineItem], pricing_loader: PricingLoader) -> _SkuIndex:
     """Index every resolved line item's FOCUS SKU identity.
+
+    The service name in ``SkuId`` comes from the interval's resolved FOCUS
+    metadata, the same source the usage path uses, so a covered row's SKU is
+    identical to the SKU its uncovered hour would have carried. The interval
+    metadata is resolved once per interval and reused for each of its line
+    items.
 
     Args:
         items: Resolved interval/line-item pairs.
+        pricing_loader: Loader for AWS pricing data.
 
     Returns:
         The lookup tables :class:`_SkuIndex` exposes.
     """
     by_rate: dict[tuple[int, str, str], _SkuIdentity] = {}
     by_unit: dict[tuple[int, str], _SkuIdentity] = {}
+    service_name_by_interval: dict[int, str] = {}
     for resolved in items:
         item = resolved.item
-        service_name = focus_service_info(resolved.interval.resource_type).name
+        service_name = service_name_by_interval.get(resolved.interval_idx)
+        if service_name is None:
+            service_name = get_interval_focus_metadata(
+                resolved.interval, pricing_loader
+            ).service_name
+            service_name_by_interval[resolved.interval_idx] = service_name
         identity = _SkuIdentity(
             sku_id=_stable_sku_id(service_name, item.meter, item.product_attributes),
             sku_meter=item.meter,
@@ -1090,9 +1261,15 @@ def _quantize(value: Decimal) -> Decimal:
 
 
 def _commitment_service(commitment: Commitment) -> FocusServiceInfo:
-    """Return the FOCUS service identity a commitment's non-usage rows carry."""
+    """Return the FOCUS service identity a commitment's non-usage rows carry.
+
+    A reservation names the service it reserves for, through the same AWS
+    product-code mapping the allocator matches usage against. A Savings Plan is
+    sold as its own offering with no product code, so its purchase and unused
+    rows keep the ``AWS Savings Plans`` identity they always had.
+    """
     if isinstance(commitment, ReservedInstanceCommitment):
-        return focus_service_info(commitment.service)
+        return focus_service_info(product_code_for_service(commitment.service))
     return _SAVINGS_PLAN_SERVICE
 
 
@@ -1255,7 +1432,9 @@ def _usage_row_values(
         The row's FOCUS column values.
     """
     tags = tags_by_interval.get(row.interval_idx)
-    service = focus_service_info(row.service)
+    # The service identity is AWS's product-code mapping, so an EBS-only or
+    # NAT-Gateway hour names the service its ``line_item_product_code`` does.
+    service = focus_service_info(row.product_code)
     region = row.region or None
     unit = focus_unit(row.pricing_unit)
     identity = context.sku_identity(row.interval_idx, unit, row.public_on_demand_rate)
@@ -1825,6 +2004,7 @@ class FocusObserver(Observer):
         commitment_pricing: Optional provider of published commitment rates;
             built lazily at finalize only when the ledger is non-empty.
         versions: The FOCUS spec versions this observer writes, canonical order.
+        granularity: ``"hourly"`` or ``"daily"`` rows in those files.
     """
 
     def __init__(
@@ -1837,6 +2017,7 @@ class FocusObserver(Observer):
         commitment_ledger: CommitmentLedger | None = None,
         commitment_pricing: CommitmentPricingProvider | None = None,
         versions: Sequence[str] | None = None,
+        granularity: str | None = None,
     ) -> None:
         """Initialize the FOCUS observer.
 
@@ -1858,10 +2039,12 @@ class FocusObserver(Observer):
             versions: FOCUS spec versions to write. ``None`` (the default)
                 uses ``scenario.output.focus_versions``. Validated once here so
                 a file is never written under an unsupported version.
+            granularity: ``"hourly"`` or ``"daily"`` FOCUS rows. ``None`` (the
+                default) uses ``scenario.output.focus_granularity``.
 
         Raises:
             ValueError: If ``versions`` is empty or names an unsupported
-                version.
+                version, or if ``granularity`` is not a supported value.
         """
         super().__init__(output_dir, world_state)
         self.pricing_loader = pricing_loader
@@ -1870,6 +2053,15 @@ class FocusObserver(Observer):
         self._commitment_pricing = commitment_pricing
         requested = list(versions if versions is not None else scenario.output.focus_versions)
         self.versions: tuple[str, ...] = tuple(normalize_focus_versions(requested))
+        requested_granularity = (
+            granularity if granularity is not None else scenario.output.focus_granularity
+        )
+        if requested_granularity not in _FOCUS_GRANULARITIES:
+            raise ValueError(
+                f"Unknown FOCUS granularity {requested_granularity!r}; "
+                f"supported: {', '.join(_FOCUS_GRANULARITIES)}"
+            )
+        self.granularity: str = requested_granularity
         self._seed = scenario.seed
         sim_start = _ensure_utc(scenario.simulation.start_date)
         sim_end = sim_start + timedelta(hours=scenario.simulation.duration_hours)
@@ -1941,10 +2133,12 @@ class FocusObserver(Observer):
     def finalize(self) -> None:
         """Render all closed billable intervals, one file per version per period.
 
-        Expands the ledger's closed intervals into hourly rows (FOCUS always
-        stays hourly, even when CUR 2.0 rolls older usage up), decorates them
-        with bill/charge/service columns, and writes each calendar month's rows
-        to ``focus/data/BILLING_PERIOD=YYYY-MM/`` plus a manifest under
+        Expands the ledger's closed intervals into hourly rows and decorates
+        them with bill/charge/service columns. The hourly granularity (the
+        default) writes every one-hour row as it is; the daily granularity rolls
+        each one-hour charge period up to its UTC day first, independently of
+        whether CUR 2.0 aggregated anything. Either way, each calendar month's
+        rows go to ``focus/data/BILLING_PERIOD=YYYY-MM/`` plus a manifest under
         ``focus/metadata/BILLING_PERIOD=YYYY-MM/``. A row belongs to the month
         its charge starts in. Every month the run touches gets a file, empty
         or not, and every requested spec version gets its own file and
@@ -1983,24 +2177,33 @@ class FocusObserver(Observer):
 
         if self.commitment_ledger.is_empty:
             for period in self._billing_periods:
-                windows = iter_hourly_windows(
-                    anchored,
-                    period[0],
-                    period[1],
-                    width,
-                    row_columns=_ROW_COLUMNS,
-                    sort_key=_HOURLY_SORT_KEY,
-                )
-                tables = _iter_focus_tables(
-                    rechunk(windows, _RENDER_CHUNK_ROWS),
-                    tags_by_interval=tags_by_interval,
-                    accounts=self._accounts,
-                    resources=resources_by_id,
-                    billing_period=period,
-                    invoice_id=self.invoice_id(period[0]),
-                    row_offset=0,
-                )
-                self._write_period(period, self._with_marketplace_rows(period, tables))
+                if self.granularity == "daily":
+                    tables: Iterable[pa.Table] = self._daily_usage_tables(
+                        period,
+                        anchored,
+                        width,
+                        tags_by_interval=tags_by_interval,
+                        resources=resources_by_id,
+                    )
+                else:
+                    windows = iter_hourly_windows(
+                        anchored,
+                        period[0],
+                        period[1],
+                        width,
+                        row_columns=_ROW_COLUMNS,
+                        sort_key=_HOURLY_SORT_KEY,
+                    )
+                    tables = _iter_focus_tables(
+                        rechunk(windows, _RENDER_CHUNK_ROWS),
+                        tags_by_interval=tags_by_interval,
+                        accounts=self._accounts,
+                        resources=resources_by_id,
+                        billing_period=period,
+                        invoice_id=self.invoice_id(period[0]),
+                        row_offset=0,
+                    )
+                self._write_period(period, self._period_tables(period, tables))
 
             write_focus_thinness_readme(
                 self.output_dir / _FOCUS_OUTPUT_DIRNAME,
@@ -2019,7 +2222,7 @@ class FocusObserver(Observer):
                 tags_by_interval=tags_by_interval,
                 resources=resources_by_id,
             )
-            self._write_period(period, self._with_marketplace_rows(period, tables))
+            self._write_period(period, self._period_tables(period, tables))
 
         write_focus_thinness_readme(
             self.output_dir / _FOCUS_OUTPUT_DIRNAME,
@@ -2028,21 +2231,104 @@ class FocusObserver(Observer):
             has_marketplace=bool(self._marketplace),
         )
 
-    def _with_marketplace_rows(
+    def _period_tables(
         self, period: tuple[datetime, datetime], tables: Iterable[pa.Table]
     ) -> Iterator[pa.Table]:
-        """Yield a period's tables, then its AWS Marketplace rows as one more table.
+        """Finish a period's table stream for the configured granularity.
+
+        The hourly renderer already assigns ``InvoiceDetailId`` as it builds
+        each block, so its stream passes through untouched. A daily stream has
+        been rolled up (which merges and reorders rows), so its IDs are
+        reassigned here, in one pass, in row order.
+
+        Args:
+            period: The billing period's ``(start, exclusive end)``.
+            tables: The period's rendered tables, without Marketplace rows.
+
+        Returns:
+            The stream :meth:`_write_period` should write.
+        """
+        with_marketplace = self._with_marketplace_rows(
+            period,
+            tables,
+            daily=self.granularity == "daily",
+        )
+        if self.granularity != "daily":
+            return with_marketplace
+        return _renumber_invoice_details(with_marketplace, self.invoice_id(period[0]))
+
+    def _daily_usage_tables(
+        self,
+        period: tuple[datetime, datetime],
+        anchored: pl.DataFrame,
+        width: timedelta,
+        *,
+        tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
+        resources: Mapping[str, Resource],
+    ) -> Iterator[pa.Table]:
+        """Render one period's on-demand usage as one rolled-up table per day window.
+
+        Each day-aligned window is expanded, rendered and then rolled up before
+        the next one is built, so at most one window of hourly rows is resident
+        at a time -- the same bound the hourly path keeps per chunk.
+
+        Args:
+            period: The billing period's ``(start, exclusive end)``.
+            anchored: Anchored intervals from :func:`curgen.hourly.anchored_intervals`.
+            width: Preferred window width.
+            tags_by_interval: Tags in force for each interval.
+            resources: Live world resources, for display names.
+
+        Yields:
+            One rolled-up table per non-empty day-aligned window.
+        """
+        invoice_id = self.invoice_id(period[0])
+        for window_start, window_end in iter_day_aligned_windows(period[0], period[1], width):
+            windows = iter_hourly_windows(
+                anchored,
+                window_start,
+                window_end,
+                width,
+                row_columns=_ROW_COLUMNS,
+                sort_key=_HOURLY_SORT_KEY,
+            )
+            chunk = _concat_tables(
+                _iter_focus_tables(
+                    rechunk(windows, _RENDER_CHUNK_ROWS),
+                    tags_by_interval=tags_by_interval,
+                    accounts=self._accounts,
+                    resources=resources,
+                    billing_period=period,
+                    invoice_id=invoice_id,
+                    row_offset=0,
+                )
+            )
+            if chunk is not None:
+                yield _roll_up_daily(chunk)
+
+    def _with_marketplace_rows(
+        self,
+        period: tuple[datetime, datetime],
+        tables: Iterable[pa.Table],
+        *,
+        daily: bool = False,
+    ) -> Iterator[pa.Table]:
+        """Yield a period's tables, then its AWS Marketplace rows as more tables.
 
         Marketplace charges never pass through commitment allocation, so they
         are rendered after the period's usage and commitment rows, numbered
         on from them. A run without subscriptions passes ``tables`` through.
+        With daily granularity they are rendered a day-aligned window at a time
+        and rolled up like any other hourly charge, so a monthly fee still
+        passes through and an hourly subscription becomes one row per day.
 
         Args:
             period: The billing period's ``(start, exclusive end)``.
             tables: The period's other tables, in row order.
+            daily: Whether to roll the Marketplace rows up to one row per day.
 
         Yields:
-            The period's tables, then the Marketplace table if it has rows.
+            The period's tables, then the Marketplace tables if they have rows.
         """
         row_offset = 0
         for table in tables:
@@ -2052,6 +2338,24 @@ class FocusObserver(Observer):
             return
         start = max(_ensure_utc(period[0]), self._sim_start)
         end = min(_ensure_utc(period[1]), self._sim_end)
+        if daily:
+            for window_start, window_end in iter_day_aligned_windows(
+                start, end, _COMMITMENT_IDLE_WINDOW
+            ):
+                rows = [
+                    _marketplace_row_values(charge, accounts=self._accounts)
+                    for charge in marketplace_charges(self._marketplace, window_start, window_end)
+                ]
+                if rows:
+                    yield _roll_up_daily(
+                        _build_commitment_focus_table(
+                            rows,
+                            billing_period=period,
+                            invoice_id=self.invoice_id(period[0]),
+                            row_offset=0,
+                        )
+                    )
+            return
         rows = [
             _marketplace_row_values(charge, accounts=self._accounts)
             for charge in marketplace_charges(self._marketplace, start, end)
@@ -2083,7 +2387,7 @@ class FocusObserver(Observer):
                 commitment.commitment_id: commitment
                 for commitment in self.commitment_ledger.commitments
             },
-            sku_index=_build_sku_index(items),
+            sku_index=_build_sku_index(items, self.pricing_loader),
             line_items=items,
         )
 
@@ -2105,6 +2409,11 @@ class FocusObserver(Observer):
         plan fees and unused-reservation rows. The period's monthly reservation
         fees follow the last window.
 
+        The daily granularity steps day-aligned windows and rolls each window's
+        rows up before yielding them, so a UTC day is never split across two
+        tables and a rolled row always covers one whole day's charges. The
+        monthly reservation fees are longer than a day, so they pass through.
+
         Args:
             period: The billing period's ``(start, exclusive end)``.
             width: Allocation window width.
@@ -2113,20 +2422,24 @@ class FocusObserver(Observer):
             resources: Live world resources, for display names.
 
         Yields:
-            One table per non-empty window, then the period's monthly
-            reservation fee rows.
+            One table per non-empty window (rolled up when daily), then the
+            period's monthly reservation fee rows.
         """
         start = max(period[0], self._sim_start)
         end = min(period[1], self._sim_end)
         if start >= end:
             return
 
+        daily = self.granularity == "daily"
         accumulator = PeriodRIAccumulator(period_start=start, period_end=end)
         invoice_id = self.invoice_id(period[0])
         row_offset = 0
-        window_start = start
-        while window_start < end:
-            window_end = min(window_start + width, end)
+        windows: Iterator[tuple[datetime, datetime]] = (
+            iter_day_aligned_windows(start, end, width)
+            if daily
+            else _iter_hourly_period_windows(start, end, width)
+        )
+        for window_start, window_end in windows:
             hourly_rows = build_window_usage_rows(
                 context.line_items,
                 self.pricing_loader,
@@ -2158,8 +2471,7 @@ class FocusObserver(Observer):
                     row_offset=row_offset,
                 )
                 row_offset += table.num_rows
-                yield table
-            window_start = window_end
+                yield _roll_up_daily(table) if daily else table
 
         monthly_rows = _monthly_ri_purchase_rows(
             accumulator.finalize(), context=context, accounts=self._accounts

@@ -27,9 +27,12 @@ FOCUS output is opt-in; the [schema reference](reference/schema.md) shows which 
 populates. Two spec versions are supported, 1.4 (65 columns, 55 populated) and 1.5 (69 columns, 55
 populated), with 1.5 the default. `FocusObserver` renders one or more selected versions when you
 pass `curgen run --focus` (or set `output.focus_enabled`), into monthly partitions under `focus/`;
-`--focus-version 1.4` (repeatable) or `output.focus_versions` selects others. `curgen query` then
-exposes a `focus` view onto the highest version present, plus `focus_v1_4` / `focus_v1_5` for
-whichever files exist.
+`--focus-version 1.4` (repeatable) or `output.focus_versions` selects others. Rows are hourly by
+default; `--focus-granularity daily` or `output.focus_granularity: daily` rolls each one-hour
+charge period up to its UTC day. `ServiceName` follows the AWS product code, so every row billed
+under `AmazonEC2` — EBS, NAT Gateway and EKS node-group rows included — is `Amazon Elastic Compute
+Cloud`. `curgen query` then exposes a `focus` view onto the highest version present, plus
+`focus_v1_4` / `focus_v1_5` for whichever files exist.
 
 ### Ground truth / answer key
 The **expected-cost record** of a run: for every resource transition, what it cost and why, and for

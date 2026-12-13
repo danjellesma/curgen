@@ -35,32 +35,32 @@ from curgen.zones import region_availability_zones, resolve_availability_zone
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PRICING_JSON = REPO_ROOT / "pricing" / "aws_pricing.json"
 PRICING_SOURCE = REPO_ROOT / "src" / "curgen" / "pricing.py"
+EXPANSION_SOURCE = REPO_ROOT / "src" / "curgen" / "expansion.py"
 
+#: The AWS product codes CUR 2.0 emits as ``line_item_product_code``, one entry
+#: per FOCUS service identity. Read from the resolver's own literals below, so a
+#: new product code cannot be emitted without a FOCUS identity.
 EXPECTED_SERVICE_KEYS = frozenset(
     {
-        "ec2",
-        "elb",
-        "ebs",
-        "lambda",
-        "dynamodb",
-        "eks_cluster",
-        "eks_nodegroup",
-        "ecs_service",
-        "ecs_task",
-        "elasticache",
-        "redshift",
-        "opensearch",
-        "rds",
-        "s3",
-        "sqs",
-        "sns",
-        "natgateway",
-        "cloudfront",
-        "cloudwatchlogs",
-        "kms",
-        "apigateway",
-        "secretsmanager",
-        "bedrock",
+        "AmazonEC2",
+        "AWSELB",
+        "AWSLambda",
+        "AmazonDynamoDB",
+        "AmazonEKS",
+        "AmazonECS",
+        "AmazonElastiCache",
+        "AmazonRedshift",
+        "AmazonES",
+        "AmazonRDS",
+        "AmazonS3",
+        "AWSQueueService",
+        "AmazonSNS",
+        "AmazonCloudFront",
+        "AmazonCloudWatch",
+        "AWSKMS",
+        "AmazonApiGateway",
+        "AWSSecretsManager",
+        "AmazonBedrock",
     }
 )
 
@@ -208,15 +208,17 @@ def _pricing_unit_spellings() -> set[str]:
 
 
 class TestServiceIdentity:
-    """Every resource type resolves to a valid, non-empty FOCUS identity."""
+    """Every AWS product code resolves to a valid, non-empty FOCUS identity."""
 
-    def test_keys_cover_the_supported_resource_types(self) -> None:
-        """The table is keyed by exactly the resource types the plan covers."""
+    def test_keys_cover_the_product_codes_cur_2_0_emits(self) -> None:
+        """The table is keyed by exactly the product codes ``expansion.py`` emits."""
+        emitted = set(re.findall(r'product_code="([^"]+)"', EXPANSION_SOURCE.read_text()))
+        assert frozenset(FOCUS_SERVICE_INFO) == frozenset(emitted)
         assert frozenset(FOCUS_SERVICE_INFO) == EXPECTED_SERVICE_KEYS
-        assert len(FOCUS_SERVICE_INFO) == 23
+        assert len(FOCUS_SERVICE_INFO) == 19
 
     def test_every_service_identity_is_populated(self) -> None:
-        """Name, category and subcategory are non-empty for all 23 keys."""
+        """Name, category and subcategory are non-empty for all 19 keys."""
         for key, info in FOCUS_SERVICE_INFO.items():
             assert info.name.strip(), key
             assert info.category.strip(), key
@@ -240,24 +242,29 @@ class TestServiceIdentity:
                 offending.append((key, info.category, info.subcategory))
         assert not offending, offending
 
-    def test_services_sharing_a_cur_product_code_stay_distinct(self) -> None:
-        """NAT Gateway and EC2 both bill under AmazonEC2 but differ in FOCUS."""
-        assert focus_service_info("ec2").name != focus_service_info("natgateway").name
+    def test_every_amazon_ec2_product_line_is_one_service(self) -> None:
+        """EBS, NAT Gateway and EKS nodes bill as EC2, so they name EC2."""
+        info = focus_service_info("AmazonEC2")
+        assert (info.name, info.category, info.subcategory) == (
+            "Amazon Elastic Compute Cloud",
+            "Compute",
+            "Virtual Machines",
+        )
 
-    def test_unknown_resource_type_falls_back_conformantly(self) -> None:
-        """An unknown type gets the Other / Other (Other) identity, not an error."""
-        info = focus_service_info("quantum_widget")
+    def test_unknown_product_code_falls_back_conformantly(self) -> None:
+        """An unknown code gets the Other / Other (Other) identity, not an error."""
+        info = focus_service_info("QuantumWidget")
         assert info.name
         assert info.category == "Other"
         assert info.subcategory == "Other (Other)"
 
-    def test_lookup_is_case_and_separator_insensitive(self) -> None:
-        """Resource-type spellings with '-' or capitals resolve to the same row."""
-        assert focus_service_info("EKS-CLUSTER") == focus_service_info("eks_cluster")
+    def test_lookup_is_case_insensitive(self) -> None:
+        """A product code spelled with different capitalisation resolves the same."""
+        assert focus_service_info("AmazonECS") == focus_service_info("amazonecs")
 
     def test_kms_decision_is_secret_management(self) -> None:
         """KMS maps to Security / Secret Management (documented decision)."""
-        info = focus_service_info("kms")
+        info = focus_service_info("AWSKMS")
         assert info.category == "Security"
         assert info.subcategory == "Secret Management"
 
@@ -372,7 +379,7 @@ class TestExpansionIntegration:
         ledger.close_all(t0 + timedelta(hours=1))
 
         meta = get_interval_focus_metadata(ledger.closed_intervals[0], PricingLoader())
-        expected = focus_service_info("ec2")
+        expected = focus_service_info("AmazonEC2")
         assert meta.service_name == expected.name == "Amazon Elastic Compute Cloud"
         assert meta.service_category == expected.category == "Compute"
         assert meta.service_subcategory == expected.subcategory == "Virtual Machines"

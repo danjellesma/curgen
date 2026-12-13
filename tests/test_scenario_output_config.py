@@ -131,6 +131,30 @@ class TestFocusVersionConfig:
         assert config.focus_enabled is False
 
 
+class TestFocusGranularityConfig:
+    """FOCUS row granularity defaults to hourly and accepts daily."""
+
+    def test_defaults_to_hourly(self) -> None:
+        assert OutputConfig().focus_granularity == "hourly"
+
+    def test_daily_is_accepted(self) -> None:
+        assert OutputConfig(focus_granularity="daily").focus_granularity == "daily"
+
+    def test_unknown_granularity_is_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="focus_granularity"):
+            OutputConfig(focus_granularity="weekly")  # type: ignore[arg-type]
+
+    def test_granularity_is_ignored_unless_focus_is_enabled(self) -> None:
+        """Setting a granularity alone does not turn FOCUS output on."""
+        config = OutputConfig(focus_granularity="daily")
+        assert config.focus_enabled is False
+
+    def test_granularity_is_independent_of_cur_aggregation(self) -> None:
+        """Daily FOCUS never changes how CUR renders."""
+        config = OutputConfig(focus_granularity="daily")
+        assert config.cur.aggregation_enabled is False
+
+
 class TestCUROutputConfig:
     """Test CUR-specific output configuration."""
 

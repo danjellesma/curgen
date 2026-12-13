@@ -101,12 +101,16 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
 
 - **Aggregated output mixes daily and hourly rows in one file.** AWS exports use one granularity.
   See [Daily aggregation](OUTPUT_FORMAT_SPEC.md#daily-aggregation).
-- **FOCUS is opt-in and always hourly.** It ignores `--fidelity aggregated`. Two spec versions are
+- **FOCUS is opt-in and hourly by default.** It has its own `--focus-granularity daily`
+  (`output.focus_granularity`) and never follows `--fidelity aggregated`; the two are independent.
+  Daily rolls each one-hour charge period up to its UTC day and leaves one-off or longer rows
+  alone. Two spec versions are
   supported, 1.4 (65 columns: 55 populated, 10 null) and 1.5 (69 columns: 55 populated, 14 null),
   with 1.5 the default; `--focus-version` selects others and is repeatable. The columns for
   features CURGen does not model (split cost allocation, capacity reservations, contracts,
-  corrections) are present but null. It emits no tax, credit, refund or adjustment rows, and its
-  service names follow the resource rather than the AWS product code. See
+  corrections) are present but null. It emits no tax, credit, refund or adjustment rows. Service
+  names follow the AWS product code, so EBS, NAT Gateway and EKS node-group rows are all
+  `Amazon Elastic Compute Cloud`, as in AWS's own FOCUS export. See
   [Known gaps](OUTPUT_FORMAT_SPEC.md#known-gaps).
 - **There is no CSV output.** CUR 2.0 is Parquet only. CloudTrail and inventory outputs were
   removed to keep CURGen focused on billing data. The tag `pre-cloudtrail-inventory-removal` marks

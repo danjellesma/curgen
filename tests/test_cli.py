@@ -455,6 +455,7 @@ class TestManifestOutputBlock:
             },
             "focus_enabled": False,
             "focus_versions": [],
+            "focus_granularity": None,
             "focus_files": [],
         }
 
@@ -466,6 +467,7 @@ class TestManifestOutputBlock:
         assert output["ground_truth_enabled"] is False
         assert output["focus_enabled"] is False
         assert output["focus_versions"] == []
+        assert output["focus_granularity"] is None
         assert output["focus_files"] == []
 
     def test_fidelity_aggregated_is_recorded(self, scenario_path: str, tmp_path: Path) -> None:
@@ -488,10 +490,31 @@ class TestManifestOutputBlock:
 
         assert output["focus_enabled"] is True
         assert output["focus_versions"] == ["1.5"]
+        assert output["focus_granularity"] == "hourly"
         assert output["focus_files"] == self._focus_files(run_dir)
         assert output["focus_files"], "a focused run should list its FOCUS parquet files"
         assert all((run_dir / path).is_file() for path in output["focus_files"])
         assert all(Path(path).name == focus_filename("1.5") for path in output["focus_files"])
+
+    def test_focus_granularity_implies_focus(self, scenario_path: str, tmp_path: Path) -> None:
+        """--focus-granularity daily alone turns FOCUS on and is recorded."""
+        run_dir = self._run(scenario_path, tmp_path, "--focus-granularity", "daily")
+        output = self._manifest(run_dir)["output"]
+
+        assert output["focus_enabled"] is True
+        assert output["focus_versions"] == ["1.5"]
+        assert output["focus_granularity"] == "daily"
+        assert output["focus_files"] == self._focus_files(run_dir)
+
+    def test_no_focus_wins_over_focus_granularity(self, scenario_path: str, tmp_path: Path) -> None:
+        """--no-focus still disables FOCUS, so granularity is reported as null."""
+        run_dir = self._run(scenario_path, tmp_path, "--focus-granularity", "daily", "--no-focus")
+        output = self._manifest(run_dir)["output"]
+
+        assert output["focus_enabled"] is False
+        assert output["focus_versions"] == []
+        assert output["focus_granularity"] is None
+        assert output["focus_files"] == []
 
     def test_focus_version_implies_focus(self, scenario_path: str, tmp_path: Path) -> None:
         """--focus-version 1.4 alone turns FOCUS on and records that version."""
@@ -538,7 +561,8 @@ class TestManifestOutputBlock:
         scenario = tmp_path / "focus_scenario.yaml"
         scenario.write_text(
             Path(scenario_path).read_text(encoding="utf-8")
-            + '\noutput:\n  focus_enabled: true\n  focus_versions: ["1.4"]\n',
+            + '\noutput:\n  focus_enabled: true\n  focus_versions: ["1.4"]\n'
+            + "  focus_granularity: daily\n",
             encoding="utf-8",
         )
 
@@ -547,5 +571,6 @@ class TestManifestOutputBlock:
 
         assert output["focus_enabled"] is True
         assert output["focus_versions"] == ["1.4"]
+        assert output["focus_granularity"] == "daily"
         assert output["focus_files"] == self._focus_files(run_dir)
         assert all(Path(path).name == focus_filename("1.4") for path in output["focus_files"])

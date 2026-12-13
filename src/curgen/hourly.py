@@ -46,6 +46,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "anchored_intervals",
+    "iter_day_aligned_windows",
     "iter_hourly_windows",
     "rechunk",
     "window_width",
@@ -53,6 +54,7 @@ __all__ = [
 
 _HOUR = timedelta(hours=1)
 _HOUR_MICROSECONDS = 3_600_000_000
+_DAY = timedelta(days=1)
 
 
 def anchored_intervals(usage: Sequence[Any], dtype: Mapping[str, Any]) -> pl.DataFrame:
@@ -111,6 +113,43 @@ def window_width(intervals: pl.DataFrame, target_rows: int = DEFAULT_ROW_GROUP_S
     total_rows = cast("int", intervals["n_hours"].sum())
     span_hours = -(-(last - first) // _HOUR)
     return timedelta(hours=max(1, (target_rows * span_hours) // total_rows))
+
+
+def iter_day_aligned_windows(
+    start: datetime, end: datetime, width: timedelta
+) -> Iterator[tuple[datetime, datetime]]:
+    """Step ``[start, end)`` in windows that never split a UTC day.
+
+    A daily renderer turns each window into one row per UTC day, so a day that
+    straddled two windows would emit two partial rows for the same day --
+    breaking the one-row-per-day contract and the ``usage_start`` ordering that
+    concatenating windows relies on. The first window therefore ends at the next
+    UTC midnight (a run that starts mid-day bills a partial first day), and the
+    rest are whole days, with the last clamped at ``end``. ``width`` only sets
+    how many whole days fit in a window, so the same row-group sizing logic
+    drives the hourly and daily paths.
+
+    Args:
+        start: First instant to window (UTC).
+        end: Exclusive end of the range (UTC).
+        width: Preferred window width from :func:`window_width`.
+
+    Yields:
+        Consecutive ``(window_start, window_end)`` pairs covering ``[start, end)``.
+    """
+    if start >= end:
+        return
+    first_midnight = start.replace(hour=0, minute=0, second=0, microsecond=0) + _DAY
+    first_end = min(first_midnight, end)
+    if first_end > start:
+        yield start, first_end
+        start = first_end
+    days = max(1, int(width.total_seconds() // 86400))
+    step = timedelta(days=days)
+    while start < end:
+        window_end = min(start + step, end)
+        yield start, window_end
+        start = window_end
 
 
 def iter_hourly_windows(
