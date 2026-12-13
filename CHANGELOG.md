@@ -6,6 +6,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### AWS Support plan fees
+
+- **A scenario can now simulate an AWS Support plan fee**
+  ([#59](https://github.com/danjellesma/curgen/issues/59)) with a top-level `support:` block:
+  `plan` (`none`, `developer`, `business`, `enterprise_on_ramp` or `enterprise`), an optional
+  `billing_account`, and `include_marketplace` / `include_credits`, both off by default. The block
+  is opt-in: a scenario without it is byte-identical to before, and `plan: none` bills nothing
+  either. CUR 2.0 gains one `Usage` row per billing period, billed to the billing
+  account under `AWSSupportDeveloper`, `AWSSupportBusiness` or `AWSSupportEnterprise` with usage
+  type `Dollar`, operation `Support`, quantity 1, `pricing_unit` `Dollar` and product family
+  `Support`. No new columns; the pinned schema is unchanged. The charge period is the simulated
+  part of the calendar month (`max(month start, run start)` to `min(next month, run end)`) while
+  `bill_billing_period_*` stays the full calendar month.
+- **The fee is monthly and computed on gross spend.** It is the greater of the plan's minimum
+  ($29 Developer, $100 Business, $5,500 Enterprise On-Ramp, $15,000 Enterprise) or the marginal
+  tiered percentage of the period's gross AWS charges -- taken before the scenario `discount` and
+  before credits, excluding support itself so the fee cannot compound, and excluding Marketplace
+  unless `include_marketplace: true`. Credits reduce the base only with `include_credits: true`,
+  never below zero. Developer and Business are billed per account on that account's own charges;
+  Enterprise On-Ramp and Enterprise aggregate every account under the same payer and bill the
+  billing account. The fee is not prorated, so a partial month pays a full month's plan fee.
+- **It composes with the other billing features.** A declared EDP or private-rate `discount` nets
+  the support line like any other charge -- the gross `line_item_unblended_cost` stays the plan fee,
+  the `*_net_*` columns are scaled, and one negative `EdpDiscount`/`PrivateRateDiscount` row follows
+  it -- while the fee base stays gross, so the discount never moves the tier. Support sits outside
+  the credit, refund and tax bases. Ground truth adds one `support_charge` record per billing period
+  carrying the gross base, credits applied, fee base, tier breakdown, plan minimum and both the
+  gross and net fee; hourly checkpoints exclude it, as they exclude the adjustments. FOCUS output
+  is unchanged and carries no support charge. The schedules are AWS's legacy 2026 list prices in
+  `SUPPORT_SCHEDULES` in `src/curgen/support.py`, and
+  `scenarios/teaching/support_plans.yaml` shows an Enterprise plan on a payer family with a 5% EDP
+  that nets the support line but not the fee base (gross base $158,515.20, fee $15,596.064, net
+  $14,816.2608). Pinned by `tests/test_support.py` and `tests/test_support_output.py`.
+
 ### CUR 2.0 split cost allocation data, opt-in
 
 - **CUR 2.0 can now attribute a container host's cost to its pods and tasks**

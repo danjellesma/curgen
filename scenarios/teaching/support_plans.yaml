@@ -1,0 +1,101 @@
+# AWS Support Plans Teaching Scenario
+#
+# Purpose: show how an AWS Support plan fee lands in CUR 2.0 and ground truth,
+# and two of the rules that make the fee non-obvious:
+#   1. The fee is charged on the *gross* monthly AWS spend, before any scenario
+#      discount. The discount below nets the rendered support line like any
+#      other charge -- the row's gross stays the plan fee and a negative
+#      EdpDiscount row offsets it -- but the tier the fee falls in is chosen
+#      from the undiscounted base.
+#   2. Enterprise (like Enterprise On-Ramp) is aggregated across the payer
+#      family: the member account's charges count towards the base, and the
+#      payer receives the one charge.
+#
+# What this scenario declares:
+#   - one full January (720 hours) from 2024-01-01T00:00:00;
+#   - a management account (100000000001) and a member account
+#     (100000000002) that names it as payer;
+#   - two p5.48xlarge instances in each account, running the whole month:
+#     4 * $55.04/hr * 720h = $158,515.20 of gross AWS spend;
+#   - an Enterprise support plan billed to the management account (the default
+#     billing account when exactly one account is named as payer);
+#   - a 5% EDP discount, to show the gross base and the netted support line.
+#
+# Expected numbers (us-east-1 list prices):
+#   gross AWS base            $158,515.20
+#   Enterprise tiered fee     10% of $150,000.00 = $15,000.00
+#                           +  7% of   $8,515.20 =    $596.064
+#                                                  = $15,596.064
+#   plan minimum              $15,000.00, so the tiered amount wins
+#   gross support fee         $15,596.064
+#   EDP discount (5%)            $779.8032
+#   net support fee           $14,816.2608
+#
+# The base clears the $15,000 minimum, so this scenario shows the tier maths
+# rather than the floor. Other plans priced on the same base: Developer is a
+# flat 3% with a $29 minimum; Business is 10/7/5/3% with a $100 minimum and is
+# billed per account (the management account alone would pay it); Enterprise
+# On-Ramp is a flat 10% with a $5,500 minimum and is also aggregated. Changing
+# `plan:` below changes the fee; `developer` on this base is 3% of $158,515.20,
+# well above its minimum.
+#
+# Ground truth writes one `support_charge` record per billing period with this
+# reconciliation (gross base, credits, fee base, tier breakdown, gross and net
+# fee); its hourly checkpoints exclude the support charge, as they exclude
+# credits, refunds and tax. FOCUS output does not render AWS Support.
+#
+# Shipped for tests and readers; the fee semantics are pinned by
+# `tests/test_support.py` and the rendered output by
+# `tests/test_support_output.py`.
+
+scenario_name: "Support plans"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 720  # all of January
+  accounts:
+    - id: "100000000001"
+      name: "Management"
+      regions:
+        - "us-east-1"
+    - id: "100000000002"
+      name: "Production"
+      payer_account_id: "100000000001"
+      regions:
+        - "us-east-1"
+
+baseline:
+  resources:
+    - service: ec2
+      account_id: "100000000001"
+      count: 2
+      instance_type: p5.48xlarge
+      state: running
+      tags:
+        Environment: "production"
+
+    - service: ec2
+      account_id: "100000000002"
+      count: 2
+      instance_type: p5.48xlarge
+      state: running
+      tags:
+        Environment: "production"
+
+support:
+  # Enterprise: 10% to $150K, 7% to $500K, 5% to $1M, 3% above; $15,000 minimum,
+  # aggregated across the payer family. The billing account defaults to the
+  # management account, 100000000001.
+  plan: enterprise
+
+discount:
+  type: edp
+  percent: 5
+
+output:
+  cur:
+    # Hourly rows throughout; the support charge is one row per month either way.
+    aggregation_enabled: false

@@ -33,6 +33,7 @@ running them, changing a run from the command line, and the most common edits.
 | `refunds` | no | Refunds billed back against an account and product code (see below) |
 | `tax` | no | Tax applied to the net charge base, per billing entity (see below) |
 | `discount` | no | An EDP or private-pricing discount off every service's public rate (see below) |
+| `support` | no | An AWS Support plan fee billed monthly on AWS charges (see below) |
 | `output` | no | Only `ground_truth_enabled` affects anything (see below) |
 | `scenario_name` | no | Used for the run directory name and the output banner |
 | `version` | no | Free-form |
@@ -666,6 +667,52 @@ A discount is declared, not scripted: no action changes it and it draws nothing 
 scenario's random seed, so adding one never changes any other row. A discount whose every rate is
 zero is treated as no discount at all, so it produces no empty line items.
 
+## `support`
+
+An AWS Support plan fee. AWS bills support as a monthly plan charge rather than as usage, so a
+scenario that declares one gains a single plan-fee line item per billing period in CUR 2.0 and one
+`support_charge` record in ground truth. It is off by default: without this section nothing is
+billed, and `plan: none` bills nothing either.
+
+```yaml
+support:
+  plan: enterprise            # none | developer | business | enterprise_on_ramp | enterprise
+  billing_account: "111111111111"  # optional; defaults to the payer / first account
+  include_marketplace: false
+  include_credits: false
+```
+
+| Plan | Product code | Basis | Minimum | Marginal rates |
+|---|---|---|---|---|
+| `developer` | `AWSSupportDeveloper` | Per account | $29 | 3% of all charges |
+| `business` | `AWSSupportBusiness` | Per account | $100 | 10% to $10K, 7% to $80K, 5% to $250K, 3% above |
+| `enterprise_on_ramp` | `AWSSupportEnterprise` | Payer family | $5,500 | 10% of all charges |
+| `enterprise` | `AWSSupportEnterprise` | Payer family | $15,000 | 10% to $150K, 7% to $500K, 5% to $1M, 3% above |
+
+The fee is the greater of the plan's monthly minimum and the marginal percentage of the period's
+gross AWS charges. `billing_account` names the one account the charge is billed to; it defaults to
+the account others name as their payer, or the first declared account when there is no single payer.
+Developer and Business are computed from that account's own charges, while Enterprise On-Ramp and
+Enterprise aggregate every account under the same payer: a member's spend counts towards the base
+and the payer receives the charge.
+
+The base is **gross**: taken before the scenario [`discount`](#discount), before credits, and
+excluding support itself so the fee cannot compound. Marketplace spend is excluded unless
+`include_marketplace: true`, because it is third-party spend, and credits reduce the base only with
+`include_credits: true`. The fee is a monthly figure and is not prorated, so a partial first or last
+month still pays a whole month's plan fee.
+
+A declared discount nets the rendered support line like any other charge — the row keeps its gross
+plan fee, a negative `EdpDiscount`/`PrivateRateDiscount` row offsets it, and its net columns are the
+discounted amount — but the tier is chosen from the undiscounted base, so the discount never moves
+the fee into a lower band. Support charges are outside the credit, refund and tax bases, and FOCUS
+output does not render them.
+
+The column-by-column row shape is in
+[AWS Support line items](OUTPUT_FORMAT_SPEC.md#aws-support-line-items).
+`teaching/support_plans.yaml` is the worked example: an Enterprise plan across a payer family, with
+a 5% EDP that nets the support line but not the fee base.
+
 ---
 
 ## `output`
@@ -731,6 +778,7 @@ the offending path:
   (0, 1)
 - a `discount.services` key that is not a service CURGen bills for, or a discount rate outside
   `0 <= rate < 100`
+- a `support.billing_account` that is not a declared account id
 - credits, refunds or tax in a run whose `start_date` is not on the hour
 
 Validate early and often with `--dry-run`, which loads and compiles the whole scenario without
@@ -767,6 +815,7 @@ not examples.
 | `teaching/billing_adjustments.yaml` | Two credits (filtered, expiring, carried across a month), a refund, and AWS plus Marketplace tax |
 | `teaching/edp_discount.yaml` | An EDP discount with a per-service override, applied to usage and a Savings Plan fee but not to Marketplace |
 | `teaching/commitment_anomalies.yaml` | Three labelled commitment anomalies: RI expiry, underutilised RI after rightsizing, instance-family drift missing an EC2 Instance SP |
+| `teaching/support_plans.yaml` | Enterprise support on a payer family, with a 5% EDP that nets the support line but not the fee base |
 | `archetypes/saas_startup.yaml` | Baseline + waste + patterns + anomalies + stochastic, all together |
 | `archetypes/mid_size_saas.yaml` | The same, wider service mix |
 | `scale/1k_resources.yaml` | Fastest non-trivial smoke test |

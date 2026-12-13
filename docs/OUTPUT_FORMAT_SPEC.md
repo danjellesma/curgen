@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.19
+**Version:** 3.20
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.20 | 2026-12-13 | AWS Support plan fees are simulated, opt-in via a scenario `support:` block. CUR 2.0 emits one `Usage` line per billing period (`AWSSupportDeveloper` / `AWSSupportBusiness` / `AWSSupportEnterprise`, usage type `Dollar`), computed from the period's gross AWS charges with the plan minimum; a declared EDP or private-rate discount nets the support line without changing the fee base. Ground truth adds the `support_charge` record type. FOCUS output is unchanged and does not include support. A run without a `support:` block is byte-identical. |
 | 3.19 | 2026-12-13 | CUR 2.0 can emit split cost allocation data, opt-in via `output.split_cost_allocation` / `--split-cost-allocation` (off by default). An EKS node-group hour and an ECS-on-EC2 host hour each gain one zero-cost `AmazonEKS` / `AmazonECS` row per synthesized pod or task per vCPU and GB hour, filling the eleven `split_line_item_*` columns; the host rows themselves keep them null. The split is apportioned from each host hour's amortized (effective) cost, so commitment coverage is carried through, and its `net_` pair is apportioned from the net effective cost, so a declared EDP or private-pricing discount lowers the net split without moving the gross one; `Credit`, `Refund` and `Tax` rows never enter a host's cost basis. Invoice totals are unchanged and FOCUS output is unchanged; with the flag off the run writes the same rows and Parquet bytes as before (the eleven columns were already present as typed nulls, and only their `in_scope` metadata flips to `true`). `manifest.json` records the switch, which `--split-cost-allocation` / `--no-split-cost-allocation` override. |
 | 3.18 | 2026-12-13 | EDP and private-pricing discounts are simulated: a scenario declares a `discount:` block (a default rate, per-service overrides and an `include_marketplace` opt-in). CUR 2.0 keeps the gross in `line_item_unblended_cost`, fills `discount_total_discount` and the `discount` map, makes every `*_net_*` column net of the rate and adds one negative `EdpDiscount` / `PrivateRateDiscount` line item per discounted charge (`discount` and `discount_total_discount` are now in scope); FOCUS bills the reduced price inside the charge, with `ListCost` staying public. Credits, refunds and tax compose with it: both of their bases are the charge after the discount. A run without a `discount:` block is unchanged. |
 | 3.17 | 2026-12-13 | Credits, refunds and tax are simulated. A scenario declares them under `credits:`, `refunds:` and `tax:`; CUR 2.0 emits `Credit`, `Refund` and `Tax` line items (`line_item_tax_type` is now in scope), FOCUS emits `Credit`, `Adjustment` and `Tax` rows, and ground truth adds the `billing_adjustment` record type. All three compute the money with one shared function, so their totals reconcile. A run with none of the three lists is unchanged. |
@@ -238,6 +239,40 @@ Credits are applied to *credit-eligible* charges only: AWS-entity usage and recu
 
 Both bases are the charge **after** a declared [`discount`](scenarios.md#discount), identically in CUR 2.0, FOCUS and ground truth. In CUR 2.0 that means the period's `EdpDiscount` / `PrivateRateDiscount` line items are part of the base, so a credit or tax row is computed from gross minus discount; the one exception is the discount on an upfront `Fee` / `SavingsPlanUpfrontFee`, which lowers the tax base but never the credit-eligible amount, because a fee was never eligible. Adjustment rows are never discounted themselves: their `discount`, `discount_total_discount` and net columns behave exactly as they do on a run without a discount, and `line_item_net_unblended_cost` equals `line_item_unblended_cost`.
 
+### AWS Support line items
+
+A scenario's [`support`](scenarios.md#support) block bills an AWS Support plan fee. It is off by default: no block, or `plan: none`, bills nothing.
+
+One `Usage` row is written per billing period, billed to the plan's `billing_account` (the payer by default) and rendered after that period's usage, commitment, Marketplace and adjustment rows:
+
+| Column | Support value |
+|---|---|
+| `line_item_product_code`, `product_servicecode` | `AWSSupportDeveloper`, `AWSSupportBusiness` or `AWSSupportEnterprise` |
+| `line_item_usage_type` | `Dollar` |
+| `line_item_operation` | `Support` |
+| `line_item_line_item_description` | `AWS Support (Developer)`, `AWS Support (Business)`, `AWS Support (Enterprise)` or `AWS Enterprise On Ramp` |
+| `line_item_usage_amount` | `1` |
+| `pricing_unit` | `Dollar` |
+| `line_item_unblended_cost`, `line_item_unblended_rate`, `pricing_public_on_demand_cost` | The period's plan fee |
+| `product_product_family` | `Support` |
+
+The row carries no `line_item_resource_id`. The charge period is the simulated part of the calendar month — `max(month start, run start)` to `min(next month, run end)` — while `bill_billing_period_start_date` / `_end_date` stay the full calendar month, as on every other row of the period. No new columns: the pinned schema is unchanged.
+
+The fee is the greater of the plan's monthly minimum and its marginal tiered percentage of the period's **gross** AWS charges. The schedules are AWS's legacy 2026 list prices; `SUPPORT_SCHEDULES` in `src/curgen/support.py` is their source of truth.
+
+| Plan | Product code | Basis | Minimum | Marginal rates |
+|---|---|---|---|---|
+| `developer` | `AWSSupportDeveloper` | Per account | $29 | 3% of all charges |
+| `business` | `AWSSupportBusiness` | Per account | $100 | 10% to $10K, 7% to $80K, 5% to $250K, 3% above |
+| `enterprise_on_ramp` | `AWSSupportEnterprise` | Payer family | $5,500 | 10% of all charges |
+| `enterprise` | `AWSSupportEnterprise` | Payer family | $15,000 | 10% to $150K, 7% to $500K, 5% to $1M, 3% above |
+
+The base is the period's gross charges before the scenario [`discount`](#discounts) and before credits. It always excludes support itself, so the fee cannot compound; excludes Marketplace unless `include_marketplace: true`; and is net of credits only when `include_credits: true`, never below zero. Developer and Business use the billing account's own charges, while Enterprise On-Ramp and Enterprise aggregate every account under the same payer and bill the one charge to the billing account. The fee is a **monthly** figure and is not prorated, even when the charge period covers only part of a month.
+
+A declared discount nets the support line like any other charge: gross `line_item_unblended_cost` stays the plan fee, every `*_net_*` column is scaled by `1 - rate`, `discount_total_discount` and the `discount` map are filled, and one negative `EdpDiscount` / `PrivateRateDiscount` row follows it. The fee base itself stays gross, so the discount never moves which tier the fee lands in.
+
+Support rows are outside the [credit, refund and tax](#credit-refund-and-tax-line-items) bases: a credit never pays for a support fee and a tax entry never taxes one. Hourly ground-truth checkpoints exclude the charge as well; its `support_charge` record (§2) is the answer key. FOCUS output does not include support at all (see [Known gaps](#known-gaps)).
+
 ### Write Settings
 
 From `src/curgen/parquet_writer.py` (`DEFAULT_COMPRESSION`, `DEFAULT_ZSTD_LEVEL`, `DEFAULT_ROW_GROUP_SIZE`):
@@ -271,8 +306,11 @@ From `src/curgen/parquet_writer.py` (`DEFAULT_COMPRESSION`, `DEFAULT_ZSTD_LEVEL`
 | API Gateway | `AmazonApiGateway` |
 | Secrets Manager | `AWSSecretsManager` |
 | Bedrock | `AmazonBedrock` |
+| AWS Support (Developer) | `AWSSupportDeveloper` (usage type `Dollar`) |
+| AWS Support (Business) | `AWSSupportBusiness` (usage type `Dollar`) |
+| AWS Support (Enterprise / Enterprise On-Ramp) | `AWSSupportEnterprise` (usage type `Dollar`) |
 
-Source: `product_code=` assignments in `src/curgen/expansion.py`. AWS Marketplace rows carry the listing's own product code instead (see [AWS Marketplace line items](#aws-marketplace-line-items)).
+Source: `product_code=` assignments in `src/curgen/expansion.py`. AWS Marketplace rows carry the listing's own product code instead (see [AWS Marketplace line items](#aws-marketplace-line-items)), and the three AWS Support codes come from `SUPPORT_SCHEDULES` in `src/curgen/support.py` rather than `expansion.py`.
 
 EBS is not an AWS product code. AWS bills EBS storage, provisioned IOPS and provisioned throughput under `AmazonEC2`, and CURGen does the same, so a `line_item_product_code` rollup shows a single EC2 figure. Those rows keep product family `Storage`, while EC2 instance rows are `Compute Instance`.
 
@@ -435,6 +473,7 @@ FOCUS output is complete for what CURGen simulates. Everything below follows fro
 | `CapacityReservationId`, `CapacityReservationStatus` | Capacity reservations are not modelled. |
 | `ContractApplied` | CURGen applies a scenario-level discount rate rather than modelling contract commitments, so there is no contract for a charge to reference (see [Discounts](#discounts)). |
 | `CommitmentProgramEligibilityDetails` | Not populated. CURGen does not publish which commitment programs each usage row is eligible for, even though the Reserved Instances and Savings Plans it does model are applied correctly. |
+| AWS Support charges | The optional `support:` plan fee is CUR 2.0 and ground-truth only; FOCUS output carries no support charge, so a FOCUS-only total is the usage bill without it. |
 
 **Charge categories.** Rows are `Usage` and `Purchase` (see [Commitment charges](#commitment-charges)), plus `Credit`, `Adjustment` and `Tax` when the scenario declares credits, refunds or tax (see [Credit, refund and tax charges](#credit-refund-and-tax-charges)). `ChargeClass` stays null everywhere, because CURGen never corrects a closed billing period.
 
@@ -670,6 +709,39 @@ All Marketplace records also carry `subscription_name`, `billing_entity`, `produ
 ```
 
 `category` is `credit`, `refund` or `tax`. `period` is the billing period's first day. `amount` is signed: negative for credits and refunds, positive for tax. `tax_type` is set on tax records only, and `resource_id` on refund records that declare one. Hourly checkpoints keep their meaning: their totals are the run's charges *before* adjustments, and these records carry the adjustments themselves. A refund that names a resource which never billed to its account and product code fails the run.
+
+**Support Charge:** a scenario with a [`support`](scenarios.md#support) plan adds one record per billing period, carrying the whole reconciliation — the gross base, any credits applied, the fee base the tiers saw, the marginal breakdown, the plan minimum and both the gross and net fee:
+
+```json
+{
+  "timestamp": "2024-01-01T00:00:00+00:00",
+  "event_type": "support_charge",
+  "resource_id": "100000000001",
+  "resource_type": "support",
+  "cost_delta": 14816.2608,
+  "cause": "support_plan",
+  "plan": "enterprise",
+  "billing_account": "100000000001",
+  "billing_period_start": "2024-01-01T00:00:00+00:00",
+  "billing_period_end": "2024-02-01T00:00:00+00:00",
+  "gross_base": 158515.2,
+  "credits_applied": 0.0,
+  "fee_base": 158515.2,
+  "tiered_fee": 15596.064,
+  "minimum_fee": 15000.0,
+  "fee": 15596.064,
+  "discount_rate": 0.05,
+  "net_fee": 14816.2608,
+  "tiers": [
+    {"lower": 0.0, "upper": 150000.0, "rate": 0.1, "chargeable": 150000.0, "amount": 15000.0},
+    {"lower": 150000.0, "upper": 500000.0, "rate": 0.07, "chargeable": 8515.2, "amount": 596.064},
+    {"lower": 500000.0, "upper": 1000000.0, "rate": 0.05, "chargeable": 0.0, "amount": 0.0},
+    {"lower": 1000000.0, "upper": null, "rate": 0.03, "chargeable": 0.0, "amount": 0.0}
+  ]
+}
+```
+
+`tiers` lists every band of the plan's schedule, used or not, so `fee` is visible as its sum or the plan minimum, whichever is greater. `fee` is gross and `net_fee` applies the scenario discount; `credits_applied` and `fee_base` differ from `gross_base` only when the scenario sets `include_credits`. Hourly checkpoints exclude the support charge, so this record is the answer key for it.
 
 ### Service-Specific Fields
 

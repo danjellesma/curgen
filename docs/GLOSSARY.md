@@ -188,6 +188,18 @@ FOCUS `Credit`/`Adjustment`/`Tax` rows and ground-truth `billing_adjustment` rec
 [Scenarios](scenarios.md#credits) and the
 [output spec](OUTPUT_FORMAT_SPEC.md#credit-refund-and-tax-line-items).
 
+### AWS Support plan
+A monthly plan fee AWS charges for support, rather than a usage charge. A scenario declares one under
+`support:` ([Scenarios](scenarios.md#support)): `developer`, `business`, `enterprise_on_ramp` or
+`enterprise`. The fee is the greater of the plan's monthly minimum ($29, $100, $5,500 or $15,000) and
+the marginal tier rate applied to the period's **gross** AWS charges, so it is computed before any
+[`discount`](scenarios.md#discount) or credit, and a declared discount nets the rendered support line
+without moving the tier the fee lands in. Developer and Business are billed per account on that
+account's own spend, while the two Enterprise plans aggregate every account under the same payer. The
+fee is monthly and not prorated, so a partial month pays a whole month's plan fee. CUR 2.0 gains one
+`Usage` row per billing period and ground truth a `support_charge` record; FOCUS output does not
+include it. See [AWS Support line items](OUTPUT_FORMAT_SPEC.md#aws-support-line-items).
+
 ### Split cost allocation
 AWS's way of attributing a container host's cost to the pods or tasks that ran on it, using the
 `split_line_item_*` columns. CURGen renders it opt-in (`output.split_cost_allocation` /
@@ -205,8 +217,8 @@ modelled.
 A YAML file describing a simulated organisation and timeline. Validated by `scenario.py` into a
 `ScenarioConfig`. Top-level keys: `scenario_name`, `version`, `company`, `simulation`, `seed`,
 `scripted_events`, `stochastic_events`, `baseline`, `patterns`, `anomalies`, `commitments`,
-`marketplace_subscriptions`, `discount`, `credits`, `refunds`, `tax`, `tagging_policy`, `output`,
-plus the two vestigial ones below.
+`marketplace_subscriptions`, `discount`, `credits`, `refunds`, `tax`, `support`, `tagging_policy`,
+`output`, plus the two vestigial ones below.
 
 ### Scripted event
 An explicit, hand-authored instruction: *"at hour 240, stop these EC2 instances"*. Carries an `hour`,

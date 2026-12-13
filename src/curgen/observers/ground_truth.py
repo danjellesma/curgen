@@ -8,6 +8,11 @@ A scenario that declares credits, refunds or tax also gets ``billing_adjustment`
 records, computed at finalize by the same function CUR 2.0 and FOCUS use. The
 hourly checkpoints keep their meaning throughout: their totals are charges
 before adjustments, and the adjustment records carry the rest.
+
+A scenario that declares an AWS Support plan gets one ``support_charge`` record
+per billing period, the answer key for the plan fee CUR 2.0 renders. Its
+checkpoints, like the adjustment ones, exclude the support charge so the record
+and the plan minimum are not double counted.
 """
 
 from __future__ import annotations
@@ -16,7 +21,7 @@ import json
 import threading
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
 
@@ -27,6 +32,7 @@ if TYPE_CHECKING:
 from curgen.adjustments import (
     AWS_BILLING_ENTITY,
     EMPTY_ADJUSTMENTS,
+    SIX_PLACES,
     AdjustmentRecord,
     BaseCostAccumulator,
     ResolvedAdjustments,
@@ -90,6 +96,12 @@ from curgen.models import (
 from curgen.observers.base import Observer
 from curgen.pricing import PricingLoader, sum_line_items
 from curgen.scenario import SimulationConfig
+from curgen.support import (
+    SupportCharge,
+    SupportPolicy,
+    compute_period_support,
+    credit_total_for_period,
+)
 from curgen.world import WorldState
 from curgen.zones import resolve_availability_zone
 
@@ -159,6 +171,7 @@ class GroundTruthObserver(Observer):
         adjustments: ResolvedAdjustments = EMPTY_ADJUSTMENTS,
         simulation: SimulationConfig | None = None,
         discount: DiscountPolicy | None = None,
+        support: SupportPolicy | None = None,
     ) -> None:
         """Initialize the GroundTruthObserver.
 
@@ -195,10 +208,16 @@ class GroundTruthObserver(Observer):
                 public-rate charges, as they always have -- but the base a
                 credit or tax is computed from is the after-discount charge, so
                 ground truth's adjustment records match CUR 2.0 and FOCUS.
+            support: The scenario's resolved AWS Support policy (see
+                :func:`curgen.support.resolve_support`), or ``None``. When set,
+                the observer collects the period's gross AWS charges and writes
+                one ``support_charge`` record per billing period, the answer key
+                for the plan fee CUR 2.0 renders.
 
         Raises:
-            ValueError: If ``adjustments`` declares entries but ``simulation``
-                is not given, since the periods could not be resolved.
+            ValueError: If ``adjustments`` declares entries or ``support`` is
+                set but ``simulation`` is not given, since the periods could not
+                be resolved.
         """
         super().__init__(output_dir, world_state)
         self.pricing_loader = pricing_loader
@@ -232,16 +251,26 @@ class GroundTruthObserver(Observer):
         #: checkpoint's total; it nets each charge into the base the
         #: adjustment calculation reads.
         self._discount = discount
-        if not adjustments.is_empty and simulation is None:
+        #: The scenario's resolved AWS Support plan, or ``None``. Its own gross
+        #: accumulator is separate from the adjustment one, whose amounts are
+        #: net of the discount.
+        self._support = support
+        if (not adjustments.is_empty or support is not None) and simulation is None:
             raise ValueError(
                 "GroundTruthObserver needs the simulation configuration to bill credits, "
-                "refunds or tax: the adjustment rows are bucketed by billing period."
+                "refunds, tax or AWS Support: the billing rows are bucketed by billing period."
             )
         #: Charges collected per (period, account, product code, entity, day),
         #: only when the scenario declares adjustments. ``None`` keeps the
         #: plain on-demand fast path untouched.
         self._base_costs: BaseCostAccumulator | None = (
             None if adjustments.is_empty else BaseCostAccumulator()
+        )
+        #: Gross AWS charges per (period, account, product code, entity, day),
+        #: only when the scenario declares a support plan. It excludes the
+        #: scenario discount because the fee base is charged on gross spend.
+        self._support_costs: BaseCostAccumulator | None = (
+            None if support is None else BaseCostAccumulator()
         )
         #: Remaining credit balances, carried from period to period.
         self._adjustment_state = initial_state(adjustments)
@@ -780,58 +809,89 @@ class GroundTruthObserver(Observer):
         hour_end: datetime,
         allocation: HourAllocationResult | None = None,
     ) -> None:
-        """Fold one hour's charges into the adjustment buckets.
+        """Fold one hour's charges into the adjustment and support buckets.
 
         Commitment-free runs price the hour from the same line items the bill
         decomposes into; a commitment-aware run reuses the allocation the
         checkpoint already computed, so ground truth keys exactly the amounts
-        CUR 2.0 renders. Does nothing unless the scenario declares adjustments.
+        CUR 2.0 renders. Does nothing unless the scenario declares adjustments
+        or a support plan.
 
-        Every amount folded in is net of the scenario's discount, at the rate
-        the matching rendered row carries, so a credit or tax applies to the
-        after-discount charge in all three outputs. The hourly checkpoints
-        themselves are unaffected: they keep reporting the public-rate charges.
+        Every amount folded into the adjustment accumulator is net of the
+        scenario's discount, at the rate the matching rendered row carries, so a
+        credit or tax applies to the after-discount charge in all three outputs.
+        The support accumulator gets the opposite: the *gross* charge, because
+        the AWS Support fee base is monthly spend before discounts. The hourly
+        checkpoints themselves are unaffected by either: they keep reporting the
+        public-rate charges.
 
         Args:
             hour_start: Start of the hour (UTC).
             hour_end: End of the hour (UTC).
             allocation: The hour's allocation, when the ledger is non-empty.
         """
-        accumulator = self._base_costs
-        if accumulator is None:
+        adjustment_costs = self._base_costs
+        support_costs = self._support_costs
+        if adjustment_costs is None and support_costs is None:
             return
         if allocation is None:
             for row in self._hourly_usage_rows(hour_start, hour_end):
-                amount = self._discounted_amount(row.quantity * row.od_rate, row.service)
-                accumulator.add(
-                    period_start=self._period_start_for(row.usage_start),
-                    account_id=row.account_id,
-                    product_code=row.product_code,
-                    billing_entity=AWS_BILLING_ENTITY,
-                    usage_date=self._ensure_utc(row.usage_start).date(),
-                    amount=amount,
-                    eligible=amount,
-                    resource_id=row.resource_id,
-                )
+                period_start = self._period_start_for(row.usage_start)
+                usage_date = self._ensure_utc(row.usage_start).date()
+                if adjustment_costs is not None:
+                    amount = self._discounted_amount(row.quantity * row.od_rate, row.service)
+                    adjustment_costs.add(
+                        period_start=period_start,
+                        account_id=row.account_id,
+                        product_code=row.product_code,
+                        billing_entity=AWS_BILLING_ENTITY,
+                        usage_date=usage_date,
+                        amount=amount,
+                        eligible=amount,
+                        resource_id=row.resource_id,
+                    )
+                if support_costs is not None:
+                    support_costs.add(
+                        period_start=period_start,
+                        account_id=row.account_id,
+                        product_code=row.product_code,
+                        billing_entity=AWS_BILLING_ENTITY,
+                        usage_date=usage_date,
+                        amount=row.quantity * row.od_rate,
+                        eligible=0,
+                    )
             return
         for allocated in allocation.allocated_rows:
-            amount = self._discounted_amount(
-                allocated.unblended_cost,
-                self._allocation_fee_service(allocated.commitment_id, allocated.service)
-                if allocated.line_item_type != "Usage"
-                else allocated.service,
-                line_item_type=allocated.line_item_type,
-            )
-            accumulator.add(
-                period_start=self._period_start_for(allocated.usage_start),
-                account_id=allocated.account_id,
-                product_code=allocated.product_code,
-                billing_entity=AWS_BILLING_ENTITY,
-                usage_date=self._ensure_utc(allocated.usage_start).date(),
-                amount=amount,
-                eligible=amount,
-                resource_id=allocated.resource_id,
-            )
+            period_start = self._period_start_for(allocated.usage_start)
+            usage_date = self._ensure_utc(allocated.usage_start).date()
+            if adjustment_costs is not None:
+                amount = self._discounted_amount(
+                    allocated.unblended_cost,
+                    self._allocation_fee_service(allocated.commitment_id, allocated.service)
+                    if allocated.line_item_type != "Usage"
+                    else allocated.service,
+                    line_item_type=allocated.line_item_type,
+                )
+                adjustment_costs.add(
+                    period_start=period_start,
+                    account_id=allocated.account_id,
+                    product_code=allocated.product_code,
+                    billing_entity=AWS_BILLING_ENTITY,
+                    usage_date=usage_date,
+                    amount=amount,
+                    eligible=amount,
+                    resource_id=allocated.resource_id,
+                )
+            if support_costs is not None:
+                support_costs.add(
+                    period_start=period_start,
+                    account_id=allocated.account_id,
+                    product_code=allocated.product_code,
+                    billing_entity=AWS_BILLING_ENTITY,
+                    usage_date=usage_date,
+                    amount=allocated.unblended_cost,
+                    eligible=0,
+                )
         for tally in allocation.ri_tallies:
             key = (self._period_start_for(tally.usage_start), tally.commitment_id)
             entry = self._ri_recurring_fees.get(key)
@@ -843,20 +903,35 @@ class GroundTruthObserver(Observer):
             else:
                 entry[1] += tally.total_recurring_fee
         for fee in (*allocation.sp_recurring_fee_rows, *allocation.upfront_fee_rows):
-            amount = self._discounted_amount(
-                fee.unblended_cost,
-                self._allocation_fee_service(fee.commitment_id, fee.service),
-            )
-            eligible = Decimal(0) if fee.line_item_type in _UPFRONT_FEE_LINE_ITEM_TYPES else amount
-            accumulator.add(
-                period_start=self._period_start_for(fee.usage_start),
-                account_id=fee.account_id,
-                product_code=fee.product_code,
-                billing_entity=AWS_BILLING_ENTITY,
-                usage_date=self._ensure_utc(fee.usage_start).date(),
-                amount=amount,
-                eligible=eligible,
-            )
+            period_start = self._period_start_for(fee.usage_start)
+            usage_date = self._ensure_utc(fee.usage_start).date()
+            if adjustment_costs is not None:
+                amount = self._discounted_amount(
+                    fee.unblended_cost,
+                    self._allocation_fee_service(fee.commitment_id, fee.service),
+                )
+                eligible = (
+                    Decimal(0) if fee.line_item_type in _UPFRONT_FEE_LINE_ITEM_TYPES else amount
+                )
+                adjustment_costs.add(
+                    period_start=period_start,
+                    account_id=fee.account_id,
+                    product_code=fee.product_code,
+                    billing_entity=AWS_BILLING_ENTITY,
+                    usage_date=usage_date,
+                    amount=amount,
+                    eligible=eligible,
+                )
+            if support_costs is not None:
+                support_costs.add(
+                    period_start=period_start,
+                    account_id=fee.account_id,
+                    product_code=fee.product_code,
+                    billing_entity=AWS_BILLING_ENTITY,
+                    usage_date=usage_date,
+                    amount=fee.unblended_cost,
+                    eligible=0,
+                )
 
     def _discounted_amount(
         self,
@@ -1396,19 +1471,83 @@ class GroundTruthObserver(Observer):
             "resource_id": record.resource_id,
         }
 
-    def _write_adjustment_records(self) -> None:
-        """Write every credit, refund and tax record, period by period.
+    def _support_record(
+        self, charge: SupportCharge, period: tuple[datetime, datetime]
+    ) -> dict[str, object]:
+        """Build the JSONL record for one billing period's AWS Support charge.
 
-        The amounts come from :func:`curgen.adjustments.compute_adjustments`
-        over the same base costs CUR 2.0 and FOCUS use, so the three outputs
-        reconcile. Refunds naming a resource are validated here, once every
-        hour has billed: a name that never billed fails the run before any
-        adjustment is written.
+        It carries the whole reconciliation: the gross base, any credits applied,
+        the fee base the tiers saw, the tier breakdown, the plan minimum and both
+        the gross and net fee. Checkpoints exclude the support charge, so this
+        record is the answer key for it.
+
+        Args:
+            charge: The period's computed charge.
+            period: The period's ``(start, exclusive end)``.
+
+        Returns:
+            The record to write.
+        """
+        assert self._support is not None  # guarded by finalize
+        assert self._sim_start is not None  # guarded by __init__
+        discount = self._discount
+        rate = (
+            0.0
+            if discount is None
+            else discount.rate_for(self._support.discount_service_key, marketplace=False)
+        )
+        net_fee = (charge.fee * (Decimal(1) - Decimal(str(rate)))).quantize(
+            SIX_PLACES, rounding=ROUND_HALF_UP
+        )
+        return {
+            "timestamp": max(period[0], self._sim_start).isoformat(),
+            "event_type": "support_charge",
+            "resource_id": self._support.billing_account,
+            "resource_type": "support",
+            "cost_delta": float(net_fee),
+            "cause": "support_plan",
+            "plan": charge.plan.value,
+            "billing_account": self._support.billing_account,
+            "billing_period_start": period[0].isoformat(),
+            "billing_period_end": period[1].isoformat(),
+            "gross_base": float(charge.gross_base),
+            "credits_applied": float(charge.credits_applied),
+            "fee_base": float(charge.fee_base),
+            "tiered_fee": float(charge.tiered_fee),
+            "minimum_fee": float(charge.minimum_fee),
+            "fee": float(charge.fee),
+            "discount_rate": rate,
+            "net_fee": float(net_fee),
+            "tiers": [
+                {
+                    "lower": float(tier.lower),
+                    "upper": None if tier.upper is None else float(tier.upper),
+                    "rate": float(tier.rate),
+                    "chargeable": float(tier.chargeable),
+                    "amount": float(tier.amount),
+                }
+                for tier in charge.tiers
+            ],
+        }
+
+    def _write_billing_records(self) -> None:
+        """Write every billing record, period by period.
+
+        This covers the scenario's credits, refunds and tax, whose amounts come
+        from :func:`curgen.adjustments.compute_adjustments` over the same base
+        costs CUR 2.0 and FOCUS use, and its AWS Support charge, whose fee comes
+        from :func:`curgen.support.compute_period_support` over the period's
+        gross charges. The three outputs reconcile by construction.
+
+        Refunds naming a resource are validated here, once every hour has billed:
+        a name that never billed fails the run before any record is written.
+        Each period writes its adjustment records first, then its
+        ``support_charge`` record, so the answer key's order is deterministic.
         """
         accumulator = self._base_costs
-        assert accumulator is not None  # guarded by __init__
         assert self._sim_start is not None and self._sim_end is not None
-        validate_refund_resources(self._adjustments, accumulator.resources)
+        if accumulator is not None:
+            validate_refund_resources(self._adjustments, accumulator.resources)
         commitments_by_id = self._commitments_by_id()
         for (period_start, commitment_id), (first_hour, recurring) in sorted(
             self._ri_recurring_fees.items()
@@ -1418,17 +1557,29 @@ class GroundTruthObserver(Observer):
                 continue
             assert isinstance(commitment, ReservedInstanceCommitment)
             # The monthly RIFee is billed net of the discount, like the
-            # rendered CUR 2.0 ``RIFee`` and FOCUS ``Purchase`` rows.
+            # rendered CUR 2.0 ``RIFee`` and FOCUS ``Purchase`` rows. The
+            # support base takes the gross fee, which is what the account spent.
             amount = self._discounted_amount(recurring, commitment.service)
-            accumulator.add(
-                period_start=period_start,
-                account_id=commitment.owner_account_id,
-                product_code=product_code_for_service(commitment.service),
-                billing_entity=AWS_BILLING_ENTITY,
-                usage_date=first_hour.date(),
-                amount=amount,
-                eligible=amount,
-            )
+            if accumulator is not None:
+                accumulator.add(
+                    period_start=period_start,
+                    account_id=commitment.owner_account_id,
+                    product_code=product_code_for_service(commitment.service),
+                    billing_entity=AWS_BILLING_ENTITY,
+                    usage_date=first_hour.date(),
+                    amount=amount,
+                    eligible=amount,
+                )
+            if self._support_costs is not None:
+                self._support_costs.add(
+                    period_start=period_start,
+                    account_id=commitment.owner_account_id,
+                    product_code=product_code_for_service(commitment.service),
+                    billing_entity=AWS_BILLING_ENTITY,
+                    usage_date=first_hour.date(),
+                    amount=recurring,
+                    eligible=0,
+                )
         records: list[dict[str, object]] = []
         for period in self._billing_periods:
             # The same charge list FOCUS renders, so both tax the same base.
@@ -1437,26 +1588,47 @@ class GroundTruthObserver(Observer):
                 max(period[0], self._sim_start),
                 min(period[1], self._sim_end),
             ):
-                accumulator.add(
+                if accumulator is not None:
+                    accumulator.add(
+                        period_start=period[0],
+                        account_id=charge.subscription.account_id,
+                        product_code=charge.subscription.product_code,
+                        billing_entity=MARKETPLACE_BILLING_ENTITY,
+                        usage_date=charge.start.date(),
+                        amount=self._discounted_amount(
+                            charge.amount, MARKETPLACE_SERVICE, marketplace=True
+                        ),
+                    )
+                if self._support_costs is not None:
+                    self._support_costs.add(
+                        period_start=period[0],
+                        account_id=charge.subscription.account_id,
+                        product_code=charge.subscription.product_code,
+                        billing_entity=MARKETPLACE_BILLING_ENTITY,
+                        usage_date=charge.start.date(),
+                        amount=charge.amount,
+                        eligible=0,
+                    )
+            period_records: list[AdjustmentRecord] = []
+            if accumulator is not None:
+                period_records, self._adjustment_state = compute_adjustments(
+                    self._adjustments,
                     period_start=period[0],
-                    account_id=charge.subscription.account_id,
-                    product_code=charge.subscription.product_code,
-                    billing_entity=MARKETPLACE_BILLING_ENTITY,
-                    usage_date=charge.start.date(),
-                    amount=self._discounted_amount(
-                        charge.amount, MARKETPLACE_SERVICE, marketplace=True
-                    ),
+                    period_end=period[1],
+                    run_start=self._sim_start,
+                    run_end=self._sim_end,
+                    costs=accumulator.costs,
+                    state=self._adjustment_state,
                 )
-            period_records, self._adjustment_state = compute_adjustments(
-                self._adjustments,
-                period_start=period[0],
-                period_end=period[1],
-                run_start=self._sim_start,
-                run_end=self._sim_end,
-                costs=accumulator.costs,
-                state=self._adjustment_state,
-            )
-            records.extend(self._adjustment_record(record) for record in period_records)
+                records.extend(self._adjustment_record(record) for record in period_records)
+            if self._support is not None and self._support_costs is not None:
+                support_charge = compute_period_support(
+                    self._support,
+                    costs=self._support_costs.costs,
+                    period_start=period[0],
+                    credit_total=credit_total_for_period(period_records, self._support),
+                )
+                records.append(self._support_record(support_charge, period))
         if not records:
             return
         for record in records:
@@ -1467,17 +1639,18 @@ class GroundTruthObserver(Observer):
         """Finalize and flush all output data.
 
         Writes anomaly metadata if anomaly definitions were set, then any
-        credit, refund and tax records, then closes the currently open output
-        file. The hourly checkpoints keep their meaning throughout: their
-        totals are the run's charges *before* adjustments, and the
-        ``billing_adjustment`` records carry the adjustments themselves.
+        credit, refund, tax and AWS Support billing records, then closes the
+        currently open output file. The hourly checkpoints keep their meaning
+        throughout: their totals are the run's charges *before* adjustments and
+        before the support plan fee, and the ``billing_adjustment`` and
+        ``support_charge`` records carry those themselves.
         Thread-safe: writes are serialized by a lock.
         """
         if self._anomaly_definitions:
             self.write_anomaly_metadata(self._anomaly_definitions)
 
-        if not self._adjustments.is_empty:
-            self._write_adjustment_records()
+        if not self._adjustments.is_empty or self._support is not None:
+            self._write_billing_records()
 
         with self._file_lock:
             if self.current_file is not None:

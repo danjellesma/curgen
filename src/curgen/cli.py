@@ -48,6 +48,7 @@ from curgen.scenario import (
     resolve_payer_account_ids,
 )
 from curgen.schemas import SUPPORTED_FOCUS_VERSIONS
+from curgen.support import resolve_support
 from curgen.templates import (
     TemplateError,
     UnknownTemplateError,
@@ -577,6 +578,7 @@ def run_simulation(
             adjustments=resolve_adjustments(scenario),
             simulation=scenario.simulation,
             discount=resolve_discount(scenario),
+            support=resolve_support(scenario),
         )
         if scenario.anomalies:
             ground_truth_observer.set_anomaly_definitions(scenario.anomalies)
