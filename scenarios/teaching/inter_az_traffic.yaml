@@ -1,0 +1,66 @@
+# Inter-AZ Traffic Example
+# Demonstrates scenario-declared traffic between Availability Zones and AWS's
+# two-sided regional data-transfer charge.
+#
+# A `traffic.inter_az` flow selects a source group and a destination group. The
+# director resolves each group's Availability Zones at the flow's start hour and
+# creates one synthetic billed side per direction in every distinct zone pair.
+# AWS charges `DataTransfer-Regional-Bytes` at $0.01/GB in both directions, so a
+# constant 10 GB/hour between one source zone and one destination zone bills
+# 2 x 10 GB x $0.01 = $0.20/hour.
+#
+# Pinning `availability_zone` on the baseline groups makes the pairing explicit.
+# Without a pin, each resource's zone is derived deterministically from its ID.
+
+scenario_name: "Inter-AZ Traffic"
+version: "1.0"
+company: "Acme SaaS Inc"
+seed: 42
+
+simulation:
+  start_date: "2024-03-01T00:00:00"
+  duration_hours: 48
+  accounts:
+    - id: "111122223333"
+      name: "Production"
+      regions:
+        - "us-east-1"
+
+baseline:
+  resources:
+    # Web tier in one Availability Zone.
+    - service: ec2
+      count: 2
+      instance_type: m5.large
+      state: running
+      age_days: 90
+      availability_zone: "us-east-1a"
+      tags:
+        role: web
+        env: prod
+
+    # Database tier in a different Availability Zone.
+    - service: ec2
+      count: 1
+      instance_type: r5.xlarge
+      state: running
+      age_days: 180
+      availability_zone: "us-east-1b"
+      tags:
+        role: db
+        env: prod
+
+traffic:
+  inter_az:
+    - name: web-to-db
+      from_selector: "tag:role=web"
+      to_selector: "tag:role=db"
+      gb_per_hour: 10.0
+      start_hour: 0
+      end_hour: 48
+      account_id: "111122223333"
+      pattern:
+        type: seasonal
+        amplitude: 4.0
+        period_hours: 24
+        min_gb_per_hour: 1.0

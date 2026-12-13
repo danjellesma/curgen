@@ -230,6 +230,10 @@ _ZONAL_PRODUCT_CODES = frozenset(
     {"AmazonEC2", "AmazonRDS", "AmazonElastiCache", "AmazonES", "AmazonRedshift"}
 )
 
+#: ``product_from_location_type``/``product_to_location_type`` for a modelled
+#: inter-AZ data transfer row. AWS reports the endpoint kind, not a zone letter.
+_DATA_TRANSFER_LOCATION_TYPE = "AWS Availability Zone"
+
 #: CUR 2.0 ``product_product_family`` labels for the simulated products. These
 #: are display categories that group spend the way AWS's family field does; no
 #: consumer is expected to parse their exact wording. ``AmazonEC2`` covers EC2
@@ -283,6 +287,12 @@ _INTERVAL_USAGE_DTYPE: dict[str, Any] = {
     "account_id": pl.String,
     "region": pl.String,
     "availability_zone_pin": pl.String,
+    "from_location": pl.String,
+    "from_location_type": pl.String,
+    "from_region_code": pl.String,
+    "to_location": pl.String,
+    "to_location_type": pl.String,
+    "to_region_code": pl.String,
     "start_time": pl.Datetime("us", "UTC"),
     "end_time": pl.Datetime("us", "UTC"),
     "product_code": pl.String,
@@ -373,6 +383,15 @@ class _IntervalUsage:
         availability_zone_pin: The scenario-pinned Availability Zone, or
             ``None`` when the zone is derived from the resource ID via
             :func:`curgen.zones.resolve_availability_zone`.
+        from_location: Source Availability Zone of a modelled data transfer
+            (``product_from_location``), or ``None`` for every other row.
+        from_location_type: Source location type, ``AWS Availability Zone``
+            for a data transfer.
+        from_region_code: Source region code for a data transfer.
+        to_location: Destination Availability Zone of a modelled data transfer
+            (``product_to_location``).
+        to_location_type: Destination location type for a data transfer.
+        to_region_code: Destination region code for a data transfer.
     """
 
     resource_id: str
@@ -403,6 +422,12 @@ class _IntervalUsage:
     operating_system: str = "Linux"
     tenancy: str = "Shared"
     availability_zone_pin: str | None = None
+    from_location: str | None = None
+    from_location_type: str | None = None
+    from_region_code: str | None = None
+    to_location: str | None = None
+    to_location_type: str | None = None
+    to_region_code: str | None = None
 
 
 def _ensure_utc(timestamp: datetime) -> datetime:
@@ -484,6 +509,11 @@ def _interval_usage_items(
     is_ec2 = interval.resource_type == "ec2"
     operating_system = str(interval.key[4]) if is_ec2 and len(interval.key) > 4 else "Linux"
     tenancy = str(interval.key[5]) if is_ec2 and len(interval.key) > 5 else "Shared"
+    is_data_transfer = interval.resource_type == "data_transfer"
+    from_zone = str(interval.key[4]) if is_data_transfer and len(interval.key) > 4 else None
+    to_zone = str(interval.key[5]) if is_data_transfer and len(interval.key) > 5 else None
+    from_region = str(interval.key[6]) if is_data_transfer and len(interval.key) > 6 else None
+    to_region = str(interval.key[7]) if is_data_transfer and len(interval.key) > 7 else None
     discount_rate = (
         0.0 if discount is None else discount.rate_for(interval.resource_type, marketplace=False)
     )
@@ -520,6 +550,12 @@ def _interval_usage_items(
             service=interval.resource_type,
             is_spot=(item.product_attributes.get("spot") == "True") or ("Spot" in item.usage_type),
             availability_zone_pin=interval.availability_zone,
+            from_location=from_zone,
+            from_location_type=_DATA_TRANSFER_LOCATION_TYPE if is_data_transfer else None,
+            from_region_code=from_region,
+            to_location=to_zone,
+            to_location_type=_DATA_TRANSFER_LOCATION_TYPE if is_data_transfer else None,
+            to_region_code=to_region,
         )
         for item in line_items
     ]
@@ -588,6 +624,12 @@ _DAILY_GROUP_KEY = [
     "account_id",
     "region",
     "availability_zone_pin",
+    "from_location",
+    "from_location_type",
+    "from_region_code",
+    "to_location",
+    "to_location_type",
+    "to_region_code",
     "product_code",
     "usage_type",
     "operation",
@@ -1251,6 +1293,11 @@ def _with_derived_product_columns(
             & pl.col("usage_type").str.starts_with("NatGateway")
         )
         .then(pl.lit("NAT Gateway"))
+        .when(
+            (pl.col("product_code") == "AmazonEC2")
+            & pl.col("usage_type").str.contains("DataTransfer-Regional-Bytes", literal=True)
+        )
+        .then(pl.lit("Data Transfer"))
         .otherwise(
             pl.col("product_code").replace_strict(
                 {**_PRODUCT_FAMILY_BY_PRODUCT_CODE, **_COMMITMENT_PRODUCT_FAMILIES},
@@ -1290,6 +1337,36 @@ def _with_derived_product_columns(
         .then(pl.col("instance_type").str.extract(r"^((?:db|cache)\.[^.]+|[^.]+)"))
         .otherwise(None),
         product_product_family=family,
+        product_from_location=(
+            pl.col("from_location")
+            if "from_location" in hourly.columns
+            else pl.lit(None, dtype=pl.String)
+        ),
+        product_from_location_type=(
+            pl.col("from_location_type")
+            if "from_location_type" in hourly.columns
+            else pl.lit(None, dtype=pl.String)
+        ),
+        product_from_region_code=(
+            pl.col("from_region_code")
+            if "from_region_code" in hourly.columns
+            else pl.lit(None, dtype=pl.String)
+        ),
+        product_to_location=(
+            pl.col("to_location")
+            if "to_location" in hourly.columns
+            else pl.lit(None, dtype=pl.String)
+        ),
+        product_to_location_type=(
+            pl.col("to_location_type")
+            if "to_location_type" in hourly.columns
+            else pl.lit(None, dtype=pl.String)
+        ),
+        product_to_region_code=(
+            pl.col("to_region_code")
+            if "to_region_code" in hourly.columns
+            else pl.lit(None, dtype=pl.String)
+        ),
         product_storage_class=pl.when(pl.col("product_code") == "AmazonS3")
         .then(
             pl.col("volume_type").replace_strict(

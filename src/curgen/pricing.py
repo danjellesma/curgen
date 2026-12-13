@@ -40,6 +40,11 @@ DEFAULT_HOURLY_PRICE = 0.10
 DEFAULT_BEDROCK_INPUT_PRICE = 1.0  # USD per million tokens
 DEFAULT_BEDROCK_OUTPUT_PRICE = 3.0  # USD per million tokens
 
+#: AWS's regional data-transfer rate, per GB, in each direction. The artifact
+#: carries one top-level value because AWS publishes the same $0.01/GB in every
+#: standard region and has no tier for traffic between Availability Zones.
+DEFAULT_REGIONAL_DATA_TRANSFER_PER_GB = 0.01
+
 #: CloudFront's CUR 2.0 usage types carry the edge-geography prefix rather than
 #: the AWS region code (``US-DataTransfer-Out-Bytes``, ``EU-Requests-Tier2-HTTPS``).
 #: The region-to-geography table matches the one recorded in
@@ -3266,6 +3271,85 @@ class PricingLoader:
                 fifo_topic=fifo_topic,
             )
         )
+
+    def get_regional_data_transfer_rate(self, region: str = "us-east-1") -> float:
+        """Return AWS's per-GB regional data-transfer rate for ``region``.
+
+        The rate is a top-level artifact key (``data_transfer.regional_per_gb``)
+        rather than a per-service, per-region one: AWS charges the same $0.01/GB
+        in every standard region, with no volume tiers, for traffic between
+        Availability Zones of one region. A missing or invalid value records a
+        pricing fallback and returns the published default, so a degraded
+        snapshot still bills at a real rate rather than zero.
+
+        Args:
+            region: AWS region code, used only to key the recorded fallback.
+
+        Returns:
+            The rate in USD per GB.
+        """
+        found, reason, node = self._traverse_root("data_transfer", "regional_per_gb")
+        if not found or node is None:
+            self._record_fallback(
+                "data_transfer",
+                region,
+                "data_transfer.regional_per_gb",
+                DEFAULT_REGIONAL_DATA_TRANSFER_PER_GB,
+                reason=reason,
+            )
+            return DEFAULT_REGIONAL_DATA_TRANSFER_PER_GB
+        try:
+            rate = float(node)
+        except (TypeError, ValueError) as e:
+            self._record_fallback(
+                "data_transfer",
+                region,
+                "data_transfer.regional_per_gb",
+                DEFAULT_REGIONAL_DATA_TRANSFER_PER_GB,
+                reason=f"invalid value: {e}",
+            )
+            return DEFAULT_REGIONAL_DATA_TRANSFER_PER_GB
+        if rate <= 0:
+            self._record_fallback(
+                "data_transfer",
+                region,
+                "data_transfer.regional_per_gb",
+                DEFAULT_REGIONAL_DATA_TRANSFER_PER_GB,
+                reason=f"invalid value: {rate!r}",
+            )
+            return DEFAULT_REGIONAL_DATA_TRANSFER_PER_GB
+        return rate
+
+    def price_regional_data_transfer(
+        self,
+        gb_per_hour: float,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Price one side of an inter-AZ data transfer for one hour.
+
+        AWS bills ``DataTransfer-Regional-Bytes`` in both directions at the
+        same per-GB rate, so a flow is rendered as two of these line items,
+        one pinned to each Availability Zone. There is no hourly fee and no
+        tier, so this always returns exactly one line item.
+
+        Args:
+            gb_per_hour: One-way GB this side of the connection billed this hour.
+            region: AWS region code the transfer happens in.
+
+        Returns:
+            A single :class:`LineItem` denominated in GB.
+        """
+        rate = self.get_regional_data_transfer_rate(region)
+        return [
+            LineItem(
+                usage_type=regional("DataTransfer-Regional-Bytes", region),
+                operation="DataTransfer-Regional",
+                unit="GB",
+                quantity=Decimal(str(gb_per_hour)),
+                rate=Decimal(str(rate)),
+                product_attributes={"region": region, "service": "data_transfer"},
+            )
+        ]
 
     def price_natgateway(
         self,

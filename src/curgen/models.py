@@ -97,6 +97,35 @@ class Resource(BaseModel):
     )
 
 
+class DataTransferResource(Resource):
+    """One side of a modelled inter-Availability-Zone data transfer flow.
+
+    AWS bills regional data transfer from both ends of a connection: the
+    sender pays ``DataTransfer-Regional-Bytes`` in its own Availability Zone
+    and the receiver pays the same metered rate in its own zone. A flow
+    therefore creates two of these synthetic resources -- one per side -- and
+    each bills in the zone its ``availability_zone`` pins.
+
+    Attributes:
+        from_zone: Availability Zone the transfer originates from.
+        to_zone: Availability Zone the transfer terminates in.
+        from_region_code: Region code of ``from_zone``.
+        to_region_code: Region code of ``to_zone``.
+        gb_per_hour: One-way GB this side of the connection bills each hour.
+        flow: Optional scenario flow name, for traceability.
+    """
+
+    resource_type: str = Field(
+        default="data_transfer", description="Always 'data_transfer' for modelled traffic"
+    )
+    from_zone: str = Field(..., description="Source Availability Zone")
+    to_zone: str = Field(..., description="Destination Availability Zone")
+    from_region_code: str = Field(..., description="Source region code")
+    to_region_code: str = Field(..., description="Destination region code")
+    gb_per_hour: float = Field(..., ge=0, description="GB per hour billed by this side")
+    flow: str | None = Field(default=None, description="Scenario flow name")
+
+
 class StateTransition(BaseModel):
     """Represents a single state transition for a resource.
 

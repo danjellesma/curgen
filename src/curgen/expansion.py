@@ -23,7 +23,7 @@ import polars as pl
 from curgen.billing_interval import BillingInterval
 from curgen.focus_metadata import focus_service_info
 from curgen.pricing import LineItem, PricingLoader
-from curgen.usage_types import rds_instance
+from curgen.usage_types import rds_instance, regional
 
 # CUR column headers following AWS CUR specification (legacy 1.0 schema)
 CUR_COLUMNS: list[str] = [
@@ -751,6 +751,22 @@ def get_interval_cur_metadata(
             billing_mode=tier,
         )
 
+    if svc == "data_transfer":
+        gb_per_hour = float(key[3]) if len(key) > 3 else 0.0
+        rate = pricing_loader.get_regional_data_transfer_rate(interval.region)
+        return _IntervalCURMetadata(
+            product_code="AmazonEC2",
+            usage_type=regional("DataTransfer-Regional-Bytes", interval.region),
+            base_rate=rate,
+            base_cost=gb_per_hour * rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
     # Generic fallback
     return _IntervalCURMetadata(
         product_code=f"Amazon{interval.resource_type.upper()}",
@@ -1071,6 +1087,13 @@ def _priced_interval_line_items(
             output_tokens_per_hour=hourly_out,
             cache_read_tokens_per_hour=hourly_cr,
             cache_write_tokens_per_hour=hourly_cw,
+            region=interval.region,
+        )
+
+    if svc == "data_transfer":
+        gb_per_hour = float(key[3]) if len(key) > 3 else 0.0
+        return pricing_loader.price_regional_data_transfer(
+            gb_per_hour=gb_per_hour,
             region=interval.region,
         )
 

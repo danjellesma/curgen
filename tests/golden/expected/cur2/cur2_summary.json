@@ -235,6 +235,18 @@
       "non_null_rows": 693
     },
     {
+      "column": "product_from_location",
+      "non_null_rows": 0
+    },
+    {
+      "column": "product_from_location_type",
+      "non_null_rows": 0
+    },
+    {
+      "column": "product_from_region_code",
+      "non_null_rows": 0
+    },
+    {
       "column": "product_instanceSKU",
       "non_null_rows": 693
     },
@@ -277,6 +289,18 @@
     {
       "column": "product_servicecode",
       "non_null_rows": 693
+    },
+    {
+      "column": "product_to_location_type",
+      "non_null_rows": 0
+    },
+    {
+      "column": "product_to_location",
+      "non_null_rows": 0
+    },
+    {
+      "column": "product_to_region_code",
+      "non_null_rows": 0
     },
     {
       "column": "product_usagetype",

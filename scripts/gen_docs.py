@@ -395,17 +395,28 @@ def _humanize(model_name: str) -> str:
     return out
 
 
+#: Resource models that are simulator-internal rather than selectable services.
+#: ``DataTransferResource`` is a synthetic billing side created by a declared
+#: traffic flow, never a scripted-event target, and traffic-group selection
+#: filters it out, so it must not appear in the user-facing selector tables.
+_SYNTHETIC_RESOURCE_MODELS: frozenset[str] = frozenset({"DataTransferResource"})
+
+
 def _selector_owners() -> dict[str, list[str]]:
     """Map each selector key to the resource models that carry a matching field.
 
     A key is attributed to a service when the resource model has a field of that
     name (or `<key>_state`). This is a faithful proxy for `_service_specific_match`,
-    which dispatches on the same field names.
+    which dispatches on the same field names. Synthetic billing models are
+    excluded so the generated table stays the set of user-selectable services.
     """
     resource_models = [
         (name, cls)
         for name, cls in vars(models).items()
-        if isinstance(cls, type) and hasattr(cls, "model_fields") and name.endswith("Resource")
+        if isinstance(cls, type)
+        and hasattr(cls, "model_fields")
+        and name.endswith("Resource")
+        and name not in _SYNTHETIC_RESOURCE_MODELS
     ]
     owners: dict[str, list[str]] = {}
     for key in sorted(VALID_SELECTOR_KEYS):

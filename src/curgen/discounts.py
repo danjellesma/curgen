@@ -45,6 +45,7 @@ DISCOUNTABLE_SERVICES: frozenset[str] = frozenset(
         "bedrock",
         "cloudfront",
         "cloudwatchlogs",
+        "data_transfer",
         "dynamodb",
         "ebs",
         "ec2",
