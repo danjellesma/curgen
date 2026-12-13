@@ -67,8 +67,8 @@ lists templates you can copy and edit into your own scenario.
 ## Limitations
 
 EC2, RDS, ElastiCache, OpenSearch and Redshift Reserved Instances and Compute/EC2-Instance Savings Plans
-are modelled, as are hourly and monthly AWS Marketplace subscriptions; EDP/private discounts,
-convertible RI exchanges, EC2 Spot, credits, refunds and tax are not. Prices are a dated snapshot, not live. FOCUS output is opt-in and defaults to v1.5 (69 columns; v1.4 with 65 is still selectable with
+are modelled, as are hourly and monthly AWS Marketplace subscriptions and scenario-level EDP/private
+discounts; convertible RI exchanges, EC2 Spot, capacity reservations, refunds and tax are not. Prices are a dated snapshot, not live. FOCUS output is opt-in and defaults to v1.5 (69 columns; v1.4 with 65 is still selectable with
 `--focus-version 1.4`). It leaves null the
 columns for features CURGen does not model (split cost allocation, capacity reservations,
 contracts, corrections); see its

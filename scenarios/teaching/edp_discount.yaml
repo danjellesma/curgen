@@ -1,0 +1,81 @@
+# EDP Discount Teaching Scenario
+#
+# Purpose: show how a negotiated Enterprise Discount Program (EDP) discount
+# lands in CUR 2.0 and FOCUS, alongside a Savings Plan and an AWS Marketplace
+# subscription that the discount does not reach.
+#
+# What this scenario teaches:
+#   1. CUR 2.0 keeps each charge at its gross `line_item_unblended_cost` and
+#      adds an `EdpDiscount` line item for the negative discount. The charge
+#      carries `discount_total_discount` and the `discount` map, and every
+#      `*_net_*` column is net of the discount, so SUM(line_item_unblended_cost)
+#      equals SUM(line_item_net_unblended_cost).
+#   2. FOCUS reduces BilledCost, ContractedCost and EffectiveCost on the charge
+#      itself and leaves ListCost at the public price. It emits no extra rows.
+#   3. The `services` override gives EC2 a deeper rate than the default, and
+#      sets exclusions with 0: the EBS volumes below are billed at the public
+#      price while the EC2 instances and their usage are discounted.
+#   4. Marketplace charges are excluded by default (`include_marketplace`).
+#   5. EDP applies to the Savings Plan commitment fee too. Covered usage shows
+#      the discount only in its amortized net effective cost.
+
+scenario_name: "EDP Discount"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-30T06:00:00"
+  duration_hours: 96  # 4 days, crossing into February
+  accounts:
+    - id: "200000000000"
+      name: "Prod"
+      regions:
+        - "us-east-1"
+
+discount:
+  type: edp
+  percent: 6
+  services:
+    ec2: 10
+    ebs: 0
+  include_marketplace: false
+
+commitments:
+  - type: savings_plan
+    name: "sp-compute"
+    offering_type: "ComputeSavingsPlans"
+    hourly_commitment: "0.05"
+    payment_option: "No Upfront"
+    term: "1yr"
+    owner_account_id: "200000000000"
+    discount_rate: "0.28"
+
+marketplace_subscriptions:
+  - name: "observability"
+    product_name: "Acme Observability Pro"
+    seller: "Acme Monitoring, Inc."
+    hourly_fee: "0.75"
+
+scripted_events:
+  - hour: 0
+    action: launch_instances
+    count: 2
+    instance_type: m5.large
+    tags:
+      Environment: "production"
+      Workload: "api"
+
+  # EBS is declared at rate 0 in `discount.services`, so these volumes bill the
+  # public price while every other service is discounted. Without a volume there
+  # would be no row to show the exclusion.
+  - hour: 0
+    action: create_volumes
+    count: 2
+    volume_type: gp3
+    size_gb: 100
+    iops: 3000
+    throughput: 125
+    tags:
+      Environment: "production"
+      Workload: "api"

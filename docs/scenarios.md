@@ -566,11 +566,11 @@ discount:
 ```
 
 `percent` applies to every service and is required; `services` overrides it for named services,
-which is how an agreement carves out what it does not cover. The keys are the `service` values
-the bill carries — the same short names a `resource_type=` selector matches, listed in the
-[selectors reference](reference/selectors.md). A key CURGen never bills under is a load error
-that names the offending key and lists the valid ones, and so is any rate outside
-`0 <= rate < 100`.
+which is how an agreement carves out what it does not cover. The keys are the snake_case
+`resource_type` values CURGen bills under — `ec2`, `s3`, `eks_nodegroup`, `ecs_task` and so on, the
+vocabulary in `curgen.discounts.DISCOUNTABLE_SERVICES`, not the selector's display names. A key
+CURGen never bills under is a load error that names the offending key and lists the valid ones, and
+so is any rate outside `0 <= rate < 100`.
 
 `marketplace` is **not** a valid key. AWS's own discounts do not reach third-party Marketplace
 spend, so it is out by default; set `include_marketplace: true` to discount it at `percent`. A
@@ -579,6 +579,12 @@ per-service key cannot express that, which is why it has its own flag.
 `type` only chooses the vocabulary AWS uses for the charge: `edp` fills the CUR 2.0 `discount` and
 net cost columns, adds `EdpDiscount` line items (keyed `edp_discount`), and the matching FOCUS
 columns; `private_rate` does the same with `PrivateRateDiscount` and `private_rate_discount`.
+
+In FOCUS the discount is reduced pricing inside the charge: `BilledCost`, `ContractedCost` and
+`EffectiveCost` are the public amount net of the agreed rate, while `ListCost` stays the public
+price. [Discounts](OUTPUT_FORMAT_SPEC.md#discounts) has the column-by-column detail, including why
+per-row `BilledCost` is not comparable with CUR 2.0's gross `line_item_unblended_cost` even though
+the totals reconcile.
 
 A discount is declared, not scripted: no action changes it and it draws nothing from the
 scenario's random seed, so adding one never changes any other row. A discount whose every rate is
@@ -669,6 +675,7 @@ not examples.
 | `teaching/savings_plans.yaml` | EC2 Instance and Compute SPs, covered/negation pairs, a finite hourly commitment |
 | `teaching/consolidated_commitments.yaml` | RI and SP sharing across a payer hierarchy |
 | `teaching/marketplace.yaml` | Hourly and monthly AWS Marketplace subscriptions that a Savings Plan never covers, across a month boundary |
+| `teaching/edp_discount.yaml` | An EDP discount with a per-service override, applied to usage and a Savings Plan fee but not to Marketplace |
 | `teaching/commitment_anomalies.yaml` | Three labelled commitment anomalies: RI expiry, underutilised RI after rightsizing, instance-family drift missing an EC2 Instance SP |
 | `archetypes/saas_startup.yaml` | Baseline + waste + patterns + anomalies + stochastic, all together |
 | `archetypes/mid_size_saas.yaml` | The same, wider service mix |

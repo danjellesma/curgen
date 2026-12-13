@@ -33,6 +33,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   additive `output` block gains `focus_granularity`: the effective value when FOCUS is written,
   `null` otherwise. Rows are still hourly by default.
 
+### EDP and private pricing discounts
+
+- **A scenario can declare a negotiated discount** ([#18](https://github.com/danjellesma/curgen/issues/18))
+  with a top-level `discount:` block: `type` (`edp` or `private_rate`), a default `percent`,
+  per-service overrides in `services`, and `include_marketplace` (off by default). CUR 2.0 keeps
+  each charge at its gross `line_item_unblended_cost`, fills `discount_total_discount` and the
+  `discount` map, makes every `*_net_*` column net of the discount, and adds one negative
+  `EdpDiscount` or `PrivateRateDiscount` line item per discounted charge, so unblended and net
+  totals agree. FOCUS follows the spec's discount handling: `BilledCost`, `ContractedCost` and
+  `EffectiveCost` are reduced on the charge itself and `ListCost` stays at the public price, with
+  no separate credit rows. RI and Savings Plan fees are discounted too. Scenarios without a
+  `discount:` block produce byte-identical data files; `discount` and `discount_total_discount` are
+  now in scope in the pinned CUR 2.0 schema. `scenarios/teaching/edp_discount.yaml` shows the
+  shapes.
+
 ### Manifest records the run's output configuration
 
 - **`manifest.json` gains an additive `output` block**

@@ -43,6 +43,19 @@ That split is what makes the three-basis reconciliation hold: ``SUM(BilledCost)`
 corresponding CUR 2.0 total, because both renderers run the same allocator over
 the same input rows.
 
+A scenario that declares an EDP or private-pricing discount pays less than the
+public rate, and FOCUS models that the way its Discount Handling appendix asks:
+as reduced pricing inside the charge itself, never as a separate offsetting
+row. A discounted charge's ``BilledCost``, ``ContractedCost`` and
+``EffectiveCost`` (and ``ContractedUnitPrice``, when the row prices a unit) are
+the after-discount amounts, while ``ListCost`` and ``ListUnitPrice`` stay at the
+public price, so ``ListCost - BilledCost`` is the saving. CUR 2.0 keeps the
+gross unblended cost and adds the discount as its own negative line item, so
+per-row ``BilledCost`` is not comparable between the renderers even though
+``SUM(BilledCost)`` and ``SUM(EffectiveCost)`` still reconcile.
+:mod:`curgen.discounts` resolves the rate;
+:meth:`FocusObserver.__init__` resolves it once, so both renderers agree.
+
 Feeding that allocator without letting AWS/CUR vocabulary into FOCUS is the job
 of :mod:`curgen.commitments.adapter`. That module is the only place
 ``usage_type``/``operation`` are read while building allocation input; this
@@ -104,6 +117,7 @@ from curgen.commitments.records import (
     RIHourTally,
 )
 from curgen.commitments.ri_allocator import PeriodRIAccumulator, product_code_for_service
+from curgen.discounts import DiscountPolicy, resolve_discount
 from curgen.expansion import (
     get_interval_focus_metadata,
     get_interval_line_items,
@@ -125,6 +139,7 @@ from curgen.hourly import (
     window_width,
 )
 from curgen.marketplace import (
+    MARKETPLACE_SERVICE,
     MarketplaceCharge,
     MarketplacePricing,
     MarketplaceSubscription,
@@ -203,6 +218,36 @@ _METER_MARKETPLACE_SUBSCRIPTION = "Software Subscription"
 _MARKETPLACE_SERVICE_CATEGORY = "Other"
 _MARKETPLACE_SERVICE_SUBCATEGORY = "Other (Other)"
 
+#: Service key a savings plan's own charges are discounted under.
+#:
+#: A plan spans services, so no per-service override can describe the plan's own
+#: fee and it takes the scenario's default rate. The value is deliberately not a
+#: :data:`curgen.discounts.DISCOUNTABLE_SERVICES` key, so it can never be
+#: overridden by accident; CUR 2.0's fee rows get the same result through their
+#: own ``savingsplans`` service value. Marketplace charges use
+#: :data:`curgen.marketplace.MARKETPLACE_SERVICE`, which is likewise not a
+#: service key, so only ``include_marketplace`` can discount them.
+_SAVINGS_PLAN_DISCOUNT_SERVICE = "savings_plan"
+
+#: The cost columns a discount moves on the charge row. FOCUS represents a
+#: negotiated discount as reduced pricing reflected directly in the charge it
+#: pertains to (spec appendix, Discount Handling), so ``BilledCost``,
+#: ``ContractedCost`` and ``EffectiveCost`` all carry the after-discount amount;
+#: only ``ListCost`` and ``ListUnitPrice`` stay at the public list price.
+_DISCOUNTED_COST_COLUMNS = (
+    "BilledCost",
+    "ContractedCost",
+    "EffectiveCost",
+    "PricingCurrencyEffectiveCost",
+)
+
+#: The unit-price columns a discount lowers. FOCUS's ``ContractedUnitPrice`` is
+#: inclusive of negotiated discounts, unlike ``ListUnitPrice``.
+_CONTRACTED_UNIT_PRICE_COLUMNS = (
+    "ContractedUnitPrice",
+    "PricingCurrencyContractedUnitPrice",
+)
+
 #: ``decimal128(20, 10)`` is the pinned FOCUS money type, so every emitted cost
 #: and quantity is quantized to ten decimal places -- the same rounding
 #: boundary the on-demand path applies through ``Decimal(f"{value:.10f}")``.
@@ -276,13 +321,9 @@ as evidence of full FOCUS feature coverage.
 
 """
 
-_FOCUS_COMMITMENT_README = """\
-# FOCUS {versions} output — commitment-aware caveat
-
-This dataset is a **conformant** FOCUS {versions} projection. CURGen models AWS
-Reserved Instances and Savings Plans, so `ChargeCategory` carries two values and
-the cost metrics deliberately diverge:
-
+#: The four charge shapes a commitment-aware run renders, shared by the
+#: commitment caveat with and without a negotiated discount.
+_FOCUS_COMMITMENT_SHAPES = """\
 - `Usage` rows are either uncovered (`PricingCategory == "Standard"`, every cost
   metric equal to the public on-demand cost) or committed
   (`PricingCategory == "Committed"`, `CommitmentDiscountStatus == "Used"` with
@@ -295,18 +336,101 @@ the cost metrics deliberately diverge:
   rows that consumed it.
 - `ListCost` stays the public on-demand cost of the usage a commitment covered,
   so `ListCost - EffectiveCost` is the saving the commitment delivered.
+"""
 
+_FOCUS_COMMITMENT_README = (
+    """\
+# FOCUS {versions} output — commitment-aware caveat
+
+This dataset is a **conformant** FOCUS {versions} projection. CURGen models AWS
+Reserved Instances and Savings Plans, so `ChargeCategory` carries two values and
+the cost metrics deliberately diverge:
+
+"""
+    + _FOCUS_COMMITMENT_SHAPES
+    + """
 Across a billing period, `SUM(BilledCost)` equals the invoiced cash,
 `SUM(EffectiveCost)` equals the amortized cost, and `SUM(ListCost)` equals the
 public on-demand cost — the same three totals CUR 2.0 reports.
 
-Still **out of scope**, and therefore absent from this dataset: negotiated (EDP)
-discounts, credits, refunds, taxes, capacity reservations, and split cost
-allocation. `ChargeClass` is null because no correction rows exist. A FOCUS
-validator passing against this data confirms schema, structural and
-commitment-discount conformance; it does not imply coverage of those remaining
-features.
+Still **out of scope**, and therefore absent from this dataset: credits, refunds,
+taxes, capacity reservations, and split cost allocation. This run declares no
+negotiated discount, so no charge is priced below the agreed list rate; a
+scenario that declares one gets the discounted caveat instead. `ChargeClass` is
+null because no correction rows exist. A FOCUS validator passing against this
+data confirms schema, structural and commitment-discount conformance; it does
+not imply coverage of those remaining features.
 """
+)
+
+#: What a negotiated discount adds to a run, shared by the two discounted caveats.
+_FOCUS_DISCOUNT_SHAPES = """\
+- A discounted charge bills the reduced amount. `BilledCost`, `ContractedCost` and
+  `EffectiveCost` are each the public amount net of the rate, and
+  `ContractedUnitPrice` (when the row prices a unit) is the net unit price.
+- `ListCost` and `ListUnitPrice` stay the public on-demand amounts, so
+  `ListCost - BilledCost` is the saving the discount delivered.
+- A charge that bills nothing (usage a commitment covered) still bills nothing and
+  carries its amortized `EffectiveCost`; a commitment purchase carries the net
+  fee. Every charge shape follows the same rule, so no `Credit` row is emitted --
+  FOCUS represents a discount as reduced pricing, not as an offsetting charge.
+"""
+
+_FOCUS_DISCOUNT_README = (
+    """\
+# FOCUS {versions} output — discounted caveat
+
+This dataset is a **conformant** FOCUS {versions} projection of a scenario that
+declares a negotiated discount. CURGen does not model reservations, savings
+plans or amortized prepaid commitments in this run, but an EDP or privately
+negotiated rate lowers what is paid below AWS's public on-demand price, so the
+cost metrics deliberately diverge:
+
+"""
+    + _FOCUS_DISCOUNT_SHAPES
+    + """
+Across a billing period, `SUM(BilledCost)` equals the cash invoiced after the
+discount; with no commitment modelled `SUM(EffectiveCost)` equals it too, and
+`SUM(ListCost)` stays the public on-demand cost. Each total matches CUR 2.0's,
+even though CUR 2.0 keeps the gross unblended cost and adds an `EdpDiscount` /
+`PrivateRateDiscount` line item, so compare totals rather than per-row
+`BilledCost` with `line_item_unblended_cost`.
+
+Still **out of scope**, and therefore absent from this dataset: refunds, taxes,
+capacity reservations, and split cost allocation. `ChargeClass` is null because
+no correction rows exist. A FOCUS validator passing against this data confirms
+schema and structural conformance; it does not imply coverage of those
+remaining features.
+"""
+)
+
+_FOCUS_COMMITMENT_DISCOUNT_README = (
+    """\
+# FOCUS {versions} output — commitment-aware and discounted caveat
+
+This dataset is a **conformant** FOCUS {versions} projection of a scenario that
+models both AWS Reserved Instances or Savings Plans and a negotiated discount,
+so `ChargeCategory` carries two values and the cost metrics deliberately
+diverge:
+
+"""
+    + _FOCUS_COMMITMENT_SHAPES
+    + _FOCUS_DISCOUNT_SHAPES
+    + """
+Across a billing period, `SUM(BilledCost)` equals the cash invoiced after the
+discount, `SUM(EffectiveCost)` equals the amortized cost after it, and
+`SUM(ListCost)` equals the public on-demand cost. Each total matches CUR 2.0's,
+even though CUR 2.0 keeps the gross unblended cost and adds an `EdpDiscount` /
+`PrivateRateDiscount` line item, so compare totals rather than per-row
+`BilledCost` with `line_item_unblended_cost`.
+
+Still **out of scope**, and therefore absent from this dataset: refunds, taxes,
+capacity reservations, and split cost allocation. `ChargeClass` is null because
+no correction rows exist. A FOCUS validator passing against this data confirms
+schema, structural and commitment-discount conformance; it does not imply
+coverage of those remaining features.
+"""
+)
 
 _INTERVAL_USAGE_DTYPE: dict[str, Any] = {
     "resource_id": pl.String,
@@ -666,6 +790,83 @@ def _billing_account_type(
     return (payer or resolved).account_type
 
 
+def _discount_fraction(
+    policy: DiscountPolicy | None, service: str, *, marketplace: bool = False
+) -> Decimal:
+    """Return the fraction a charge is discounted by, as an exact ``Decimal``.
+
+    Args:
+        policy: The scenario's resolved discount, or ``None`` when it declares none.
+        service: The charge's ``service`` value -- for a Marketplace or savings plan
+            charge, one of the sentinels that deliberately matches no override.
+        marketplace: Whether the charge is an AWS Marketplace one.
+
+    Returns:
+        The fraction to take off the public amount: ``0`` for a run with no
+        discount and for a Marketplace charge the scenario leaves out, otherwise
+        the declared rate. ``DiscountPolicy`` carries rates as floats, so the
+        value is converted through ``str`` to keep the arithmetic exact at the
+        pinned ten-decimal cost scale.
+    """
+    if policy is None:
+        return _ZERO_COST
+    return Decimal(str(policy.rate_for(service, marketplace=marketplace)))
+
+
+def _apply_discount(values: dict[str, Any], fraction: Decimal) -> None:
+    """Move one charge row's costs to the reduced price, in place.
+
+    FOCUS represents a negotiated discount as reduced pricing inside the charge
+    it pertains to, so ``BilledCost``, ``ContractedCost`` and ``EffectiveCost``
+    all carry the after-discount amount and ``ContractedUnitPrice`` is the net
+    unit price. ``ListCost`` and ``ListUnitPrice`` keep the public list price, so
+    ``ListCost - BilledCost`` is the saving the discount delivered -- the same
+    relationship CUR 2.0 shows between its unblended-cost total and the net
+    columns its discount line item produces.
+
+    Args:
+        values: The charge row's FOCUS column dict, mutated in place.
+        fraction: The discount as a fraction of the public amount, ``0 < f < 1``.
+    """
+    factor = 1 - fraction
+    for column in _DISCOUNTED_COST_COLUMNS:
+        value = values.get(column)
+        if value is not None:
+            values[column] = _quantize(value * factor)
+    for column in _CONTRACTED_UNIT_PRICE_COLUMNS:
+        value = values.get(column)
+        if value is not None:
+            values[column] = _quantize(value * factor)
+
+
+def _discounted(
+    values: dict[str, Any],
+    policy: DiscountPolicy | None,
+    *,
+    service: str,
+    marketplace: bool = False,
+) -> dict[str, Any]:
+    """Return one charge row with the scenario's discount applied, if any.
+
+    The rate is looked up per row, so a per-service override and the
+    ``include_marketplace`` opt-in apply to exactly the rows they name. Nothing
+    here draws on randomness, so declaring a discount never shifts a row.
+
+    Args:
+        values: The charge row's FOCUS column dict, mutated in place.
+        policy: The scenario's resolved discount, or ``None``.
+        service: The charge's ``service`` value, for the per-service override.
+        marketplace: Whether the charge is an AWS Marketplace one.
+
+    Returns:
+        The same row dict, discounted when a rate applies to it.
+    """
+    fraction = _discount_fraction(policy, service, marketplace=marketplace)
+    if fraction > _ZERO_COST:
+        _apply_discount(values, fraction)
+    return values
+
+
 def _build_focus_table(
     hourly: pl.DataFrame,
     *,
@@ -675,14 +876,16 @@ def _build_focus_table(
     billing_period: tuple[datetime, datetime],
     invoice_id: str,
     row_offset: int = 0,
+    discount: DiscountPolicy | None = None,
 ) -> pa.Table:
     """Assemble one chunk of hourly rows into a pyarrow table.
 
-    Every row's ``EffectiveCost``/``ContractedCost``/
+    Without a discount every row's ``EffectiveCost``/``ContractedCost``/
     ``ListCost`` equal ``BilledCost`` and ``ChargeCategory`` is always
-    ``"Usage"``, since no commitments/discounts are modeled. With no
-    negotiated pricing, the contracted and list unit prices are the same
-    line-item rate as ``ListUnitPrice``.
+    ``"Usage"``, since no commitments are modeled here. With one, each
+    discounted row bills the reduced price: ``BilledCost``, ``ContractedCost``
+    and ``EffectiveCost`` (and ``ContractedUnitPrice``) are net of the rate,
+    while ``ListCost``/``ListUnitPrice`` keep the public amounts.
 
     Args:
         hourly: A (possibly sliced) chunk of the hourly rows produced by
@@ -706,6 +909,8 @@ def _build_focus_table(
         row_offset: Rows already emitted earlier in this period's file, so
             ``InvoiceDetailId`` keeps counting instead of restarting at 1 for
             each rendered chunk.
+        discount: The scenario's resolved discount, or ``None`` when it declares
+            none -- in which case the chunk renders exactly as it always has.
 
     Returns:
         A pyarrow table with exactly the render base version's pinned schema;
@@ -839,6 +1044,25 @@ def _build_focus_table(
             for idx in interval_idxs
         ],
     }
+
+    # A scenario-level discount is reduced pricing inside the charge: the billed,
+    # contracted and effective amounts (and the contracted unit price) move to the
+    # agreed rate, while the list amounts stay at the public price (see the module
+    # docstring).
+    if discount is not None:
+        discounted: dict[str, list[Decimal]] = {
+            column: list(costs) for column in _DISCOUNTED_COST_COLUMNS
+        }
+        discounted.update({column: list(rates) for column in _CONTRACTED_UNIT_PRICE_COLUMNS})
+        for index, resource_type in enumerate(resource_types):
+            fraction = _discount_fraction(discount, resource_type)
+            if fraction <= _ZERO_COST:
+                continue
+            factor = 1 - fraction
+            for column, values in discounted.items():
+                values[index] = _quantize(data[column][index] * factor)
+        data.update(discounted)
+
     schema = focus_schema(_RENDER_BASE_VERSION)
     for field in schema:
         if field.name not in data:
@@ -855,6 +1079,7 @@ def _iter_focus_tables(
     billing_period: tuple[datetime, datetime],
     invoice_id: str,
     row_offset: int = 0,
+    discount: DiscountPolicy | None = None,
 ) -> Iterator[pa.Table]:
     """Lazily build one pyarrow table per rendered chunk of hourly rows.
 
@@ -872,6 +1097,7 @@ def _iter_focus_tables(
         billing_period: The calendar month's ``(start, exclusive end)``.
         invoice_id: Deterministic invoice ID for this billing period.
         row_offset: Rows already emitted earlier in this period's file.
+        discount: The scenario's resolved discount, or ``None``.
 
     Yields:
         One pyarrow table per chunk, in row order. Yields nothing when there
@@ -887,6 +1113,7 @@ def _iter_focus_tables(
             billing_period=billing_period,
             invoice_id=invoice_id,
             row_offset=offset,
+            discount=discount,
         )
         offset += chunk.height
 
@@ -1098,11 +1325,26 @@ know where a seller hosts its product). Hourly subscriptions are `Usage` rows
 with `ChargeFrequency == "Usage-Based"`; monthly subscriptions are `Purchase`
 rows with `ChargeFrequency == "Recurring"` and a null `ConsumedQuantity`.
 
+{closing}
+"""
+
+#: The Marketplace caveat's closing claim when the scenario leaves Marketplace out
+#: of its discount, which is the default. It carries no trailing newline: the
+#: template above supplies the one that ends the file, so a run without a
+#: discount writes exactly the text this caveat had before discounts existed.
+_FOCUS_MARKETPLACE_NOT_DISCOUNTED = """\
 No commitment or discount ever applies to a Marketplace charge, so on every
 Marketplace row, `Purchase` rows included,
 `EffectiveCost == BilledCost == ContractedCost == ListCost`: a Marketplace fee
-is not amortized.
-"""
+is not amortized."""
+
+#: The same claim when the scenario opts Marketplace into its discount.
+_FOCUS_MARKETPLACE_DISCOUNTED = """\
+No commitment ever applies to a Marketplace charge, so no Marketplace fee is
+amortized. The scenario does opt Marketplace into its discount, though, so a
+Marketplace charge is priced exactly like an AWS one: `BilledCost`,
+`ContractedCost` and `EffectiveCost` are the seller's price net of the rate,
+while `ListCost` stays the listing price."""
 
 
 def write_focus_thinness_readme(
@@ -1111,6 +1353,8 @@ def write_focus_thinness_readme(
     *,
     has_commitments: bool = False,
     has_marketplace: bool = False,
+    has_discount: bool = False,
+    discounts_marketplace: bool = False,
 ) -> Path:
     """Write the FOCUS caveat statement alongside the FOCUS output.
 
@@ -1118,16 +1362,22 @@ def write_focus_thinness_readme(
     existing fixtures and consumers see byte-identical text. A run that
     modelled Reserved Instances or Savings Plans gets the commitment-aware
     statement instead, which documents the four charge shapes actually present
-    and the features that remain out of scope. A run with AWS Marketplace
-    subscriptions gets a Marketplace section appended to either statement.
-    The caveat names every spec version written, so a reader knows what the
-    neighbouring Parquet files contain.
+    and the features that remain out of scope. A run that declares an EDP or
+    private-pricing discount gets a statement describing the reduced prices on
+    its charges, combined with the commitment one when the run has both. A run
+    with AWS Marketplace subscriptions gets a Marketplace section appended to
+    whichever statement applies. The caveat names every spec version written, so
+    a reader knows what the neighbouring Parquet files contain.
 
     Args:
         output_dir: The FOCUS output directory (``<run>/focus``).
         versions: The FOCUS spec versions written in this directory.
         has_commitments: Whether the run's commitment ledger was non-empty.
         has_marketplace: Whether the run declared Marketplace subscriptions.
+        has_discount: Whether the scenario declares a discount that lowers at
+            least one rate.
+        discounts_marketplace: Whether that discount also covers Marketplace
+            charges (``discount.include_marketplace``).
 
     Returns:
         The path of the written README file.
@@ -1135,10 +1385,18 @@ def write_focus_thinness_readme(
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / _FOCUS_README_FILENAME
     versions_text = " and ".join(f"v{version}" for version in versions)
-    template = _FOCUS_COMMITMENT_README if has_commitments else _FOCUS_THINNESS_README
+    if has_discount:
+        template = _FOCUS_COMMITMENT_DISCOUNT_README if has_commitments else _FOCUS_DISCOUNT_README
+    else:
+        template = _FOCUS_COMMITMENT_README if has_commitments else _FOCUS_THINNESS_README
     text = template.format(versions=versions_text)
     if has_marketplace:
-        text += _FOCUS_MARKETPLACE_README
+        section = (
+            _FOCUS_MARKETPLACE_DISCOUNTED
+            if has_discount and discounts_marketplace
+            else _FOCUS_MARKETPLACE_NOT_DISCOUNTED
+        )
+        text += _FOCUS_MARKETPLACE_README.format(closing=section)
     path.write_text(text, encoding="utf-8")
     return path
 
@@ -1157,6 +1415,8 @@ class _CommitmentRenderContext:
         sku_index: FOCUS SKU identities for the usage rows.
         line_items: Every resolved interval/line-item pair, expanded into
             allocation input rows window by window.
+        discount: The scenario's resolved discount, or ``None`` when it declares
+            none.
     """
 
     pricing_provider: CommitmentPricingProvider
@@ -1164,6 +1424,7 @@ class _CommitmentRenderContext:
     commitments_by_id: dict[str, Commitment]
     sku_index: _SkuIndex
     line_items: Sequence[IntervalLineItem]
+    discount: DiscountPolicy | None = None
 
     def sku_identity(
         self, interval_idx: int, pricing_unit: str, rate: Decimal
@@ -1271,6 +1532,44 @@ def _commitment_service(commitment: Commitment) -> FocusServiceInfo:
     if isinstance(commitment, ReservedInstanceCommitment):
         return focus_service_info(product_code_for_service(commitment.service))
     return _SAVINGS_PLAN_SERVICE
+
+
+def _commitment_discount_service(commitment: Commitment) -> str:
+    """Return the ``service`` key a commitment's own charges are discounted under.
+
+    A reservation prices one service, so a per-service override applies to its
+    fees exactly as it applies to the usage. A savings plan spans services, so no
+    per-service key describes the plan's own fee: it takes the scenario's default
+    rate through :data:`_SAVINGS_PLAN_DISCOUNT_SERVICE`, which is deliberately
+    not a :data:`curgen.discounts.DISCOUNTABLE_SERVICES` key.
+    """
+    if isinstance(commitment, ReservedInstanceCommitment):
+        return commitment.service
+    return _SAVINGS_PLAN_DISCOUNT_SERVICE
+
+
+def _usage_discount_service(row: AllocatedUsageRow, context: _CommitmentRenderContext) -> str:
+    """Return the ``service`` key a usage row's discount is looked up under.
+
+    Uncovered usage pays the public rate of the service it uses, so its own
+    service key applies. Usage a commitment covers is part of that commitment's
+    economics: the amortized ``EffectiveCost`` it carries has to add up to the
+    commitment's own discounted fee, so it takes the covering commitment's rate
+    (see :func:`_commitment_discount_service`). Using the covered service's rate
+    instead would make a savings plan whose fee is discounted at the default rate
+    reconcile against usage discounted at a per-service override.
+
+    Args:
+        row: One allocator output row.
+        context: Per-run commitment rendering state, for the ledger lookup.
+
+    Returns:
+        The service key to resolve the row's discount rate with.
+    """
+    if row.line_item_type == "Usage":
+        return row.service
+    commitment = context.commitments_by_id[row.commitment_id or ""]
+    return _commitment_discount_service(commitment)
 
 
 def _commitment_type(commitment: Commitment) -> str:
@@ -1754,7 +2053,8 @@ def _window_rows(
     negation rows are skipped on purpose -- FOCUS expresses a commitment
     discount directly (``BilledCost = 0``, ``EffectiveCost`` from the plan)
     rather than as a covered line plus a cancelling one, so emitting them would
-    double-count the discount.
+    double-count the discount. A scenario discount moves a row's own cost
+    columns; it never adds or removes a row.
 
     Args:
         result: The window's :class:`~curgen.commitments.engine.WindowAllocationResult`.
@@ -1771,12 +2071,16 @@ def _window_rows(
         if allocated.line_item_type == "SavingsPlanNegation":
             continue
         rows.append(
-            _usage_row_values(
-                allocated,
-                context=context,
-                tags_by_interval=tags_by_interval,
-                accounts=accounts,
-                resources=resources,
+            _discounted(
+                _usage_row_values(
+                    allocated,
+                    context=context,
+                    tags_by_interval=tags_by_interval,
+                    accounts=accounts,
+                    resources=resources,
+                ),
+                context.discount,
+                service=_usage_discount_service(allocated, context),
             )
         )
 
@@ -1786,7 +2090,13 @@ def _window_rows(
             continue
         commitment = context.commitments_by_id[tally.commitment_id]
         assert isinstance(commitment, ReservedInstanceCommitment)
-        rows.append(_unused_ri_row_values(tally, commitment, accounts=accounts))
+        rows.append(
+            _discounted(
+                _unused_ri_row_values(tally, commitment, accounts=accounts),
+                context.discount,
+                service=_commitment_discount_service(commitment),
+            )
+        )
 
     for fee in result.sp_recurring_fee_rows:
         unused = (fee.sp_total_commitment_to_date or _ZERO_COST) - (
@@ -1796,7 +2106,13 @@ def _window_rows(
             continue
         commitment = context.commitments_by_id[fee.commitment_id]
         assert isinstance(commitment, SavingsPlanCommitment)
-        rows.append(_unused_sp_row_values(fee, commitment, accounts=accounts))
+        rows.append(
+            _discounted(
+                _unused_sp_row_values(fee, commitment, accounts=accounts),
+                context.discount,
+                service=_commitment_discount_service(commitment),
+            )
+        )
 
     for fee in result.sp_recurring_fee_rows:
         if fee.unblended_cost <= _ZERO_COST:
@@ -1804,12 +2120,16 @@ def _window_rows(
         commitment = context.commitments_by_id[fee.commitment_id]
         assert isinstance(commitment, SavingsPlanCommitment)
         rows.append(
-            _purchase_row_values(
-                fee,
-                commitment,
-                charge_frequency=_FREQUENCY_RECURRING,
-                quantity=fee.sp_total_commitment_to_date or _ZERO_COST,
-                accounts=accounts,
+            _discounted(
+                _purchase_row_values(
+                    fee,
+                    commitment,
+                    charge_frequency=_FREQUENCY_RECURRING,
+                    quantity=fee.sp_total_commitment_to_date or _ZERO_COST,
+                    accounts=accounts,
+                ),
+                context.discount,
+                service=_commitment_discount_service(commitment),
             )
         )
 
@@ -1824,12 +2144,16 @@ def _window_rows(
                 CommitmentTerm(fee.lease_contract_length).hours
             )
         rows.append(
-            _purchase_row_values(
-                fee,
-                commitment,
-                charge_frequency=_FREQUENCY_ONE_TIME,
-                quantity=quantity,
-                accounts=accounts,
+            _discounted(
+                _purchase_row_values(
+                    fee,
+                    commitment,
+                    charge_frequency=_FREQUENCY_ONE_TIME,
+                    quantity=quantity,
+                    accounts=accounts,
+                ),
+                context.discount,
+                service=_commitment_discount_service(commitment),
             )
         )
 
@@ -1857,12 +2181,16 @@ def _monthly_ri_purchase_rows(
         commitment = context.commitments_by_id[fee.commitment_id]
         assert isinstance(commitment, ReservedInstanceCommitment)
         rows.append(
-            _purchase_row_values(
-                fee,
-                commitment,
-                charge_frequency=_FREQUENCY_RECURRING,
-                quantity=fee.ri_total_reserved_normalized_units or _ZERO_COST,
-                accounts=accounts,
+            _discounted(
+                _purchase_row_values(
+                    fee,
+                    commitment,
+                    charge_frequency=_FREQUENCY_RECURRING,
+                    quantity=fee.ri_total_reserved_normalized_units or _ZERO_COST,
+                    accounts=accounts,
+                ),
+                context.discount,
+                service=_commitment_discount_service(commitment),
             )
         )
     return rows
@@ -1875,8 +2203,9 @@ def _marketplace_row_values(
 
     The seller is the service provider; AWS issues the invoice. An hourly
     subscription's charge is ``Usage``; a monthly fee is a recurring
-    ``Purchase``. No commitment or discount applies, so every cost metric is
-    the charged amount.
+    ``Purchase``. No commitment applies, so every cost metric starts as the
+    charged amount; :func:`_discounted` moves it to the agreed rate when the
+    scenario opts Marketplace into its discount.
 
     Args:
         charge: One hour of an hourly subscription, or one monthly fee.
@@ -2077,6 +2406,10 @@ class FocusObserver(Observer):
         self._marketplace: tuple[MarketplaceSubscription, ...] = resolve_marketplace_subscriptions(
             scenario
         )
+        # Resolved once, exactly like the Marketplace subscriptions above, so
+        # every charge of the run is discounted at the same rate and the policy
+        # object is shared by the on-demand and commitment rendering paths.
+        self._discount: DiscountPolicy | None = resolve_discount(scenario)
 
     def invoice_id(self, period_start: datetime) -> str:
         """Deterministic invoice ID for one billing period, the same one CUR 2.0 uses.
@@ -2202,6 +2535,7 @@ class FocusObserver(Observer):
                         billing_period=period,
                         invoice_id=self.invoice_id(period[0]),
                         row_offset=0,
+                        discount=self._discount,
                     )
                 self._write_period(period, self._period_tables(period, tables))
 
@@ -2209,6 +2543,8 @@ class FocusObserver(Observer):
                 self.output_dir / _FOCUS_OUTPUT_DIRNAME,
                 self.versions,
                 has_marketplace=bool(self._marketplace),
+                has_discount=self._discount is not None,
+                discounts_marketplace=bool(self._discount and self._discount.include_marketplace),
             )
             return
 
@@ -2229,6 +2565,8 @@ class FocusObserver(Observer):
             self.versions,
             has_commitments=True,
             has_marketplace=bool(self._marketplace),
+            has_discount=self._discount is not None,
+            discounts_marketplace=bool(self._discount and self._discount.include_marketplace),
         )
 
     def _period_tables(
@@ -2270,7 +2608,9 @@ class FocusObserver(Observer):
 
         Each day-aligned window is expanded, rendered and then rolled up before
         the next one is built, so at most one window of hourly rows is resident
-        at a time -- the same bound the hourly path keeps per chunk.
+        at a time -- the same bound the hourly path keeps per chunk. A declared
+        discount is applied to each hour as it is rendered, so the rollup sums
+        the already-net values and a daily row is never re-priced.
 
         Args:
             period: The billing period's ``(start, exclusive end)``.
@@ -2301,6 +2641,7 @@ class FocusObserver(Observer):
                     billing_period=period,
                     invoice_id=invoice_id,
                     row_offset=0,
+                    discount=self._discount,
                 )
             )
             if chunk is not None:
@@ -2343,7 +2684,12 @@ class FocusObserver(Observer):
                 start, end, _COMMITMENT_IDLE_WINDOW
             ):
                 rows = [
-                    _marketplace_row_values(charge, accounts=self._accounts)
+                    _discounted(
+                        _marketplace_row_values(charge, accounts=self._accounts),
+                        self._discount,
+                        service=MARKETPLACE_SERVICE,
+                        marketplace=True,
+                    )
                     for charge in marketplace_charges(self._marketplace, window_start, window_end)
                 ]
                 if rows:
@@ -2357,7 +2703,12 @@ class FocusObserver(Observer):
                     )
             return
         rows = [
-            _marketplace_row_values(charge, accounts=self._accounts)
+            _discounted(
+                _marketplace_row_values(charge, accounts=self._accounts),
+                self._discount,
+                service=MARKETPLACE_SERVICE,
+                marketplace=True,
+            )
             for charge in marketplace_charges(self._marketplace, start, end)
         ]
         if rows:
@@ -2389,6 +2740,7 @@ class FocusObserver(Observer):
             },
             sku_index=_build_sku_index(items, self.pricing_loader),
             line_items=items,
+            discount=self._discount,
         )
 
     def _commitment_period_tables(
