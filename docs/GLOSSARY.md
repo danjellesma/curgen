@@ -163,18 +163,29 @@ Ground-truth `hourly_checkpoint` records expose both per program in `ri_utilizat
 ### AWS Marketplace / billing entity
 Third-party software bought through AWS. It appears on the same bill but under a different
 `bill_billing_entity` (`AWS Marketplace` rather than `AWS`), with the seller as seller of record in
-`line_item_legal_entity`. Commitments and AWS discounts never apply to it, so Marketplace spend is
-the usual exclusion when measuring commitment coverage. A scenario declares subscriptions under
+`line_item_legal_entity`. Commitments never apply to it, and neither do AWS discounts unless the
+scenario opts Marketplace into its [`discount`](scenarios.md#discount), so Marketplace spend is the usual
+exclusion when measuring commitment coverage. A scenario declares subscriptions under
 `marketplace_subscriptions` ([Scenarios](scenarios.md#marketplace_subscriptions)).
+
+### Discount / EDP
+An Enterprise Discount Program agreement, or a privately negotiated rate: a scenario-level
+percentage off every service's public on-demand rate, with per-service overrides and an opt-in for
+Marketplace. CUR 2.0 keeps the gross `line_item_unblended_cost` and adds a matching negative
+`EdpDiscount`/`PrivateRateDiscount` row, so gross minus the discount is net; FOCUS bills the reduced
+price inside the charge, with `ListCost` left at the public price. Declared under `discount:`
+([Scenarios](scenarios.md#discount)), and [Discounts](OUTPUT_FORMAT_SPEC.md#discounts) has the
+column detail.
 
 ### Credit, refund and tax
 The three billing adjustments CURGen can declare. A **credit** is a USD balance applied to eligible
 AWS usage and recurring-fee charges (never upfront fees or Marketplace), applied day by day,
 soonest-expiring first, with the balance carried across billing periods. A **refund** is a one-off
 negative charge on an account and product code. **Tax** is a rate on a period's net charges per
-account, product code and billing entity, after credits and refunds. They render as CUR 2.0
-`Credit`/`Refund`/`Tax` line items, FOCUS `Credit`/`Adjustment`/`Tax` rows and ground-truth
-`billing_adjustment` records. See [Scenarios](scenarios.md#credits) and the
+account, product code and billing entity, after credits and refunds. Both bases are the charge after
+a declared [`discount`](scenarios.md#discount). They render as CUR 2.0 `Credit`/`Refund`/`Tax` line items,
+FOCUS `Credit`/`Adjustment`/`Tax` rows and ground-truth `billing_adjustment` records. See
+[Scenarios](scenarios.md#credits) and the
 [output spec](OUTPUT_FORMAT_SPEC.md#credit-refund-and-tax-line-items).
 
 ---
@@ -185,7 +196,8 @@ account, product code and billing entity, after credits and refunds. They render
 A YAML file describing a simulated organisation and timeline. Validated by `scenario.py` into a
 `ScenarioConfig`. Top-level keys: `scenario_name`, `version`, `company`, `simulation`, `seed`,
 `scripted_events`, `stochastic_events`, `baseline`, `patterns`, `anomalies`, `commitments`,
-`tagging_policy`, `output`, plus the two vestigial ones below.
+`marketplace_subscriptions`, `discount`, `credits`, `refunds`, `tax`, `tagging_policy`, `output`,
+plus the two vestigial ones below.
 
 ### Scripted event
 An explicit, hand-authored instruction: *"at hour 240, stop these EC2 instances"*. Carries an `hour`,

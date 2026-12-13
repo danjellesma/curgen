@@ -62,6 +62,14 @@ from curgen.commitments.records import (
 
 _ZERO = Decimal("0")
 
+#: ``service`` a Savings Plan's fee line item carries. A plan's fee is not an
+#: AWS service charge -- it is the plan itself -- so the renderers must not look
+#: up the covered usage's service rate for it: a per-service EDP override on
+#: ``ec2`` would then discount a plan's fees at one rate and the covered usage's
+#: amortized effective cost at another. The fee rows and the covered rows'
+#: amortized columns both key off this service.
+SAVINGS_PLAN_FEE_SERVICE = "savingsplans"
+
 #: Wide context for money accumulators: summing per-row amounts never rounds.
 _ACCUMULATOR = Context(prec=60)
 
@@ -506,7 +514,7 @@ def _fee_row(
         account_id=sp.owner_account_id,
         region=sp.region or "",
         availability_zone=None,
-        service="savingsplans",
+        service=SAVINGS_PLAN_FEE_SERVICE,
         product_code="ComputeSavingsPlans",
         line_item_type=line_item_type,
         pricing_term="SavingsPlan",

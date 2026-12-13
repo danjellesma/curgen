@@ -29,6 +29,7 @@ from curgen.commitments.models import (
 )
 from curgen.commitments.normalization import parse_instance_family_and_size
 from curgen.data import data_root
+from curgen.discounts import DISCOUNTABLE_SERVICES, DiscountConfig
 from curgen.marketplace import MarketplaceSubscriptionConfig
 from curgen.parquet_writer import ParquetCompression
 from curgen.schemas import LATEST_FOCUS_VERSION, SUPPORTED_FOCUS_VERSIONS
@@ -1880,6 +1881,8 @@ class ScenarioConfig(BaseModel):
             :mod:`curgen.adjustments`).
         tax: Tax entries applied to the net charge base (see
             :mod:`curgen.adjustments`).
+        discount: EDP or private-pricing discount off every service's public rate (see
+            :mod:`curgen.discounts`).
         baseline: Optional pre-existing resources at simulation start.
         tagging_policy: Optional tagging compliance configuration.
         output: Output format configuration.
@@ -1919,6 +1922,10 @@ class ScenarioConfig(BaseModel):
     tax: list[TaxConfig] = Field(
         default_factory=list,
         description="Tax entries applied to the net charge base per billing entity",
+    )
+    discount: DiscountConfig | None = Field(
+        default=None,
+        description="EDP or private-pricing discount applied to every service's public rate",
     )
     baseline: BaselineConfig | None = Field(
         default=None, description="Pre-existing resources at simulation start"
@@ -2016,6 +2023,28 @@ class ScenarioConfig(BaseModel):
         message the run would otherwise fail with.
         """
         resolve_adjustments(self)
+        return self
+
+    @model_validator(mode="after")
+    def validate_discount(self) -> ScenarioConfig:
+        """Reject a per-service discount keyed by something CURGen never bills for.
+
+        ``discount.services`` overrides the default rate for one service, so its keys must be
+        ``service`` values the generator actually emits. A typo would otherwise silently leave
+        the service on the default rate. Marketplace is not a valid key: it is covered by
+        ``include_marketplace``, because AWS's own discounts do not reach third-party spend.
+        """
+        if self.discount is None:
+            return self
+        valid = ", ".join(sorted(DISCOUNTABLE_SERVICES))
+        for service in sorted(self.discount.services):
+            if service in DISCOUNTABLE_SERVICES:
+                continue
+            raise ValueError(
+                f"discount.services has key {service!r}, which is not a service CURGen bills "
+                f"for. Valid services: {valid}. Marketplace charges are covered by "
+                "include_marketplace, not by a services key."
+            )
         return self
 
     @model_validator(mode="after")

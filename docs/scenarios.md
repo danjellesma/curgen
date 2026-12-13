@@ -32,6 +32,7 @@ running them, changing a run from the command line, and the most common edits.
 | `credits` | no | Credits applied to eligible AWS charges (see below) |
 | `refunds` | no | Refunds billed back against an account and product code (see below) |
 | `tax` | no | Tax applied to the net charge base, per billing entity (see below) |
+| `discount` | no | An EDP or private-pricing discount off every service's public rate (see below) |
 | `output` | no | Only `ground_truth_enabled` affects anything (see below) |
 | `scenario_name` | no | Used for the run directory name and the output banner |
 | `version` | no | Free-form |
@@ -509,9 +510,10 @@ same payer. The owner is served first, then linked members; see
 ## `marketplace_subscriptions`
 
 Third-party software bought through AWS Marketplace. AWS bills it, but under a separate billing
-entity, with the seller as seller of record and at a price no commitment or discount touches. Use
-this section to test tooling that splits Marketplace spend from AWS spend, or that must leave it
-out of commitment coverage.
+entity, with the seller as seller of record. No commitment ever touches a Marketplace charge, and no
+discount does unless the scenario sets [`discount.include_marketplace`](#discount). Use this section
+to test tooling that splits Marketplace spend from AWS spend, or that must leave it out of
+commitment coverage.
 
 ```yaml
 marketplace_subscriptions:
@@ -557,7 +559,10 @@ commitment every hour and still covers none of the Marketplace rows.
 
 A credit is a USD balance a scenario grants against eligible charges. It is applied to the run's
 own AWS-entity usage and recurring-fee rows, never to upfront fees or Marketplace rows, so a credit
-still leaves those intact.
+still leaves those intact. When the scenario also declares a [`discount`](#discount), the eligible
+amount is the charge *after* the discount: CUR 2.0's `EdpDiscount`/`PrivateRateDiscount` line items
+are part of the base, and FOCUS's netted `BilledCost` is. A discount on an upfront fee lowers the tax
+base but never the credit-eligible amount, because a fee was never credit-eligible to begin with.
 
 ```yaml
 credits:
@@ -611,11 +616,55 @@ tax:
 Each tax entry taxes the same base independently, so two entries do not compound. A key whose net
 base is zero or negative gets no `Tax` row. Marketplace charges are a separate base from AWS's own:
 they are taxed only by an entry naming the Marketplace entity, and AWS credits and refunds never
-reduce it.
+reduce it. A declared [`discount`](#discount) is already applied: tax is charged on the
+after-discount charge, after credits and refunds, in CUR 2.0, FOCUS and ground truth alike.
 
 How the rows appear in CUR 2.0, FOCUS and ground truth is in the
 [Output Format Spec](OUTPUT_FORMAT_SPEC.md#credit-refund-and-tax-line-items).
 `teaching/billing_adjustments.yaml` uses all three across a month boundary.
+
+## `discount`
+
+An agreed price below AWS's public on-demand rates: an Enterprise Discount Program (EDP)
+agreement, or a rate negotiated directly with AWS. Use this section when tooling has to tell list
+price from what an account actually pays, or reconcile gross to net.
+
+```yaml
+discount:
+  type: edp                    # edp | private_rate
+  percent: 6                   # 6% off every service by default
+  services: {ec2: 10, s3: 0}   # per-service override; 0 means "not discounted"
+  include_marketplace: false   # third-party spend is normally excluded
+```
+
+`percent` applies to every service and is required; `services` overrides it for named services,
+which is how an agreement carves out what it does not cover. The keys are the snake_case
+`resource_type` values CURGen bills under — `ec2`, `s3`, `eks_nodegroup`, `ecs_task` and so on, the
+vocabulary in `curgen.discounts.DISCOUNTABLE_SERVICES`, not the selector's display names. A key
+CURGen never bills under is a load error that names the offending key and lists the valid ones, and
+so is any rate outside `0 <= rate < 100`.
+
+`marketplace` is **not** a valid key. AWS's own discounts do not reach third-party Marketplace
+spend, so it is out by default; set `include_marketplace: true` to discount it at `percent`. A
+per-service key cannot express that, which is why it has its own flag.
+
+`type` only chooses the vocabulary AWS uses for the charge: `edp` fills the CUR 2.0 `discount` and
+net cost columns, adds `EdpDiscount` line items (keyed `edp_discount`), and the matching FOCUS
+columns; `private_rate` does the same with `PrivateRateDiscount` and `private_rate_discount`.
+
+In FOCUS the discount is reduced pricing inside the charge: `BilledCost`, `ContractedCost` and
+`EffectiveCost` are the public amount net of the agreed rate, while `ListCost` stays the public
+price. In CUR 2.0 the charge keeps its gross amount and the discount becomes its own negative
+`EdpDiscount`/`PrivateRateDiscount` row, so gross minus the discount is net. Either way a credit or
+tax declared alongside it applies to the after-discount charge (see [`credits`](#credits) and
+[`tax`](#tax)), so declaring a discount lowers them.
+[Discounts](OUTPUT_FORMAT_SPEC.md#discounts) has the column-by-column detail, including why per-row
+`BilledCost` is not comparable with CUR 2.0's gross `line_item_unblended_cost` even though the
+totals reconcile.
+
+A discount is declared, not scripted: no action changes it and it draws nothing from the
+scenario's random seed, so adding one never changes any other row. A discount whose every rate is
+zero is treated as no discount at all, so it produces no empty line items.
 
 ---
 
@@ -673,6 +722,8 @@ the offending path:
 - a credit or refund with a duplicate name or a date outside the run; a credit, refund or tax
   entry naming an undeclared account; a credit expiry at or before its start; a tax rate outside
   (0, 1)
+- a `discount.services` key that is not a service CURGen bills for, or a discount rate outside
+  `0 <= rate < 100`
 - credits, refunds or tax in a run whose `start_date` is not on the hour
 
 Validate early and often with `--dry-run`, which loads and compiles the whole scenario without
@@ -707,6 +758,7 @@ not examples.
 | `teaching/consolidated_commitments.yaml` | RI and SP sharing across a payer hierarchy |
 | `teaching/marketplace.yaml` | Hourly and monthly AWS Marketplace subscriptions that a Savings Plan never covers, across a month boundary |
 | `teaching/billing_adjustments.yaml` | Two credits (filtered, expiring, carried across a month), a refund, and AWS plus Marketplace tax |
+| `teaching/edp_discount.yaml` | An EDP discount with a per-service override, applied to usage and a Savings Plan fee but not to Marketplace |
 | `teaching/commitment_anomalies.yaml` | Three labelled commitment anomalies: RI expiry, underutilised RI after rightsizing, instance-family drift missing an EC2 Instance SP |
 | `archetypes/saas_startup.yaml` | Baseline + waste + patterns + anomalies + stochastic, all together |
 | `archetypes/mid_size_saas.yaml` | The same, wider service mix |

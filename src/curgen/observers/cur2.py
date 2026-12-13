@@ -17,7 +17,7 @@ the event timestamp, and rendering splits it into hourly rows over
 
 Column population policy: the pinned schema carries all 131 CUR 2.0 data
 dictionary columns; only in-scope columns for which this simulator has data
-are populated, and every out-of-scope column (``discount*``,
+are populated, and every out-of-scope column (``discount_bundled_discount``,
 ``capacity_reservation_*``, ``split_line_item_*``, ...) is left null.
 ``line_item_line_item_type``, ``pricing_term`` and the public on-demand
 cost/rate columns are carried per row (instead of being constant for the whole
@@ -30,7 +30,9 @@ period streams, every row is folded into the shared adjustment accumulator in
 :mod:`curgen.adjustments`; once the period is complete, one shared calculation
 turns those base costs into the period's ``Credit``, ``Refund`` and ``Tax``
 rows. A run with no declared adjustments never builds an accumulator, so its
-output is byte-identical to before.
+output is byte-identical to before. A declared discount is folded in before the
+accumulation: the base a credit or tax applies to is the charge after discount,
+the discount line items included, exactly as FOCUS bills it.
 
 Commitment allocation is a second pass over the expanded ledger, run only when
 the commitment ledger is non-empty: every hour is allocated through Reserved
@@ -39,6 +41,14 @@ commitment columns (``reservation_*``, ``savings_plan_*``, pricing, and
 normalization) are populated per line item. A run with no commitments takes a
 fast path that never instantiates the commitment pricing provider and leaves
 all those columns null, so on-demand-only output is unchanged.
+
+A scenario ``discount`` block (``curgen.discounts``) is applied as a third
+concern, and only when one is declared: every ``*_net_*`` column becomes the
+gross twin times ``1 - rate``, the charged row records its saving in
+``discount_total_discount`` and the ``discount`` map, and one
+``EdpDiscount`` / ``PrivateRateDiscount`` line item is interleaved after each
+discounted charge so the discount is also a row. A run without a discount never
+takes that path, so its output is byte-for-byte what it was before.
 
 Trap guarded here: the legacy observer smuggles ``_cpu`` and ``_memory``
 through ``resource.tags`` for ECS sizing. Underscore-prefixed keys are
@@ -89,11 +99,17 @@ from curgen.commitments.adapter import (
     ri_scope_attributes,
 )
 from curgen.commitments.engine import allocate_window
-from curgen.commitments.models import CommitmentLedger
+from curgen.commitments.models import CommitmentLedger, SavingsPlanCommitment
 from curgen.commitments.pricing import CommitmentPricingProvider
 from curgen.commitments.records import AllocatedUsageRow, CommitmentFeeRow, HourlyUsageRow
 from curgen.commitments.ri_allocator import PeriodRIAccumulator
+from curgen.commitments.sp_allocator import SAVINGS_PLAN_FEE_SERVICE
 from curgen.cur2_files import CUR2_DIRNAME
+from curgen.discounts import (
+    DISCOUNT_EXEMPT_LINE_ITEM_TYPES,
+    DiscountPolicy,
+    resolve_discount,
+)
 from curgen.expansion import get_interval_cur_metadata, get_interval_line_items
 from curgen.hourly import (
     anchored_intervals,
@@ -119,6 +135,7 @@ from curgen.zones import resolve_availability_zone
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping, Sequence
 
+    from curgen.commitments.models import Commitment
     from curgen.models import Resource, ResourceState
     from curgen.parquet_writer import ParquetCompression
     from curgen.pricing import PricingLoader
@@ -243,6 +260,10 @@ _INTERVAL_USAGE_DTYPE: dict[str, Any] = {
     "pricing_term": pl.String,
     "public_on_demand_cost": pl.Float64,
     "public_on_demand_rate": pl.Float64,
+    # Fraction off the public rate this line item's ``*_net_*`` columns lose (see
+    # :mod:`curgen.discounts`); ``0.0`` for every row of a run with no discount.
+    # It never renders into a CUR 2.0 column of its own.
+    "discount_rate": pl.Float64,
 }
 
 
@@ -296,6 +317,11 @@ class _IntervalUsage:
             diverges for committed (discounted) usage.
         public_on_demand_rate: Public on-demand per-unit rate, as distinct
             from ``rate`` (the rate actually charged).
+        discount_rate: Fraction of the public rate this line item pays less
+            than list, from the scenario's ``discount`` block (``0.0`` when it
+            declares none). Applied to every ``*_net_*`` column and to the
+            ``EdpDiscount`` / ``PrivateRateDiscount`` line item the renderer
+            emits alongside the charge; never rendered as a column itself.
         service: Normalized service code (``interval.resource_type``, e.g.
             ``ec2``, ``ecs_service``), used only by commitment allocation.
         is_spot: Whether this line item is Spot usage. Spot is never eligible
@@ -329,6 +355,7 @@ class _IntervalUsage:
     pricing_term: str = _DEFAULT_PRICING_TERM
     public_on_demand_cost: float = 0.0
     public_on_demand_rate: float = 0.0
+    discount_rate: float = 0.0
     service: str = ""
     is_spot: bool = False
     operating_system: str = "Linux"
@@ -375,7 +402,10 @@ def customer_tags(resource: Resource | None) -> dict[str, str]:
 
 
 def _interval_usage_items(
-    interval: BillingInterval, pricing_loader: PricingLoader, interval_idx: int
+    interval: BillingInterval,
+    pricing_loader: PricingLoader,
+    interval_idx: int,
+    discount: DiscountPolicy | None = None,
 ) -> list[_IntervalUsage]:
     """Resolve one CUR usage row per decomposed line item for a billing interval.
 
@@ -395,6 +425,9 @@ def _interval_usage_items(
         interval_idx: This interval's position in the finalize-time
             ``intervals`` list, threaded through so hourly rows can be traced
             back to the interval's tags after expansion.
+        discount: The scenario's resolved discount, if it declares one. Every
+            line item of the interval is an AWS (non-Marketplace) charge of the
+            interval's own service, so its rate comes from that service.
 
     Returns:
         One resolved per-interval usage record per line item, in UTC.
@@ -409,6 +442,9 @@ def _interval_usage_items(
     is_ec2 = interval.resource_type == "ec2"
     operating_system = str(interval.key[4]) if is_ec2 and len(interval.key) > 4 else "Linux"
     tenancy = str(interval.key[5]) if is_ec2 and len(interval.key) > 5 else "Shared"
+    discount_rate = (
+        0.0 if discount is None else discount.rate_for(interval.resource_type, marketplace=False)
+    )
     return [
         _IntervalUsage(
             resource_id=interval.resource_id,
@@ -438,6 +474,7 @@ def _interval_usage_items(
             pricing_term=_DEFAULT_PRICING_TERM,
             public_on_demand_cost=float(item.cost),
             public_on_demand_rate=float(item.rate),
+            discount_rate=discount_rate,
             service=interval.resource_type,
             is_spot=(item.product_attributes.get("spot") == "True") or ("Spot" in item.usage_type),
             availability_zone_pin=interval.availability_zone,
@@ -493,7 +530,10 @@ def _iter_hourly_windows(
 #: ``line_item_type`` / ``pricing_term`` / ``public_on_demand_rate`` keeps a
 #: day's usage rows separate from its committed (discounted) and fee rows,
 #: which carry different line-item types and public on-demand values even
-#: when they share every other attribute.
+#: when they share every other attribute. ``discount_rate`` is in the key for
+#: the same reason: only rows losing the same fraction of the public rate may
+#: be summed into one net figure (it is ``0.0`` for every row of a run with no
+#: ``discount`` block, so it never splits an undiscounted day).
 _DAILY_GROUP_KEY = [
     "resource_id",
     "account_id",
@@ -514,13 +554,15 @@ _DAILY_GROUP_KEY = [
     "lb_type",
     "tag_set",
     "day",
+    "discount_rate",
 ]
 #: Daily rows can share ``_HOURLY_SORT_KEY`` (a tag or rate change mid-day), so
 #: their sort carries tie-breakers that make the order total, and with it
 #: ``identity_line_item_id`` deterministic. The line-item type and pricing
 #: term sort right after ``product_code`` so a day's usage and committed rows
 #: have a stable relative order; they are constant for on-demand-only data, so
-#: that data's order is unchanged.
+#: that data's order is unchanged. ``discount_rate`` is the last tie-breaker
+#: for the same reason: two groups can differ in nothing else.
 _DAILY_SORT_KEY = [
     *_HOURLY_SORT_KEY,
     "line_item_type",
@@ -530,6 +572,7 @@ _DAILY_SORT_KEY = [
     "public_on_demand_rate",
     "tag_set",
     "interval_idx",
+    "discount_rate",
 ]
 
 
@@ -1132,6 +1175,207 @@ def _with_derived_product_columns(
     return enriched.drop("_instance_sku")
 
 
+#: Line-item types that never get a discount line item even when the scenario
+#: discounts their service. ``SavingsPlanCoveredUsage`` and its
+#: ``SavingsPlanNegation`` offset carry the same charge with opposite
+#: ``line_item_unblended_cost``, so one discount row for each would add two rows
+#: that cancel to nothing -- the pair already reconciles gross to net on its own.
+#: Their ``savings_plan_net_savings_plan_effective_cost`` columns *are* scaled:
+#: that column is the amortized share of the commitment fee the discount lowers,
+#: not the covered charge.
+_DISCOUNT_EXEMPT_LINE_ITEM_TYPES = DISCOUNT_EXEMPT_LINE_ITEM_TYPES
+
+#: CUR 2.0's ``discount`` column: a key-value struct of discount types.
+_DISCOUNT_MAP_TYPE = pa.map_(pa.string(), pa.float64())
+
+#: Frame-only column carrying the credit-eligible part of a charge, so the
+#: adjustment accumulator can tell a discount earned on eligible usage from one
+#: earned on an upfront fee: the former lowers the credit-eligible amount with
+#: the tax base, the latter only the tax base (an upfront fee is never
+#: credit-eligible). It is copied onto the discount row its charge interleaves,
+#: and is never rendered into a CUR 2.0 column.
+_CREDIT_BASE_COLUMN = "_credit_base"
+
+
+def _with_discounted_nets(frame: pl.DataFrame) -> pl.DataFrame:
+    """Scale every ``*_net_*`` frame column from its gross twin by ``1 - rate``.
+
+    Commitment rows are tabulated with their ``*_net_*`` column already equal to
+    the gross value (see :func:`_with_nets`); a scenario discount rewrites it
+    from that gross twin. CUR 2.0 names a net column by inserting ``net_`` after
+    the group prefix (``reservation_net_effective_cost`` beside
+    ``reservation_effective_cost``), so the twin is the name with its one
+    ``_net_`` segment removed. A null net stays null; the two base
+    ``line_item_net_*`` columns are built in :func:`_build_cur2_table`.
+
+    Args:
+        frame: A chunk of hourly or daily rows, carrying ``discount_rate``.
+
+    Returns:
+        The frame with its net columns scaled.
+    """
+    net_columns = [name for name in frame.columns if "_net_" in name]
+    if not net_columns:
+        return frame
+    factor = 1.0 - pl.col("discount_rate")
+    return frame.with_columns(
+        (pl.col(name.replace("_net_", "_", 1)).cast(pl.Float64) * factor).alias(name)
+        for name in net_columns
+    )
+
+
+def _discount_columns(
+    frame: pl.DataFrame, discount: DiscountPolicy, is_discount_row: pa.Array[Any]
+) -> dict[str, pa.Array[Any]]:
+    """Build CUR 2.0's ``discount`` map and ``discount_total_discount`` columns.
+
+    A discounted charge carries the amount it saves in both places: the scalar
+    total and one entry under the discount's map key. The amount is
+    ``rate * line_item_unblended_cost`` (negative, because it lowers the bill),
+    which is exactly what the matching :class:`EdpDiscount` line item bills, so
+    gross minus the discount equals net. A row that saves nothing -- an
+    undiscounted one, or one whose amount is zero -- leaves both columns null,
+    as does the discount line item itself (its saving *is* its amount).
+
+    Args:
+        frame: A rendered chunk of hourly or daily rows.
+        discount: The scenario's resolved discount.
+        is_discount_row: Which rows are the discount line items themselves.
+
+    Returns:
+        The two column arrays, keyed by pinned column name.
+    """
+    rate = frame["discount_rate"].to_arrow()
+    gross = frame["hourly_cost"].to_arrow()
+    discounted = (
+        frame.select(
+            (pl.col("discount_rate") > 0)
+            & (pl.col("hourly_cost") != 0)
+            & ~pl.col("line_item_type").is_in(list(_DISCOUNT_EXEMPT_LINE_ITEM_TYPES))
+        )
+        .to_series()
+        .to_arrow()
+    )
+    discounted = pc.and_(discounted, pc.invert(is_discount_row))
+    total = pc.negate(pc.multiply(rate, gross))
+    return {
+        "discount_total_discount": pc.if_else(
+            discounted, total, pa.scalar(None, type=pa.float64())
+        ),
+        "discount": _discount_map_column(discounted, total, discount.map_key),
+    }
+
+
+def _discount_map_column(
+    discounted: pa.Array[Any], values: pa.Array[Any], key: str
+) -> pa.Array[Any]:
+    """Build the ``discount`` map: ``{key: value}`` on ``discounted`` rows, null elsewhere.
+
+    Args:
+        discounted: Boolean mask of the rows that carry a discount entry.
+        values: The discount amount per row (used only where ``discounted``).
+        key: The discount's map key, e.g. ``edp_discount``.
+
+    Returns:
+        A ``map<string, double>`` array with one entry per discounted row.
+    """
+    counts = pc.cast(discounted, pa.int64())
+    offsets = cast(
+        "pa.Int64Array",
+        pa.concat_arrays([pa.array([0], type=pa.int64()), pc.cumulative_sum(counts)]),
+    )
+    size = int(pc.sum(counts).as_py() or 0)
+    entries = pa.MapArray.from_arrays(
+        offsets,
+        pa.array([key] * size, type=pa.string()),
+        pc.filter(values, discounted),
+    )
+    return cast(
+        "pa.Array[Any]",
+        pc.if_else(discounted, entries, pa.scalar(None, type=_DISCOUNT_MAP_TYPE)),
+    )
+
+
+def _with_discount_rows(frame: pl.DataFrame, discount: DiscountPolicy) -> pl.DataFrame:
+    """Append one discount line item after every charge the scenario discounts.
+
+    The extra row mirrors its charge's identity -- account, billing entity,
+    product/service/region columns, usage type, resource, tags, billing period,
+    timestamps -- so a consumer can attribute the discount to what earned it,
+    and bills ``-rate * line_item_unblended_cost`` as an ``EdpDiscount`` /
+    ``PrivateRateDiscount`` charge with no usage, rates or public cost. Its
+    commitment attribution columns are null, exactly as on any other
+    non-commitment row.
+
+    The row is placed immediately after its charge (by interleaving on the
+    frame's own order) rather than appended to the block, so ``usage_start``
+    stays non-decreasing across the file and ``identity_line_item_id``
+    assignment stays deterministic. Each discount row also inherits its charge's
+    :data:`_CREDIT_BASE_COLUMN`, which the adjustment accumulator reads to lower
+    the credit-eligible amount by the discount on eligible usage only.
+
+    Args:
+        frame: A sorted block of hourly or daily rows.
+        discount: The scenario's resolved discount.
+
+    Returns:
+        The block with discount rows interleaved; unchanged when nothing in it
+        is discounted.
+    """
+    if frame.height == 0:
+        return frame
+    # Null means "not discounted"; normalize before the mask and the negative
+    # charge so a null rate can never turn the discount row into a null cost.
+    frame = frame.with_columns(discount_rate=pl.col("discount_rate").fill_null(0.0))
+    if _CREDIT_BASE_COLUMN not in frame.columns:
+        # The eligible part of each charge, carried onto its discount row so an
+        # adjustment computed from these rows can lower the credit-eligible
+        # amount by a usage discount and leave a fee's discount out of it.
+        frame = frame.with_columns(
+            pl.when(pl.col("line_item_type").is_in(list(_UPFRONT_FEE_LINE_ITEM_TYPES)))
+            .then(pl.lit(0.0, dtype=pl.Float64))
+            .otherwise(pl.col("hourly_cost"))
+            .alias(_CREDIT_BASE_COLUMN)
+        )
+    if "line_item_line_item_description" not in frame.columns:
+        # A discount row needs its own wording; the renderer coalesces the
+        # generated usage description underneath this column.
+        frame = frame.with_columns(line_item_line_item_description=pl.lit(None, dtype=pl.String))
+    discounted = (
+        (pl.col("discount_rate") > 0)
+        & (pl.col("hourly_cost") != 0)
+        & ~pl.col("line_item_type").is_in(list(_DISCOUNT_EXEMPT_LINE_ITEM_TYPES))
+    )
+    indexed = frame.with_row_index("__row")
+    charges = indexed.filter(discounted)
+    if charges.height == 0:
+        return frame
+    rows = charges.with_columns(
+        line_item_type=pl.lit(discount.line_item_type),
+        hourly_cost=-(pl.col("discount_rate") * pl.col("hourly_cost")),
+        quantity=pl.lit(0.0),
+        public_on_demand_cost=pl.lit(0.0),
+        public_on_demand_rate=pl.lit(0.0),
+        line_item_line_item_description=pl.lit(discount.description),
+    )
+    commitment_columns = [
+        name
+        for name in frame.columns
+        if name in set(_commitment_column_names()) - {"line_item_line_item_description"}
+    ]
+    if commitment_columns:
+        rows = rows.with_columns(
+            pl.lit(None, dtype=frame.schema[name]).alias(name) for name in commitment_columns
+        )
+    combined = pl.concat(
+        [
+            indexed.with_columns(__order=pl.col("__row") * 2),
+            rows.with_columns(__order=pl.col("__row") * 2 + 1),
+        ]
+    )
+    return combined.sort("__order").drop("__row", "__order")
+
+
 def _build_cur2_table(
     hourly: pl.DataFrame,
     *,
@@ -1143,6 +1387,7 @@ def _build_cur2_table(
     invoice_id: str,
     row_offset: int = 0,
     marketplace_products: Mapping[str, tuple[str, str]] | None = None,
+    discount: DiscountPolicy | None = None,
 ) -> pa.Table:
     """Assemble a slice of hourly rows into a pyarrow table with the pinned schema.
 
@@ -1175,6 +1420,13 @@ def _build_cur2_table(
             name)``. Rows with one of these codes bill under the AWS
             Marketplace entity with the seller as legal entity. Empty or
             ``None`` for a run without Marketplace subscriptions.
+        discount: The scenario's resolved discount, or ``None`` when it declares
+            none. When set, every ``*_net_*`` column is the gross twin times
+            ``1 - discount_rate``, ``discount_total_discount`` and the
+            ``discount`` map are filled on discounted rows, and the
+            ``EdpDiscount`` / ``PrivateRateDiscount`` rows (already appended to
+            the frame by :func:`_with_discount_rows`) render as negative
+            charges with no net amount, usage or rates.
 
     Returns:
         A pyarrow table with exactly the pinned CUR 2.0 schema; columns this
@@ -1186,6 +1438,27 @@ def _build_cur2_table(
         _ensure_utc(billing_period[1]),
     )
 
+    is_discount_row: pa.Array[Any] | None = None
+    discount_factor: pa.Array[Any] | None = None
+    if discount is not None:
+        # Net columns are written as gross when the row is built; a discount
+        # rewrites them here, from the gross twin, once the row is final
+        # (a daily row has already summed its hours into that twin). A path that
+        # did not resolve a rate leaves the column null, and null means "not
+        # discounted", so normalize it once before any arithmetic.
+        hourly = hourly.with_columns(discount_rate=pl.col("discount_rate").fill_null(0.0))
+        hourly = _with_discounted_nets(hourly)
+        discount_factor = pc.subtract(
+            pa.scalar(1.0, type=pa.float64()), hourly["discount_rate"].to_arrow()
+        )
+        is_discount_row = cast(
+            "pa.Array[Any]",
+            pc.equal(
+                hourly["line_item_type"].to_arrow().cast(pa.string()),
+                pa.scalar(discount.line_item_type, type=pa.string()),
+            ),
+        )
+
     rates = _formatted_rate_column(hourly["rate"].to_arrow())
     # Public on-demand rates equal the charged rates unless commitment
     # allocation marked a row as discounted, so only format a second time when
@@ -1195,6 +1468,29 @@ def _build_cur2_table(
         if hourly["public_on_demand_rate"].equals(hourly["rate"])
         else _formatted_rate_column(hourly["public_on_demand_rate"].to_arrow())
     )
+    net_cost_array = hourly["hourly_cost"].to_arrow()
+    # ``line_item_unblended_rate``/``line_item_blended_rate``, before the
+    # discount nulls them on its own line items.
+    rendered_rates = rates
+    net_rates = rates
+    if discount is not None and discount_factor is not None:
+        # A discount line item bills a single negative charge: it carries no
+        # usage and no rate of its own, so its rate columns are null and it
+        # contributes nothing to the net total. Every other row's net amount
+        # and net rate are what the account actually pays.
+        null_string = pa.scalar(None, type=pa.string())
+        net_cost_array = pc.if_else(
+            is_discount_row,
+            pa.scalar(0.0, type=pa.float64()),
+            pc.multiply(hourly["hourly_cost"].to_arrow(), discount_factor),
+        )
+        net_rates = pc.if_else(
+            is_discount_row,
+            null_string,
+            _formatted_rate_column(pc.multiply(hourly["rate"].to_arrow(), discount_factor)),
+        )
+        rendered_rates = pc.if_else(is_discount_row, null_string, rates)
+        public_on_demand_rates = pc.if_else(is_discount_row, null_string, public_on_demand_rates)
     hourly = _with_derived_product_columns(hourly, rates)
     schema = cur2_schema()
 
@@ -1249,6 +1545,13 @@ def _build_cur2_table(
     operation_col = hourly["operation"].to_arrow().cast(pa.string())
     line_item_types = hourly["line_item_type"].to_arrow().cast(pa.string())
     pricing_terms = hourly["pricing_term"].to_arrow().cast(pa.string())
+    if is_discount_row is not None:
+        # AWS leaves a discount line item's rate identifiers and pricing term
+        # empty: it is not a priced SKU, it is an adjustment to one. The SKU and
+        # the ``product`` map stay mirrored so the adjustment can be attributed.
+        pricing_terms = pc.if_else(
+            is_discount_row, pa.scalar(None, type=pa.string()), pricing_terms
+        )
 
     derived = hourly.select(
         identity_line_item_id=pl.int_range(row_offset + 1, row_offset + n + 1, dtype=pl.Int64).cast(
@@ -1295,6 +1598,10 @@ def _build_cur2_table(
     product_sku_col = hourly["product_sku"].to_arrow().cast(pa.string())
     pricing_rate_code_col = hourly["pricing_rate_code"].to_arrow().cast(pa.string())
     pricing_rate_id_col = hourly["pricing_rate_id"].to_arrow().cast(pa.string())
+    if is_discount_row is not None:
+        null_string = pa.scalar(None, type=pa.string())
+        pricing_rate_code_col = pc.if_else(is_discount_row, null_string, pricing_rate_code_col)
+        pricing_rate_id_col = pc.if_else(is_discount_row, null_string, pricing_rate_id_col)
     tags_col = _resource_tags_column(hourly, all_tags_per_interval)
 
     data: dict[str, Any] = {
@@ -1310,18 +1617,18 @@ def _build_cur2_table(
         "identity_time_interval": identity_time_interval,
         "line_item_availability_zone": availability_zone_col,
         "line_item_blended_cost": cost_array,
-        "line_item_blended_rate": rates,
+        "line_item_blended_rate": rendered_rates,
         "line_item_currency_code": _constant("line_item_currency_code", _DEFAULT_CURRENCY),
         "line_item_legal_entity": legal_entities,
         "line_item_line_item_description": _line_item_description_column(hourly),
         "line_item_line_item_type": line_item_types,
-        "line_item_net_unblended_cost": cost_array,
-        "line_item_net_unblended_rate": rates,
+        "line_item_net_unblended_cost": net_cost_array,
+        "line_item_net_unblended_rate": net_rates,
         "line_item_operation": operation_col,
         "line_item_product_code": product_codes,
         "line_item_resource_id": resource_ids,
         "line_item_unblended_cost": cost_array,
-        "line_item_unblended_rate": rates,
+        "line_item_unblended_rate": rendered_rates,
         "line_item_usage_account_id": account_ids,
         "line_item_usage_account_name": account_names_col,
         "line_item_usage_amount": quantity_array,
@@ -1351,6 +1658,8 @@ def _build_cur2_table(
         "resource_tags": _resource_tags_column(hourly, tags_per_interval),
         "tags": tags_col,
     }
+    if discount is not None and is_discount_row is not None:
+        data.update(_discount_columns(hourly, discount, is_discount_row))
     for name in schema.names:
         if name in data:
             continue
@@ -1382,6 +1691,7 @@ def _iter_cur2_tables(
     row_offset: int = 0,
     chunk_size: int = _RENDER_CHUNK_ROWS,
     marketplace_products: Mapping[str, tuple[str, str]] | None = None,
+    discount: DiscountPolicy | None = None,
 ) -> Iterator[pa.Table]:
     """Lazily build one pyarrow table per chunk of hourly rows.
 
@@ -1409,6 +1719,8 @@ def _iter_cur2_tables(
             row-group size.
         marketplace_products: Marketplace product code -> ``(seller, product
             name)``; see :func:`_build_cur2_table`.
+        discount: The scenario's resolved discount; see
+            :func:`_build_cur2_table`.
 
     Yields:
         One pyarrow table per chunk, in row order. Yields nothing when there
@@ -1428,6 +1740,7 @@ def _iter_cur2_tables(
             invoice_id=invoice_id,
             row_offset=offset,
             marketplace_products=marketplace_products,
+            discount=discount,
         )
         offset += chunk.height
 
@@ -1437,6 +1750,7 @@ def _record_base_costs(
     accumulator: BaseCostAccumulator,
     period: tuple[datetime, datetime],
     marketplace_codes: Mapping[str, tuple[str, str]],
+    discount: DiscountPolicy | None = None,
 ) -> None:
     """Fold one rendered window's charges into the run's adjustment buckets.
 
@@ -1446,12 +1760,24 @@ def _record_base_costs(
     everything. Rows are grouped before they reach Python, so a million-row
     window costs one accumulator call per (account, product code, entity, day).
 
+    When the scenario declares a discount the block already carries one negative
+    ``EdpDiscount``/``PrivateRateDiscount`` row per discounted charge, so summing
+    its ``hourly_cost`` is the after-discount charge every renderer bills. The
+    credit base follows the same rule for usage: a discount row is eligible
+    exactly when the charge it discounts was, so the eligible base is the
+    after-discount amount too. An upfront fee's discount is the one exception --
+    fees are never credit-eligible, so their discount must not lower the
+    eligible base, only the tax base.
+
     Args:
-        frame: A block of rendered row columns (hourly or rolled up to a day).
+        frame: A block of rendered row columns (hourly or rolled up to a day),
+            with the discount rows already interleaved when one is declared.
         accumulator: The run's adjustment accumulator.
         period: The block's billing period ``(start, exclusive end)``.
         marketplace_codes: Marketplace product code -> listing details; those
             rows bill under the AWS Marketplace entity.
+        discount: The scenario's resolved discount, or ``None``. Its presence is
+            what makes a discount row's own amount credit-eligible.
     """
     if frame.height == 0:
         return
@@ -1460,16 +1786,28 @@ def _record_base_costs(
         if marketplace_codes
         else pl.lit(False)
     )
-    credit_eligible = ~is_marketplace & ~pl.col("line_item_type").is_in(
-        sorted(_UPFRONT_FEE_LINE_ITEM_TYPES)
-    )
+    if discount is not None and _CREDIT_BASE_COLUMN in frame.columns:
+        eligible_cost = (
+            pl.when(is_marketplace)
+            .then(pl.lit(0.0))
+            .otherwise(
+                pl.when(pl.col("line_item_type") == discount.line_item_type)
+                .then(-(pl.col(_CREDIT_BASE_COLUMN) * pl.col("discount_rate")))
+                .otherwise(pl.col(_CREDIT_BASE_COLUMN))
+            )
+        )
+    else:
+        credit_eligible = ~is_marketplace & ~pl.col("line_item_type").is_in(
+            sorted(_UPFRONT_FEE_LINE_ITEM_TYPES)
+        )
+        eligible_cost = pl.when(credit_eligible).then(pl.col("hourly_cost")).otherwise(0.0)
     grouped = (
         frame.with_columns(
             day=pl.col("usage_start").dt.date(),
             billing_entity=pl.when(is_marketplace)
             .then(pl.lit(MARKETPLACE_BILLING_ENTITY))
             .otherwise(pl.lit(_DEFAULT_BILLING_ENTITY)),
-            eligible_cost=pl.when(credit_eligible).then(pl.col("hourly_cost")).otherwise(0.0),
+            eligible_cost=eligible_cost,
         )
         .group_by(["account_id", "product_code", "billing_entity", "day"])
         .agg(charge=pl.col("hourly_cost").sum(), eligible=pl.col("eligible_cost").sum())
@@ -1710,7 +2048,7 @@ def _optional_str(value: Decimal | int | None) -> str | None:
 
 
 def _with_nets(values: dict[str, Any], column: str, value: float | None, net_column: str) -> None:
-    """Set a column and its ``_net_`` twin to the same value (no EDP yet)."""
+    """Set a column and its ``_net_`` twin to the same value before discounts."""
     values[column] = value
     values[net_column] = value
 
@@ -2056,13 +2394,6 @@ def _daily_commitment_sort_key(columns: Sequence[str]) -> list[str]:
     return key
 
 
-def _iter_day_aligned_windows(
-    start: datetime, end: datetime, width: timedelta
-) -> Iterator[tuple[datetime, datetime]]:
-    """CUR 2.0's name for :func:`curgen.hourly.iter_day_aligned_windows`."""
-    return iter_day_aligned_windows(start, end, width)
-
-
 def _daily_commitment_rows(frame: pl.DataFrame, tag_set_of: Mapping[int, int]) -> pl.DataFrame:
     """Roll one day-aligned window of commitment rows up to one row per UTC day.
 
@@ -2122,7 +2453,9 @@ def _daily_commitment_rows(frame: pl.DataFrame, tag_set_of: Mapping[int, int]) -
 
 
 def _marketplace_usage_items(
-    subscription: MarketplaceSubscription, interval_idx: int
+    subscription: MarketplaceSubscription,
+    interval_idx: int,
+    discount: DiscountPolicy | None = None,
 ) -> list[_IntervalUsage]:
     """Express one Marketplace subscription as interval usage records.
 
@@ -2134,11 +2467,17 @@ def _marketplace_usage_items(
     Args:
         subscription: The resolved subscription.
         interval_idx: Its synthetic interval index, past every real interval.
+        discount: The scenario's resolved discount, if any. A Marketplace charge
+            is not an AWS service, so only ``include_marketplace`` can discount
+            it (``rate_for`` returns ``0.0`` otherwise).
 
     Returns:
         The subscription's usage records.
     """
     fee = float(subscription.fee)
+    discount_rate = (
+        0.0 if discount is None else discount.rate_for(MARKETPLACE_SERVICE, marketplace=True)
+    )
     windows = (
         [(subscription.start_time, subscription.end_time)]
         if subscription.line_item_type == "Usage"
@@ -2167,6 +2506,7 @@ def _marketplace_usage_items(
             line_item_type=subscription.line_item_type,
             public_on_demand_cost=fee,
             public_on_demand_rate=fee,
+            discount_rate=discount_rate,
             service=MARKETPLACE_SERVICE,
         )
         for start, end in windows
@@ -2246,6 +2586,28 @@ def _hourly_usage_rows(
     return rows
 
 
+def _commitment_fee_service(commitment: Commitment) -> str:
+    """Return the ``service`` a commitment's fee line items carry.
+
+    A Savings Plan's fee bills under :data:`SAVINGS_PLAN_FEE_SERVICE` (the plan
+    is not an AWS service charge), a Reserved Instance's fee under the service
+    it reserves. A covered hour's amortized ``*_net_*`` columns are the
+    commitment's fee amortized into the usage it paid for, so they must be
+    discounted at this service's rate, never at the covered usage's own service
+    rate.
+
+    Args:
+        commitment: A Reserved Instance or Savings Plan from the ledger.
+
+    Returns:
+        The service code its ``Fee`` / ``RIFee`` / ``SavingsPlanRecurringFee`` /
+        ``SavingsPlanUpfrontFee`` rows bill under.
+    """
+    if isinstance(commitment, SavingsPlanCommitment):
+        return SAVINGS_PLAN_FEE_SERVICE
+    return commitment.service
+
+
 @dataclass(frozen=True)
 class _CommitmentRenderContext:
     """Per-run state the commitment rendering path needs for every window."""
@@ -2268,6 +2630,12 @@ class _CommitmentRenderContext:
     #: key ``tag_set``. The day rollup groups on it so a mid-day tag change
     #: stays two rows; ``interval_idx`` values with no entry (fee rows) get -1.
     tag_set_of: dict[int, int]
+    #: Commitment ARN -> the fraction its fee line items are discounted at. A
+    #: covered hour's amortized ``reservation_net_*`` / ``savings_plan_net_*``
+    #: columns are that fee amortized into the usage it paid for, so they take
+    #: the fee's rate, not the covered usage's own service rate. Empty when the
+    #: scenario declares no discount.
+    discount_rate_by_arn: dict[str, float]
     #: Marketplace product codes. Their rows skip allocation: AWS never applies
     #: Reserved Instances or Savings Plans to Marketplace charges.
     marketplace_codes: tuple[str, ...] = ()
@@ -2292,6 +2660,8 @@ class CUR2Observer(Observer):
         commitment_ledger: The director's Reserved Instances and Savings Plans.
         commitment_pricing: Optional provider of published commitment rates;
             built lazily at finalize only when the ledger is non-empty.
+        discount: The scenario's resolved discount policy, or ``None`` when the
+            scenario declares none -- in which case output is unchanged.
     """
 
     def __init__(
@@ -2360,6 +2730,11 @@ class CUR2Observer(Observer):
         self._adjustments = resolve_adjustments(scenario)
         #: Remaining credit balances, carried from period to period.
         self._adjustment_state = initial_state(self._adjustments)
+        #: The scenario's EDP / private-rate discount, or ``None``. Applies to
+        #: every ``*_net_*`` column and adds one discount line item per
+        #: discounted charge; a scenario without a ``discount`` block resolves to
+        #: ``None`` and its output is unchanged.
+        self._discount = resolve_discount(scenario)
 
     def invoice_id(self, period_start: datetime) -> str:
         """Deterministic invoice ID for one billing period (see :func:`invoice_id_for`).
@@ -2451,7 +2826,7 @@ class CUR2Observer(Observer):
         usage = [
             item
             for idx, interval in enumerate(intervals)
-            for item in _interval_usage_items(interval, self.pricing_loader, idx)
+            for item in _interval_usage_items(interval, self.pricing_loader, idx, self._discount)
         ]
         # Tags come from the interval itself (the tags in force during that
         # interval), never from current world state -- a resource's tags can
@@ -2465,7 +2840,7 @@ class CUR2Observer(Observer):
         for offset, subscription in enumerate(self._marketplace):
             marketplace_idx = len(intervals) + offset
             tags_by_interval[marketplace_idx] = subscription.tags
-            usage.extend(_marketplace_usage_items(subscription, marketplace_idx))
+            usage.extend(_marketplace_usage_items(subscription, marketplace_idx, self._discount))
         # Intervals with equal tags share an ID, so a daily rollup can merge
         # them (a stop/start leaves the tags alone) yet split on a tag change.
         tag_set_ids: dict[tuple[tuple[str, str], ...], int] = {}
@@ -2505,13 +2880,22 @@ class CUR2Observer(Observer):
         if accumulator is not None:
             validate_refund_resources(self._adjustments, _billed_resources(anchored))
         for period in self._billing_periods:
-            frames = self._period_rows(
+            blocks = self._period_rows(
                 anchored, period, width, commitment_context=commitment_context
             )
+            if self._discount is not None:
+                # One discount line item interleaved after each charge it
+                # discounts, before chunking, so window and row-group sizing
+                # see the rows they will actually write.
+                blocks = (_with_discount_rows(block, self._discount) for block in blocks)
             if accumulator is not None:
-                frames = self._accumulating_frames(frames, accumulator, period)
+                # Accumulate the interleaved blocks, so the base the adjustments
+                # are computed from is the gross charge plus the negative
+                # discount row that offsets it -- the charge after discount,
+                # exactly as FOCUS bills it.
+                blocks = self._accumulating_frames(blocks, accumulator, period)
             tables = _iter_cur2_tables(
-                frames,
+                blocks,
                 tags_by_interval=tags_by_interval,
                 account_names=self._account_names,
                 payer_account_ids=self._payer_account_ids,
@@ -2519,6 +2903,7 @@ class CUR2Observer(Observer):
                 invoice_id=self.invoice_id(period[0]),
                 row_offset=rows_written,
                 marketplace_products=self._marketplace_products,
+                discount=self._discount,
             )
             if accumulator is not None:
                 tables = self._with_adjustment_table(
@@ -2543,7 +2928,9 @@ class CUR2Observer(Observer):
             The same blocks, in order.
         """
         for frame in frames:
-            _record_base_costs(frame, accumulator, period, self._marketplace_products)
+            _record_base_costs(
+                frame, accumulator, period, self._marketplace_products, self._discount
+            )
             yield frame
 
     def _with_adjustment_table(
@@ -2647,6 +3034,17 @@ class CUR2Observer(Observer):
             is_spot_by_interval.setdefault(item.interval_idx, item.is_spot)
             operating_system_by_interval.setdefault(item.interval_idx, item.operating_system)
             tenancy_by_interval.setdefault(item.interval_idx, item.tenancy)
+        discount = self._discount
+        discount_rate_by_arn = (
+            {}
+            if discount is None
+            else {
+                commitment.arn: discount.rate_for(
+                    _commitment_fee_service(commitment), marketplace=False
+                )
+                for commitment in self.commitment_ledger.commitments
+            }
+        )
         return _CommitmentRenderContext(
             pricing_provider=provider,
             ri_od_rates=resolve_ri_on_demand_rates(self.commitment_ledger, self.pricing_loader),
@@ -2659,6 +3057,7 @@ class CUR2Observer(Observer):
             multi_az_by_interval=multi_az_by_interval,
             fee_tag_index=fee_tag_index,
             tag_set_of=dict(tag_set_of),
+            discount_rate_by_arn=discount_rate_by_arn,
             marketplace_codes=tuple(sorted(self._marketplace_products)),
         )
 
@@ -2790,16 +3189,16 @@ class CUR2Observer(Observer):
                 product_meta_by_interval=context.product_meta_by_interval,
                 fee_tag_index=context.fee_tag_index,
             )
-            if marketplace_rows is None or marketplace_rows.height == 0:
-                return rows
-            return pl.concat([rows, _as_commitment_rows(marketplace_rows)]).sort(
-                _COMMITMENT_SORT_KEY, nulls_last=False, maintain_order=True
-            )
+            if marketplace_rows is not None and marketplace_rows.height:
+                rows = pl.concat([rows, _as_commitment_rows(marketplace_rows)]).sort(
+                    _COMMITMENT_SORT_KEY, nulls_last=False, maintain_order=True
+                )
+            return self._with_discount_rate(rows, context)
 
         cutoff = self._hourly_cutoff
         split = start if cutoff is None or cutoff <= start else min(cutoff, end)
         if split > start:
-            for window_start, window_end in _iter_day_aligned_windows(start, split, width):
+            for window_start, window_end in iter_day_aligned_windows(start, split, width):
                 rows = _daily_commitment_rows(
                     allocate_rows(window_start, window_end), context.tag_set_of
                 )
@@ -2822,7 +3221,62 @@ class CUR2Observer(Observer):
                 fee_tag_index=context.fee_tag_index,
             )
             if fee_rows.height:
-                yield fee_rows
+                yield self._with_discount_rate(fee_rows, context)
+
+    def _with_discount_rate(
+        self, frame: pl.DataFrame, context: _CommitmentRenderContext
+    ) -> pl.DataFrame:
+        """Fill ``discount_rate`` on commitment rows from the charge that pays for them.
+
+        The commitment path tabulates rows from the allocator rather than from
+        :class:`_IntervalUsage`, so it resolves the rate here, once per window.
+        A row is discounted at the rate of what actually pays for it:
+
+        - a Marketplace row (``service == "marketplace"``) only when the
+          scenario opts in;
+        - a row attributed to a commitment (every ``DiscountedUsage``,
+          ``SavingsPlanCoveredUsage``/``SavingsPlanNegation`` and fee row, all
+          of which carry its ARN) at that commitment's *fee* service rate, so
+          the amortized effective cost of a covered hour and the fee it
+          amortizes are always discounted alike;
+        - every other row at its own service's override or the default rate.
+
+        A run with no discount leaves the column null.
+
+        Args:
+            frame: One window of commitment rows, carrying ``service`` and the
+                commitment ARN columns.
+            context: The per-run commitment rendering state, whose
+                ``discount_rate_by_arn`` maps each commitment to its fee rate.
+
+        Returns:
+            The frame with ``discount_rate`` filled (or unchanged when the
+            scenario declares no discount).
+        """
+        discount = self._discount
+        if discount is None:
+            return frame
+        if discount.service_rates:
+            rate: pl.Expr = pl.col("service").replace_strict(
+                dict(discount.service_rates),
+                default=discount.default_rate,
+                return_dtype=pl.Float64,
+            )
+        else:
+            rate = pl.lit(discount.default_rate, dtype=pl.Float64)
+        if not discount.include_marketplace:
+            rate = (
+                pl.when(pl.col("service") == MARKETPLACE_SERVICE)
+                .then(pl.lit(0.0, dtype=pl.Float64))
+                .otherwise(rate)
+            )
+        if context.discount_rate_by_arn:
+            commitment_rate = pl.coalesce(
+                pl.col("savings_plan_savings_plan_a_r_n"),
+                pl.col("reservation_reservation_a_r_n"),
+            ).replace_strict(context.discount_rate_by_arn, default=None, return_dtype=pl.Float64)
+            rate = pl.when(commitment_rate.is_not_null()).then(commitment_rate).otherwise(rate)
+        return frame.with_columns(discount_rate=rate)
 
     def _write_period(self, period: tuple[datetime, datetime], tables: Iterable[pa.Table]) -> int:
         """Write one billing period's data file and manifest.

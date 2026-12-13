@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.17
+**Version:** 3.18
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.18 | 2026-12-13 | EDP and private-pricing discounts are simulated: a scenario declares a `discount:` block (a default rate, per-service overrides and an `include_marketplace` opt-in). CUR 2.0 keeps the gross in `line_item_unblended_cost`, fills `discount_total_discount` and the `discount` map, makes every `*_net_*` column net of the rate and adds one negative `EdpDiscount` / `PrivateRateDiscount` line item per discounted charge (`discount` and `discount_total_discount` are now in scope); FOCUS bills the reduced price inside the charge, with `ListCost` staying public. Credits, refunds and tax compose with it: both of their bases are the charge after the discount. A run without a `discount:` block is unchanged. |
 | 3.17 | 2026-12-13 | Credits, refunds and tax are simulated. A scenario declares them under `credits:`, `refunds:` and `tax:`; CUR 2.0 emits `Credit`, `Refund` and `Tax` line items (`line_item_tax_type` is now in scope), FOCUS emits `Credit`, `Adjustment` and `Tax` rows, and ground truth adds the `billing_adjustment` record type. All three compute the money with one shared function, so their totals reconcile. A run with none of the three lists is unchanged. |
 | 3.16 | 2026-12-12 | FOCUS service identity now follows the AWS product code CUR 2.0 emits as `line_item_product_code`, as AWS's own FOCUS export does. EBS volumes, NAT Gateways and EKS node groups are all billed under `AmazonEC2`, so their `ServiceName`/`ServiceCategory`/`ServiceSubcategory` are now `Amazon Elastic Compute Cloud` / `Compute` / `Virtual Machines`, and their `SkuId` changes with the service-name input. Marketplace rows are unchanged. FOCUS also gains an opt-in daily granularity (`output.focus_granularity` / `--focus-granularity`), independent of `--fidelity`, and `manifest.json` records the effective `focus_granularity`. |
 | 3.15 | 2026-12-10 | The manifest gains an additive top-level `output` block recording the run's effective output configuration after CLI overrides: `ground_truth_enabled`, `cur` (`aggregation_enabled`, `hourly_window_days`, `compression`), `focus_enabled`, the `focus_versions` actually written (empty when FOCUS is off) and the sorted run-relative `focus_files`. No existing key changes. |
@@ -102,7 +103,7 @@ Each `curgen-cur2-Manifest.json` holds:
 
 AWS documents what its manifest contains but not the exact field names, so these names are CURGen's own. Read `dataFiles` rather than globbing, as AWS recommends.
 
-**Reading a partitioned directory.** pyarrow, Polars and DuckDB read a `BILLING_PERIOD=` directory as a hive partition by default, which adds a `BILLING_PERIOD` column that isn't in the 131-column schema. Turn that off if you need exactly the pinned schema: pyarrow `partitioning=None`, DuckDB `hive_partitioning=false`. `curgen query` already does.
+**Reading a partitioned directory.** pyarrow, Polars and DuckDB read a `BILLING_PERIOD=` directory as a hive partition by default, which adds a `BILLING_PERIOD` column that isn't in the pinned schema. Turn that off if you need exactly the pinned schema: pyarrow `partitioning=None`, DuckDB `hive_partitioning=false`. `curgen query` already does.
 
 ### Daily aggregation
 
@@ -126,24 +127,9 @@ Off by default (`--fidelity full`). Turn it on with `--fidelity aggregated` or w
 
 ### Schema
 
-The schema is **pinned as committed data** in `schemas/cur2_columns.json` (131 columns) and built by `curgen.schemas.cur2_schema()` — it is never hand-derived in code, so that file is the source of truth, not this document. Every column is written to the file, in pinned order; columns CURGen doesn't populate are still present, typed, and `null` (CUR 2.0 consumers expect the full data dictionary, not a subset).
+The schema is **pinned as committed data** in `schemas/cur2_columns.json` and built by `curgen.schemas.cur2_schema()` — it is never hand-derived in code, so that file is the source of truth, not this document. Every column is written to the file, in pinned order; columns CURGen doesn't populate are still present, typed, and `null` (CUR 2.0 consumers expect the full data dictionary, not a subset).
 
-CUR 2.0 populates **101 of the 131** pinned columns. The other 30 are present as typed nulls: `cost_category` (1), `discount_*` (3), `split_line_item_*` (11), `capacity_reservation_*` (3), three `line_item_*` columns and nine `product_*` columns. The [schema reference](reference/schema.md) lists every column with its type and whether CURGen populates it; it is generated from the pinned file, which is the only source of truth for column names and scope.
-
-| Column group | In scope / total | Notes |
-|---|---|---|
-| `bill_*` | 8 / 8 | Invoice, billing period, payer account |
-| `identity_*` | 2 / 2 | Line item ID, time interval |
-| `line_item_*` | 22 / 25 | Cost, rate, usage, resource ID, product code, usage type, availability zone, legal entity, an AWS-style description on every row, and the commitment-related fields (line item type, normalization factor, normalized usage). `iam_principal`, `tax_type` and `user_identifier` are out of scope |
-| `pricing_*` | 10 / 10 | Rate, unit, term, rate code/ID, public On-Demand cost and rate, purchase option, offering class, lease term |
-| `product_*` (+ `product` map) | 13 / 22 | Service code, region, location, SKU, instance family/type, operation, unit, product family, attributes map. Fee, comment and data-transfer from/to fields are out of scope |
-| `reservation_*` | 27 / 27 | Reservation identity, term, units, effective and amortized cost, unused recurring and amortized-upfront fees |
-| `savings_plan_*` | 17 / 17 | Savings Plan identity, offering type, term, commitment, used and unused commitment, effective cost, rate |
-| `resource_tags`, `tags` | 1 / 1 each | `MAP<string, string>`; AWS key prefixes (see "Tag map keys" below) |
-| `cost_category` | 0 / 1 | Not modeled |
-| `split_line_item_*` | 0 / 11 | Not modeled — split cost allocation is not enabled |
-| `discount_*` | 0 / 3 | Not modeled — no negotiated or bundled discounts |
-| `capacity_reservation_*` | 0 / 3 | Not modeled |
+Which columns CURGen populates, and how many, is generated from that pinned file into the [schema reference](reference/schema.md): it lists every column with its type, its scope and its description, so a scope change shows up there rather than in a hand-maintained table here. In outline: cost, rate, usage, resource, pricing, commitment and tag columns are populated; split cost allocation, capacity reservations, cost categories, bundled discounts and the data-transfer/`fee` product fields are not, and stay typed nulls.
 
 ### Commitment line items
 
@@ -222,6 +208,8 @@ A scenario's `credits`, `refunds` and `tax` (see [Scenarios](scenarios.md#credit
 Every cost column (`line_item_unblended_cost`, `line_item_blended_cost`, `line_item_net_unblended_cost`) holds the same signed amount, with the matching `*_rate` columns formatted like any other row and `line_item_usage_amount` `1`. `pricing_public_on_demand_cost` is `0`: nothing was consumed at list price. `pricing_term` and `pricing_unit` are null. `line_item_line_item_description` is the credit or refund name, or `<tax_type> on <billing entity> charges` for tax. `line_item_product_code`/`product_servicecode` is the product code the adjustment belongs to, and `bill_billing_entity` matches the entity taxed, so a tax row on Marketplace charges keeps the listing's seller as `line_item_legal_entity`. A refund that declares `resource_id` carries it as `line_item_resource_id`; all other adjustment rows leave it null. `identity_line_item_id` continues the run's numbering, so it stays unique.
 
 Credits are applied to *credit-eligible* charges only: AWS-entity usage and recurring-fee rows. Upfront fees and every Marketplace row are ineligible, and two credits never use the same charge. Tax is computed per `(account, product code, billing entity)` on the period's charges after credits and refunds; a key whose net base is zero or negative gets no tax row, and several tax entries tax the same base independently.
+
+Both bases are the charge **after** a declared [`discount`](scenarios.md#discount), identically in CUR 2.0, FOCUS and ground truth. In CUR 2.0 that means the period's `EdpDiscount` / `PrivateRateDiscount` line items are part of the base, so a credit or tax row is computed from gross minus discount; the one exception is the discount on an upfront `Fee` / `SavingsPlanUpfrontFee`, which lowers the tax base but never the credit-eligible amount, because a fee was never eligible. Adjustment rows are never discounted themselves: their `discount`, `discount_total_discount` and net columns behave exactly as they do on a run without a discount, and `line_item_net_unblended_cost` equals `line_item_unblended_cost`.
 
 ### Write Settings
 
@@ -369,6 +357,20 @@ A commitment-aware run renders up to four row shapes from the same ledger CUR us
 
 The three cost bases reconcile over a billing period: `SUM(BilledCost)` is the invoiced cash, `SUM(EffectiveCost)` the amortized cost, and `SUM(ListCost)` the public On-Demand cost — each equal to the corresponding CUR 2.0 total.
 
+### Discounts
+
+A scenario that declares a [`discount`](scenarios.md#discount) pays less than the public On-Demand rate, and the reduced price is reflected in the charge itself, as FOCUS's [Discount Handling](https://focus.finops.org/docs/specification/v1-4/sections/appendix/discount-handling/) appendix asks — never as a separate offsetting row:
+
+| Column | A discounted charge carries |
+|---|---|
+| `BilledCost`, `ContractedCost`, `EffectiveCost` | The public amount net of the rate |
+| `ContractedUnitPrice` | The net unit price, when the row prices a unit |
+| `ListCost`, `ListUnitPrice` | Unchanged: the public On-Demand price |
+
+Every charge shape follows the rule: uncovered usage; usage a commitment covered (`BilledCost` stays 0 while `EffectiveCost` is net of the rate); an unused commitment; a commitment purchase, whose cash fee is net; and, when the scenario sets `include_marketplace: true`, a Marketplace fee. `discount.services` moves one service's rate, and a service the scenario leaves at rate 0 is billed at list. The discount itself never becomes a `Credit` row — FOCUS represents it as reduced pricing — so `ChargeCategory` keeps the values the rows already have, and any `Credit`, `Adjustment` or `Tax` rows a scenario also declares are unaffected by it except in the base they are computed from (see [Credit, refund and tax charges](#credit-refund-and-tax-charges)).
+
+Across a billing period `SUM(BilledCost)` is therefore the cash after the discount, `SUM(EffectiveCost)` the recognized cost after it, and `SUM(ListCost)` the public On-Demand total. Each agrees with CUR 2.0's total, but not per row: CUR 2.0 keeps the gross in `line_item_unblended_cost` and adds a negative `EdpDiscount` / `PrivateRateDiscount` line item, so compare aggregates (or `SUM(line_item_net_unblended_cost)`) rather than per-row `BilledCost` with `line_item_unblended_cost`.
+
 ### Marketplace charges
 
 Each CUR 2.0 [Marketplace line item](#aws-marketplace-line-items) has one FOCUS row, written after the billing period's other rows:
@@ -378,7 +380,7 @@ Each CUR 2.0 [Marketplace line item](#aws-marketplace-line-items) has one FOCUS 
 | Hourly | `Usage` | `Usage-Based` | `Hours` | `1` |
 | Monthly | `Purchase` | `Recurring` | `Months` | null |
 
-`ServiceProviderName` is the seller and `ServiceName` the listing's product name, with `ServiceCategory` `Other` and `ServiceSubcategory` `Other (Other)`. `InvoiceIssuerName` stays `Amazon Web Services, Inc.`, because AWS invoices Marketplace purchases. `HostProviderName` is null, since CURGen does not know where a seller runs its product. No commitment applies, so `BilledCost`, `EffectiveCost`, `ListCost` and `ContractedCost` are all the charged amount. Unlike a commitment purchase, a Marketplace `Purchase` row is not amortized, so its `EffectiveCost` is not zero. A run with subscriptions appends an AWS Marketplace section to the FOCUS README.
+`ServiceProviderName` is the seller and `ServiceName` the listing's product name, with `ServiceCategory` `Other` and `ServiceSubcategory` `Other (Other)`. `InvoiceIssuerName` stays `Amazon Web Services, Inc.`, because AWS invoices Marketplace purchases. `HostProviderName` is null, since CURGen does not know where a seller runs its product. No commitment applies, so `BilledCost`, `EffectiveCost`, `ListCost` and `ContractedCost` are all the charged amount. A discount reaches a Marketplace row only when the scenario sets `include_marketplace: true`, and then those four metrics are the seller's price net of the rate while `ListCost` stays the listing price. Unlike a commitment purchase, a Marketplace `Purchase` row is not amortized, so its `EffectiveCost` is not zero. A run with subscriptions appends an AWS Marketplace section to the FOCUS README.
 
 ### Credit, refund and tax charges
 
@@ -390,7 +392,7 @@ A run that declares adjustments writes one FOCUS row per credit, refund or tax r
 | `Refund` | `Adjustment` | `One-Time` | One hour on the refund's date |
 | `Tax` | `Tax` | `One-Time` | The billing period clipped to the run |
 
-`BilledCost`, `EffectiveCost`, `ListCost`, `ContractedCost` and `PricingCurrencyEffectiveCost` are all the signed amount; unit prices, quantities and the `Sku*` columns are null. `ChargeClass` stays null: an adjustment is not a correction to a closed period. `ServiceName`/`ServiceCategory`/`ServiceSubcategory` come from the CUR product code, exactly as on a usage row, and a Marketplace adjustment keeps the listing's name, category and seller. Daily granularity passes these rows through unchanged: they are already one row per period or per refund hour.
+`BilledCost`, `EffectiveCost`, `ListCost`, `ContractedCost` and `PricingCurrencyEffectiveCost` are all the signed amount; unit prices, quantities and the `Sku*` columns are null. `ChargeClass` stays null: an adjustment is not a correction to a closed period. `ServiceName`/`ServiceCategory`/`ServiceSubcategory` come from the CUR product code, exactly as on a usage row, and a Marketplace adjustment keeps the listing's name, category and seller. Daily granularity passes these rows through unchanged: they are already one row per period or per refund hour. The amounts themselves are the after-discount ones: a credit or tax row is computed from the charge net of a declared [`discount`](scenarios.md#discount), so the same scenario yields smaller adjustments with a discount than without.
 
 ### Known gaps
 
@@ -404,7 +406,7 @@ FOCUS output is complete for what CURGen simulates. Everything below follows fro
 | `AllocatedMethodId`, `AllocatedMethodDetails`, `AllocatedResourceId`, `AllocatedResourceName`, `AllocatedTags`, and (1.5 only) `AllocatedServiceName` | Split cost allocation (for example, shared EKS/ECS cluster cost split across workloads) is not modelled. |
 | `CredentialId`, `PrincipalId`, `RequesterDetails` (1.5 only) | CURGen does not model request credentials, IAM principals or request-context properties. |
 | `CapacityReservationId`, `CapacityReservationStatus` | Capacity reservations are not modelled. |
-| `ContractApplied` | Contract commitments (EDP and private pricing) are not modelled. |
+| `ContractApplied` | CURGen applies a scenario-level discount rate rather than modelling contract commitments, so there is no contract for a charge to reference (see [Discounts](#discounts)). |
 | `CommitmentProgramEligibilityDetails` | Not populated. CURGen does not publish which commitment programs each usage row is eligible for, even though the Reserved Instances and Savings Plans it does model are applied correctly. |
 
 **Charge categories.** Rows are `Usage` and `Purchase` (see [Commitment charges](#commitment-charges)), plus `Credit`, `Adjustment` and `Tax` when the scenario declares credits, refunds or tax (see [Credit, refund and tax charges](#credit-refund-and-tax-charges)). `ChargeClass` stays null everywhere, because CURGen never corrects a closed billing period.
@@ -446,7 +448,7 @@ As with CUR 2.0, a `BILLING_PERIOD=` directory is read as a hive partition by de
 
 All three agreements are asserted in `tests/test_cli_focus.py`; the partition layout and CUR reconciliation at scale are asserted in `tests/test_focus_scale.py`.
 
-`focus/README.md` carries a caveat that any consumer must read before trusting a passing FOCUS validator, and it differs by run. A **commitment-free** run gets the thinness caveat: with no reservations or Savings Plans, every row has `EffectiveCost == BilledCost == ContractedCost == ListCost` and `ChargeCategory == "Usage"`. A **commitment-aware** run gets the commitment caveat instead, describing the four charge shapes above and the ways `BilledCost`, `EffectiveCost` and `ListCost` diverge. Either way the README names every version written in that run, and a green validator proves schema, structural and commitment-discount conformance only: negotiated discounts (EDP), credits, refunds, tax, capacity reservations and split cost allocation remain out of scope.
+`focus/README.md` carries a caveat that any consumer must read before trusting a passing FOCUS validator, and it differs by run. A **commitment-free** run gets the thinness caveat: with no reservations or Savings Plans and no discount, every row has `EffectiveCost == BilledCost == ContractedCost == ListCost` and `ChargeCategory == "Usage"`. A **commitment-aware** run gets the commitment caveat instead, describing the four charge shapes above and the ways `BilledCost`, `EffectiveCost` and `ListCost` diverge. A run that declares a discount gets a caveat describing the reduced prices on its charges, combined with the commitment one when the run has both. A run that declares credits, refunds or tax gets a section appended to whichever caveat applies, describing the extra charge categories. Either way the README names every version written in that run, and a green validator proves schema, structural and commitment-discount conformance only; capacity reservations and split cost allocation remain out of scope.
 
 `curgen query` (§1, above) registers a versioned DuckDB view for each FOCUS version present — `focus_v1_4` and/or `focus_v1_5` — across all of that version's monthly partitions, plus a `focus` view over the **highest version present** (1.5 if it was written, otherwise 1.4).
 

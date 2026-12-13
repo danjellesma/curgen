@@ -42,13 +42,20 @@ from curgen.commitments.adapter import (
     ri_scope_attributes,
 )
 from curgen.commitments.engine import allocate_hour
-from curgen.commitments.models import CommitmentLedger, ReservedInstanceCommitment
+from curgen.commitments.models import (
+    CommitmentLedger,
+    ReservedInstanceCommitment,
+    SavingsPlanCommitment,
+)
 from curgen.commitments.pricing import CommitmentPricingProvider
 from curgen.commitments.records import HourlyUsageRow
 from curgen.commitments.ri_allocator import product_code_for_service
+from curgen.commitments.sp_allocator import SAVINGS_PLAN_FEE_SERVICE
+from curgen.discounts import DISCOUNT_EXEMPT_LINE_ITEM_TYPES, DiscountPolicy
 from curgen.expansion import get_interval_cur_metadata, get_interval_line_items
 from curgen.marketplace import (
     MARKETPLACE_BILLING_ENTITY,
+    MARKETPLACE_SERVICE,
     MarketplacePricing,
     MarketplaceSubscription,
     marketplace_charges,
@@ -151,6 +158,7 @@ class GroundTruthObserver(Observer):
         marketplace_subscriptions: Sequence[MarketplaceSubscription] = (),
         adjustments: ResolvedAdjustments = EMPTY_ADJUSTMENTS,
         simulation: SimulationConfig | None = None,
+        discount: DiscountPolicy | None = None,
     ) -> None:
         """Initialize the GroundTruthObserver.
 
@@ -181,6 +189,12 @@ class GroundTruthObserver(Observer):
             simulation: The run's simulation configuration, which supplies the
                 billing periods the adjustments are bucketed by. Required when
                 ``adjustments`` is non-empty.
+            discount: The scenario's resolved EDP or private-pricing discount
+                (see :func:`curgen.discounts.resolve_discount`), or ``None``.
+                The hourly checkpoints are unchanged by it -- they report the
+                public-rate charges, as they always have -- but the base a
+                credit or tax is computed from is the after-discount charge, so
+                ground truth's adjustment records match CUR 2.0 and FOCUS.
 
         Raises:
             ValueError: If ``adjustments`` declares entries but ``simulation``
@@ -214,6 +228,10 @@ class GroundTruthObserver(Observer):
         self._billed_cost: dict[str, float] = {}
         self._marketplace = tuple(marketplace_subscriptions)
         self._adjustments = adjustments
+        #: The scenario's resolved discount, or ``None``. It never changes a
+        #: checkpoint's total; it nets each charge into the base the
+        #: adjustment calculation reads.
+        self._discount = discount
         if not adjustments.is_empty and simulation is None:
             raise ValueError(
                 "GroundTruthObserver needs the simulation configuration to bill credits, "
@@ -235,6 +253,9 @@ class GroundTruthObserver(Observer):
         #: ``RIFee`` row, so ground truth has to fold the hourly tallies the
         #: same way before the tax base is computed.
         self._ri_recurring_fees: dict[tuple[datetime, str], list[Any]] = {}
+        #: The ledger's commitments keyed by ID, resolved on first use so a run
+        #: without commitments pays nothing for it.
+        self._commitments_by_id_cache: dict[str, Commitment] | None = None
         if simulation is not None:
             self._sim_start = self._ensure_utc(simulation.start_date)
             self._sim_end = self._sim_start + timedelta(hours=simulation.duration_hours)
@@ -766,6 +787,11 @@ class GroundTruthObserver(Observer):
         checkpoint already computed, so ground truth keys exactly the amounts
         CUR 2.0 renders. Does nothing unless the scenario declares adjustments.
 
+        Every amount folded in is net of the scenario's discount, at the rate
+        the matching rendered row carries, so a credit or tax applies to the
+        after-discount charge in all three outputs. The hourly checkpoints
+        themselves are unaffected: they keep reporting the public-rate charges.
+
         Args:
             hour_start: Start of the hour (UTC).
             hour_end: End of the hour (UTC).
@@ -776,7 +802,7 @@ class GroundTruthObserver(Observer):
             return
         if allocation is None:
             for row in self._hourly_usage_rows(hour_start, hour_end):
-                amount = row.quantity * row.od_rate
+                amount = self._discounted_amount(row.quantity * row.od_rate, row.service)
                 accumulator.add(
                     period_start=self._period_start_for(row.usage_start),
                     account_id=row.account_id,
@@ -789,14 +815,21 @@ class GroundTruthObserver(Observer):
                 )
             return
         for allocated in allocation.allocated_rows:
+            amount = self._discounted_amount(
+                allocated.unblended_cost,
+                self._allocation_fee_service(allocated.commitment_id, allocated.service)
+                if allocated.line_item_type != "Usage"
+                else allocated.service,
+                line_item_type=allocated.line_item_type,
+            )
             accumulator.add(
                 period_start=self._period_start_for(allocated.usage_start),
                 account_id=allocated.account_id,
                 product_code=allocated.product_code,
                 billing_entity=AWS_BILLING_ENTITY,
                 usage_date=self._ensure_utc(allocated.usage_start).date(),
-                amount=allocated.unblended_cost,
-                eligible=allocated.unblended_cost,
+                amount=amount,
+                eligible=amount,
                 resource_id=allocated.resource_id,
             )
         for tally in allocation.ri_tallies:
@@ -810,20 +843,90 @@ class GroundTruthObserver(Observer):
             else:
                 entry[1] += tally.total_recurring_fee
         for fee in (*allocation.sp_recurring_fee_rows, *allocation.upfront_fee_rows):
-            eligible = (
-                Decimal(0)
-                if fee.line_item_type in _UPFRONT_FEE_LINE_ITEM_TYPES
-                else fee.unblended_cost
+            amount = self._discounted_amount(
+                fee.unblended_cost,
+                self._allocation_fee_service(fee.commitment_id, fee.service),
             )
+            eligible = Decimal(0) if fee.line_item_type in _UPFRONT_FEE_LINE_ITEM_TYPES else amount
             accumulator.add(
                 period_start=self._period_start_for(fee.usage_start),
                 account_id=fee.account_id,
                 product_code=fee.product_code,
                 billing_entity=AWS_BILLING_ENTITY,
                 usage_date=self._ensure_utc(fee.usage_start).date(),
-                amount=fee.unblended_cost,
+                amount=amount,
                 eligible=eligible,
             )
+
+    def _discounted_amount(
+        self,
+        amount: Decimal,
+        service: str,
+        *,
+        marketplace: bool = False,
+        line_item_type: str | None = None,
+    ) -> Decimal:
+        """Return one charge net of the scenario's discount.
+
+        The rate is resolved from the charge's ``service`` exactly as the CUR
+        2.0 and FOCUS renderers resolve it, so the base ground truth feeds
+        :func:`curgen.adjustments.compute_adjustments` is the amount those
+        renderers bill.
+
+        Args:
+            amount: The public-rate amount.
+            service: The charge's ``service`` value (its ``resource_type``, a
+                commitment fee's service, or the Marketplace sentinel).
+            marketplace: Whether the charge is an AWS Marketplace one, whose
+                rate only ``discount.include_marketplace`` can set.
+            line_item_type: The charge's line-item type, when it has one; the
+                ``SavingsPlan*`` pair is never discounted (see
+                :data:`curgen.discounts.DISCOUNT_EXEMPT_LINE_ITEM_TYPES`).
+
+        Returns:
+            The after-discount amount, or ``amount`` unchanged when no rate
+            applies or the scenario declares no discount.
+        """
+        discount = self._discount
+        if discount is None or line_item_type in DISCOUNT_EXEMPT_LINE_ITEM_TYPES:
+            return amount
+        fraction = Decimal(str(discount.rate_for(service, marketplace=marketplace)))
+        if fraction <= 0:
+            return amount
+        return amount * (1 - fraction)
+
+    def _allocation_fee_service(self, commitment_id: str | None, fallback: str) -> str:
+        """Return the service key a commitment's own charges are discounted under.
+
+        A reservation prices one service, so its fee takes that service's rate.
+        A savings plan spans services, so its fee takes
+        :data:`~curgen.commitments.sp_allocator.SAVINGS_PLAN_FEE_SERVICE`, which
+        matches no per-service override and therefore the default rate -- the
+        same key CUR 2.0 and FOCUS use for a plan's fee rows.
+
+        Args:
+            commitment_id: The commitment the charge was attributed to.
+            fallback: The service the row itself carries, for a commitment the
+                ledger does not hold.
+
+        Returns:
+            The service key to resolve the discount rate with.
+        """
+        commitment = self._commitments_by_id().get(commitment_id or "")
+        if commitment is None:
+            return fallback
+        if isinstance(commitment, SavingsPlanCommitment):
+            return SAVINGS_PLAN_FEE_SERVICE
+        return commitment.service
+
+    def _commitments_by_id(self) -> dict[str, Commitment]:
+        """Return the ledger's commitments keyed by ID."""
+        if self._commitments_by_id_cache is None:
+            self._commitments_by_id_cache = {
+                commitment.commitment_id: commitment
+                for commitment in self.commitment_ledger.commitments
+            }
+        return self._commitments_by_id_cache
 
     @staticmethod
     def _ensure_utc(timestamp: datetime) -> datetime:
@@ -1306,10 +1409,7 @@ class GroundTruthObserver(Observer):
         assert accumulator is not None  # guarded by __init__
         assert self._sim_start is not None and self._sim_end is not None
         validate_refund_resources(self._adjustments, accumulator.resources)
-        commitments_by_id = {
-            commitment.commitment_id: commitment
-            for commitment in self.commitment_ledger.commitments
-        }
+        commitments_by_id = self._commitments_by_id()
         for (period_start, commitment_id), (first_hour, recurring) in sorted(
             self._ri_recurring_fees.items()
         ):
@@ -1317,14 +1417,17 @@ class GroundTruthObserver(Observer):
             if commitment is None or recurring <= 0:
                 continue
             assert isinstance(commitment, ReservedInstanceCommitment)
+            # The monthly RIFee is billed net of the discount, like the
+            # rendered CUR 2.0 ``RIFee`` and FOCUS ``Purchase`` rows.
+            amount = self._discounted_amount(recurring, commitment.service)
             accumulator.add(
                 period_start=period_start,
                 account_id=commitment.owner_account_id,
                 product_code=product_code_for_service(commitment.service),
                 billing_entity=AWS_BILLING_ENTITY,
                 usage_date=first_hour.date(),
-                amount=recurring,
-                eligible=recurring,
+                amount=amount,
+                eligible=amount,
             )
         records: list[dict[str, object]] = []
         for period in self._billing_periods:
@@ -1340,7 +1443,9 @@ class GroundTruthObserver(Observer):
                     product_code=charge.subscription.product_code,
                     billing_entity=MARKETPLACE_BILLING_ENTITY,
                     usage_date=charge.start.date(),
-                    amount=charge.amount,
+                    amount=self._discounted_amount(
+                        charge.amount, MARKETPLACE_SERVICE, marketplace=True
+                    ),
                 )
             period_records, self._adjustment_state = compute_adjustments(
                 self._adjustments,

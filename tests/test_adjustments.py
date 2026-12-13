@@ -15,7 +15,10 @@ depends on:
   checkpoints keep meaning "charges before adjustments";
 * daily and aggregated fidelity reproduces the hourly adjustment rows exactly;
 * a scenario with none of the three lists is byte-identical to the same
-  scenario with empty ones, and takes the untouched fast path.
+  scenario with empty ones, and takes the untouched fast path;
+* a scenario that also declares a discount still agrees across all three
+  renderers, because every base is the charge *after* the discount, and an
+  upfront fee's discount still never becomes credit-eligible.
 """
 
 from __future__ import annotations
@@ -43,10 +46,12 @@ from curgen.adjustments import (
 )
 from curgen.cur2_files import cur2_parquet_files
 from curgen.director import FluxDirector
+from curgen.discounts import resolve_discount
 from curgen.focus_files import focus_parquet_files
+from curgen.focus_metadata import focus_service_info
 from curgen.marketplace import MARKETPLACE_BILLING_ENTITY, resolve_marketplace_subscriptions
 from curgen.observers.cur2 import CUR2Observer
-from curgen.observers.focus import FocusObserver
+from curgen.observers.focus import FocusObserver, write_focus_thinness_readme
 from curgen.observers.ground_truth import GroundTruthObserver
 from curgen.scenario import ScenarioConfig, load_scenario, resolve_payer_account_ids
 
@@ -143,6 +148,7 @@ def _run(
             marketplace_subscriptions=resolve_marketplace_subscriptions(scenario),
             adjustments=resolve_adjustments(scenario),
             simulation=scenario.simulation,
+            discount=resolve_discount(scenario),
         )
     )
     director.run()
@@ -1169,6 +1175,365 @@ class TestFidelity:
         assert daily == hourly
 
 
+# --------------------------------------------------------------------------- discounts
+
+
+#: A discount that exercises the interaction: a default rate, one service carved
+#: out entirely, and Marketplace opted in. The carve-out is what makes the
+#: per-service lookup observable -- EBS volume rows must bill at list while
+#: everything else takes the default rate.
+DISCOUNT = {
+    "type": "edp",
+    "percent": 10,
+    "services": {"ebs": 0},
+    "include_marketplace": True,
+}
+
+MARKETPLACE_SUBSCRIPTIONS = [
+    {
+        "name": "obs",
+        "product_name": "Acme Observability Pro",
+        "seller": "Acme Monitoring, Inc.",
+        "hourly_fee": "0.5",
+    }
+]
+
+#: Commitments whose fees are upfront cash: an RI ``Fee`` and a Savings Plan
+#: ``SavingsPlanUpfrontFee``. Both are billed, both are discounted, and neither
+#: is credit-eligible, which is the interaction's sharpest edge.
+UPFRONT_COMMITMENTS = [
+    {
+        "type": "reserved_instance",
+        "name": "ri",
+        "start_hour": 2,
+        "region": "us-east-1",
+        "instance_type": "m5.large",
+        "count": 1,
+        "payment_option": "Partial Upfront",
+        "term": "1yr",
+        "discount_rate": "0.4",
+    },
+    {
+        "type": "savings_plan",
+        "name": "sp",
+        "offering_type": "ComputeSavingsPlans",
+        "hourly_commitment": "0.5",
+        "payment_option": "All Upfront",
+        "term": "1yr",
+        "discount_rate": "0.1",
+    },
+]
+
+#: One tax entry per billing entity, so both bases are exercised.
+DISCOUNT_TAXES = [
+    {"tax_type": "USSalesTax", "rate": "0.08"},
+    {"tax_type": "VAT", "rate": "0.2", "billing_entity": "AWS Marketplace"},
+]
+
+#: CUR adjustment type -> the FOCUS charge category it renders as. Every
+#: comparison below is keyed on the FOCUS spelling.
+_CUR_CATEGORY = {"Credit": "Credit", "Refund": "Adjustment", "Tax": "Tax"}
+_GT_CATEGORY = {"credit": "Credit", "refund": "Adjustment", "tax": "Tax"}
+
+#: The line-item types whose charges a credit may draw on.
+CREDITABLE_TYPES = (
+    "Usage",
+    "DiscountedUsage",
+    "RIFee",
+    "SavingsPlanRecurringFee",
+)
+
+
+def _discounted_scenario(*, with_commitments: bool, credit: str = "5.00") -> ScenarioConfig:
+    """A run with a discount, a credit, a refund and one tax entry per entity.
+
+    It spans a calendar-month boundary (Jan 30 to Feb 2) so the per-period
+    figures are exercised, and the Marketplace subscription covers every hour of
+    it so the ``include_marketplace`` opt-in is exercised too.
+
+    Args:
+        with_commitments: Whether to bill an upfront RI fee and an upfront
+            Savings Plan fee as well.
+        credit: The credit's balance. A large one is fully consumed, which pins
+            the credit-eligible base exactly.
+
+    Returns:
+        The validated scenario.
+    """
+    return ScenarioConfig.model_validate(
+        _raw(
+            simulation=_simulation("2024-01-30T00:00:00", 96),
+            discount=DISCOUNT,
+            marketplace_subscriptions=MARKETPLACE_SUBSCRIPTIONS,
+            commitments=UPFRONT_COMMITMENTS if with_commitments else [],
+            credits=[{"name": "welcome", "amount": credit}],
+            refunds=[
+                {
+                    "name": "goodwill",
+                    "amount": "0.40",
+                    "date": "2024-01-31",
+                    "account_id": PROD,
+                    "product_code": "AmazonEC2",
+                }
+            ],
+            tax=DISCOUNT_TAXES,
+            scripted_events=[
+                {"hour": 0, "action": "launch_instances", "count": 3, "instance_type": "m5.large"},
+                {
+                    "hour": 4,
+                    "action": "create_volumes",
+                    "count": 2,
+                    "size_gb": 100,
+                    "volume_type": "gp3",
+                },
+            ],
+        )
+    )
+
+
+def _marketplace_names() -> dict[str, str]:
+    """Marketplace product code -> the listing name FOCUS renders as ``ServiceName``."""
+    return {
+        subscription.product_code: subscription.product_name
+        for subscription in resolve_marketplace_subscriptions(
+            _discounted_scenario(with_commitments=False)
+        )
+    }
+
+
+def _cur_adjustments(root: Path) -> set[tuple[str, str, str, str, float]]:
+    """CUR adjustment rows as ``(period, category, account, product, amount)``."""
+    rows = _cur(
+        root,
+        "SELECT BILLING_PERIOD, line_item_line_item_type, line_item_usage_account_id, "
+        "line_item_product_code, round(sum(line_item_unblended_cost), 6)::DOUBLE FROM cur "
+        "WHERE line_item_line_item_type IN ('Credit', 'Refund', 'Tax') GROUP BY 1, 2, 3, 4",
+    )
+    return {
+        (f"{period}-01", _CUR_CATEGORY[str(name)], str(account), str(product), float(amount))
+        for period, name, account, product, amount in rows
+    }
+
+
+def _focus_adjustments(root: Path) -> set[tuple[str, str, str, str, float]]:
+    """FOCUS adjustment rows, with ``ServiceName`` mapped back to a product code.
+
+    FOCUS carries a service display name where CUR 2.0 carries a product code,
+    and a Marketplace adjustment keeps the listing's name, so the mapping is
+    built from the listing names the scenario declares.
+    """
+    listings = _marketplace_names()
+    # Every product code the run bills under, so the lookup covers whatever
+    # services (or commitment fees) this scenario happens to produce.
+    codes = {
+        str(row[0])
+        for row in _cur(root, "SELECT DISTINCT line_item_product_code FROM cur")
+        if row[0] is not None
+    }
+    by_name: dict[str, str] = {name: code for code, name in listings.items()}
+    for code in codes:
+        by_name.setdefault(listings.get(code, focus_service_info(code).name), code)
+    rows = _focus(
+        root,
+        "SELECT strftime(BillingPeriodStart, '%Y-%m'), ChargeCategory, SubAccountId, "
+        "ServiceName, round(sum(BilledCost), 6)::DOUBLE FROM focus "
+        "WHERE ChargeCategory IN ('Credit', 'Adjustment', 'Tax') GROUP BY 1, 2, 3, 4",
+    )
+    return {
+        (f"{period}-01", str(category), str(account), by_name[str(service)], float(amount))
+        for period, category, account, service, amount in rows
+    }
+
+
+def _gt_adjustments(root: Path) -> set[tuple[str, str, str, str, float]]:
+    """Ground-truth adjustment records in the same shape the CUR rows take."""
+    return {
+        (
+            str(record["period"]),
+            _GT_CATEGORY[str(record["category"])],
+            str(record["account_id"]),
+            str(record["product_code"]),
+            round(float(record["amount"]), 6),
+        )
+        for record in _adjustment_records(root)
+    }
+
+
+def _non_marketplace_charges(root: Path, columns: str) -> list[tuple[Any, ...]]:
+    """Sum ``columns`` over the charge rows a credit may draw on, AWS entity only."""
+    return _cur(
+        root,
+        f"SELECT {columns} FROM cur WHERE line_item_line_item_type IN "
+        f"({', '.join(repr(name) for name in CREDITABLE_TYPES)}) "
+        "AND bill_billing_entity = 'AWS'",
+    )
+
+
+@pytest.fixture(scope="module")
+def discounted_runs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
+    """The discount scenario at both granularities, with and without commitments."""
+    runs: dict[str, Path] = {}
+    for label, with_commitments in (("plain", False), ("commitments", True)):
+        runs[label] = _run(
+            _discounted_scenario(with_commitments=with_commitments),
+            tmp_path_factory.mktemp(f"discount_{label}"),
+        )
+        rolled = _discounted_scenario(with_commitments=with_commitments)
+        rolled.output.cur.aggregation_enabled = True
+        rolled.output.cur.hourly_window_days = 1
+        rolled.output.focus_granularity = "daily"
+        runs[f"{label}_rolled"] = _run(rolled, tmp_path_factory.mktemp(f"discount_{label}_rolled"))
+    return runs
+
+
+class TestDiscounts:
+    """A declared discount and declared adjustments must compose, and agree."""
+
+    @pytest.mark.parametrize("label", ["plain", "commitments"])
+    def test_every_renderer_agrees_per_period_account_and_product(
+        self, discounted_runs: dict[str, Path], label: str
+    ) -> None:
+        root = discounted_runs[label]
+        cur = _cur_adjustments(root)
+        assert cur, "the scenario must bill every adjustment category"
+        assert _focus_adjustments(root) == cur
+        assert _gt_adjustments(root) == cur
+        # Two periods, all three categories, so the comparison really is per
+        # period and per product rather than one netted total.
+        assert {row[0] for row in cur} == {"2024-01-01", "2024-02-01"}
+        assert {row[1] for row in cur} == {"Credit", "Adjustment", "Tax"}
+
+    @pytest.mark.parametrize("label", ["plain", "commitments"])
+    def test_daily_and_aggregated_granularities_match_hourly(
+        self, discounted_runs: dict[str, Path], label: str
+    ) -> None:
+        rolled = discounted_runs[f"{label}_rolled"]
+        assert _cur_adjustments(rolled) == _cur_adjustments(discounted_runs[label])
+        assert _focus_adjustments(rolled) == _focus_adjustments(discounted_runs[label])
+        assert _gt_adjustments(rolled) == _gt_adjustments(discounted_runs[label])
+
+    @pytest.mark.parametrize("label", ["plain", "commitments"])
+    def test_tax_is_the_rate_times_the_after_discount_net_base(
+        self, discounted_runs: dict[str, Path], label: str
+    ) -> None:
+        root = discounted_runs[label]
+        # Every charge row's net columns hold the after-discount amount, and a
+        # discount line item's net is 0, so this sum is gross minus discount.
+        net = {
+            (f"{period}-01", str(account), str(product), str(entity)): float(amount)
+            for period, account, product, entity, amount in _cur(
+                root,
+                "SELECT BILLING_PERIOD, line_item_usage_account_id, line_item_product_code, "
+                "bill_billing_entity, round(sum(line_item_net_unblended_cost), 6)::DOUBLE "
+                "FROM cur WHERE line_item_line_item_type NOT IN ('Credit', 'Refund', 'Tax') "
+                "GROUP BY 1, 2, 3, 4",
+            )
+        }
+        offsets: dict[tuple[str, str, str], float] = {}
+        for period, category, account, product, amount in _cur_adjustments(root):
+            if category == "Tax":
+                continue
+            offsets[(period, account, product)] = (
+                offsets.get((period, account, product), 0.0) + amount
+            )
+        taxes = _cur(
+            root,
+            "SELECT BILLING_PERIOD, bill_billing_entity, line_item_tax_type, "
+            "line_item_usage_account_id, line_item_product_code, "
+            "round(sum(line_item_unblended_cost), 6)::DOUBLE FROM cur "
+            "WHERE line_item_line_item_type = 'Tax' GROUP BY 1, 2, 3, 4, 5",
+        )
+        # A base at or below zero bills no tax row, so the entities are pinned
+        # rather than the row count.
+        assert {str(row[1]) for row in taxes} == {AWS_BILLING_ENTITY, "AWS Marketplace"}
+        rates = {"USSalesTax": 0.08, "VAT": 0.2}
+        for period, entity, tax_type, account, product, amount in taxes:
+            month = f"{period}-01"
+            base = net[(month, str(account), str(product), str(entity))]
+            if entity == AWS_BILLING_ENTITY:
+                # Credits and refunds reduce the AWS base, never Marketplace's.
+                base += offsets.get((month, str(account), str(product)), 0.0)
+            assert float(amount) == pytest.approx(rates[str(tax_type)] * base, abs=1e-5)
+
+    @pytest.mark.parametrize("label", ["plain", "commitments"])
+    def test_credit_never_exceeds_the_after_discount_eligible_cost(
+        self, discounted_runs: dict[str, Path], label: str
+    ) -> None:
+        root = discounted_runs[label]
+        credit = _cur_totals(root)["Credit"]
+        assert credit < 0  # the declared balance was applied
+        ((gross,),) = _non_marketplace_charges(
+            root, "round(sum(line_item_unblended_cost), 6)::DOUBLE"
+        )
+        ((net,),) = _non_marketplace_charges(
+            root, "round(sum(line_item_net_unblended_cost), 6)::DOUBLE"
+        )
+        # The discount really does lower what a credit may draw on...
+        assert net < gross
+        # ...and the credit never exceeds it.
+        assert -credit <= net + TOLERANCE
+
+    def test_a_large_credit_stops_at_the_after_discount_eligible_cost(self, tmp_path: Path) -> None:
+        """A credit big enough to clear the base stops at the after-discount cost.
+
+        This is the assertion that pins the upfront-fee exemption: a fee's own
+        discount must not appear in the credit base, so the credit is exactly the
+        after-discount usage and recurring-fee cost and no more.
+        """
+        root = _run(_discounted_scenario(with_commitments=True, credit="10000.00"), tmp_path)
+        credit = _cur_totals(root)["Credit"]
+        ((net,),) = _non_marketplace_charges(
+            root, "round(sum(line_item_net_unblended_cost), 6)::DOUBLE"
+        )
+        # The rows are rounded to six decimals one bucket at a time and the
+        # credit records to six decimals again, so the two sums can differ by a
+        # couple of micro-dollars without either being wrong.
+        assert credit == pytest.approx(-net, abs=1e-5)
+
+    def test_per_service_override_and_marketplace_opt_in_are_applied(
+        self, discounted_runs: dict[str, Path]
+    ) -> None:
+        root = discounted_runs["plain"]
+        rows = dict(
+            _cur(
+                root,
+                "SELECT line_item_line_item_type, round(sum(line_item_unblended_cost), 6)::DOUBLE "
+                "FROM cur WHERE bill_billing_entity = 'AWS' GROUP BY 1",
+            )
+        )
+        assert rows["EdpDiscount"] < 0
+        # EBS is carved out at 0%, so no EBS row is discounted at all.
+        ((ebs_rows, ebs_discounted),) = _cur(
+            root,
+            "SELECT count(*), count(*) FILTER (WHERE discount_total_discount IS NOT NULL) "
+            "FROM cur WHERE line_item_usage_type LIKE 'EBS:%'",
+        )
+        assert ebs_rows > 0
+        assert ebs_discounted == 0
+        # Marketplace is opted in, so its rows carry a discount too.
+        ((marketplace_discounted,),) = _cur(
+            root,
+            "SELECT count(*) FROM cur WHERE bill_billing_entity = 'AWS Marketplace' "
+            "AND discount_total_discount IS NOT NULL",
+        )
+        assert marketplace_discounted > 0
+
+    def test_adjustment_rows_are_never_discounted(self, discounted_runs: dict[str, Path]) -> None:
+        root = discounted_runs["commitments"]
+        rows = _cur(
+            root,
+            "SELECT count(*), "
+            "count(*) FILTER (WHERE discount_total_discount IS NOT NULL), "
+            "count(*) FILTER (WHERE discount IS NOT NULL), "
+            "count(*) FILTER (WHERE line_item_net_unblended_cost <> line_item_unblended_cost) "
+            "FROM cur WHERE line_item_line_item_type IN ('Credit', 'Refund', 'Tax')",
+        )
+        assert len(rows) == 1
+        total, discounted, discounted_map, net_differs = rows[0]
+        assert total > 0
+        assert (discounted, discounted_map, net_differs) == (0, 0, 0)
+
+
 # --------------------------------------------------------------------------- invariants
 
 
@@ -1281,3 +1646,22 @@ class TestRunStart:
         expected = _cur_totals(root)["Tax"]
         assert expected > 0
         assert sum(r["amount"] for r in _adjustment_records(root)) == pytest.approx(expected)
+
+
+class TestFocusReadme:
+    @pytest.mark.parametrize("has_commitments", [False, True])
+    @pytest.mark.parametrize("has_discount", [False, True])
+    def test_the_caveat_never_calls_adjustments_out_of_scope(
+        self, has_commitments: bool, has_discount: bool, tmp_path: Path
+    ) -> None:
+        path = write_focus_thinness_readme(
+            tmp_path,
+            ["1.5"],
+            has_commitments=has_commitments,
+            has_discount=has_discount,
+            has_adjustments=True,
+        )
+        text = " ".join(path.read_text(encoding="utf-8").split())
+
+        for stale in ("refunds, taxes", "on every row in this", "so no `Credit` row"):
+            assert stale not in text

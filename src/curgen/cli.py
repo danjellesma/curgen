@@ -34,6 +34,7 @@ from curgen.console import (
 )
 from curgen.cur2_files import CUR2_DIRNAME, cur2_parquet_files
 from curgen.director import FluxDirector
+from curgen.discounts import resolve_discount
 from curgen.focus_files import focus_parquet_files, focus_versions_present
 from curgen.marketplace import resolve_marketplace_subscriptions
 from curgen.observers.cur2 import CUR2Observer
@@ -566,6 +567,7 @@ def run_simulation(
             marketplace_subscriptions=resolve_marketplace_subscriptions(scenario),
             adjustments=resolve_adjustments(scenario),
             simulation=scenario.simulation,
+            discount=resolve_discount(scenario),
         )
         if scenario.anomalies:
             ground_truth_observer.set_anomaly_definitions(scenario.anomalies)

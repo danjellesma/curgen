@@ -107,6 +107,14 @@
       "non_null_rows": 693
     },
     {
+      "column": "discount",
+      "non_null_rows": 0
+    },
+    {
+      "column": "discount_total_discount",
+      "non_null_rows": 0
+    },
+    {
       "column": "identity_line_item_id",
       "non_null_rows": 693
     },
