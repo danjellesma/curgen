@@ -91,6 +91,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from curgen.adjustments import (
+    ADJUSTMENT_LINE_ITEM_TYPES,
     AdjustmentCategory,
     AdjustmentRecord,
     BaseCostAccumulator,
@@ -1336,7 +1337,8 @@ def _with_discounted_nets(frame: pl.DataFrame) -> pl.DataFrame:
     the group prefix (``reservation_net_effective_cost`` beside
     ``reservation_effective_cost``), so the twin is the name with its one
     ``_net_`` segment removed. A null net stays null; the two base
-    ``line_item_net_*`` columns are built in :func:`_build_cur2_table`.
+    ``line_item_net_*`` columns are built in :func:`_build_cur2_table`. The split
+    cost columns are the one exception, and are left alone: see below.
 
     Args:
         frame: A chunk of hourly or daily rows, carrying ``discount_rate``.
@@ -1344,7 +1346,16 @@ def _with_discounted_nets(frame: pl.DataFrame) -> pl.DataFrame:
     Returns:
         The frame with its net columns scaled.
     """
-    net_columns = [name for name in frame.columns if "_net_" in name]
+    # ``split_line_item_net_*`` is not a gross twin scaled by the rate: a split
+    # row's net pair is apportioned from the host hour's own net effective cost,
+    # which is already net of the discount, and the row itself carries no
+    # ``discount_rate``. Recomputing it from ``split_line_item_*cost`` would
+    # replace the net basis with the gross one.
+    net_columns = [
+        name
+        for name in frame.columns
+        if "_net_" in name and not name.startswith("split_line_item_")
+    ]
     if not net_columns:
         return frame
     factor = 1.0 - pl.col("discount_rate")
@@ -2887,13 +2898,23 @@ _EFFECTIVE_COST_COLUMN_BY_TYPE: dict[str, str] = {
     "SavingsPlanNegation": "savings_plan_savings_plan_effective_cost",
 }
 
-#: The ``net_`` twin of each column above (no EDP in CURGen, so these currently
-#: equal the gross figures; the split columns carry them separately anyway).
+#: The ``net_`` twin of each column above. A scenario ``discount`` scales both
+#: this and the split figure by ``1 - rate`` (see :func:`_host_hour_costs`), so
+#: the split's ``net_`` pair stays what the host's own net columns bill.
 _NET_COST_COLUMN_BY_TYPE: dict[str, str] = {
     "DiscountedUsage": "reservation_net_effective_cost",
     "SavingsPlanCoveredUsage": "savings_plan_net_savings_plan_effective_cost",
     "SavingsPlanNegation": "savings_plan_net_savings_plan_effective_cost",
 }
+
+#: Line item types that never enter a host hour's cost basis, whatever resource
+#: ID they carry. The adjustment types (``Credit``, ``Refund``, ``Tax``) bill an
+#: account-and-product amount rather than a resource's usage -- a refund may name
+#: the resource it reverses, which makes it look like a host row -- and a
+#: discount line item mirrors the identity of the charge it discounts, resource
+#: included, while billing the rate it removes. Counting either would move a
+#: host's split off the amortized cost its own rows bill.
+_NON_BASIS_LINE_ITEM_TYPES: tuple[str, ...] = ADJUSTMENT_LINE_ITEM_TYPES
 
 
 @dataclass(frozen=True)
@@ -2903,8 +2924,9 @@ class _HostCost:
     Attributes:
         effective: Amortized (effective) cost of the hour: the unblended cost of
             plain ``Usage`` rows and the effective cost of committed ones.
-        net: The same on the net basis, falling back to ``effective`` where the
-            row carries no net figure.
+        net: The same on the net basis -- net of any declared discount, as the
+            host's own ``*_net_*`` columns are -- falling back to ``effective``
+            where the row carries no net figure.
         public_on_demand: What the hour would have cost at public on-demand
             rates.
         operation: The parent row's operation, copied onto every split row.
@@ -3045,7 +3067,9 @@ def _cost_basis_expression(
 
 
 def _host_hour_costs(
-    frame: pl.DataFrame, host_ids: Collection[str]
+    frame: pl.DataFrame,
+    host_ids: Collection[str],
+    discount: DiscountPolicy | None = None,
 ) -> dict[tuple[str, datetime], _HostCost]:
     """Sum one rendered window's rows into its host hours.
 
@@ -3056,9 +3080,17 @@ def _host_hour_costs(
     Only the frame's host rows are considered: the work is proportional to the
     window's host hours, not to the run.
 
+    The net basis is net of a declared ``discount``, exactly as the rendered
+    ``*_net_*`` columns are: a charge's net amount is its gross twin times
+    ``1 - rate``, so the split's ``net_`` pair reconciles to the host's net
+    effective cost rather than to its gross one. A run without a discount takes
+    no such scaling, so ``net`` still equals ``effective`` there.
+
     Args:
         frame: One window's rendered rows, one hour per row.
         host_ids: Resource IDs of every container host in the run.
+        discount: The scenario's resolved discount, or ``None``. Only its line
+            item type and the row's own ``discount_rate`` matter here.
 
     Returns:
         ``(resource_id, hour)`` -> the hour's costs, empty when the window holds
@@ -3066,12 +3098,27 @@ def _host_hour_costs(
     """
     if frame.height == 0 or not host_ids:
         return {}
+    excluded = (
+        _NON_BASIS_LINE_ITEM_TYPES
+        if discount is None
+        else (
+            *_NON_BASIS_LINE_ITEM_TYPES,
+            discount.line_item_type,
+        )
+    )
     effective = _cost_basis_expression(frame, _EFFECTIVE_COST_COLUMN_BY_TYPE, "hourly_cost")
     net = _cost_basis_expression(
         frame, _NET_COST_COLUMN_BY_TYPE, "line_item_net_unblended_cost"
     ).fill_null(effective)
+    if discount is not None:
+        # Same arithmetic the renderer applies to every ``*_net_*`` column; a
+        # null rate means "not discounted" (see ``_with_discounted_nets``).
+        net = net * (1.0 - pl.col("discount_rate").cast(pl.Float64).fill_null(0.0))
     grouped = (
-        frame.filter(pl.col("resource_id").is_in(sorted(host_ids)))
+        frame.filter(
+            pl.col("resource_id").is_in(sorted(host_ids))
+            & ~pl.col("line_item_type").is_in(list(excluded))
+        )
         .select(
             pl.col("resource_id"),
             pl.col("usage_start"),
@@ -3945,6 +3992,13 @@ class CUR2Observer(Observer):
     def _split_rows_for_block(self, hourly_rows: pl.DataFrame | None) -> pl.DataFrame:
         """Build one rendered block's split cost rows as a renderable frame.
 
+        The host costs come from these rows, read on both bases: gross amortized
+        cost for ``split_line_item_*`` and net effective cost for its ``net_``
+        pair, scaled by the scenario's discount exactly as the rendered net
+        columns are (see :func:`_host_hour_costs`). Adjustment and discount line
+        items are left out of both, so a credit, refund, tax or discount row can
+        never shift a host's basis.
+
         Args:
             hourly_rows: The block's *hourly* rows -- the same rows the block
                 renders, before any daily rollup -- so a covered host hour is
@@ -3960,7 +4014,7 @@ class CUR2Observer(Observer):
         if context is None or hourly_rows is None or not context.has_hosts:
             return pl.DataFrame(schema=_SPLIT_ROW_DTYPE)
         host_ids = set(context.eks_hosts) | set(context.ecs_cluster_of)
-        costs = _host_hour_costs(hourly_rows, host_ids)
+        costs = _host_hour_costs(hourly_rows, host_ids, self._discount)
         if not costs:
             return pl.DataFrame(schema=_SPLIT_ROW_DTYPE)
         records = self._eks_split_rows(context, costs)

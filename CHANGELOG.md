@@ -16,10 +16,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   filled on those rows -- parent resource, reserved/actual/split usage, split ratio, and the
   split/unused cost pairs for the unblended, net and public on-demand bases -- and flipped to
   `in_scope: true` in the pinned CUR 2.0 schema. `Σ(split + unused cost)` for one host hour equals
-  that host hour's bill, so grouping by workload still totals the host's cost. Every cost and rate
-  column on a split row is zero, so invoice totals, ground truth and FOCUS output are unchanged,
-  and with the flag off the run writes the same rows, values and Parquet bytes as before (the
-  eleven columns were already present as typed nulls; only their scope metadata changed).
+  that host hour's bill, so grouping by workload still totals the host's cost; the `net_` pair is
+  read from the host's net effective cost, so a declared EDP or private-pricing discount lowers it
+  without moving the gross pair, and `Credit`/`Refund`/`Tax` rows never enter the basis. Every cost
+  and rate column on a split row is zero, so invoice totals, ground truth and FOCUS output are
+  unchanged, and with the flag off the run writes the same rows, values and Parquet bytes as before
+  (the eleven columns were already present as typed nulls; only their scope metadata changed).
   `manifest.json`'s `output` block gains `split_cost_allocation`. The `kubernetes` preset turns it
   on and gains a small ECS-on-EC2 batch fleet to demonstrate both host shapes; its header comment
   now says what managed node groups actually bill as (`AmazonEC2` `BoxUsage`, not `AmazonEKS`).

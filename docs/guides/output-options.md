@@ -49,7 +49,8 @@ actual and split usage, the split ratio, and the split and unused cost for the u
 public on-demand bases. `Σ(split_cost + unused_cost)` for one host hour equals that host hour's
 **amortized (effective) cost** — what its own rows bill, so a Reserved Instance or Savings Plan
 covering the host is carried through at what it actually cost — and the `net_` columns use the net
-effective figures. Grouping by pod or task therefore still totals the host's cost, and because the
+effective figures, so a scenario [`discount`](../scenarios.md#discount) lowers the net split while the
+gross one stays put. Grouping by pod or task therefore still totals the host's cost, and because the
 rows cost nothing, invoice totals, ground truth and FOCUS output are unchanged.
 
 The workload inventory is synthesized: pods, their request sizes and their per-hour usage are

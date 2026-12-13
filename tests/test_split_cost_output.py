@@ -616,7 +616,9 @@ seed: 7
 
 simulation:
   start_date: "2026-01-05T00:00:00"
-  duration_hours: 8
+  # Two calendar days, so the adjustment scenarios built on this one can carry a
+  # credit (its window is whole days).
+  duration_hours: 30
   accounts:
     - {{id: '{ACCOUNT_ID}', name: split, regions: [us-east-1]}}
 
@@ -627,6 +629,16 @@ baseline:
 
 # A regional RI covers the node group's two m5.large nodes exactly; the Compute
 # Savings Plan then covers the first slice of the ECS hosts' on-demand spend.
+# The EDP agreement nets every `*_net_*` column of 10%, so a host hour's net
+# effective cost differs from its gross one and the split's `net_` pair has
+# something to prove: it must follow the net columns, not the gross ones. EC2 and
+# EKS node groups both bill as `ec2`, so the hosts themselves are discounted.
+discount:
+  type: edp
+  percent: 10
+  services:
+    ec2: 12
+
 commitments:
   - type: reserved_instance
     name: ri-m5-large
@@ -661,6 +673,15 @@ scripted_events:
      cluster_name: {CLUSTER}, service_name: web, launch_type: EC2, desired_size: 4,
      cpu: '512', memory: '1024', tags: {{team: platform}}}}
 """
+
+#: Line item types a host's own charges are made of, and so the only rows the
+#: split may be read from. A discount line item copies its charge's identity --
+#: resource ID included -- while billing the rate it removes, and an adjustment
+#: bills an account-and-product amount, so neither is part of what a host hour's
+#: rows bill; the split pass excludes both by type for the same reason.
+CHARGE_LINE_ITEM_TYPES = frozenset(
+    {"Usage", "DiscountedUsage", "SavingsPlanCoveredUsage", "SavingsPlanNegation"}
+)
 
 #: Columns a host hour's amortized cost is assembled from, by line item type,
 #: exactly as the output spec documents it.
@@ -759,6 +780,10 @@ class TestCommitmentCoveredHosts:
                     + _row_value(row, "split_line_item_net_unused_cost")
                 )
             else:
+                if row["line_item_line_item_type"] not in CHARGE_LINE_ITEM_TYPES:
+                    # A discount or adjustment row is not the host's own charge,
+                    # even when it carries the host's resource ID.
+                    continue
                 effective_totals[key] = effective_totals.get(key, 0.0) + _row_effective(row)
                 net_effective_totals[key] = net_effective_totals.get(key, 0.0) + _row_net(row)
                 gross_totals[key] = gross_totals.get(key, 0.0) + _row_value(
@@ -767,6 +792,7 @@ class TestCommitmentCoveredHosts:
 
         assert split_totals
         covered = 0
+        discounted = 0
         for key, total in split_totals.items():
             assert key in effective_totals, f"split rows for {key} have no host row"
             assert abs(total - effective_totals[key]) <= 1e-6, (
@@ -777,7 +803,13 @@ class TestCommitmentCoveredHosts:
             )
             if abs(effective_totals[key] - gross_totals[key]) > 1e-6:
                 covered += 1
+            if abs(net_effective_totals[key] - effective_totals[key]) > 1e-6:
+                discounted += 1
         assert covered, "no host hour had a commitment discount to prove the basis against"
+        assert discounted, (
+            "every host hour's net cost equalled its gross one: the scenario declares an EDP "
+            "discount, so the net basis has nothing to prove"
+        )
 
     def test_invoice_totals_are_unchanged_by_the_split(self, committed_run: Path) -> None:
         plain = _run(
@@ -791,6 +823,83 @@ class TestCommitmentCoveredHosts:
             return sum(value or 0.0 for value in _floats(table, "line_item_unblended_cost"))
 
         assert total(committed_run) == pytest.approx(total(plain), abs=1e-9)
+
+
+#: The committed scenario plus the two billing adjustments that carry an
+#: account-level amount: a credit drawn down against eligible charges and a tax
+#: rate on the period's net charges. Neither may move a single split figure.
+ADJUSTED_SCENARIO = (
+    COMMITTED_SCENARIO
+    + f"""
+credits:
+  - name: support-credit
+    amount: "4.00"
+    account_ids: ['{ACCOUNT_ID}']
+
+tax:
+  - tax_type: USSalesTax
+    rate: "0.08"
+"""
+)
+
+#: Every split figure a host's cost basis decides, so two runs can be compared
+#: row for row.
+SPLIT_COLUMNS = (
+    "line_item_resource_id",
+    "line_item_usage_start_date",
+    "line_item_usage_type",
+    "split_line_item_parent_resource_id",
+    "split_line_item_reserved_usage",
+    "split_line_item_actual_usage",
+    "split_line_item_split_usage",
+    "split_line_item_split_usage_ratio",
+    "split_line_item_split_cost",
+    "split_line_item_unused_cost",
+    "split_line_item_net_split_cost",
+    "split_line_item_net_unused_cost",
+    "split_line_item_public_on_demand_split_cost",
+    "split_line_item_public_on_demand_unused_cost",
+)
+
+
+def _split_row_tuples(run_dir: Path) -> list[tuple[Any, ...]]:
+    """Return every split cost row of a run, as comparable tuples, in file order."""
+    table = read_cur2_table(run_dir, columns=list(SPLIT_COLUMNS))
+    rows = table.to_pylist()
+    return [
+        tuple(row[name] for name in SPLIT_COLUMNS)
+        for row in rows
+        if row["split_line_item_parent_resource_id"]
+    ]
+
+
+class TestAdjustmentsLeaveSplitsAlone:
+    """A credit or tax row never enters a host's cost basis.
+
+    Both render after the period's charges and bill an account-and-product
+    amount, but a refund may name the resource it reverses, so the split pass has
+    to exclude them by line item type rather than trust that no host ID appears.
+    """
+
+    @pytest.fixture(scope="class")
+    @classmethod
+    def runs(cls, tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+        root = tmp_path_factory.mktemp("split_adjusted")
+        return (
+            _run(root / "plain", split=True, scenario=COMMITTED_SCENARIO),
+            _run(root / "adjusted", split=True, scenario=ADJUSTED_SCENARIO),
+        )
+
+    def test_the_adjusted_run_carries_credit_and_tax_rows(self, runs: tuple[Path, Path]) -> None:
+        """The fixture only proves anything if the adjustments actually rendered."""
+        _, adjusted = runs
+        table = read_cur2_table(adjusted, columns=["line_item_line_item_type"])
+        assert {"Credit", "Tax"} <= set(_strings(table, "line_item_line_item_type"))
+
+    def test_split_rows_are_unchanged(self, runs: tuple[Path, Path]) -> None:
+        plain, adjusted = runs
+        assert _split_row_tuples(plain)
+        assert _split_row_tuples(adjusted) == _split_row_tuples(plain)
 
 
 def _host_ids(run_dir: Path) -> set[str]:
