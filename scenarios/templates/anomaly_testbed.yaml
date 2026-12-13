@@ -43,6 +43,12 @@ simulation:
       name: "Production"
       regions: ["us-east-1"]
 
+# The DynamoDB anomaly annotations below state their cost_delta_per_hour at
+# declared capacity. The demand curve would scale those services and move the real
+# delta off the annotation, so this answer-key scenario keeps demand flat.
+demand:
+  enabled: false
+
 baseline:
   resources:
     - service: ec2
