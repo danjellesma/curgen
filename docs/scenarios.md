@@ -33,6 +33,7 @@ running them, changing a run from the command line, and the most common edits.
 | `refunds` | no | Refunds billed back against an account and product code (see below) |
 | `tax` | no | Tax applied to the net charge base, per billing entity (see below) |
 | `discount` | no | An EDP or private-pricing discount off every service's public rate (see below) |
+| `demand` | no | A realistic demand curve on every non-EC2 service's metered usage (see below) |
 | `support` | no | An AWS Support plan fee billed monthly on AWS charges (see below) |
 | `traffic` | no | Declared inter-AZ data transfer flows (see below) |
 | `output` | no | Only `ground_truth_enabled` affects anything (see below) |
@@ -735,6 +736,104 @@ A discount is declared, not scripted: no action changes it and it draws nothing 
 scenario's random seed, so adding one never changes any other row. A discount whose every rate is
 zero is treated as no discount at all, so it produces no empty line items.
 
+## `demand`
+
+Flat quantities were the biggest unrealism left in a bill. Every non-EC2 resource used to bill the
+same amount in every hour of the run, moving only when a scripted `update_*` event fired, so a
+Lambda function, a queue and a bucket were as busy at 03:00 on a Sunday as at 15:00 on a Tuesday.
+A real bill does not look like that: weekday traffic runs several times weekend traffic, business
+hours peak against the night, and every resource carries its own day-to-day noise.
+
+This block is **on by default**, so a scenario that says nothing now varies its metered usage. An
+existing scenario that pinned exact per-hour quantities from its create path will bill different
+numbers until it sets `demand: {enabled: false}`.
+
+```yaml
+demand:
+  enabled: true                 # false restores flat quantities
+  weekend_factor: 0.55          # Saturday and Sunday, against 1.0 on a weekday
+  business_hours_utc: [13, 23]  # start inclusive, end exclusive; a US business day in UTC
+  off_hours_factor: 0.6         # outside business hours
+  noise: 0.12                   # uniform plus or minus 12%, one draw per resource per UTC day
+  storage_growth_pct_per_month: 3.0
+  overrides:
+    sqs: {weekend_factor: 0.8}  # per-resource-type settings, replacing the block's for that family
+```
+
+| Key | Default | Effect |
+|---|---|---|
+| `enabled` | `true` | Whether the curve runs at all |
+| `weekend_factor` | `0.55` | Multiplier on Saturday and Sunday, against `1.0` on a weekday |
+| `business_hours_utc` | `[13, 23]` | The working day as UTC hours, start inclusive and end exclusive |
+| `off_hours_factor` | `0.6` | Multiplier outside `business_hours_utc` |
+| `noise` | `0.12` | Half-width of the uniform per-resource, per-day noise |
+| `storage_growth_pct_per_month` | `3.0` | Monthly compound growth of storage attributes |
+
+The multiplier is `weekday/weekend × business-hours/off-hours × (1 + noise)`, floored at `0.05` so
+a resource never collapses to nothing at the bottom of a weekend night. It is applied by changing
+the **quantity** on the resource, never the rate, so CUR 2.0, FOCUS and ground truth all render
+the same interval ledger and their quantities, costs and answer key agree by construction.
+Changing a rate at render time would have to be repeated identically by every renderer, and the
+three outputs would drift apart the moment one of them missed it.
+
+### What varies, and what stays flat
+
+The curve moves the usage attributes that a real estate does not hold constant: Lambda
+invocations per hour; NAT gateway data processed; CloudFront requests and data transfer; API
+Gateway, SQS, SNS, KMS and Secrets Manager request or API volumes; CloudWatch Logs ingestion;
+Bedrock token counts; ELB LCU-hours; DynamoDB provisioned capacity units and on-demand request
+units; an ECS service's task count; an EKS node group's desired size.
+
+Everything priced by a flat fee or a fixed count stays exactly where the scenario put it: EC2
+(already driven by fleet events and `patterns`), EBS, RDS, ElastiCache, OpenSearch, Redshift,
+DynamoDB storage, the EKS cluster fee, the ECS task itself (a service's task *count* is what
+bills), the KMS key monthly fee, Secrets Manager's per-secret fee and every RI/SP row. There is
+nothing for a curve to move in a flat fee or a fixed instance count, and an EKS node group's
+`desired_size` is still clamped to its own `min_size`/`max_size` window.
+
+Capacity that autoscales in reality follows a **damped** curve at half the swing of request
+volume, because providers absorb spikes and leave headroom. That applies to DynamoDB capacity,
+an ECS service's task count and an EKS node group's size — they follow the shape of the demand
+curve without its full amplitude.
+
+Storage does not follow the working week: S3 bucket bytes and CloudWatch Logs retained bytes grow
+by `storage_growth_pct_per_month` once per UTC day, with a small jitter, and shrink only when
+retention or a delete says so. A monthly rate is turned into a daily compound one so a 30-day
+month grows by roughly the declared percentage.
+
+### Three blocks a day, and reproducibility
+
+The multiplier is constant inside a demand block, and a UTC day has at most three: midnight to
+the business-hours start, the business day itself, and the off-hours block after it. So the curve
+is recomputed at most three times a day, and a resource gains at most a couple of extra billing
+intervals per day rather than a new interval every hour. Rendered hours stay piecewise flat.
+
+Noise is one draw per resource per UTC day, a stable hash of the scenario seed, the resource id
+and the date. Two resources therefore never move together, and the same scenario and seed produce
+byte-identical output — the draws are hashes, not state carried in a random generator. Each
+demand-driven re-pricing is recorded in ground truth as a `state_change` record with
+`cause: "demand"` and the state repeated on both sides, so per-event deltas still integrate to the
+hourly checkpoints.
+
+### Overrides, opt-out and `patterns`
+
+`overrides` is keyed by the snake_case `resource_type` CURGen bills under — the same vocabulary
+[`discount.services`](#discount) uses — and each entry takes a subset of the knobs above that
+replaces the block's defaults for that one service family, e.g. a queue whose weekends are
+milder than the account default. Only the resource types the curve can vary are accepted; an
+unknown key is a load error rather than a silent no-op.
+
+`demand: {enabled: false}` restores the previous flat behaviour exactly: every metered attribute
+keeps whatever its create or update path gave it, and the run is byte-identical to one from
+before this block existed.
+
+It composes with `patterns` and with scripted `update_*` events. A scripted value becomes the new
+baseline and the curve resumes from that level, so the two never compound on each other's result:
+the script wins for the hour it fires, and the next block moves from where it left the attribute.
+`patterns` compile into scripted events and behave the same way, which means a scenario that
+already encodes its own weekly rhythm will show both effects layered. That is worth saying
+plainly: if you want a clean signal from one, drop the other.
+
 ## `support`
 
 An AWS Support plan fee. AWS bills support as a monthly plan charge rather than as usage, so a
@@ -846,6 +945,9 @@ the offending path:
   (0, 1)
 - a `discount.services` key that is not a service CURGen bills for, or a discount rate outside
   `0 <= rate < 100`
+- a `demand.business_hours_utc` window (on the block or an override) that does not satisfy
+  `0 <= start < end <= 24`, or a knob outside its allowed range
+- a `demand.overrides` key that is not a resource type the demand curve can vary
 - a `support.billing_account` that is not a declared account id
 - credits, refunds or tax in a run whose `start_date` is not on the hour
 

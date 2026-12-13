@@ -21,7 +21,7 @@ from curgen.models import ResourceState, S3BucketResource, S3BucketState, S3Stor
 from curgen.observers import GroundTruthObserver
 from curgen.observers.cur2 import CUR2Observer
 from curgen.pricing import LineItem, PricingLoader, sum_line_items
-from curgen.scenario import AccountConfig, ScenarioConfig, SimulationConfig
+from curgen.scenario import AccountConfig, DemandConfig, ScenarioConfig, SimulationConfig
 from curgen.selector import select_resources
 
 
@@ -48,6 +48,9 @@ def simple_scenario() -> ScenarioConfig:
             ],
         ),
         seed=42,
+        # These tests pin the storage the scenario writes; the demand curve
+        # would scale it away from the declared quantity.
+        demand=DemandConfig(enabled=False),
         scripted_events=[],
     )
 

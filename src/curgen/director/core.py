@@ -12,10 +12,11 @@ curgen.director.services.<svc> as mixin classes. This module holds:
   service, the billing-change/notification chokepoints). Every service mixin
   inherits this.
 - FluxDirector: the final assembled class (DirectorCoreMixin + every service
-  mixin). The scripted-event dispatcher, baseline initialization, and the run
-  loop live directly on FluxDirector rather than on DirectorCoreMixin because
-  they call into every service's create_*/delete_*/modify_* methods, which
-  are only visible once all the mixins are combined.
+  mixin + the demand-process mixin in curgen.director.demand). The
+  scripted-event dispatcher, baseline initialization, and the run loop live
+  directly on FluxDirector rather than on DirectorCoreMixin because they call
+  into every service's create_*/delete_*/modify_* methods, which are only
+  visible once all the mixins are combined.
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ from curgen.commitments.models import (
     RIScope,
     SavingsPlanOfferingType,
 )
+from curgen.demand import DemandPolicy
 from curgen.director.targets import ACTION_TARGET_TYPES
 from curgen.focus_files import focus_parquet_files
 from curgen.models import (
@@ -82,6 +84,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator
 
     from curgen.commitments.models import Commitment
+    from curgen.director.demand import DemandState
 
 # SimPy time units: 1 unit = 1 second
 SECONDS_PER_HOUR = 3600
@@ -146,6 +149,13 @@ class DirectorCoreMixin:
 
         # Interval ledger for tracking billing intervals
         self._interval_ledger: IntervalLedger = IntervalLedger()
+
+        # The demand curve applied to metered attributes (see curgen.demand for the pure
+        # curve and curgen.director.demand for the process), and the per-(resource,
+        # attribute) baseline state it captures. Resolved once here so every hour tick reads
+        # the same frozen policy.
+        self.demand_policy: DemandPolicy = scenario.demand.to_policy()
+        self._demand_state: dict[str, dict[str, DemandState]] = {}
 
         # Reserved Instances and Savings Plans the scenario holds, in purchase
         # order. Populated once at baseline initialization.
@@ -298,6 +308,28 @@ class DirectorCoreMixin:
         self._interval_ledger.record_change(resource, timestamp)
         for observer in self.observers:
             observer.on_tag_change(resource, old_tags, new_tags, timestamp)
+
+    def _notify_demand_change(self, resource: Resource, timestamp: datetime) -> None:
+        """Record a demand-driven re-pricing and notify all observers.
+
+        The demand process (see :mod:`curgen.director.demand`) changes a resource's metered
+        attributes without changing its state, so it needs exactly what
+        :meth:`_notify_tag_change` does for tags: a line in the interval ledger at
+        ``timestamp``, so CUR 2.0 and FOCUS render the old quantity up to this hour and the new
+        one from it, and an observer notification, so ground truth's answer key records the
+        cost delta at the same timestamp its checkpoints close. A re-pricing that split the
+        ledger but never reached ground truth would leave the per-event deltas unable to
+        integrate to the hourly totals.
+
+        Args:
+            resource: The resource whose metered attributes were repriced.
+            timestamp: When the demand block boundary fell.
+        """
+        if self._suppress_notifications:
+            return
+        self._interval_ledger.record_change(resource, timestamp)
+        for observer in self.observers:
+            observer.on_demand_change(resource, timestamp)
 
     def _notify_commitment_event(
         self, event_type: str, commitment: Commitment, timestamp: datetime
@@ -569,6 +601,7 @@ class DirectorCoreMixin:
         return (self.current_hour, self.total_hours)
 
 
+from curgen.director.demand import DemandDirectorMixin  # noqa: E402
 from curgen.director.services.api_gateway import APIGatewayDirectorMixin  # noqa: E402
 from curgen.director.services.bedrock import BedrockDirectorMixin  # noqa: E402
 from curgen.director.services.cloudfront import CloudFrontDirectorMixin  # noqa: E402
@@ -618,12 +651,14 @@ class FluxDirector(
     KMSDirectorMixin,
     CommitmentDirectorMixin,
     TrafficDirectorMixin,
+    DemandDirectorMixin,
     DirectorCoreMixin,
 ):
     """Orchestrates the CURGen discrete-event simulation.
 
     Combines DirectorCoreMixin (shared machinery) with one mixin per AWS
-    service (see curgen.director.services), plus the scripted-event
+    service (see curgen.director.services), the demand process (see
+    curgen.director.demand), plus the scripted-event
     dispatcher/baseline-init/run-loop methods below (which need every
     service's methods visible on self). This is the single public class
     other modules import: `from curgen.director import FluxDirector`.
@@ -1837,6 +1872,12 @@ class FluxDirector(
 
             # Update world state current time
             self.world.current_time = current_time
+
+            # Apply the demand curve first: a resource's metered attributes are repriced
+            # before the hour's scripted events run (so a scripted event in the same hour
+            # still wins, because it writes last) and before any observer takes its
+            # hour-boundary snapshot (so the snapshot already reflects the new block).
+            self._apply_demand(current_time)
 
             # Execute any scripted events for this hour
             self._execute_scripted_events(hour)

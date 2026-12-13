@@ -102,6 +102,27 @@ class Observer(ABC):
         """
         ...
 
+    def on_demand_change(  # noqa: B027, ARG002 - optional hook, no-op by default
+        self,
+        resource: Resource,
+        timestamp: datetime,
+    ) -> None:
+        """Handle a demand-driven re-pricing of a resource's metered attributes.
+
+        Called by the FluxDirector when the demand process (see
+        :mod:`curgen.director.demand`) changed a resource's metered attributes without changing
+        its state. CUR 2.0 and FOCUS need nothing here -- they render from the interval ledger,
+        which the same notification already split at ``timestamp`` -- but an observer that
+        prices resources itself should treat it like a re-pricing state change. The default is
+        a no-op, so observers that do not model demand need not implement it and existing
+        subclasses, including third-party and test ones, keep working unchanged.
+
+        Args:
+            resource: The resource whose metered attributes were repriced.
+            timestamp: The simulation time of the demand block boundary.
+        """
+        ...
+
     def on_commitment_event(  # noqa: B027, ARG002 - optional hook, no-op by default
         self,
         event_type: str,

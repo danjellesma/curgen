@@ -131,6 +131,7 @@ from curgen.discounts import (
     DiscountPolicy,
     resolve_discount,
 )
+from curgen.exact_sum import exact_sum
 from curgen.expansion import get_interval_cur_metadata, get_interval_line_items
 from curgen.hourly import (
     anchored_intervals,
@@ -716,11 +717,14 @@ def _daily_rows(intervals: pl.DataFrame, start: datetime, end: datetime) -> pl.D
         .with_columns(day_end=pl.col("day_lo") + pl.duration(hours=1) * pl.col("hours"))
         .group_by(_DAILY_GROUP_KEY)
         .agg(
-            quantity=(pl.col("quantity") * pl.col("hours")).sum(),
-            hourly_cost=(pl.col("hourly_cost") * pl.col("hours")).sum(),
+            # Fixed-point, so the total cannot depend on Polars' reduction order
+            # (see :mod:`curgen.exact_sum`; demand curves make hourly quantities
+            # differ, which is when f64 summation stops being reproducible).
+            quantity=exact_sum(pl.col("quantity") * pl.col("hours")),
+            hourly_cost=exact_sum(pl.col("hourly_cost") * pl.col("hours")),
             # Public on-demand cost is its own column, never derived from the
             # charged cost: committed rows bill less than they would have cost.
-            public_on_demand_cost=(pl.col("public_on_demand_cost") * pl.col("hours")).sum(),
+            public_on_demand_cost=exact_sum(pl.col("public_on_demand_cost") * pl.col("hours")),
             interval_idx=pl.col("interval_idx").min(),
             usage_start=pl.col("day_lo").min(),
             usage_end=pl.col("day_end").max(),
@@ -2085,19 +2089,21 @@ def _record_base_costs(
     grouped_by = frame.with_columns(**columns).group_by(
         ["account_id", "product_code", "billing_entity", "day"]
     )
+    # Money is summed in fixed-point: f64 group sums depend on reduction order
+    # once hourly amounts differ (see :mod:`curgen.exact_sum`).
     if accumulator is not None and support_costs is not None:
         grouped = grouped_by.agg(
-            pl.col("hourly_cost").sum().alias("charge"),
-            pl.col("eligible_cost").sum().alias("eligible"),
-            pl.col("support_cost").sum().alias("support_charge"),
+            exact_sum(pl.col("hourly_cost")).alias("charge"),
+            exact_sum(pl.col("eligible_cost")).alias("eligible"),
+            exact_sum(pl.col("support_cost")).alias("support_charge"),
         )
     elif accumulator is not None:
         grouped = grouped_by.agg(
-            pl.col("hourly_cost").sum().alias("charge"),
-            pl.col("eligible_cost").sum().alias("eligible"),
+            exact_sum(pl.col("hourly_cost")).alias("charge"),
+            exact_sum(pl.col("eligible_cost")).alias("eligible"),
         )
     else:
-        grouped = grouped_by.agg(pl.col("support_cost").sum().alias("support_charge"))
+        grouped = grouped_by.agg(exact_sum(pl.col("support_cost")).alias("support_charge"))
     for record in grouped.iter_rows(named=True):
         if accumulator is not None:
             accumulator.add(
@@ -2849,7 +2855,9 @@ def _daily_commitment_rows(frame: pl.DataFrame, tag_set_of: Mapping[int, int]) -
         and name not in ("usage_start", "usage_end", "interval_idx")
     ]
     rolled = tagged.group_by(group_key).agg(
-        *(pl.col(name).sum() for name in _DAILY_COMMITMENT_SUMMED_COLUMNS),
+        # Fixed-point sums: identical rows add to the same total in any
+        # reduction order (see :mod:`curgen.exact_sum`).
+        *(exact_sum(pl.col(name)) for name in _DAILY_COMMITMENT_SUMMED_COLUMNS),
         interval_idx=pl.col("interval_idx").min(),
         usage_start=pl.col("usage_start").min(),
         usage_end=pl.col("usage_end").max(),
@@ -3375,9 +3383,11 @@ def _host_hour_costs(
         )
         .group_by(["resource_id", "usage_start"])
         .agg(
-            effective=pl.col("effective").sum(),
-            net=pl.col("net").sum(),
-            public_on_demand=pl.col("public_on_demand").sum(),
+            # Fixed-point, so a host hour reconciles the same way twice
+            # (see :mod:`curgen.exact_sum`).
+            effective=exact_sum(pl.col("effective")),
+            net=exact_sum(pl.col("net")),
+            public_on_demand=exact_sum(pl.col("public_on_demand")),
             operation=pl.col("operation").first(),
         )
     )

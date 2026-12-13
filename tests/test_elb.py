@@ -569,6 +569,9 @@ class TestELBScenarioExecution:
                     }
                 ],
             },
+            # This test checks the value the update event writes; the demand
+            # curve would scale it away from the declared quantity.
+            "demand": {"enabled": False},
             "scripted_events": [
                 {
                     "hour": 0,

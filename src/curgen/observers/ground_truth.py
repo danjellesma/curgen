@@ -1074,6 +1074,51 @@ class GroundTruthObserver(Observer):
             new_state: The new state of the resource.
             timestamp: The simulation time when the change occurred.
         """
+        self._record_state_change(resource, old_state, new_state, timestamp, cause="scripted_event")
+
+    def on_demand_change(self, resource: Resource, timestamp: datetime) -> None:
+        """Handle a demand-driven re-pricing of a resource's metered attributes.
+
+        The resource's state did not change, but its hourly cost did, so this records a
+        ``state_change`` with the state repeated on both sides and ``cause`` ``"demand"``.
+        Recording it is what keeps the answer key reconcilable:
+        ``tests/test_ground_truth_reconciliation.py`` asserts that per-event ``cost_delta``
+        values integrate exactly to the hourly checkpoints, and a re-pricing that split the
+        interval ledger without an event here would leave a silent step in the series.
+
+        The delta still comes from :meth:`_billed_cost_delta` over the mutated resource rather
+        than from the demand process's own arithmetic: the observer's job is to report the
+        cost, not to know how the quantity got there, and a service whose price has a tier or a
+        free allowance would not price linearly with the multiplier.
+
+        Args:
+            resource: The resource whose metered attributes were repriced.
+            timestamp: The simulation time of the demand block boundary.
+        """
+        self._record_state_change(
+            resource, resource.state, resource.state, timestamp, cause="demand"
+        )
+
+    def _record_state_change(
+        self,
+        resource: Resource,
+        old_state: ResourceState,
+        new_state: ResourceState,
+        timestamp: datetime,
+        *,
+        cause: str,
+    ) -> None:
+        """Write one ``state_change`` record for ``resource``.
+
+        Args:
+            resource: The resource the event is about. Its current attributes are what the
+                cost delta is computed from.
+            old_state: The state before the event.
+            new_state: The state after the event.
+            timestamp: The simulation time when the event occurred.
+            cause: Why this record exists: ``"scripted_event"`` for a lifecycle transition,
+                ``"demand"`` for a demand-driven re-pricing that left the state alone.
+        """
         self._ensure_file_for_date(timestamp)
 
         cost_delta = self._billed_cost_delta(resource)
@@ -1086,7 +1131,7 @@ class GroundTruthObserver(Observer):
             "previous_state": old_state.value,
             "new_state": new_state.value,
             "cost_delta": cost_delta,
-            "cause": "scripted_event",
+            "cause": cause,
         }
 
         # Add instance_type for EC2 resources

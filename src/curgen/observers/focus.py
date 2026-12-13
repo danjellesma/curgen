@@ -132,6 +132,7 @@ from curgen.discounts import (
     DiscountPolicy,
     resolve_discount,
 )
+from curgen.exact_sum import exact_sum
 from curgen.expansion import (
     get_interval_focus_metadata,
     get_interval_line_items,
@@ -1249,6 +1250,11 @@ def _roll_up_daily(table: pa.Table) -> pa.Table:
         tagged.filter(rollable)
         .group_by([*grouped, "__day"])
         .agg(
+            # Already exact: these columns are ``decimal128(20, 10)`` in the
+            # pinned schema, so Polars adds them as integers and the order
+            # cannot matter. No ``exact_sum`` needed here (see
+            # :mod:`curgen.exact_sum` for the f64 case the other aggregations
+            # use it for).
             # Polars sums an all-null group to 0, but FOCUS requires a column such
             # as ``ConsumedQuantity`` to stay null where hourly rows left it null.
             *(
@@ -2478,7 +2484,9 @@ def _record_frame_costs(
     grouped = (
         frame.with_columns(day=pl.col("usage_start").dt.date(), charge=charge)
         .group_by(["account_id", "product_code", "day"])
-        .agg(charge=pl.col("charge").sum())
+        # Fixed-point: f64 group sums depend on reduction order once hourly
+        # charges differ (see :mod:`curgen.exact_sum`).
+        .agg(charge=exact_sum(pl.col("charge")))
     )
     for row in grouped.iter_rows(named=True):
         accumulator.add(
