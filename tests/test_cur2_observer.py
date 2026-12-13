@@ -244,8 +244,26 @@ class TestEmittedSchemaConformance:
         assert out_of_scope
         for name in out_of_scope:
             assert table.column(name).null_count == table.num_rows, name
-        for prefix in ("discount", "capacity_reservation_", "split_line_item_"):
+        for prefix in ("discount", "capacity_reservation_"):
             assert any(name.startswith(prefix) for name in out_of_scope), prefix
+
+    def test_split_cost_columns_are_in_scope_and_null_without_hosts(self, tmp_path: Path) -> None:
+        """Split cost is opt-in: the columns are in scope but null in a default run."""
+        resource = make_ec2("i-split-none")
+        world = WorldState(seed=1)
+        world.add_resource(resource)
+        ledger = ledger_running_window(resource, T0, T0 + timedelta(hours=2))
+        make_observer(tmp_path, ledger, world).finalize()
+
+        table = read_cur2(tmp_path)
+        in_scope = set(cur2_in_scope_columns())
+        split_columns = [
+            name for name in cur2_schema().names if name.startswith("split_line_item_")
+        ]
+        assert len(split_columns) == 11
+        assert set(split_columns) <= in_scope
+        for name in split_columns:
+            assert table.column(name).null_count == table.num_rows, name
 
     def test_derived_product_columns_are_populated(self, tmp_path: Path) -> None:
         """The AWS-populated product and pricing columns are derived, not null."""

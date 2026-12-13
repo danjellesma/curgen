@@ -395,6 +395,7 @@ def run_simulation(
     focus: bool | None = None,
     focus_versions: Sequence[str] | None = None,
     focus_granularity: str | None = None,
+    split_cost_allocation: bool | None = None,
     *,
     quiet: bool = False,
     days: int | None = None,
@@ -436,6 +437,11 @@ def run_simulation(
             (the default) keeps ``output.focus_granularity``. A non-``None``
             value overrides it and, when ``focus`` is also ``None``, implies
             FOCUS output. An explicit ``--no-focus`` still wins.
+        split_cost_allocation: Whether to render CUR 2.0 split cost allocation
+            rows for EKS and ECS container hosts. ``None`` (the default) keeps
+            ``output.split_cost_allocation``, which defaults to off. ``True``
+            turns it on and ``False`` forces it off, whichever the scenario
+            says; the rows carry zero cost, so invoice totals do not move.
         quiet: Print nothing but errors and the final output path.
         days: Override the simulated duration, in days.
         start: Override ``simulation.start_date`` (``YYYY-MM-DD``).
@@ -483,6 +489,9 @@ def run_simulation(
             scenario.output.focus_enabled = True
     if focus is not None:
         scenario.output.focus_enabled = focus
+
+    if split_cost_allocation is not None:
+        scenario.output.split_cost_allocation = split_cost_allocation
 
     write_ground_truth = scenario.output.ground_truth_enabled
     base_output = Path(output_dir)
@@ -884,6 +893,19 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     run_parser.add_argument(
+        "--split-cost-allocation",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "Render CUR 2.0 split cost allocation rows for EKS node groups and EC2 "
+            "instances tagged ecs-cluster: one zero-cost AmazonEKS/AmazonECS row per "
+            "synthesized pod or task per vCPU and GB hour, with the split_line_item_* "
+            "columns filled. Invoice totals are unchanged. "
+            "--no-split-cost-allocation forces it off. Default: the scenario's "
+            "output.split_cost_allocation, which is off unless set"
+        ),
+    )
+    run_parser.add_argument(
         "-v",
         "--verbose",
         action="count",
@@ -1115,6 +1137,7 @@ def main(argv: list[str] | None = None) -> int:
             focus=args.focus,
             focus_versions=args.focus_versions,
             focus_granularity=args.focus_granularity,
+            split_cost_allocation=args.split_cost_allocation,
             quiet=args.quiet,
             days=args.days,
             start=args.start,

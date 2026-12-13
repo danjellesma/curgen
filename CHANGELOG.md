@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### CUR 2.0 split cost allocation data, opt-in
+
+- **CUR 2.0 can now attribute a container host's cost to its pods and tasks**
+  ([#20](https://github.com/danjellesma/curgen/issues/20)). `output.split_cost_allocation` /
+  `--split-cost-allocation` (off by default) renders one zero-cost `AmazonEKS` row per pod per
+  vCPU and GB hour on an EKS node group, and one zero-cost `AmazonECS` row per task per vCPU and
+  GB hour on an EC2 instance tagged `ecs-cluster`. The eleven `split_line_item_*` columns are
+  filled on those rows -- parent resource, reserved/actual/split usage, split ratio, and the
+  split/unused cost pairs for the unblended, net and public on-demand bases -- and flipped to
+  `in_scope: true` in the pinned CUR 2.0 schema. `Σ(split + unused cost)` for one host hour equals
+  that host hour's bill, so grouping by workload still totals the host's cost. Every cost and rate
+  column on a split row is zero, so invoice totals, ground truth and FOCUS output are unchanged,
+  and with the flag off the run writes the same rows, values and Parquet bytes as before (the
+  eleven columns were already present as typed nulls; only their scope metadata changed).
+  `manifest.json`'s `output` block gains `split_cost_allocation`. The `kubernetes` preset turns it
+  on and gains a small ECS-on-EC2 batch fleet to demonstrate both host shapes; its header comment
+  now says what managed node groups actually bill as (`AmazonEC2` `BoxUsage`, not `AmazonEKS`).
+  Pod and task inventory is synthesized from the seed, and the known limits are documented: a
+  node group is one aggregated parent, Fargate is not split, and split rows stay hourly under
+  `--fidelity aggregated`.
+
 ### Credits, refunds and tax line items
 
 - **A scenario can now declare credits, refunds and tax**

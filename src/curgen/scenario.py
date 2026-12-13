@@ -856,6 +856,21 @@ class OutputConfig(BaseModel):
             ``cur.aggregation_enabled``/``--fidelity``: CUR output never changes.
             Has no effect unless ``focus_enabled`` is true.
             ``--focus-granularity`` on ``curgen run`` overrides it.
+        split_cost_allocation: Whether CUR 2.0 output carries split cost
+            allocation data for container hosts. Off by default. When on, an
+            EKS node group's EC2 line items gain zero-cost ``AmazonEKS`` split
+            rows (one per synthesized pod per vCPU and GB hour) and EC2
+            instances tagged ``ecs-cluster`` gain zero-cost ``AmazonECS`` split
+            rows for the tasks packed onto them, so the eleven
+            ``split_line_item_*`` columns are populated and each host hour still
+            bills exactly what it billed before. Without it every
+            ``split_line_item_*`` column stays null and the run writes exactly
+            the rows, values and Parquet bytes it wrote before the feature: the
+            eleven columns are always present in the pinned schema, and only
+            their scope metadata (``in_scope`` in ``schemas/cur2_columns.json``,
+            and the schema reference generated from it) changed.
+            ``--split-cost-allocation`` / ``--no-split-cost-allocation`` on
+            ``curgen run`` overrides it.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -870,6 +885,10 @@ class OutputConfig(BaseModel):
     focus_granularity: Literal["hourly", "daily"] = Field(
         default="hourly",
         description="Time granularity of FOCUS rows when FOCUS output is enabled",
+    )
+    split_cost_allocation: bool = Field(
+        default=False,
+        description="Render CUR 2.0 split cost allocation rows for EKS and ECS container hosts",
     )
 
     @field_validator("focus_versions")

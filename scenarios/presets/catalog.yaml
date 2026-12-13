@@ -68,7 +68,7 @@ presets:
     summary: "Everything on EKS: managed and self-managed nodes, persistent volumes, load balancers and NAT."
     duration_days: 30
     monthly_spend_usd: 36000
-    resources: 265
+    resources: 269
   - name: data-platform
     file: data-platform.yaml
     category: workload

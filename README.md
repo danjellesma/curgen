@@ -72,8 +72,8 @@ discounts, and credits, refunds and tax (declared per scenario, not generated); 
 exchanges, capacity reservations and EC2 Spot are not. Prices are a dated snapshot, not live. FOCUS
 output is opt-in and defaults to v1.5 (69 columns; v1.4 with 65 is still selectable with
 `--focus-version 1.4`). It leaves null the
-columns for features CURGen does not model (split cost allocation, capacity reservations,
-contracts, corrections); see its
+columns for features its FOCUS renderer does not model (split cost allocation, capacity
+reservations, contracts, corrections); see its
 [known gaps](https://github.com/danjellesma/curgen/blob/main/docs/OUTPUT_FORMAT_SPEC.md#known-gaps).
 See [Limitations](https://github.com/danjellesma/curgen/blob/main/docs/limitations.md)
 for the full list and the 21 services covered.
@@ -87,7 +87,7 @@ for the full list and the 21 services covered.
 | [Run and customize a scenario](https://github.com/danjellesma/curgen/blob/main/docs/guides/running-scenarios.md) | Running scenario files, overriding a run, starting from a template |
 | [Use the data with your tool](https://github.com/danjellesma/curgen/blob/main/docs/guides/using-the-data.md) | DuckDB, Polars, pyarrow and Athena-style flows |
 | [Test anomaly detection](https://github.com/danjellesma/curgen/blob/main/docs/guides/anomaly-detection.md) | Scoring a detector against ground truth |
-| [CUR-only and FOCUS output](https://github.com/danjellesma/curgen/blob/main/docs/guides/output-options.md) | Output options and their costs |
+| [Output, FOCUS and split cost](https://github.com/danjellesma/curgen/blob/main/docs/guides/output-options.md) | Output options and their costs |
 | [Simulate a longer period](https://github.com/danjellesma/curgen/blob/main/docs/guides/longer-periods.md) | `--days`, `--start` and row counts |
 | [Write your own scenarios](https://github.com/danjellesma/curgen/blob/main/docs/scenarios.md) | Scenario YAML and the shipped scenarios |
 | [Output format spec](https://github.com/danjellesma/curgen/blob/main/docs/OUTPUT_FORMAT_SPEC.md) | The output contract |

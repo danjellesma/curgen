@@ -1,4 +1,4 @@
-# CUR-only and FOCUS output
+# Output options: CUR-only, FOCUS and split cost
 
 ## CUR only
 
@@ -20,6 +20,42 @@ To make a scenario CUR-only by default, set `output.ground_truth_enabled: false`
 With commitments, CUR 2.0 renders commitment line items both hourly and under
 `--fidelity aggregated`. Allocation is always hourly; only rendering rolls up, and `RIFee` stays
 monthly. FOCUS renders the same commitments.
+
+## Split cost allocation
+
+CUR 2.0 can attribute a container host's cost to the pods or tasks that ran on it, the way AWS's
+split cost allocation data does. It is **off by default**:
+
+```bash
+curgen run --preset kubernetes --split-cost-allocation
+```
+
+In a scenario, set `output.split_cost_allocation: true`; `--no-split-cost-allocation` forces it
+off. The `kubernetes` preset has it on, because it runs both an EKS estate and a small ECS-on-EC2
+batch fleet.
+
+What you get, per host hour:
+
+- **One row per pod on an EKS node group**, per vCPU and GB hour. The node group's nodes bill as
+  aggregated `AmazonEC2` `BoxUsage` line items, so each split row's
+  `split_line_item_parent_resource_id` is the node-group ARN.
+- **One row per task on an EC2 instance tagged `ecs-cluster`**, per vCPU and GB hour. The tag is
+  what ties an instance to a cluster, and the instance's own `i-…` ID is the parent. A Fargate
+  service's tasks already bill as their own rows, so they are not split.
+
+Every split row is an `AmazonEKS` or `AmazonECS` `Usage` line item with all cost and rate columns
+zero, and the eleven `split_line_item_*` columns filled in: the parent resource, the reserved,
+actual and split usage, the split ratio, and the split and unused cost for the unblended, net and
+public on-demand bases. `Σ(split_cost + unused_cost)` for one host hour equals that host hour's
+**amortized (effective) cost** — what its own rows bill, so a Reserved Instance or Savings Plan
+covering the host is carried through at what it actually cost — and the `net_` columns use the net
+effective figures. Grouping by pod or task therefore still totals the host's cost, and because the
+rows cost nothing, invoice totals, ground truth and FOCUS output are unchanged.
+
+The workload inventory is synthesized: pods, their request sizes and their per-hour usage are
+derived from the scenario seed and the host's resource ID, and ECS tasks from each service's
+running count, CPU and memory. See [Limitations](../limitations.md#cost-model) for what that
+implies and what is deliberately not modelled.
 
 ## FOCUS
 

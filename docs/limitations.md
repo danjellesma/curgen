@@ -18,19 +18,39 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   and Redshift RIs plus Compute and EC2 Instance Savings Plans appear in CUR 2.0, FOCUS (1.4 and
   1.5) and ground truth, including cross-account sharing, expiry, EC2 OS and
   tenancy matching, and daily aggregation. **Not modelled:** convertible RI exchanges, capacity
-  reservations, split cost allocation, DynamoDB reserved capacity and EC2 Spot.
+  reservations, DynamoDB reserved capacity and EC2 Spot.
 - **EDP and private-pricing discounts are a scenario-level rate.** A scenario may declare a
   default percentage off every service's public rate, per-service overrides, and whether it reaches
   AWS Marketplace spend. CUR 2.0 keeps the gross in `line_item_unblended_cost` and adds the discount
   as its own negative line item; FOCUS reflects it as reduced pricing inside the charge, so
   `BilledCost`, `ContractedCost` and `EffectiveCost` are net of the rate while `ListCost` stays the
   public price. Both renderers' totals agree; per-row `BilledCost` vs `line_item_unblended_cost` does
-  not. Credits, refunds and tax declared alongside a discount apply to the after-discount charge.
+  not. Credits, refunds and tax declared alongside a discount apply to the after-discount charge,
+  and so does split cost allocation: a split host hour's `net_` figures are net of the rate while its
+  gross figures are not.
   Ground truth's hourly checkpoints stay at the public rate, as they do before credits and tax;
   only its `billing_adjustment` records are computed from the after-discount base.
   **Not modelled:** tiered or service-specific agreement terms, a discount applied
   retroactively to a closed billing period, and private offers that apply to Marketplace charges
   only.
+- **Split cost allocation is opt-in, approximate and CUR-only.** With
+  `output.split_cost_allocation` (or `--split-cost-allocation`) CUR 2.0 gains zero-cost
+  `AmazonEKS`/`AmazonECS` rows that divide an EKS node group's or an ECS-on-EC2 host's cost across
+  the pods or tasks that ran on it. Off by default, and its limits matter: the pod and task
+  inventory is synthesized from the seed rather than simulated, a node group is one aggregated
+  parent row (so an EKS pod's parent is the node-group ARN, never an `i-…` ID), ECS hosts are only
+  EC2 instances tagged `ecs-cluster`, Fargate tasks are not split at all (AWS bills them as their
+  own rows), vCPU and memory are weighted 9:1 and memory is estimated from the instance type name,
+  the host's unallocated cost is spread back over its workloads rather than reported once, a host
+  hour with no workload on it emits no rows at all (that hour stays on the host's own line item,
+  so it is unattributed), and the rows stay hourly under `--fidelity aggregated` (reconcile at the
+  day level there). The split divides the host hour's **amortized (effective) cost**, so a
+  covering Reserved Instance or Savings Plan is carried through at what it actually cost rather
+  than at list price, and the `net_` columns use the net effective figures, net of any declared
+  EDP or private-pricing [`discount`](scenarios.md#discount) as well. Credit, refund and tax rows
+  never enter a host's cost basis. FOCUS output never carries split allocation: its `Allocated*`
+  columns stay null.
+
 - **AWS Marketplace subscriptions are flat fees.** A scenario can declare hourly or monthly
   Marketplace subscriptions, billed under `bill_billing_entity = "AWS Marketplace"` with the
   seller as legal entity and never covered by a commitment. Each one is a single fixed fee:
@@ -57,11 +77,13 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   region name, `us-east-1-KMS-Keys`). CloudFront remains unprefixed until its edge-geography
   mapping lands. CloudFront edge-geography prefixes are the only remaining difference.
 - **Some columns are out of scope, not merely null.** The remaining always-null columns are
-  `discount_bundled_discount`, the `split_line_item_*` columns (split cost allocation), the
-  `capacity_reservation_*` columns, `line_item_user_identifier`,
-  `line_item_iam_principal`, `cost_category`, `product_comment`, the `product_fee_*` family and
-  the `product_from_*`/`product_to_*` families. `schemas/cur2_columns.json` marks those columns `in_scope: false`; the
-  [schema reference](reference/schema.md) lists what is in scope.
+  `discount_bundled_discount`, the `capacity_reservation_*` columns,
+  `line_item_user_identifier`, `line_item_iam_principal`, `cost_category`, `product_comment`, the
+  `product_fee_*` family and the `product_from_*`/`product_to_*` families.
+  `schemas/cur2_columns.json` marks those columns `in_scope: false`; the
+  [schema reference](reference/schema.md) lists what is in scope. The eleven `split_line_item_*`
+  columns are in scope but are written only on opt-in split cost rows, so a default run leaves
+  them null.
 - **Tag maps use the CUR 2.0 key prefixes.** `resource_tags` keys are `user_`-prefixed (for
   example `user_Environment`), and the combined `tags` column mirrors them with `resourceTags/`
   (for example `resourceTags/Environment`). Tag-based allocation queries should use those
@@ -130,7 +152,8 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   supported, 1.4 (65 columns: 55 populated, 10 null) and 1.5 (69 columns: 55 populated, 14 null),
   with 1.5 the default; `--focus-version` selects others and is repeatable. The columns for
   features CURGen does not model (split cost allocation, capacity reservations, contracts,
-  corrections) are present but null. It emits no tax, credit, refund or adjustment rows. Service
+  corrections) are present but null, and FOCUS never carries the split cost allocation rows that
+  CUR 2.0 can emit, so its `Allocated*` columns stay null even when they are on. It emits no tax, credit, refund or adjustment rows. Service
   names follow the AWS product code, so EBS, NAT Gateway and EKS node-group rows are all
   `Amazon Elastic Compute Cloud`, as in AWS's own FOCUS export. A declared discount shows up as
   reduced `BilledCost`/`ContractedCost`/`EffectiveCost` on the charge itself. See
