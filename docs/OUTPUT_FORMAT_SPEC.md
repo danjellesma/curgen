@@ -336,12 +336,14 @@ EBS is not an AWS product code. AWS bills EBS storage, provisioned IOPS and prov
   `ApiGatewayMessage` / `ApiGatewayMinute`
 - ElastiCache: `NodeUsage:cache.r6g.xlarge`
 - Redshift: `Node:ra3.16xlarge`
-- EKS control plane: `AmazonEKS-Hours:perCluster`; EKS node groups are `AmazonEC2` `BoxUsage:<type>`
+- EKS control plane: `AmazonEKS-Hours:perCluster`; a cluster on extended support adds
+  `AmazonEKS-Hours:extendedSupport`; EKS node groups are `AmazonEC2` `BoxUsage:<type>`
 - RDS: `InstanceUsage:<class>` (single-AZ) / `Multi-AZUsage:<class>` (Multi-AZ),
   `RDS:GP3-Storage` / `RDS:PIOPS-Storage` (io1), `RDS:GP3-PIOPS` / `RDS:PIOPS` (io1),
-  `RDS:ChargedBackupUsage`. Multi-AZ storage and IOPS types carry a `Multi-AZ` infix
-  (`RDS:Multi-AZ-GP3-Storage`, `RDS:Multi-AZ-GP3-PIOPS`, ...); gp2 bills no IOPS type in
-  either mode.
+  `RDS:ChargedBackupUsage`; RDS Extended Support adds
+  `ExtendedSupport:Yr1-Yr2:MySQL5.7` or `ExtendedSupport:Yr3:PostgreSQL11`. Multi-AZ storage
+  and IOPS types carry a `Multi-AZ` infix (`RDS:Multi-AZ-GP3-Storage`,
+  `RDS:Multi-AZ-GP3-PIOPS`, ...); gp2 bills no IOPS type in either mode.
 - OpenSearch: `ESInstance:<type>` (data and dedicated-master nodes alike), `ES:GP3-Storage` /
   `ES:GP2-Storage`
 - ECS Fargate: `Fargate-vCPU-Hours:perCPU` / `Fargate-GB-Hours`; EC2-launch-type services emit no
@@ -349,6 +351,14 @@ EBS is not an AWS product code. AWS bills EBS storage, provisioned IOPS and prov
 - SQS: `Requests-RBP` / `Requests-FIFO-RBP` in us-east-1, `<prefix>-Requests-Tier1` /
   `<prefix>-Requests-FIFO-Tier1` elsewhere
 - SNS: `Requests-Tier1` / `F-Request-Tier1`
+
+Extended support is never inferred from version end-of-support dates: a scenario turns it on
+explicitly with the `extended_support` event field, and for RDS also picks the pricing year with
+`extended_support_tier` (`yr1_yr2` or `yr3`). RDS bills the surcharge per vCPU-hour, so a larger
+instance pays more and a Multi-AZ deployment doubles the quantity to cover its standby. EKS adds
+its surcharge on top of the standard cluster hour rather than replacing it. Both are additive:
+the standard `InstanceUsage:<class>` / `Multi-AZUsage:<class>` and
+`AmazonEKS-Hours:perCluster` rows keep billing.
 
 These base names match AWS's offer spelling. Outside us-east-1 the emitted type is
 prefixed with the region code (`USW2-BoxUsage:m5.large`, `EU-Requests-Tier1`,

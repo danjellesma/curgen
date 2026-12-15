@@ -284,6 +284,39 @@ def rds_iops(storage_type: str, region: str, *, multi_az: bool = False) -> str |
     return regional(base, region) if base else None
 
 
+#: RDS Extended Support engine labels: the CUR usage-type spelling of each
+#: engine that offers extended support.
+_RDS_EXTENDED_SUPPORT_ENGINES: dict[str, str] = {
+    "mysql": "MySQL",
+    "postgres": "PostgreSQL",
+}
+
+
+def rds_extended_support(engine: str, engine_version: str, tier: str, region: str) -> str:
+    """Return the RDS Extended Support usage type.
+
+    AWS names the surcharge after the engine's major version:
+    ``ExtendedSupport:Yr1-Yr2:MySQL5.7``, ``ExtendedSupport:Yr3:PostgreSQL11``.
+    MySQL's major version is the first two dot components (``8.0``); PostgreSQL's
+    is the first (``11``, ``14``).
+
+    Args:
+        engine: CURGen engine name, ``mysql`` or ``postgres``.
+        engine_version: Full engine version, e.g. ``5.7.44`` or ``11.22``.
+        tier: ``yr3`` for Year 3 pricing, anything else for Year 1 and Year 2.
+        region: An AWS region code.
+
+    Returns:
+        ``ExtendedSupport:Yr1-Yr2:MySQL5.7`` in us-east-1, region-prefixed
+        (``EU-ExtendedSupport:...``) elsewhere.
+    """
+    engine_label = _RDS_EXTENDED_SUPPORT_ENGINES.get(engine, engine)
+    parts = engine_version.split(".")
+    version = ".".join(parts[:2]) if engine == "mysql" else parts[0]
+    tier_label = "Yr3" if tier == "yr3" else "Yr1-Yr2"
+    return regional(f"ExtendedSupport:{tier_label}:{engine_label}{version}", region)
+
+
 def opensearch_instance(instance_type: str, region: str) -> str:
     """Return the OpenSearch instance usage type, e.g. ``ESInstance:m5.large.search``.
 

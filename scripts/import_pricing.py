@@ -121,6 +121,11 @@ def region_block_schema(service: str, schema: dict[str, Any]) -> dict[str, Any]:
     return resolve(service_node["additionalProperties"], schema)
 
 
+def global_block_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """The schema of the top-level ``global`` block (region-independent values)."""
+    return resolve(schema["properties"]["global"], schema)
+
+
 def child_schema(node: dict[str, Any], key: str, schema: dict[str, Any]) -> dict[str, Any] | None:
     """Schema for ``key`` under ``node``: a declared property, else the map's entry schema."""
     properties = node.get("properties", {})
@@ -214,6 +219,8 @@ def check_completeness(
         block_schema = region_block_schema(service, schema)
         for region in sorted(services[service]):
             walk(block_schema, services[service][region], f"{service}.{region}")
+
+    walk(global_block_schema(schema), data.get("global", {}), "global")
 
     if not missing:
         return
@@ -314,7 +321,7 @@ def check_forbidden(raw: str, denylist: Path | None, report: Report) -> None:
 
 
 def check_no_shrink(data: dict[str, Any], current: dict[str, Any] | None, report: Report) -> None:
-    """The candidate keeps every service and region the current artifact has."""
+    """The candidate keeps every service, region and global key the current artifact has."""
     if current is None:
         return
     new_services = data.get("services", {})
@@ -325,6 +332,9 @@ def check_no_shrink(data: dict[str, Any], current: dict[str, Any] | None, report
         dropped = sorted(set(regions) - set(new_services[service]))
         if dropped:
             report.error(f"{service}: regions dropped: {dropped}")
+    dropped_global = sorted(set(current.get("global", {})) - set(data.get("global", {})))
+    if dropped_global:
+        report.error(f"global: keys dropped: {dropped_global}")
 
 
 # --------------------------------------------------------------------------- scenario fallbacks

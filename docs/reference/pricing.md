@@ -2,7 +2,7 @@
 
 # Pricing Reference
 
-Generated from `pricing/aws_pricing.json` (schema version `2.4.0`, `last_updated` **2026-12-11**).
+Generated from `pricing/aws_pricing.json` (schema version `2.5.0`, `last_updated` **2026-12-15**).
 
 This is a **snapshot**, not a live price list. It is produced outside this repository from the public AWS Price List offer files, in the layout `pricing/aws_pricing.schema.json` defines, and only replaces the bundled file through `make import-pricing`, which validates it first. Refresh it out of band; no run or test fetches prices.
 
@@ -42,7 +42,7 @@ Every AWS offer the artifact draws on is dated from its own offer file.
 | `AmazonEKS` | `2026-12-11` |
 | `AmazonES` | `2026-12-10` |
 | `AmazonElastiCache` | `2026-12-10` |
-| `AmazonRDS` | `2026-12-10` |
+| `AmazonRDS` | `2026-12-11` |
 | `AmazonRedshift` | `2026-12-10` |
 | `AmazonS3` | `2026-12-10` |
 | `AmazonSNS` | `2026-12-10` |
@@ -141,14 +141,14 @@ sns.us-gov-west-1.publish.fifo_per_million
 
 ### Constants and derived values
 
-**Constants** (AWS product specifications, not prices): `ebs.*.gp3.baseline_iops`, `ebs.*.gp3.baseline_throughput_mbps`.
+**Constants** (AWS product specifications, not prices): `ebs.*.gp3.baseline_iops`, `ebs.*.gp3.baseline_throughput_mbps`, `global.rds.instance_vcpus`.
 
 **Derived** (computed from other exported values by a documented formula): `dynamodb.*.storage.gb_per_hour`, `lambda.*.base_hourly_rates.*`, `platform_premiums.ec2.*.*.*`.
 
 <details>
 <summary>Curation notes</summary>
 
-Regions: 36 standard AWS regions including us-gov-east-1 and us-gov-west-1; Local Zones, Wavelength Zones and Outposts excluded; EC2: operatingSystem Linux, tenancy Shared, preInstalledSw NA, capacitystatus Used, licenseModel No License required, termType OnDemand; every instance type sold in the region carries its hourly_price only; EC2 Windows: the Windows/Shared on-demand rate minus the Linux/Shared rate depends on the instance type and not the region, so platform_premiums.ec2.Windows.Shared holds each type's most common difference across the regions that sell both, rounded to 6 dp with ties broken by the lower value, in USD per hour added to that type's Linux/Shared hourly_price. A type in the table has a Windows rate (license included, no pre-installed software) everywhere its Linux rate is sold and an absent type has none. 229 of 14928 Windows region entries differ from their type's value, in the families c1, c3, c4, c7i-flex, cr1, d2, g2, i2, m1, m2, m3, m7i-flex, r3, t1, t2. Types whose most common difference is zero carry no entry, because every price here is positive: t1.micro. RHEL, SUSE and Dedicated tenancy are not exported; EBS: first IOPS tier for io1/io2; gp3 throughput converted from GiBps-month to MiBps-month by dividing by 1024 (6 dp); gp3 baseline 3000 IOPS and 125 MiB/s are product constants; ELB: AWSELB offer; Application, Network and Gateway Load Balancer hourly and LCU rates; classic Load Balancer, IdleLCU-Hr, ReservedLCU-Hr and Trust Store rows excluded; NAT Gateway: operation NatGateway only; Regional NAT Gateway rows excluded; S3: first tier of each ByteHrs storage class; INTELLIGENT_TIERING uses the Frequent Access tier; request rates from Requests-Tier1 (PUT) and Requests-Tier2 (GET) multiplied by 1000; data_transfer.out_per_gb from AWSDataTransfer DataTransfer-Out-Bytes first tier (0-10 TB). DEEP_ARCHIVE is omitted: the AmazonS3 offer has no TimedStorage-GDA-ByteHrs row, only TimedStorage-GDA-Staging; RDS: deploymentOption Single-AZ exact; operation CreateDBInstance, RDS Custom operations excluded; mysql/postgres/mariadb licenseModel 'No license required'; oracle-ee licenseModel 'Bring your own license' with databaseEdition Enterprise; sqlserver-ee licenseModel 'License included' with databaseEdition Enterprise; storage, IOPS and backup rates are region-level. SQL Server classes whose price excludes the license fee are omitted: sqlserver-ee 75 classes / 1293 region-class pairs; DynamoDB: Standard table class only; on-demand request rates multiplied by 1e6; storage gb_per_hour = GB-month price / 730 (6 dp); ElastiCache: Redis rows only for redis (Valkey rows excluded); Memcached rows for memcached; Lambda: x86 duration first tier (Lambda-GB-Second) and Request; base_hourly_rates are derived as memory_mb / 1024 x duration_price_per_gb_second x 3600, rounded to 4 dp; EKS: standard-support control plane (AmazonEKS-Hours:perCluster); extended support, provisioned tiers, Auto Mode management fees and Hybrid Nodes are not exported; nodegroup is not exported because node groups are priced from ec2; ECS: Fargate Linux x86_64 vCPU and memory rates. The AmazonECS offer has no Fargate Spot rows, so fargate_spot is omitted rather than scraped; OpenSearch: on-demand *.search node types (ESInstance) and gp3/gp2 storage; API Gateway: first paid tier of REST and HTTP request rates and WebSocket message rate, multiplied by 1e6; WebSocket connection minutes multiplied by 1e6; CloudFront: requests_per_10000 = Requests-Tier2-HTTPS x 10000; data transfer out from the seven DataTransfer-Out-Bytes bands, the first six mapped to the six schema tiers and the over-5-PB band not represented. CloudFront is priced by edge geography, and this is the proposed region-to-geography table (pending approval on first delivery): United States = us-east-1, us-east-2, us-west-1, us-west-2, us-gov-east-1, us-gov-west-1, mx-central-1; Canada = ca-central-1, ca-west-1; Europe = eu-central-1, eu-central-2, eu-north-1, eu-south-1, eu-south-2, eu-west-1, eu-west-2, eu-west-3; Middle East = il-central-1, me-central-1, me-south-1; South Africa = af-south-1; South America = sa-east-1; Japan = ap-northeast-1, ap-northeast-3; India = ap-south-1, ap-south-2; Australia = ap-southeast-2, ap-southeast-4, ap-southeast-6; Asia Pacific = ap-east-1, ap-east-2, ap-northeast-2, ap-southeast-1, ap-southeast-3, ap-southeast-5, ap-southeast-7. The offer has no Mexico bucket, so mx-central-1 uses United States; New Zealand (ap-southeast-6) uses Australia; Israel (il-central-1) uses Middle East.; Redshift: provisioned on-demand Node:<type> hourly rates (dc2, ra3, rg); Serverless, Concurrency Scaling, Managed Storage, Storage Snapshot and Reserved terms excluded; SQS: standard and FIFO first paid tier, multiplied by 1e6; fair-queue meters excluded; SNS: publish Requests-Tier1 first paid tier (after the 1,000,000-request monthly free band) and FIFO F-Request-Tier1, both multiplied by 1e6. FIFO payload-GB (F-Ingress-Tier1) and delivery attempts are separate charges and are not exported; CloudWatch Logs: DataProcessing-Bytes Standard log class first tier for ingestion; TimedStorage-ByteHrs for archived log storage; the offer's other CloudWatch features are not part of this service; KMS: KMS-Keys for key_per_month; KMS-Requests for symmetric requests; KMS-Requests-Asymmetric for asymmetric requests (excluding RSA 2048 and GenerateDataKeyPair), multiplied by 10000. The RSA 2048 and GenerateDataKeyPair meters are separate and are not exported; Secrets Manager: AWSSecretsManager-Secrets for secret_per_month; the API request rate multiplied by 10000; Bedrock: AmazonBedrock, AmazonBedrockFoundationModels and AmazonBedrockService offers, on-demand token rates in USD per million tokens (1K-token rates multiplied by 1000, 6 dp); tier and metric come from usageType; flex, priority, latency-optimized, long-context, 1-hour and 30-minute cache write, speech, audio, image, video, customization, embedding, rerank and prompt-optimization rates are excluded, and provisioned throughput, custom model import, agents, flows, guardrails, knowledge bases, data automation and model evaluation are out of scope. A region block lists only the models the offers sell there, so a model absent from a region is availability, not a gap, and nothing for this service is in omitted. This is a curated representative set (request CG-29), not every model: it carries 23 models across 36 regions and leaves out 115 further model names the offers price. A listed model that the offers stop selling fails the export rather than shrinking the set, as does a region where no listed model is sold. Model aliases: the (Amazon Bedrock Edition) suffix is removed; Cohere Command R to Command R; Cohere Command R+ to Command R+; Cohere Generate Model - Command to Command; Cohere Generate Model - Command-Light to Command Light; Meta Llama 2 Chat 13B to Llama 2 Chat 13B; Meta Llama 2 Chat 70B to Llama 2 Chat 70B; OpenAI GPT-6 Astra to GPT-6 Astra; usage types TitanTextG1-Express and TitanTextG1-Lite are exported as Titan Text G1 Express and Titan Text G1 Lite. Qwen3 Next 80B A3B and qwen3-next-80b-a3b stay separate keys because both are sold in ap-south-1 at different prices. Dropped SKUs: Claude, Claude (100K) and Claude Instant (100K) in AmazonBedrockFoundationModels, and custom-model token rows in AmazonBedrock. Inferred providers: Provider is blank on the AmazonBedrock rows for Nova and Titan (Amazon), Llama 3.1 to 3.3 (Meta), GPT-5.4 and GPT-5.6 (OpenAI) and Grok 4.3 and 4.6 (xAI), so it is inferred from the model and usageType; AmazonBedrockFoundationModels gives Provider Amazon for Llama 2 Chat 13B and 70B, which are exported under Meta. Duplicates: 1648 model, tier and metric keys appear on more than one offer row with agreeing prices, and each keeps the lexicographically smallest usageType. Half-priced tiers: 133 tiers with only an input or only an output rate are left out, as are 5 model and region pairs with no complete standard or global_standard tier. Zero rates: 61 in-scope offer rows priced at zero are not exported. Cache writes: the cache write key is the 5-minute rate; Amazon Ergo 1.0, Daybreak Blue: GPT-5.6 Sol, Daybreak Blue: GPT-6 Luna, Daybreak Blue: GPT-6 Sol, Daybreak Red: GPT-5.6 Cyber, Daybreak Red: GPT-6 Cyber, GPT-5.6 Luna, GPT-5.6 Sol, GPT-5.6 Terra, GPT-6 Astra, GPT-6 Luna, GPT-6 Sol, GPT-6.1 Sol, GPT-6.1 Terra, GPT-6.2 Astra, GPT-6.2 Sol, Kimi K3 publish only a 30-minute cache write, so they carry cache read without cache write; Free tiers are never subtracted: the first paid tier is exported. omitted, constants and derived name the exceptions. Omitted: ecs.*.fargate_spot.*, rds.*.sqlserver-ee.db.m7i.12xlarge.*, rds.*.sqlserver-ee.db.m7i.16xlarge.*, rds.*.sqlserver-ee.db.m7i.24xlarge.*, rds.*.sqlserver-ee.db.m7i.2xlarge.*, rds.*.sqlserver-ee.db.m7i.48xlarge.*, rds.*.sqlserver-ee.db.m7i.4xlarge.*, rds.*.sqlserver-ee.db.m7i.8xlarge.*, rds.*.sqlserver-ee.db.m7i.xlarge.*, rds.*.sqlserver-ee.db.m8a.12xlarge.*, rds.*.sqlserver-ee.db.m8a.16xlarge.*, rds.*.sqlserver-ee.db.m8a.2xlarge.*, rds.*.sqlserver-ee.db.m8a.4xlarge.*, rds.*.sqlserver-ee.db.m8a.8xlarge.*, rds.*.sqlserver-ee.db.m8a.xlarge.*, rds.*.sqlserver-ee.db.m8i.12xlarge.*, rds.*.sqlserver-ee.db.m8i.16xlarge.*, rds.*.sqlserver-ee.db.m8i.24xlarge.*, rds.*.sqlserver-ee.db.m8i.2xlarge.*, rds.*.sqlserver-ee.db.m8i.32xlarge.*, rds.*.sqlserver-ee.db.m8i.48xlarge.*, rds.*.sqlserver-ee.db.m8i.4xlarge.*, rds.*.sqlserver-ee.db.m8i.8xlarge.*, rds.*.sqlserver-ee.db.m8i.96xlarge.*, rds.*.sqlserver-ee.db.m8i.xlarge.*, rds.*.sqlserver-ee.db.m8id.12xlarge.*, rds.*.sqlserver-ee.db.m8id.16xlarge.*, rds.*.sqlserver-ee.db.m8id.24xlarge.*, rds.*.sqlserver-ee.db.m8id.2xlarge.*, rds.*.sqlserver-ee.db.m8id.32xlarge.*, rds.*.sqlserver-ee.db.m8id.48xlarge.*, rds.*.sqlserver-ee.db.m8id.4xlarge.*, rds.*.sqlserver-ee.db.m8id.8xlarge.*, rds.*.sqlserver-ee.db.m8id.96xlarge.*, rds.*.sqlserver-ee.db.m8id.xlarge.*, rds.*.sqlserver-ee.db.r7i.12xlarge.*, rds.*.sqlserver-ee.db.r7i.16xlarge.*, rds.*.sqlserver-ee.db.r7i.24xlarge.*, rds.*.sqlserver-ee.db.r7i.2xlarge.*, rds.*.sqlserver-ee.db.r7i.48xlarge.*, rds.*.sqlserver-ee.db.r7i.4xlarge.*, rds.*.sqlserver-ee.db.r7i.8xlarge.*, rds.*.sqlserver-ee.db.r7i.xlarge.*, rds.*.sqlserver-ee.db.r8a.12xlarge.*, rds.*.sqlserver-ee.db.r8a.16xlarge.*, rds.*.sqlserver-ee.db.r8a.2xlarge.*, rds.*.sqlserver-ee.db.r8a.4xlarge.*, rds.*.sqlserver-ee.db.r8a.8xlarge.*, rds.*.sqlserver-ee.db.r8a.xlarge.*, rds.*.sqlserver-ee.db.r8i.12xlarge.*, rds.*.sqlserver-ee.db.r8i.16xlarge.*, rds.*.sqlserver-ee.db.r8i.24xlarge.*, rds.*.sqlserver-ee.db.r8i.2xlarge.*, rds.*.sqlserver-ee.db.r8i.32xlarge.*, rds.*.sqlserver-ee.db.r8i.48xlarge.*, rds.*.sqlserver-ee.db.r8i.4xlarge.*, rds.*.sqlserver-ee.db.r8i.8xlarge.*, rds.*.sqlserver-ee.db.r8i.96xlarge.*, rds.*.sqlserver-ee.db.r8i.xlarge.*, rds.*.sqlserver-ee.db.r8id.12xlarge.*, rds.*.sqlserver-ee.db.r8id.16xlarge.*, rds.*.sqlserver-ee.db.r8id.24xlarge.*, rds.*.sqlserver-ee.db.r8id.2xlarge.*, rds.*.sqlserver-ee.db.r8id.32xlarge.*, rds.*.sqlserver-ee.db.r8id.48xlarge.*, rds.*.sqlserver-ee.db.r8id.4xlarge.*, rds.*.sqlserver-ee.db.r8id.8xlarge.*, rds.*.sqlserver-ee.db.r8id.96xlarge.*, rds.*.sqlserver-ee.db.r8id.xlarge.*, rds.*.sqlserver-ee.db.x2m.16xlarge.*, rds.*.sqlserver-ee.db.x2m.24xlarge.*, rds.*.sqlserver-ee.db.x2m.2xlarge.*, rds.*.sqlserver-ee.db.x2m.32xlarge.*, rds.*.sqlserver-ee.db.x2m.4xlarge.*, rds.*.sqlserver-ee.db.x2m.8xlarge.*, rds.*.sqlserver-ee.db.x2m.xlarge.*, s3.*.storage.DEEP_ARCHIVE.per_gb_month, sns.us-gov-east-1.publish.fifo_per_million, sns.us-gov-west-1.publish.fifo_per_million
+Regions: 36 standard AWS regions including us-gov-east-1 and us-gov-west-1; Local Zones, Wavelength Zones and Outposts excluded; EC2: operatingSystem Linux, tenancy Shared, preInstalledSw NA, capacitystatus Used, licenseModel No License required, termType OnDemand; every instance type sold in the region carries its hourly_price only; EC2 Windows: the Windows/Shared on-demand rate minus the Linux/Shared rate depends on the instance type and not the region, so platform_premiums.ec2.Windows.Shared holds each type's most common difference across the regions that sell both, rounded to 6 dp with ties broken by the lower value, in USD per hour added to that type's Linux/Shared hourly_price. A type in the table has a Windows rate (license included, no pre-installed software) everywhere its Linux rate is sold and an absent type has none. 229 of 14928 Windows region entries differ from their type's value, in the families c1, c3, c4, c7i-flex, cr1, d2, g2, i2, m1, m2, m3, m7i-flex, r3, t1, t2. Types whose most common difference is zero carry no entry, because every price here is positive: t1.micro. RHEL, SUSE and Dedicated tenancy are not exported; EBS: first IOPS tier for io1/io2; gp3 throughput converted from GiBps-month to MiBps-month by dividing by 1024 (6 dp); gp3 baseline 3000 IOPS and 125 MiB/s are product constants; ELB: AWSELB offer; Application, Network and Gateway Load Balancer hourly and LCU rates; classic Load Balancer, IdleLCU-Hr, ReservedLCU-Hr and Trust Store rows excluded; NAT Gateway: operation NatGateway only; Regional NAT Gateway rows excluded; S3: first tier of each ByteHrs storage class; INTELLIGENT_TIERING uses the Frequent Access tier; request rates from Requests-Tier1 (PUT) and Requests-Tier2 (GET) multiplied by 1000; data_transfer.out_per_gb from AWSDataTransfer DataTransfer-Out-Bytes first tier (0-10 TB). DEEP_ARCHIVE is omitted: the AmazonS3 offer has no TimedStorage-GDA-ByteHrs row, only TimedStorage-GDA-Staging; RDS: deploymentOption Single-AZ exact; operation CreateDBInstance, RDS Custom operations excluded; mysql/postgres/mariadb licenseModel 'No license required'; oracle-ee licenseModel 'Bring your own license' with databaseEdition Enterprise; sqlserver-ee licenseModel 'License included' with databaseEdition Enterprise; storage, IOPS and backup rates are region-level. SQL Server classes whose price excludes the license fee are omitted: sqlserver-ee 75 classes / 1293 region-class pairs; DynamoDB: Standard table class only; on-demand request rates multiplied by 1e6; storage gb_per_hour = GB-month price / 730 (6 dp); ElastiCache: Redis rows only for redis (Valkey rows excluded); Memcached rows for memcached; Lambda: x86 duration first tier (Lambda-GB-Second) and Request; base_hourly_rates are derived as memory_mb / 1024 x duration_price_per_gb_second x 3600, rounded to 4 dp; EKS: standard-support control plane (AmazonEKS-Hours:perCluster) and the extended-support surcharge (AmazonEKS-Hours:extendedSupport) in the top-level global block; provisioned tiers, Auto Mode management fees and Hybrid Nodes are not exported; nodegroup is not exported because node groups are priced from ec2; ECS: Fargate Linux x86_64 vCPU and memory rates. The AmazonECS offer has no Fargate Spot rows, so fargate_spot is omitted rather than scraped; OpenSearch: on-demand *.search node types (ESInstance) and gp3/gp2 storage; API Gateway: first paid tier of REST and HTTP request rates and WebSocket message rate, multiplied by 1e6; WebSocket connection minutes multiplied by 1e6; CloudFront: requests_per_10000 = Requests-Tier2-HTTPS x 10000; data transfer out from the seven DataTransfer-Out-Bytes bands, the first six mapped to the six schema tiers and the over-5-PB band not represented. CloudFront is priced by edge geography, and this is the proposed region-to-geography table (pending approval on first delivery): United States = us-east-1, us-east-2, us-west-1, us-west-2, us-gov-east-1, us-gov-west-1, mx-central-1; Canada = ca-central-1, ca-west-1; Europe = eu-central-1, eu-central-2, eu-north-1, eu-south-1, eu-south-2, eu-west-1, eu-west-2, eu-west-3; Middle East = il-central-1, me-central-1, me-south-1; South Africa = af-south-1; South America = sa-east-1; Japan = ap-northeast-1, ap-northeast-3; India = ap-south-1, ap-south-2; Australia = ap-southeast-2, ap-southeast-4, ap-southeast-6; Asia Pacific = ap-east-1, ap-east-2, ap-northeast-2, ap-southeast-1, ap-southeast-3, ap-southeast-5, ap-southeast-7. The offer has no Mexico bucket, so mx-central-1 uses United States; New Zealand (ap-southeast-6) uses Australia; Israel (il-central-1) uses Middle East.; Redshift: provisioned on-demand Node:<type> hourly rates (dc2, ra3, rg); Serverless, Concurrency Scaling, Managed Storage, Storage Snapshot and Reserved terms excluded; SQS: standard and FIFO first paid tier, multiplied by 1e6; fair-queue meters excluded; SNS: publish Requests-Tier1 first paid tier (after the 1,000,000-request monthly free band) and FIFO F-Request-Tier1, both multiplied by 1e6. FIFO payload-GB (F-Ingress-Tier1) and delivery attempts are separate charges and are not exported; CloudWatch Logs: DataProcessing-Bytes Standard log class first tier for ingestion; TimedStorage-ByteHrs for archived log storage; the offer's other CloudWatch features are not part of this service; KMS: KMS-Keys for key_per_month; KMS-Requests for symmetric requests; KMS-Requests-Asymmetric for asymmetric requests (excluding RSA 2048 and GenerateDataKeyPair), multiplied by 10000. The RSA 2048 and GenerateDataKeyPair meters are separate and are not exported; Secrets Manager: AWSSecretsManager-Secrets for secret_per_month; the API request rate multiplied by 10000; Bedrock: AmazonBedrock, AmazonBedrockFoundationModels and AmazonBedrockService offers, on-demand token rates in USD per million tokens (1K-token rates multiplied by 1000, 6 dp); tier and metric come from usageType; flex, priority, latency-optimized, long-context, 1-hour and 30-minute cache write, speech, audio, image, video, customization, embedding, rerank and prompt-optimization rates are excluded, and provisioned throughput, custom model import, agents, flows, guardrails, knowledge bases, data automation and model evaluation are out of scope. A region block lists only the models the offers sell there, so a model absent from a region is availability, not a gap, and nothing for this service is in omitted. This is a curated representative set (request CG-29), not every model: it carries 23 models across 36 regions and leaves out 115 further model names the offers price. A listed model that the offers stop selling fails the export rather than shrinking the set, as does a region where no listed model is sold. Model aliases: the (Amazon Bedrock Edition) suffix is removed; Cohere Command R to Command R; Cohere Command R+ to Command R+; Cohere Generate Model - Command to Command; Cohere Generate Model - Command-Light to Command Light; Meta Llama 2 Chat 13B to Llama 2 Chat 13B; Meta Llama 2 Chat 70B to Llama 2 Chat 70B; OpenAI GPT-6 Astra to GPT-6 Astra; usage types TitanTextG1-Express and TitanTextG1-Lite are exported as Titan Text G1 Express and Titan Text G1 Lite. Qwen3 Next 80B A3B and qwen3-next-80b-a3b stay separate keys because both are sold in ap-south-1 at different prices. Dropped SKUs: Claude, Claude (100K) and Claude Instant (100K) in AmazonBedrockFoundationModels, and custom-model token rows in AmazonBedrock. Inferred providers: Provider is blank on the AmazonBedrock rows for Nova and Titan (Amazon), Llama 3.1 to 3.3 (Meta), GPT-5.4 and GPT-5.6 (OpenAI) and Grok 4.3 and 4.6 (xAI), so it is inferred from the model and usageType; AmazonBedrockFoundationModels gives Provider Amazon for Llama 2 Chat 13B and 70B, which are exported under Meta. Duplicates: 1648 model, tier and metric keys appear on more than one offer row with agreeing prices, and each keeps the lexicographically smallest usageType. Half-priced tiers: 133 tiers with only an input or only an output rate are left out, as are 5 model and region pairs with no complete standard or global_standard tier. Zero rates: 61 in-scope offer rows priced at zero are not exported. Cache writes: the cache write key is the 5-minute rate; Amazon Ergo 1.0, Daybreak Blue: GPT-5.6 Sol, Daybreak Blue: GPT-6 Luna, Daybreak Blue: GPT-6 Sol, Daybreak Red: GPT-5.6 Cyber, Daybreak Red: GPT-6 Cyber, GPT-5.6 Luna, GPT-5.6 Sol, GPT-5.6 Terra, GPT-6 Astra, GPT-6 Luna, GPT-6 Sol, GPT-6.1 Sol, GPT-6.1 Terra, GPT-6.2 Astra, GPT-6.2 Sol, Kimi K3 publish only a 30-minute cache write, so they carry cache read without cache write; Free tiers are never subtracted: the first paid tier is exported. omitted, constants and derived name the exceptions. Omitted: ecs.*.fargate_spot.*, rds.*.sqlserver-ee.db.m7i.12xlarge.*, rds.*.sqlserver-ee.db.m7i.16xlarge.*, rds.*.sqlserver-ee.db.m7i.24xlarge.*, rds.*.sqlserver-ee.db.m7i.2xlarge.*, rds.*.sqlserver-ee.db.m7i.48xlarge.*, rds.*.sqlserver-ee.db.m7i.4xlarge.*, rds.*.sqlserver-ee.db.m7i.8xlarge.*, rds.*.sqlserver-ee.db.m7i.xlarge.*, rds.*.sqlserver-ee.db.m8a.12xlarge.*, rds.*.sqlserver-ee.db.m8a.16xlarge.*, rds.*.sqlserver-ee.db.m8a.2xlarge.*, rds.*.sqlserver-ee.db.m8a.4xlarge.*, rds.*.sqlserver-ee.db.m8a.8xlarge.*, rds.*.sqlserver-ee.db.m8a.xlarge.*, rds.*.sqlserver-ee.db.m8i.12xlarge.*, rds.*.sqlserver-ee.db.m8i.16xlarge.*, rds.*.sqlserver-ee.db.m8i.24xlarge.*, rds.*.sqlserver-ee.db.m8i.2xlarge.*, rds.*.sqlserver-ee.db.m8i.32xlarge.*, rds.*.sqlserver-ee.db.m8i.48xlarge.*, rds.*.sqlserver-ee.db.m8i.4xlarge.*, rds.*.sqlserver-ee.db.m8i.8xlarge.*, rds.*.sqlserver-ee.db.m8i.96xlarge.*, rds.*.sqlserver-ee.db.m8i.xlarge.*, rds.*.sqlserver-ee.db.m8id.12xlarge.*, rds.*.sqlserver-ee.db.m8id.16xlarge.*, rds.*.sqlserver-ee.db.m8id.24xlarge.*, rds.*.sqlserver-ee.db.m8id.2xlarge.*, rds.*.sqlserver-ee.db.m8id.32xlarge.*, rds.*.sqlserver-ee.db.m8id.48xlarge.*, rds.*.sqlserver-ee.db.m8id.4xlarge.*, rds.*.sqlserver-ee.db.m8id.8xlarge.*, rds.*.sqlserver-ee.db.m8id.96xlarge.*, rds.*.sqlserver-ee.db.m8id.xlarge.*, rds.*.sqlserver-ee.db.r7i.12xlarge.*, rds.*.sqlserver-ee.db.r7i.16xlarge.*, rds.*.sqlserver-ee.db.r7i.24xlarge.*, rds.*.sqlserver-ee.db.r7i.2xlarge.*, rds.*.sqlserver-ee.db.r7i.48xlarge.*, rds.*.sqlserver-ee.db.r7i.4xlarge.*, rds.*.sqlserver-ee.db.r7i.8xlarge.*, rds.*.sqlserver-ee.db.r7i.xlarge.*, rds.*.sqlserver-ee.db.r8a.12xlarge.*, rds.*.sqlserver-ee.db.r8a.16xlarge.*, rds.*.sqlserver-ee.db.r8a.2xlarge.*, rds.*.sqlserver-ee.db.r8a.4xlarge.*, rds.*.sqlserver-ee.db.r8a.8xlarge.*, rds.*.sqlserver-ee.db.r8a.xlarge.*, rds.*.sqlserver-ee.db.r8i.12xlarge.*, rds.*.sqlserver-ee.db.r8i.16xlarge.*, rds.*.sqlserver-ee.db.r8i.24xlarge.*, rds.*.sqlserver-ee.db.r8i.2xlarge.*, rds.*.sqlserver-ee.db.r8i.32xlarge.*, rds.*.sqlserver-ee.db.r8i.48xlarge.*, rds.*.sqlserver-ee.db.r8i.4xlarge.*, rds.*.sqlserver-ee.db.r8i.8xlarge.*, rds.*.sqlserver-ee.db.r8i.96xlarge.*, rds.*.sqlserver-ee.db.r8i.xlarge.*, rds.*.sqlserver-ee.db.r8id.12xlarge.*, rds.*.sqlserver-ee.db.r8id.16xlarge.*, rds.*.sqlserver-ee.db.r8id.24xlarge.*, rds.*.sqlserver-ee.db.r8id.2xlarge.*, rds.*.sqlserver-ee.db.r8id.32xlarge.*, rds.*.sqlserver-ee.db.r8id.48xlarge.*, rds.*.sqlserver-ee.db.r8id.4xlarge.*, rds.*.sqlserver-ee.db.r8id.8xlarge.*, rds.*.sqlserver-ee.db.r8id.96xlarge.*, rds.*.sqlserver-ee.db.r8id.xlarge.*, rds.*.sqlserver-ee.db.x2m.16xlarge.*, rds.*.sqlserver-ee.db.x2m.24xlarge.*, rds.*.sqlserver-ee.db.x2m.2xlarge.*, rds.*.sqlserver-ee.db.x2m.32xlarge.*, rds.*.sqlserver-ee.db.x2m.4xlarge.*, rds.*.sqlserver-ee.db.x2m.8xlarge.*, rds.*.sqlserver-ee.db.x2m.xlarge.*, s3.*.storage.DEEP_ARCHIVE.per_gb_month, sns.us-gov-east-1.publish.fifo_per_million, sns.us-gov-west-1.publish.fifo_per_million The EKS extended-support surcharge and the RDS vCPU count per instance class are identical in every region, so they live once in the top-level global block, while RDS's per-region extended-support rates stay under each region.
 
 </details>
 
@@ -173,7 +173,7 @@ Regions: 36 standard AWS regions including us-gov-east-1 and us-gov-west-1; Loca
 | `lambda` | 36 | 9 |
 | `natgateway` | 36 | 2 |
 | `opensearch` | 36 | 239 |
-| `rds` | 36 | 1254 |
+| `rds` | 36 | 1258 |
 | `redshift` | 36 | 10 |
 | `s3` | 36 | 9 |
 | `secretsmanager` | 36 | 2 |
@@ -1103,6 +1103,427 @@ An EC2 instance on another operating system or tenancy costs its Linux/Shared `h
 | `z1d.6xlarge` | Windows / Shared | 1.104 |
 | `z1d.large` | Windows / Shared | 0.092 |
 | `z1d.xlarge` | Windows / Shared | 0.184 |
+
+## Global (region-independent) values
+
+These values are identical in every region, so they are stored once in the top-level `global` block instead of being repeated in each region block. The EKS extended-support surcharge and the vCPU count of every RDS DB instance class live here; a value that varies by region stays under `services.<service>.<region>`.
+
+| Field | Value |
+|---|---|
+| `global.eks.cluster.extended_support_hourly_price` | 0.5 |
+| `global.rds.instance_vcpus.db.m1.large` | 2 |
+| `global.rds.instance_vcpus.db.m1.medium` | 1 |
+| `global.rds.instance_vcpus.db.m1.small` | 1 |
+| `global.rds.instance_vcpus.db.m1.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.m2.2xlarge` | 4 |
+| `global.rds.instance_vcpus.db.m2.4xlarge` | 8 |
+| `global.rds.instance_vcpus.db.m2.xlarge` | 2 |
+| `global.rds.instance_vcpus.db.m3.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.m3.large` | 2 |
+| `global.rds.instance_vcpus.db.m3.medium` | 1 |
+| `global.rds.instance_vcpus.db.m3.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.m4.10xlarge` | 40 |
+| `global.rds.instance_vcpus.db.m4.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.m4.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.m4.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.m4.large` | 2 |
+| `global.rds.instance_vcpus.db.m4.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.m5.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.m5.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.m5.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.m5.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.m5.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.m5.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.m5.large` | 2 |
+| `global.rds.instance_vcpus.db.m5.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.m5d.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.m5d.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.m5d.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.m5d.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.m5d.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.m5d.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.m5d.large` | 2 |
+| `global.rds.instance_vcpus.db.m5d.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.m6g.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.m6g.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.m6g.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.m6g.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.m6g.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.m6g.large` | 2 |
+| `global.rds.instance_vcpus.db.m6g.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.m6gd.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.m6gd.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.m6gd.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.m6gd.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.m6gd.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.m6gd.large` | 2 |
+| `global.rds.instance_vcpus.db.m6gd.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.m6i.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.m6i.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.m6i.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.m6i.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.m6i.32xlarge` | 128 |
+| `global.rds.instance_vcpus.db.m6i.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.m6i.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.m6i.large` | 2 |
+| `global.rds.instance_vcpus.db.m6i.metal` | 128 |
+| `global.rds.instance_vcpus.db.m6i.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.m6id.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.m6id.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.m6id.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.m6id.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.m6id.32xlarge` | 128 |
+| `global.rds.instance_vcpus.db.m6id.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.m6id.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.m6id.large` | 2 |
+| `global.rds.instance_vcpus.db.m6id.metal` | 128 |
+| `global.rds.instance_vcpus.db.m6id.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.m6idn.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.m6idn.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.m6idn.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.m6idn.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.m6idn.32xlarge` | 128 |
+| `global.rds.instance_vcpus.db.m6idn.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.m6idn.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.m6idn.large` | 2 |
+| `global.rds.instance_vcpus.db.m6idn.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.m6in.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.m6in.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.m6in.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.m6in.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.m6in.32xlarge` | 128 |
+| `global.rds.instance_vcpus.db.m6in.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.m6in.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.m6in.large` | 2 |
+| `global.rds.instance_vcpus.db.m6in.metal` | 128 |
+| `global.rds.instance_vcpus.db.m6in.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.m7g.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.m7g.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.m7g.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.m7g.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.m7g.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.m7g.large` | 2 |
+| `global.rds.instance_vcpus.db.m7g.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.m7i.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.m7i.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.m7i.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.m7i.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.m7i.48xlarge` | 192 |
+| `global.rds.instance_vcpus.db.m7i.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.m7i.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.m7i.large` | 2 |
+| `global.rds.instance_vcpus.db.m7i.metal-24xl` | 96 |
+| `global.rds.instance_vcpus.db.m7i.metal-48xl` | 192 |
+| `global.rds.instance_vcpus.db.m7i.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.m8a.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.m8a.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.m8a.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.m8a.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.m8a.48xlarge` | 192 |
+| `global.rds.instance_vcpus.db.m8a.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.m8a.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.m8a.large` | 2 |
+| `global.rds.instance_vcpus.db.m8a.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.m8g.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.m8g.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.m8g.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.m8g.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.m8g.48xlarge` | 192 |
+| `global.rds.instance_vcpus.db.m8g.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.m8g.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.m8g.large` | 2 |
+| `global.rds.instance_vcpus.db.m8g.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.m8gd.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.m8gd.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.m8gd.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.m8gd.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.m8gd.48xlarge` | 192 |
+| `global.rds.instance_vcpus.db.m8gd.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.m8gd.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.m8gd.large` | 2 |
+| `global.rds.instance_vcpus.db.m8gd.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.m8i.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.m8i.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.m8i.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.m8i.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.m8i.32xlarge` | 128 |
+| `global.rds.instance_vcpus.db.m8i.48xlarge` | 192 |
+| `global.rds.instance_vcpus.db.m8i.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.m8i.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.m8i.large` | 2 |
+| `global.rds.instance_vcpus.db.m8i.metal-48xl` | 192 |
+| `global.rds.instance_vcpus.db.m8i.metal-96xl` | 384 |
+| `global.rds.instance_vcpus.db.m8i.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.m9g.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.m9g.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.m9g.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.m9g.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.m9g.48xlarge` | 192 |
+| `global.rds.instance_vcpus.db.m9g.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.m9g.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.m9g.large` | 2 |
+| `global.rds.instance_vcpus.db.m9g.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.r3.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.r3.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.r3.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.r3.large` | 2 |
+| `global.rds.instance_vcpus.db.r3.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.r4.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.r4.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.r4.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.r4.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.r4.large` | 2 |
+| `global.rds.instance_vcpus.db.r4.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.r5.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.r5.12xlarge.tpc2.mem2x` | 48 |
+| `global.rds.instance_vcpus.db.r5.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.r5.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.r5.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.r5.2xlarge.tpc1.mem2x` | 8 |
+| `global.rds.instance_vcpus.db.r5.2xlarge.tpc2.mem4x` | 8 |
+| `global.rds.instance_vcpus.db.r5.2xlarge.tpc2.mem8x` | 8 |
+| `global.rds.instance_vcpus.db.r5.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.r5.4xlarge.tpc2.mem2x` | 16 |
+| `global.rds.instance_vcpus.db.r5.4xlarge.tpc2.mem3x` | 16 |
+| `global.rds.instance_vcpus.db.r5.4xlarge.tpc2.mem4x` | 16 |
+| `global.rds.instance_vcpus.db.r5.6xlarge.tpc2.mem4x` | 24 |
+| `global.rds.instance_vcpus.db.r5.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.r5.8xlarge.tpc2.mem3x` | 32 |
+| `global.rds.instance_vcpus.db.r5.large` | 2 |
+| `global.rds.instance_vcpus.db.r5.large.tpc1.mem2x` | 2 |
+| `global.rds.instance_vcpus.db.r5.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.r5.xlarge.tpc2.mem2x` | 4 |
+| `global.rds.instance_vcpus.db.r5.xlarge.tpc2.mem4x` | 4 |
+| `global.rds.instance_vcpus.db.r5b.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.r5b.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.r5b.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.r5b.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.r5b.2xlarge.tpc1.mem2x` | 8 |
+| `global.rds.instance_vcpus.db.r5b.2xlarge.tpc2.mem4x` | 8 |
+| `global.rds.instance_vcpus.db.r5b.2xlarge.tpc2.mem8x` | 8 |
+| `global.rds.instance_vcpus.db.r5b.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.r5b.4xlarge.tpc2.mem2x` | 16 |
+| `global.rds.instance_vcpus.db.r5b.4xlarge.tpc2.mem3x` | 16 |
+| `global.rds.instance_vcpus.db.r5b.4xlarge.tpc2.mem4x` | 16 |
+| `global.rds.instance_vcpus.db.r5b.6xlarge.tpc2.mem4x` | 24 |
+| `global.rds.instance_vcpus.db.r5b.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.r5b.8xlarge.tpc2.mem3x` | 32 |
+| `global.rds.instance_vcpus.db.r5b.large` | 2 |
+| `global.rds.instance_vcpus.db.r5b.large.tpc1.mem2x` | 2 |
+| `global.rds.instance_vcpus.db.r5b.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.r5b.xlarge.tpc2.mem2x` | 4 |
+| `global.rds.instance_vcpus.db.r5b.xlarge.tpc2.mem4x` | 4 |
+| `global.rds.instance_vcpus.db.r5d.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.r5d.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.r5d.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.r5d.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.r5d.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.r5d.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.r5d.large` | 2 |
+| `global.rds.instance_vcpus.db.r5d.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.r6g.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.r6g.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.r6g.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.r6g.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.r6g.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.r6g.large` | 2 |
+| `global.rds.instance_vcpus.db.r6g.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.r6gd.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.r6gd.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.r6gd.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.r6gd.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.r6gd.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.r6gd.large` | 2 |
+| `global.rds.instance_vcpus.db.r6gd.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.r6i.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.r6i.12xlarge.tpc2.mem2x` | 48 |
+| `global.rds.instance_vcpus.db.r6i.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.r6i.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.r6i.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.r6i.2xlarge.tpc1.mem2x` | 8 |
+| `global.rds.instance_vcpus.db.r6i.2xlarge.tpc2.mem4x` | 8 |
+| `global.rds.instance_vcpus.db.r6i.2xlarge.tpc2.mem8x` | 8 |
+| `global.rds.instance_vcpus.db.r6i.32xlarge` | 128 |
+| `global.rds.instance_vcpus.db.r6i.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.r6i.4xlarge.tpc2.mem2x` | 16 |
+| `global.rds.instance_vcpus.db.r6i.4xlarge.tpc2.mem3x` | 16 |
+| `global.rds.instance_vcpus.db.r6i.4xlarge.tpc2.mem4x` | 16 |
+| `global.rds.instance_vcpus.db.r6i.4xlarge.tpc2.mem8x` | 16 |
+| `global.rds.instance_vcpus.db.r6i.6xlarge.tpc2.mem4x` | 24 |
+| `global.rds.instance_vcpus.db.r6i.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.r6i.8xlarge.tpc2.mem3x` | 32 |
+| `global.rds.instance_vcpus.db.r6i.8xlarge.tpc2.mem4x` | 32 |
+| `global.rds.instance_vcpus.db.r6i.large` | 2 |
+| `global.rds.instance_vcpus.db.r6i.large.tpc1.mem2x` | 2 |
+| `global.rds.instance_vcpus.db.r6i.metal` | 128 |
+| `global.rds.instance_vcpus.db.r6i.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.r6i.xlarge.tpc2.mem2x` | 4 |
+| `global.rds.instance_vcpus.db.r6i.xlarge.tpc2.mem4x` | 4 |
+| `global.rds.instance_vcpus.db.r6id.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.r6id.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.r6id.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.r6id.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.r6id.32xlarge` | 128 |
+| `global.rds.instance_vcpus.db.r6id.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.r6id.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.r6id.large` | 2 |
+| `global.rds.instance_vcpus.db.r6id.metal` | 128 |
+| `global.rds.instance_vcpus.db.r6id.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.r6idn.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.r6idn.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.r6idn.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.r6idn.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.r6idn.32xlarge` | 128 |
+| `global.rds.instance_vcpus.db.r6idn.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.r6idn.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.r6idn.large` | 2 |
+| `global.rds.instance_vcpus.db.r6idn.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.r6in.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.r6in.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.r6in.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.r6in.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.r6in.32xlarge` | 128 |
+| `global.rds.instance_vcpus.db.r6in.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.r6in.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.r6in.large` | 2 |
+| `global.rds.instance_vcpus.db.r6in.metal` | 128 |
+| `global.rds.instance_vcpus.db.r6in.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.r7g.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.r7g.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.r7g.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.r7g.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.r7g.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.r7g.large` | 2 |
+| `global.rds.instance_vcpus.db.r7g.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.r7i.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.r7i.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.r7i.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.r7i.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.r7i.2xlarge.tpc2.mem4x` | 8 |
+| `global.rds.instance_vcpus.db.r7i.2xlarge.tpc2.mem8x` | 8 |
+| `global.rds.instance_vcpus.db.r7i.3xlarge.tpc2.mem4x` | 12 |
+| `global.rds.instance_vcpus.db.r7i.48xlarge` | 192 |
+| `global.rds.instance_vcpus.db.r7i.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.r7i.4xlarge.tpc2.mem2x` | 16 |
+| `global.rds.instance_vcpus.db.r7i.4xlarge.tpc2.mem3x` | 16 |
+| `global.rds.instance_vcpus.db.r7i.4xlarge.tpc2.mem4x` | 16 |
+| `global.rds.instance_vcpus.db.r7i.6xlarge.tpc2.mem2x` | 24 |
+| `global.rds.instance_vcpus.db.r7i.6xlarge.tpc2.mem4x` | 24 |
+| `global.rds.instance_vcpus.db.r7i.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.r7i.8xlarge.tpc2.mem2x` | 32 |
+| `global.rds.instance_vcpus.db.r7i.8xlarge.tpc2.mem3x` | 32 |
+| `global.rds.instance_vcpus.db.r7i.large` | 2 |
+| `global.rds.instance_vcpus.db.r7i.metal-24xl` | 96 |
+| `global.rds.instance_vcpus.db.r7i.metal-48xl` | 192 |
+| `global.rds.instance_vcpus.db.r7i.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.r7i.xlarge.tpc2.mem2x` | 4 |
+| `global.rds.instance_vcpus.db.r7i.xlarge.tpc2.mem4x` | 4 |
+| `global.rds.instance_vcpus.db.r8a.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.r8a.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.r8a.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.r8a.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.r8a.48xlarge` | 192 |
+| `global.rds.instance_vcpus.db.r8a.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.r8a.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.r8a.large` | 2 |
+| `global.rds.instance_vcpus.db.r8a.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.r8g.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.r8g.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.r8g.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.r8g.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.r8g.48xlarge` | 192 |
+| `global.rds.instance_vcpus.db.r8g.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.r8g.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.r8g.large` | 2 |
+| `global.rds.instance_vcpus.db.r8g.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.r8gd.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.r8gd.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.r8gd.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.r8gd.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.r8gd.48xlarge` | 192 |
+| `global.rds.instance_vcpus.db.r8gd.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.r8gd.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.r8gd.large` | 2 |
+| `global.rds.instance_vcpus.db.r8gd.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.r8i.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.r8i.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.r8i.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.r8i.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.r8i.32xlarge` | 128 |
+| `global.rds.instance_vcpus.db.r8i.48xlarge` | 192 |
+| `global.rds.instance_vcpus.db.r8i.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.r8i.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.r8i.large` | 2 |
+| `global.rds.instance_vcpus.db.r8i.metal-48xl` | 192 |
+| `global.rds.instance_vcpus.db.r8i.metal-96xl` | 384 |
+| `global.rds.instance_vcpus.db.r8i.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.r9g.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.r9g.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.r9g.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.r9g.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.r9g.48xlarge` | 192 |
+| `global.rds.instance_vcpus.db.r9g.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.r9g.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.r9g.large` | 2 |
+| `global.rds.instance_vcpus.db.r9g.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.t1.micro` | 1 |
+| `global.rds.instance_vcpus.db.t2.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.t2.large` | 2 |
+| `global.rds.instance_vcpus.db.t2.medium` | 2 |
+| `global.rds.instance_vcpus.db.t2.micro` | 1 |
+| `global.rds.instance_vcpus.db.t2.small` | 1 |
+| `global.rds.instance_vcpus.db.t2.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.t3.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.t3.large` | 2 |
+| `global.rds.instance_vcpus.db.t3.medium` | 2 |
+| `global.rds.instance_vcpus.db.t3.micro` | 2 |
+| `global.rds.instance_vcpus.db.t3.small` | 2 |
+| `global.rds.instance_vcpus.db.t3.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.t4g.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.t4g.large` | 2 |
+| `global.rds.instance_vcpus.db.t4g.medium` | 2 |
+| `global.rds.instance_vcpus.db.t4g.micro` | 2 |
+| `global.rds.instance_vcpus.db.t4g.small` | 2 |
+| `global.rds.instance_vcpus.db.t4g.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.x1.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.x1.32xlarge` | 128 |
+| `global.rds.instance_vcpus.db.x1e.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.x1e.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.x1e.32xlarge` | 128 |
+| `global.rds.instance_vcpus.db.x1e.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.x1e.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.x1e.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.x2g.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.x2g.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.x2g.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.x2g.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.x2g.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.x2g.large` | 2 |
+| `global.rds.instance_vcpus.db.x2g.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.x2idn.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.x2idn.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.x2idn.32xlarge` | 128 |
+| `global.rds.instance_vcpus.db.x2idn.metal` | 128 |
+| `global.rds.instance_vcpus.db.x2iedn.16xlarge` | 64 |
+| `global.rds.instance_vcpus.db.x2iedn.24xlarge` | 96 |
+| `global.rds.instance_vcpus.db.x2iedn.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.x2iedn.32xlarge` | 128 |
+| `global.rds.instance_vcpus.db.x2iedn.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.x2iedn.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.x2iedn.metal` | 128 |
+| `global.rds.instance_vcpus.db.x2iedn.xlarge` | 4 |
+| `global.rds.instance_vcpus.db.x2iezn.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.x2iezn.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.x2iezn.4xlarge` | 16 |
+| `global.rds.instance_vcpus.db.x2iezn.6xlarge` | 24 |
+| `global.rds.instance_vcpus.db.x2iezn.8xlarge` | 32 |
+| `global.rds.instance_vcpus.db.x2iezn.metal` | 48 |
+| `global.rds.instance_vcpus.db.z1d.12xlarge` | 48 |
+| `global.rds.instance_vcpus.db.z1d.2xlarge` | 8 |
+| `global.rds.instance_vcpus.db.z1d.3xlarge` | 12 |
+| `global.rds.instance_vcpus.db.z1d.6xlarge` | 24 |
+| `global.rds.instance_vcpus.db.z1d.large` | 2 |
+| `global.rds.instance_vcpus.db.z1d.xlarge` | 4 |
 
 ## Services
 
@@ -3210,10 +3631,14 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 
 ### `rds`
 
-36 regions; 1254 priced field(s) in `us-east-1`.
+36 regions; 1258 priced field(s) in `us-east-1`.
 
 | Field | Value |
 |---|---|
+| `extended_support.mysql_yr1_yr2_per_vcpu_hour` | 0.1 |
+| `extended_support.mysql_yr3_per_vcpu_hour` | 0.2 |
+| `extended_support.postgres_yr1_yr2_per_vcpu_hour` | 0.1 |
+| `extended_support.postgres_yr3_per_vcpu_hour` | 0.2 |
 | `mariadb.db.m3.2xlarge.hourly_price` | 0.74 |
 | `mariadb.db.m3.large.hourly_price` | 0.185 |
 | `mariadb.db.m3.medium.hourly_price` | 0.09 |

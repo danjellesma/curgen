@@ -717,6 +717,9 @@ class TestBillingKeyExtractionAcrossAllResources:
             "gp3",
             3000,
             True,
+            "8.0",
+            False,
+            "yr1_yr2",
         )
 
     def test_eks_nodegroup_key(self) -> None:
@@ -763,6 +766,7 @@ class TestBillingKeyExtractionAcrossAllResources:
             EKSClusterState.ACTIVE,
             "111",
             "us-east-1",
+            False,
         )
 
     def test_ecs_service_key(self) -> None:

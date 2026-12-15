@@ -1,4 +1,4 @@
-"""Locks in the region coverage of the bundled pricing artifact (schema 2.2.0).
+"""Locks in the region coverage of the bundled pricing artifact (schema 2.5.0).
 
 The 2026-11 delivery exports all 20 services for the same 36 standard AWS
 regions, GovCloud included. This replaced the earlier snapshot, where only six

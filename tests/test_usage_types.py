@@ -8,7 +8,13 @@ from pathlib import Path
 import pytest
 
 from curgen.pricing import PricingLoader
-from curgen.usage_types import REGION_PREFIX, always_short, region_name, regional
+from curgen.usage_types import (
+    REGION_PREFIX,
+    always_short,
+    rds_extended_support,
+    region_name,
+    regional,
+)
 
 PROJECT_ROOT = Path(__file__).parent.parent
 PRICING_PATH = PROJECT_ROOT / "pricing" / "aws_pricing.json"
@@ -279,6 +285,21 @@ def test_rds_multi_az_usage_types_carry_the_region_prefix() -> None:
     assert "EU-Multi-AZUsage:db.m5.large" in usage_types
     assert "EU-RDS:Multi-AZ-GP2-Storage" in usage_types
     assert all(usage_type.startswith("EU-") for usage_type in usage_types)
+
+
+@pytest.mark.parametrize(
+    ("engine", "engine_version", "tier", "region", "usage_type"),
+    [
+        ("mysql", "5.7.44", "yr1_yr2", "us-east-1", "ExtendedSupport:Yr1-Yr2:MySQL5.7"),
+        ("mysql", "8.0.36", "yr1_yr2", "us-east-1", "ExtendedSupport:Yr1-Yr2:MySQL8.0"),
+        ("postgres", "11.22", "yr3", "eu-west-1", "EU-ExtendedSupport:Yr3:PostgreSQL11"),
+    ],
+)
+def test_rds_extended_support_names_the_major_version_and_tier(
+    engine: str, engine_version: str, tier: str, region: str, usage_type: str
+) -> None:
+    """AWS names the surcharge after the major version, with the regional prefix."""
+    assert rds_extended_support(engine, engine_version, tier, region) == usage_type
 
 
 def test_sqs_us_east_1_uses_rbp_and_other_regions_tier1() -> None:

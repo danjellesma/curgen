@@ -220,6 +220,21 @@ def test_the_platform_premium_lookup_is_root_level() -> None:
     assert any(segments[0] == "platform_premiums" for _, segments in ROOT_LOOKUPS)
 
 
+def test_every_global_schema_leaf_is_read_by_the_loader() -> None:
+    """Every leaf under the top-level ``global`` block must be read by a root lookup."""
+    block = import_pricing.global_block_schema(SCHEMA)
+    reads = [segments[1:] for _, segments in ROOT_LOOKUPS if segments and segments[0] == "global"]
+    unread = [
+        ".".join(s or "<key>" for s in leaf)
+        for leaf in _schema_leaves(block, ())
+        if not any(_matches(lookup, leaf) for lookup in reads)
+    ]
+    assert unread == [], (
+        f"global: schema asks exporters for keys PricingLoader never reads: {unread}. "
+        "Remove them, or mark the subtree x-planned if CURGen will read it soon."
+    )
+
+
 @pytest.mark.parametrize("service", SERVICES)
 def test_every_schema_leaf_is_read_by_the_loader(service: str) -> None:
     block = import_pricing.region_block_schema(service, SCHEMA)

@@ -435,12 +435,16 @@ class GroundTruthObserver(Observer):
                     iops=resource.iops,
                     multi_az=resource.multi_az,
                     region=resource.region,
+                    extended_support=resource.extended_support,
+                    extended_support_tier=resource.extended_support_tier,
+                    engine_version=resource.engine_version,
                 )
             )
         if isinstance(resource, EKSClusterResource):
             return sum_line_items(
                 self.pricing_loader.price_eks_cluster(
                     region=resource.region,
+                    extended_support=resource.extended_support,
                 )
             )
         if isinstance(resource, EKSNodeGroupResource):

@@ -4,10 +4,10 @@ Compare two AWS pricing JSON files and generate a diff report.
 
 This script:
 1. Loads two pricing JSON files (old and new), each shaped like
-   pricing/aws_pricing.json: {"version", "last_updated", "services"}
-2. Walks every numeric leaf under "services" (any depth — the shape varies
-   by service; see src/curgen/pricing.py's PricingLoader for how each
-   service's subtree is read) and diffs old vs new
+   pricing/aws_pricing.json: {"version", "last_updated", "services", "global"}
+2. Walks every numeric leaf under "services" and under the top-level "global"
+   block (any depth — the shape varies by service; see src/curgen/pricing.py's
+   PricingLoader for how each service's subtree is read) and diffs old vs new
 3. Generates a detailed diff report showing changes
 4. Identifies significant changes (>10% for major services)
 5. Outputs summary statistics
@@ -113,6 +113,10 @@ class PricingComparator:
 
         old_leaves = dict(_walk_numeric_leaves(old_services))
         new_leaves = dict(_walk_numeric_leaves(new_services))
+        # Region-independent values live under a top-level "global" block; keep them in
+        # the same comparison under a ("global",) path prefix.
+        old_leaves.update(_walk_numeric_leaves(self.old_pricing.get("global", {}), ("global",)))
+        new_leaves.update(_walk_numeric_leaves(self.new_pricing.get("global", {}), ("global",)))
 
         for path in old_leaves.keys() & new_leaves.keys():
             old_price = old_leaves[path]

@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### RDS and EKS extended support
+
+- **New scenario flags and director actions.** `extended_support` (RDS and EKS) and RDS
+  `extended_support_tier` (`yr1_yr2` or `yr3`) can be set on create events, and
+  `update_rds_extended_support` / `update_eks_cluster_extended_support` flip them later in a run.
+  The flag is only valid for the mysql and postgres engines on RDS; the model rejects it
+  elsewhere.
+- **Real AWS usage types.** The RDS surcharge is `ExtendedSupport:Yr1-Yr2:MySQL5.7` /
+  `ExtendedSupport:Yr3:PostgreSQL11`, billed per vCPU-hour and doubled for Multi-AZ. EKS adds
+  `AmazonEKS-Hours:extendedSupport` on top of the standard cluster hour. Both carry the usual
+  region prefix outside us-east-1.
+- **Rates come from the 2026-12-11 AmazonRDS and AmazonEKS offers** in pricing artifact 2.5.0.
+  The EKS extended-support surcharge and the RDS vCPU count for every instance class are
+  region-invariant, so 2.5.0 stores them once in a new top-level `global` block instead of
+  repeating them in each region; the per-region RDS extended-support rates stay under each
+  region. The vCPU map covers 413 DB instance classes and scales the per-vCPU surcharge with
+  the instance.
+- **Default output is unchanged.** Extended support is off unless a scenario sets it, so existing
+  scenarios and the golden fixtures bill exactly as before.
+
 ### Scenario-declared inter-AZ data transfer
 
 - **A scenario can now declare inter-Availability-Zone data transfer**

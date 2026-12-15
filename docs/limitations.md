@@ -131,6 +131,12 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   Spot, SNS FIFO in GovCloud and some SQL Server EE classes. They are listed in the snapshot's
   `provenance.omitted`, fall back to documented defaults, and are recorded in the run manifest.
   With `--strict`, a fallback gives a non-zero exit.
+- **Extended support is explicit, not inferred.** Every price is a snapshot, so CURGen does not
+  know when an engine version reaches its end-of-standard-support date. A scenario must turn
+  extended support on with the `extended_support` event field (and RDS
+  `extended_support_tier`); otherwise the instance or cluster keeps billing at the standard rate.
+  Only the mysql and postgres engines offer RDS Extended Support; the model rejects the flag on
+  any other engine.
 - **Commitment rates come from a separate dated pricing artifact (`pricing/aws_commitments.parquet`),
   with optional per-scenario `discount_rate` / `effective_rate` overrides.** The bundled Parquet
   table carries public AWS list rates for EC2, RDS, ElastiCache, OpenSearch and Redshift RIs plus

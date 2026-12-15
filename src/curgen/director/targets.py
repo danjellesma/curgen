@@ -68,8 +68,10 @@ ACTION_TARGET_TYPES: dict[str, type[Resource] | None] = {
     "delete_rds_instances": RDSResource,
     "stop_rds_instances": RDSResource,
     "start_rds_instances": RDSResource,
+    "update_rds_extended_support": RDSResource,
     # EKS
     "delete_eks_clusters": EKSClusterResource,
+    "update_eks_cluster_extended_support": EKSClusterResource,
     "delete_eks_nodegroups": EKSNodeGroupResource,
     "scale_eks_nodegroups": EKSNodeGroupResource,
     # ECS
