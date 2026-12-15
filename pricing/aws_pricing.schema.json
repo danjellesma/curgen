@@ -1,13 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "CURGen pricing artifact",
-  "description": "Schema for pricing/aws_pricing.json, the pricing data PricingLoader reads. Layout is services.<service>.<region>.<path>, plus the top-level platform_premiums (a sibling of services, not per region). Every key PricingLoader reads is declared here (tests/test_pricing_schema.py enforces it). Annotations beyond JSON Schema: x-required lists the fixed keys a complete region block must carry (checked by scripts/import_pricing.py, not by plain JSON Schema validation, because a key with no AWS source may instead be listed in provenance.omitted); x-unit gives the unit of a price; x-planned marks a key CURGen will read but does not read yet; x-offers names the AWS Price List offer codes a service's prices come from, each of which must be dated in provenance.offers when the service is exported. Keys not declared here are tolerated but never read.",
+  "description": "Schema for pricing/aws_pricing.json, the pricing data PricingLoader reads. Layout is services.<service>.<region>.<path>, plus top-level blocks that are siblings of services and not per region: platform_premiums and global. Every key PricingLoader reads is declared here (tests/test_pricing_schema.py enforces it). Annotations beyond JSON Schema: x-required lists the fixed keys a complete region block must carry (checked by scripts/import_pricing.py, not by plain JSON Schema validation, because a key with no AWS source may instead be listed in provenance.omitted); x-unit gives the unit of a price; x-planned marks a key CURGen will read but does not read yet; x-offers names the AWS Price List offer codes a service's prices come from, each of which must be dated in provenance.offers when the service is exported. Keys not declared here are tolerated but never read.",
   "type": "object",
-  "required": ["version", "last_updated", "services"],
+  "required": ["version", "last_updated", "services", "global"],
   "properties": {
     "version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
     "last_updated": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
     "provenance": {"$ref": "#/$defs/provenance"},
+    "global": {"$ref": "#/$defs/global"},
     "services": {
       "type": "object",
       "additionalProperties": false,
@@ -46,6 +47,48 @@
   "if": {"properties": {"version": {"pattern": "^2\\.(1|[2-9]|[1-9][0-9])\\."}}},
   "then": {"required": ["provenance"]},
   "$defs": {
+    "global": {
+      "type": "object",
+      "x-required": ["eks", "rds"],
+      "additionalProperties": false,
+      "properties": {
+        "eks": {
+          "type": "object",
+          "x-required": ["cluster"],
+          "additionalProperties": false,
+          "properties": {
+            "cluster": {
+              "type": "object",
+              "x-required": ["extended_support_hourly_price"],
+              "additionalProperties": false,
+              "properties": {
+                "extended_support_hourly_price": {
+                  "$ref": "#/$defs/price_lt10",
+                  "x-unit": "USD per cluster-hour, extended-support surcharge; identical in every region"
+                }
+              }
+            }
+          }
+        },
+        "rds": {
+          "type": "object",
+          "x-required": ["instance_vcpus"],
+          "additionalProperties": false,
+          "properties": {
+            "instance_vcpus": {
+              "type": "object",
+              "description": "vCPU count per DB instance class, from the offer's vcpu attribute; identical in every region.",
+              "propertyNames": {"pattern": "^db\\.[a-z0-9-]+(\\.[a-z0-9-]+)+$"},
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 1,
+                "x-unit": "vCPUs per DB instance class"
+              }
+            }
+          }
+        }
+      }
+    },
     "regions": {
       "type": "object",
       "minProperties": 1,
@@ -388,7 +431,7 @@
     "rds": {
       "type": "object",
       "description": "Engine -> DB instance class -> Single-AZ on-demand price. CURGen doubles it for Multi-AZ.",
-      "x-required": ["storage"],
+      "x-required": ["storage", "extended_support"],
       "properties": {
         "mysql": {"$ref": "#/$defs/db_class_map"},
         "postgres": {"$ref": "#/$defs/db_class_map"},
@@ -408,6 +451,18 @@
             "io2_per_gb_month": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB-month"},
             "io2_per_iops_month": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per provisioned IOPS-month"},
             "backup_per_gb_month": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB-month of backup storage"}
+          }
+        },
+        "extended_support": {
+          "type": "object",
+          "description": "RDS Extended Support surcharge for a major engine version past its end-of-standard-support date. Charged per vCPU-hour on top of the instance price.",
+          "x-required": ["mysql_yr1_yr2_per_vcpu_hour", "mysql_yr3_per_vcpu_hour",
+                         "postgres_yr1_yr2_per_vcpu_hour", "postgres_yr3_per_vcpu_hour"],
+          "properties": {
+            "mysql_yr1_yr2_per_vcpu_hour": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per vCPU-hour, Year 1 and Year 2"},
+            "mysql_yr3_per_vcpu_hour": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per vCPU-hour, Year 3"},
+            "postgres_yr1_yr2_per_vcpu_hour": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per vCPU-hour, Year 1 and Year 2"},
+            "postgres_yr3_per_vcpu_hour": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per vCPU-hour, Year 3"}
           }
         }
       }

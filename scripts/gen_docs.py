@@ -659,6 +659,22 @@ def gen_pricing() -> Path:
         "",
         *_platform_premium_rows(data.get("platform_premiums", {})),
         "",
+    ]
+
+    global_block: dict[str, Any] = data.get("global", {})
+    sections += [
+        "## Global (region-independent) values",
+        "",
+        "These values are identical in every region, so they are stored once in the top-level "
+        "`global` block instead of being repeated in each region block. The EKS "
+        "extended-support surcharge and the vCPU count of every RDS DB instance class live "
+        "here; a value that varies by region stays under `services.<service>.<region>`.",
+        "",
+        _table(
+            ["Field", "Value"],
+            [[f"`global.{path}`", _fmt(value)] for path, value in sorted(_flatten(global_block))],
+        ),
+        "",
         "## Services",
         "",
         "Each service section shows its **`us-east-1`** block. Every other exported region "
@@ -827,11 +843,11 @@ def gen_pricing_schema() -> Path:
         "direction. `scripts/import_pricing.py` validates a new pricing artifact against it "
         "before the artifact replaces the bundled one.",
         "",
-        "Paths are relative to `services.<service>.<region>`, except the `platform_premiums` "
-        "section, which is a top-level sibling of `services`. `<key>` is a map key: an instance "
-        "type, engine, node type or memory size. **Required** means a complete region block must "
-        "carry the key unless the artifact lists it in `provenance.omitted`; *planned* keys are "
-        "requested but not read yet. Each exported service's AWS offer must be dated in "
+        "Paths are relative to `services.<service>.<region>`, except the `platform_premiums` and "
+        "`global` sections, which are top-level siblings of `services`. `<key>` is a map key: an "
+        "instance type, engine, node type or memory size. **Required** means a complete region "
+        "block must carry the key unless the artifact lists it in `provenance.omitted`; *planned* "
+        "keys are requested but not read yet. Each exported service's AWS offer must be dated in "
         "`provenance.offers`.",
         "",
     ]
@@ -849,6 +865,23 @@ def gen_pricing_schema() -> Path:
             _table(
                 ["Path", "Required", "Unit", "Bounds"],
                 _schema_rows(premiums, schema, "platform_premiums", False, False),
+            ),
+            "",
+        ]
+
+    global_schema = schema["properties"].get("global")
+    if global_schema is not None:
+        global_block = _schema_resolve(global_schema, schema)
+        sections += [
+            "## `global`",
+            "",
+            "Region-independent values, identical in every region: they are stored once at the top "
+            "level instead of under each region block. `scripts/import_pricing.py` requires these "
+            "keys too, and refuses an artifact that drops one.",
+            "",
+            _table(
+                ["Path", "Required", "Unit", "Bounds"],
+                _schema_rows(global_block, schema, "global", True, False),
             ),
             "",
         ]

@@ -153,6 +153,9 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             resource.storage_type,
             resource.iops,
             resource.multi_az,
+            resource.engine_version,
+            resource.extended_support,
+            resource.extended_support_tier,
         )
 
     if isinstance(resource, EKSNodeGroupResource):
@@ -171,6 +174,7 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             resource.eks_state,
             resource.account_id,
             resource.region,
+            resource.extended_support,
         )
 
     if isinstance(resource, ECSServiceResource):
@@ -696,7 +700,9 @@ def is_billable(
                 and running_count > 0
             )
 
-        # RDS: (state, rds_state, account_id, region, engine, db_instance_class, allocated_storage, storage_type, iops, multi_az)
+        # RDS: (state, rds_state, account_id, region, engine, db_instance_class,
+        #       allocated_storage, storage_type, iops, multi_az, engine_version,
+        #       extended_support, extended_support_tier)
         if isinstance(substate, RDSState):
             return substate == RDSState.AVAILABLE
 
@@ -715,7 +721,7 @@ def is_billable(
         if isinstance(substate, ECSClusterState):
             return False
 
-        # EKS Cluster: (state, eks_state, account_id, region)
+        # EKS Cluster: (state, eks_state, account_id, region, extended_support)
         if isinstance(substate, EKSClusterState):
             return substate == EKSClusterState.ACTIVE
 

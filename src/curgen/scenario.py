@@ -75,9 +75,11 @@ VALID_ACTIONS: frozenset[str] = frozenset(
         "delete_rds_instances",
         "stop_rds_instances",
         "start_rds_instances",
+        "update_rds_extended_support",
         # EKS actions
         "create_eks_clusters",
         "delete_eks_clusters",
+        "update_eks_cluster_extended_support",
         "create_eks_nodegroups",
         "delete_eks_nodegroups",
         "scale_eks_nodegroups",
@@ -385,6 +387,18 @@ class ScriptedEvent(BaseModel):
     )
     storage_type: str | None = Field(default=None, description="RDS storage type")
     multi_az: bool | None = Field(default=None, description="RDS Multi-AZ deployment")
+    extended_support: bool | None = Field(
+        default=None,
+        description=(
+            "RDS/EKS extended-support billing flag: RDS Extended Support for a "
+            "mysql/postgres major version past end of standard support, or the "
+            "EKS cluster extended-support surcharge"
+        ),
+    )
+    extended_support_tier: Literal["yr1_yr2", "yr3"] | None = Field(
+        default=None,
+        description="RDS Extended Support pricing year (yr1_yr2 for Year 1-2, yr3 for Year 3)",
+    )
     # Amazon Bedrock-specific fields
     endpoint_name: str | None = Field(default=None, description="Bedrock endpoint name")
     provider: str | None = Field(default=None, description="Bedrock model provider")
@@ -1540,6 +1554,17 @@ class BaselineResource(BaseModel):
     )
     storage_type: str | None = Field(default=None, description="RDS storage type")
     multi_az: bool | None = Field(default=None, description="Multi-AZ deployment")
+    extended_support: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the instance bills RDS Extended Support for a mysql/postgres "
+            "major version past end of standard support"
+        ),
+    )
+    extended_support_tier: Literal["yr1_yr2", "yr3"] | None = Field(
+        default=None,
+        description="Extended Support pricing year (yr1_yr2 for Year 1-2, yr3 for Year 3)",
+    )
     # Lambda-specific
     runtime: str | None = Field(default=None, description="Lambda runtime")
     memory_mb: int | None = Field(default=None, ge=128, le=10240, description="Lambda memory in MB")

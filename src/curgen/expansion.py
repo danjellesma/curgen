@@ -328,7 +328,10 @@ def get_interval_cur_metadata(
         )
 
     if svc in ("eks_cluster", "eks"):
-        rate = pricing_loader.get_eks_cluster_hourly_price(region=interval.region)
+        extended = bool(key[4]) if len(key) > 4 else False
+        rate = pricing_loader.get_eks_cluster_hourly_price(
+            region=interval.region, extended_support=extended
+        )
         return _IntervalCURMetadata(
             product_code="AmazonEKS",
             usage_type="AmazonEKS-Hours:perCluster",
@@ -500,6 +503,9 @@ def get_interval_cur_metadata(
         storage_type = str(key[7]) if len(key) > 7 else "gp2"
         iops_val = int(key[8]) if len(key) > 8 and key[8] is not None else 0
         multi_az = bool(key[9]) if len(key) > 9 else False
+        engine_version = str(key[10]) if len(key) > 10 else "8.0"
+        extended = bool(key[11]) if len(key) > 11 else False
+        tier = str(key[12]) if len(key) > 12 else "yr1_yr2"
         rate = pricing_loader.get_rds_hourly_price(
             engine=engine,
             db_instance_class=db_instance_class,
@@ -508,6 +514,9 @@ def get_interval_cur_metadata(
             iops=iops_val,
             multi_az=multi_az,
             region=interval.region,
+            extended_support=extended,
+            extended_support_tier=tier,
+            engine_version=engine_version,
         )
         return _IntervalCURMetadata(
             product_code="AmazonRDS",
@@ -898,7 +907,8 @@ def _priced_interval_line_items(
         )
 
     if svc in ("eks_cluster", "eks"):
-        return pricing_loader.price_eks_cluster(region=interval.region)
+        extended = bool(key[4]) if len(key) > 4 else False
+        return pricing_loader.price_eks_cluster(region=interval.region, extended_support=extended)
 
     if svc in ("eks_nodegroup", "nodegroup"):
         instance_types = (
@@ -981,6 +991,9 @@ def _priced_interval_line_items(
         storage_type = str(key[7]) if len(key) > 7 else "gp2"
         iops_val = int(key[8]) if len(key) > 8 and key[8] is not None else None
         multi_az = bool(key[9]) if len(key) > 9 else False
+        engine_version = str(key[10]) if len(key) > 10 else "8.0"
+        extended = bool(key[11]) if len(key) > 11 else False
+        tier = str(key[12]) if len(key) > 12 else "yr1_yr2"
         return pricing_loader.price_rds(
             engine=engine,
             db_instance_class=db_instance_class,
@@ -989,6 +1002,9 @@ def _priced_interval_line_items(
             iops=iops_val,
             multi_az=multi_az,
             region=interval.region,
+            extended_support=extended,
+            extended_support_tier=tier,
+            engine_version=engine_version,
         )
 
     if svc == "sqs":

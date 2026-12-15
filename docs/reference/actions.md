@@ -2,7 +2,7 @@
 
 # Scripted Event Actions
 
-Every action a `scripted_events` entry may use — **79 in total** across 21 services.
+Every action a `scripted_events` entry may use — **81 in total** across 21 services.
 
 Generated from `curgen.scenario.VALID_ACTIONS`, the same vocabulary the scenario loader validates against, so an action listed here cannot be rejected as invalid. Descriptions come from the docstring of the director method that implements the action. Every action here is asserted to have a dispatch branch in `FluxDirector._execute_scripted_event` by `tests/test_scenario_action_coverage.py`.
 
@@ -107,6 +107,7 @@ Which resources an action applies to is chosen by its `selector`; see [selectors
 | `delete_eks_clusters` | EKS Cluster | Delete an EKS cluster. |
 | `delete_eks_nodegroups` | EKS Node Group | Delete an EKS node group. |
 | `scale_eks_nodegroups` | EKS Node Group | Scale an EKS node group. |
+| `update_eks_cluster_extended_support` | EKS Cluster | Set an EKS cluster's extended-support billing state. |
 
 ## ElastiCache
 
@@ -164,6 +165,7 @@ Which resources an action applies to is chosen by its `selector`; see [selectors
 | `delete_rds_instances` | RDS | Delete an RDS database instance. |
 | `start_rds_instances` | RDS | Start a stopped RDS database instance. |
 | `stop_rds_instances` | RDS | Stop an RDS database instance. |
+| `update_rds_extended_support` | RDS | Set an RDS instance's extended-support billing state. |
 
 ## Redshift
 

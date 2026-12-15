@@ -1034,6 +1034,11 @@ class FluxDirector(
                 allocated_storage = getattr(event, "allocated_storage", None) or 20
                 storage_type = getattr(event, "storage_type", None) or "gp2"
                 multi_az = getattr(event, "multi_az", None) or False
+                extended_support = getattr(event, "extended_support", None) or False
+                extended_support_tier = cast(
+                    Literal["yr1_yr2", "yr3"],
+                    getattr(event, "extended_support_tier", None) or "yr1_yr2",
+                )
                 tags = event.tags or {}
 
                 for _ in range(count):
@@ -1048,6 +1053,8 @@ class FluxDirector(
                         account_id=account_id,
                         region=region,
                         tags=tags,
+                        extended_support=extended_support,
+                        extended_support_tier=extended_support_tier,
                     )
 
             elif event.action == "delete_rds_instances":
@@ -1071,11 +1078,23 @@ class FluxDirector(
                     applied = self.start_rds_instance(resource.id)
                     self._record_refusal(event, resource, applied)
 
+            elif event.action == "update_rds_extended_support":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_rds_extended_support(
+                        resource.id,
+                        extended_support=event.extended_support,
+                        extended_support_tier=event.extended_support_tier,
+                    )
+                    self._record_refusal(event, resource, applied)
+
             # EKS actions
             elif event.action == "create_eks_clusters":
                 count = event.count or 1
                 cluster_name = getattr(event, "cluster_name", None)
                 kubernetes_version = getattr(event, "kubernetes_version", None) or "1.29"
+                extended_support = getattr(event, "extended_support", None) or False
                 tags = event.tags or {}
 
                 for _ in range(count):
@@ -1085,6 +1104,7 @@ class FluxDirector(
                         account_id=account_id,
                         region=region,
                         tags=tags,
+                        extended_support=extended_support,
                     )
 
             elif event.action == "delete_eks_clusters":
@@ -1092,6 +1112,15 @@ class FluxDirector(
                 selected = self._select_for_event(event, count)
                 for resource in selected:
                     applied = self.delete_eks_cluster(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "update_eks_cluster_extended_support":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_eks_cluster_extended_support(
+                        resource.id, extended_support=event.extended_support
+                    )
                     self._record_refusal(event, resource, applied)
 
             elif event.action == "create_eks_nodegroups":
@@ -2338,6 +2367,8 @@ class FluxDirector(
                 allocated_storage=config.allocated_storage or 20,
                 storage_type=config.storage_type or "gp2",
                 multi_az=config.multi_az or False,
+                extended_support=config.extended_support or False,
+                extended_support_tier=config.extended_support_tier or "yr1_yr2",
                 account_id=account.id,
                 region=region,
                 tags=tags,

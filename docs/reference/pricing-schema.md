@@ -4,7 +4,7 @@
 
 Generated from `pricing/aws_pricing.schema.json`, the contract for the pricing data in `pricing/aws_pricing.json`. It lists every key `PricingLoader` reads; `tests/test_pricing_schema.py` fails if the loader and the schema disagree in either direction. `scripts/import_pricing.py` validates a new pricing artifact against it before the artifact replaces the bundled one.
 
-Paths are relative to `services.<service>.<region>`, except the `platform_premiums` section, which is a top-level sibling of `services`. `<key>` is a map key: an instance type, engine, node type or memory size. **Required** means a complete region block must carry the key unless the artifact lists it in `provenance.omitted`; *planned* keys are requested but not read yet. Each exported service's AWS offer must be dated in `provenance.offers`.
+Paths are relative to `services.<service>.<region>`, except the `platform_premiums` and `global` sections, which are top-level siblings of `services`. `<key>` is a map key: an instance type, engine, node type or memory size. **Required** means a complete region block must carry the key unless the artifact lists it in `provenance.omitted`; *planned* keys are requested but not read yet. Each exported service's AWS offer must be dated in `provenance.offers`.
 
 ## `platform_premiums`
 
@@ -13,6 +13,15 @@ Top-level and not per region: the delta that turns an EC2 instance type's Linux/
 | Path | Required | Unit | Bounds |
 |---|---|---|---|
 | `platform_premiums.ec2.<key>.<key>.<key>` | no | USD per hour added to the Linux/Shared rate | 0 < x < 1000 |
+
+## `global`
+
+Region-independent values, identical in every region: they are stored once at the top level instead of under each region block. `scripts/import_pricing.py` requires these keys too, and refuses an artifact that drops one.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `global.eks.cluster.extended_support_hourly_price` | yes | USD per cluster-hour, extended-support surcharge; identical in every region | 0 < x < 10 |
+| `global.rds.instance_vcpus.<key>` | no | vCPUs per DB instance class | None < x |
 
 ## `apigateway`
 
@@ -205,6 +214,10 @@ Engine -> DB instance class -> Single-AZ on-demand price. CURGen doubles it for 
 | `storage.io2_per_gb_month` | yes | USD per GB-month | 0 < x < 10 |
 | `storage.io2_per_iops_month` | yes | USD per provisioned IOPS-month | 0 < x < 10 |
 | `storage.backup_per_gb_month` | yes | USD per GB-month of backup storage | 0 < x < 10 |
+| `extended_support.mysql_yr1_yr2_per_vcpu_hour` | yes | USD per vCPU-hour, Year 1 and Year 2 | 0 < x < 10 |
+| `extended_support.mysql_yr3_per_vcpu_hour` | yes | USD per vCPU-hour, Year 3 | 0 < x < 10 |
+| `extended_support.postgres_yr1_yr2_per_vcpu_hour` | yes | USD per vCPU-hour, Year 1 and Year 2 | 0 < x < 10 |
+| `extended_support.postgres_yr3_per_vcpu_hour` | yes | USD per vCPU-hour, Year 3 | 0 < x < 10 |
 
 ## `redshift`
 

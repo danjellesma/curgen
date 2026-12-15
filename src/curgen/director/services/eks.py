@@ -87,6 +87,7 @@ class EKSDirectorMixin(DirectorCoreMixin):
         account_id: str,
         region: str,
         tags: dict[str, str] | None = None,
+        extended_support: bool = False,
     ) -> str:
         """Create a new EKS cluster.
 
@@ -99,6 +100,7 @@ class EKSDirectorMixin(DirectorCoreMixin):
             account_id: AWS account ID for the cluster.
             region: AWS region for the cluster.
             tags: Optional tags to apply to the cluster.
+            extended_support: Whether the cluster bills the extended-support surcharge.
 
         Returns:
             The resource ID of the newly created cluster.
@@ -122,6 +124,7 @@ class EKSDirectorMixin(DirectorCoreMixin):
             endpoint=endpoint,
             role_arn=role_arn,
             eks_state=EKSClusterState.CREATING,
+            extended_support=extended_support,
         )
 
         resource.state_transitions.append(
@@ -238,6 +241,64 @@ class EKSDirectorMixin(DirectorCoreMixin):
         )
 
         self._notify_state_change(resource, old_state, ResourceState.TERMINATED, current_time)
+
+    def update_eks_cluster_extended_support(
+        self,
+        resource_id: str,
+        extended_support: bool | None = None,
+    ) -> bool:
+        """Set an EKS cluster's extended-support billing state.
+
+        Represents a cluster version falling outside standard support: the
+        cluster hour keeps billing, and AWS adds a separate
+        ``AmazonEKS-Hours:extendedSupport`` surcharge on top of it. EKS has no
+        UPDATING state for a billing attribute, so this mutates synchronously
+        (mirrors NAT Gateway's ``update_nat_gateway``).
+
+        Args:
+            resource_id: The ID (ARN) of the cluster to update.
+            extended_support: Whether the extended-support surcharge should bill.
+
+        Returns:
+            True if the update was applied, False otherwise.
+        """
+        resource = self.world.get_resource(resource_id)
+        if resource is None or not isinstance(resource, EKSClusterResource):
+            logger.warning(
+                "update_eks_cluster_extended_support: resource %s not found or not an "
+                "EKSClusterResource",
+                resource_id,
+            )
+            return False
+
+        if resource.eks_state != EKSClusterState.ACTIVE:
+            logger.warning(
+                "update_eks_cluster_extended_support: resource %s in state %s, expected ACTIVE",
+                resource_id,
+                resource.eks_state,
+            )
+            return False
+
+        if extended_support is None:
+            logger.warning(
+                "update_eks_cluster_extended_support: resource %s has nothing to update "
+                "(no extended_support given)",
+                resource_id,
+            )
+            return False
+
+        current_time = self._get_simulation_time()
+
+        resource.extended_support = extended_support
+        self._record_billing_change(resource, current_time)
+
+        # Same-state "transition" purely to notify the ground-truth observer
+        # of the attribute change (no state enum change to drive here).
+        self._notify_state_change(
+            resource, ResourceState.ACTIVE, ResourceState.ACTIVE, current_time
+        )
+
+        return True
 
     # ========== EKS Node Group Methods ==========
 

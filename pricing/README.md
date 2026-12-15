@@ -30,6 +30,9 @@ contents, including every price and the full provenance.
   [`docs/reference/pricing.md`](../docs/reference/pricing.md).
 - **Per-offer dates:** every AWS offer used is dated from its own offer file
   (`provenance.offers`), rather than from a single snapshot date.
+- **Region-independent values live once.** The top-level `global` block holds the values that
+  are identical in every region — the EKS extended-support surcharge and the vCPU count of
+  every RDS DB instance class. A region block holds only the values that actually vary.
 
 ## Deliberately omitted values
 
@@ -53,7 +56,8 @@ The current omissions are:
 ## Constants and derived values
 
 - **Constants** are AWS product specifications rather than prices: the gp3 baseline of
-  3,000 IOPS and 125 MiB/s (`provenance.constants`).
+  3,000 IOPS and 125 MiB/s, and the RDS vCPU count per DB instance class
+  (`global.rds.instance_vcpus`). They are listed in `provenance.constants`.
 - **Derived** values are computed from other exported values by a documented formula:
   DynamoDB `storage.gb_per_hour` (the GB-month price ÷ 730, 6 dp), Lambda
   `base_hourly_rates.*` (`memory_mb / 1024 × duration_price_per_gb_second × 3600`,

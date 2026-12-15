@@ -6,9 +6,9 @@ simulation engine. All models use Pydantic v2 for validation and serialization.
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class ResourceState(StrEnum):
@@ -468,6 +468,7 @@ class EKSClusterResource(Resource):
         role_arn: IAM role ARN for the cluster.
         vpc_config: VPC configuration for the cluster.
         eks_state: Current EKS cluster state.
+        extended_support: Whether the cluster bills the extended-support surcharge.
         state_transitions: Ordered list of state transitions for audit trail.
     """
 
@@ -486,6 +487,13 @@ class EKSClusterResource(Resource):
     eks_state: EKSClusterState = Field(
         default=EKSClusterState.CREATING,
         description="EKS cluster state",
+    )
+    extended_support: bool = Field(
+        default=False,
+        description=(
+            "Whether the cluster is billed the extended-support surcharge "
+            "(AmazonEKS-Hours:extendedSupport) on top of the standard cluster hour"
+        ),
     )
     state_transitions: list[EKSClusterStateTransition] = Field(
         default_factory=list,
@@ -1074,6 +1082,9 @@ class RDSResource(Resource):
         multi_az: Whether Multi-AZ deployment is enabled.
         publicly_accessible: Whether the instance is publicly accessible.
         storage_encrypted: Whether storage encryption is enabled.
+        extended_support: Whether the instance bills RDS Extended Support.
+        extended_support_tier: Pricing year of the extended-support surcharge
+            (yr1_yr2 or yr3).
         rds_state: Current RDS instance state.
         state_transitions: Ordered list of state transitions for audit trail.
     """
@@ -1090,6 +1101,19 @@ class RDSResource(Resource):
     multi_az: bool = Field(default=False, description="Whether Multi-AZ is enabled")
     publicly_accessible: bool = Field(default=False, description="Whether publicly accessible")
     storage_encrypted: bool = Field(default=True, description="Whether storage is encrypted")
+    extended_support: bool = Field(
+        default=False,
+        description=(
+            "Whether the instance is billed RDS Extended Support, a per-vCPU-hour "
+            "surcharge for a major engine version past its end-of-standard-support date"
+        ),
+    )
+    extended_support_tier: Literal["yr1_yr2", "yr3"] = Field(
+        default="yr1_yr2",
+        description=(
+            "Extended Support pricing year: 'yr1_yr2' for Year 1 and Year 2, 'yr3' for Year 3"
+        ),
+    )
     rds_state: RDSState = Field(
         default=RDSState.CREATING,
         description="RDS instance state",
@@ -1098,6 +1122,21 @@ class RDSResource(Resource):
         default_factory=list,
         description="History of state transitions",
     )
+
+    @model_validator(mode="after")
+    def validate_extended_support_engine(self) -> Self:
+        """Reject extended support on engines AWS does not offer it for.
+
+        Only MySQL and PostgreSQL major versions ever reach end of standard
+        support in CURGen's engine set, so an extended-support flag on any
+        other engine can only be a scenario mistake.
+        """
+        if self.extended_support and self.engine not in ("mysql", "postgres"):
+            raise ValueError(
+                "RDS Extended Support is only available for the mysql and postgres "
+                f"engines, not {self.engine!r}"
+            )
+        return self
 
 
 # ========== S3 Models ==========

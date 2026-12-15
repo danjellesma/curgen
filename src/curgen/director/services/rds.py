@@ -10,7 +10,7 @@ etc.) set up in FluxDirector.__init__.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, cast
 
 import simpy
 
@@ -79,6 +79,8 @@ class RDSDirectorMixin(DirectorCoreMixin):
         multi_az: bool = False,
         publicly_accessible: bool = False,
         storage_encrypted: bool = True,
+        extended_support: bool = False,
+        extended_support_tier: Literal["yr1_yr2", "yr3"] = "yr1_yr2",
     ) -> str:
         """Create a new RDS database instance.
 
@@ -99,6 +101,9 @@ class RDSDirectorMixin(DirectorCoreMixin):
             multi_az: Whether Multi-AZ deployment is enabled.
             publicly_accessible: Whether the instance is publicly accessible.
             storage_encrypted: Whether storage encryption is enabled.
+            extended_support: Whether RDS Extended Support bills for the instance
+                (mysql and postgres only).
+            extended_support_tier: Extended-support pricing year (yr1_yr2 or yr3).
 
         Returns:
             The resource ID (ARN) of the newly created instance.
@@ -127,6 +132,8 @@ class RDSDirectorMixin(DirectorCoreMixin):
             multi_az=multi_az,
             publicly_accessible=publicly_accessible,
             storage_encrypted=storage_encrypted,
+            extended_support=extended_support,
+            extended_support_tier=extended_support_tier,
             rds_state=RDSState.CREATING,
         )
 
@@ -375,3 +382,87 @@ class RDSDirectorMixin(DirectorCoreMixin):
         )
 
         self._notify_state_change(resource, old_state, ResourceState.ACTIVE, current_time)
+
+    def update_rds_extended_support(
+        self,
+        resource_id: str,
+        extended_support: bool | None = None,
+        extended_support_tier: str | None = None,
+    ) -> bool:
+        """Set an RDS instance's extended-support billing state.
+
+        Represents a major engine version reaching (or leaving) its
+        end-of-standard-support date: the instance keeps running and keeps
+        billing its instance hour, but a per-vCPU-hour RDS Extended Support
+        surcharge starts or stops. RDS has no UPDATING state for a billing
+        attribute, so this mutates synchronously (mirrors NAT Gateway's
+        ``update_nat_gateway``).
+
+        Args:
+            resource_id: The ID (ARN) of the instance to update.
+            extended_support: Whether extended support should bill.
+            extended_support_tier: Extended-support pricing year (yr1_yr2 or yr3).
+
+        Returns:
+            True if the update was applied, False otherwise.
+        """
+        resource = self.world.get_resource(resource_id)
+        if resource is None or not isinstance(resource, RDSResource):
+            logger.warning(
+                "update_rds_extended_support: resource %s not found or not an RDSResource",
+                resource_id,
+            )
+            return False
+
+        if resource.rds_state != RDSState.AVAILABLE:
+            logger.warning(
+                "update_rds_extended_support: resource %s in state %s, expected AVAILABLE",
+                resource_id,
+                resource.rds_state,
+            )
+            return False
+
+        if extended_support is None and extended_support_tier is None:
+            logger.warning(
+                "update_rds_extended_support: resource %s has nothing to update "
+                "(no extended_support or extended_support_tier given)",
+                resource_id,
+            )
+            return False
+
+        if extended_support_tier is not None and extended_support_tier not in (
+            "yr1_yr2",
+            "yr3",
+        ):
+            logger.warning(
+                "update_rds_extended_support: resource %s got invalid tier %r, "
+                "expected 'yr1_yr2' or 'yr3'",
+                resource_id,
+                extended_support_tier,
+            )
+            return False
+
+        if extended_support and resource.engine not in ("mysql", "postgres"):
+            logger.warning(
+                "update_rds_extended_support: resource %s uses engine %s, which does not "
+                "offer RDS Extended Support (mysql and postgres only)",
+                resource_id,
+                resource.engine,
+            )
+            return False
+
+        current_time = self._get_simulation_time()
+
+        if extended_support is not None:
+            resource.extended_support = extended_support
+        if extended_support_tier is not None:
+            resource.extended_support_tier = cast(Literal["yr1_yr2", "yr3"], extended_support_tier)
+        self._record_billing_change(resource, current_time)
+
+        # Same-state "transition" purely to notify the ground-truth observer
+        # of the attribute change (no state enum change to drive here).
+        self._notify_state_change(
+            resource, ResourceState.ACTIVE, ResourceState.ACTIVE, current_time
+        )
+
+        return True

@@ -24,6 +24,7 @@ from curgen.usage_types import (
     ebs_volume,
     opensearch_instance,
     opensearch_storage,
+    rds_extended_support,
     rds_instance,
     rds_iops,
     rds_storage,
@@ -39,6 +40,17 @@ logger = logging.getLogger(__name__)
 DEFAULT_HOURLY_PRICE = 0.10
 DEFAULT_BEDROCK_INPUT_PRICE = 1.0  # USD per million tokens
 DEFAULT_BEDROCK_OUTPUT_PRICE = 3.0  # USD per million tokens
+#: EKS extended-support surcharge per cluster-hour, on top of the cluster hour.
+DEFAULT_EKS_EXTENDED_SUPPORT_HOURLY_PRICE = 0.50
+#: RDS Extended Support rates per vCPU-hour, keyed by pricing-artifact key.
+DEFAULT_RDS_EXTENDED_SUPPORT_RATES: dict[str, float] = {
+    "mysql_yr1_yr2_per_vcpu_hour": 0.10,
+    "mysql_yr3_per_vcpu_hour": 0.20,
+    "postgres_yr1_yr2_per_vcpu_hour": 0.10,
+    "postgres_yr3_per_vcpu_hour": 0.20,
+}
+#: Fallback vCPU count when the instance class is absent from the artifact.
+DEFAULT_RDS_VCPUS = 2
 
 #: AWS's regional data-transfer rate, per GB, in each direction. The artifact
 #: carries one top-level value because AWS publishes the same $0.01/GB in every
@@ -1516,19 +1528,26 @@ class PricingLoader:
     def price_eks_cluster(
         self,
         region: str = "us-east-1",
+        extended_support: bool = False,
     ) -> list[LineItem]:
         """Get structured line items for an EKS cluster control plane.
 
         Memoized per PricingLoader instance; every call returns a
         defensive copy of the cached list.
         """
-        return list(self._price_eks_cluster_cache(region))
+        return list(self._price_eks_cluster_cache(region, extended_support))
 
     def _price_eks_cluster_uncached(
         self,
         region: str = "us-east-1",
+        extended_support: bool = False,
     ) -> list[LineItem]:
-        """Get structured line items for an EKS cluster control plane."""
+        """Get structured line items for an EKS cluster control plane.
+
+        The standard cluster hour always bills. With ``extended_support``, AWS
+        adds a separate ``AmazonEKS-Hours:extendedSupport`` surcharge line on
+        top of it.
+        """
         DEFAULT_CLUSTER_PRICE = 0.10
 
         try:
@@ -1547,19 +1566,60 @@ class PricingLoader:
             self._record_fallback("eks", region, "cluster.hourly_price", DEFAULT_CLUSTER_PRICE)
             price = DEFAULT_CLUSTER_PRICE
 
-        return _single_line_item(
+        items = _single_line_item(
             usage_type=regional("AmazonEKS-Hours:perCluster", region),
             operation="CreateCluster",
             price=price,
             product_attributes={"region": region},
         )
 
+        if extended_support:
+            found, reason, node = self._traverse_root(
+                "global", "eks", "cluster", "extended_support_hourly_price"
+            )
+            extended_price = DEFAULT_EKS_EXTENDED_SUPPORT_HOURLY_PRICE
+            valid = False
+            if found and node is not None:
+                try:
+                    candidate = float(node)
+                except (TypeError, ValueError) as e:
+                    reason = f"invalid value: {e}"
+                else:
+                    if candidate > 0:
+                        extended_price = candidate
+                        valid = True
+                    else:
+                        reason = f"invalid value: {node!r}"
+            if not valid:
+                self._record_fallback(
+                    "global",
+                    "*",
+                    "eks.cluster.extended_support_hourly_price",
+                    DEFAULT_EKS_EXTENDED_SUPPORT_HOURLY_PRICE,
+                    reason=reason,
+                )
+            items.append(
+                LineItem(
+                    usage_type=regional("AmazonEKS-Hours:extendedSupport", region),
+                    operation="ExtendedSupport",
+                    unit="Hrs",
+                    quantity=Decimal("1"),
+                    rate=Decimal(str(extended_price)),
+                    product_attributes={"region": region},
+                )
+            )
+
+        return items
+
     def get_eks_cluster_hourly_price(
         self,
         region: str = "us-east-1",
+        extended_support: bool = False,
     ) -> float:
         """Get the hourly price for an EKS cluster control plane."""
-        return _sum_line_items(self.price_eks_cluster(region=region))
+        return _sum_line_items(
+            self.price_eks_cluster(region=region, extended_support=extended_support)
+        )
 
     def price_eks_nodegroup(
         self,
@@ -2340,6 +2400,9 @@ class PricingLoader:
         multi_az: bool = False,
         region: str = "us-east-1",
         backup_storage_gb: float = 0.0,
+        extended_support: bool = False,
+        extended_support_tier: str = "yr1_yr2",
+        engine_version: str = "8.0",
     ) -> list[LineItem]:
         """Get structured line items for an RDS instance.
 
@@ -2356,6 +2419,9 @@ class PricingLoader:
                 multi_az,
                 region,
                 backup_storage_gb,
+                extended_support,
+                extended_support_tier,
+                engine_version,
             )
         )
 
@@ -2369,6 +2435,9 @@ class PricingLoader:
         multi_az: bool = False,
         region: str = "us-east-1",
         backup_storage_gb: float = 0.0,
+        extended_support: bool = False,
+        extended_support_tier: str = "yr1_yr2",
+        engine_version: str = "8.0",
     ) -> list[LineItem]:
         """Get structured line items for an RDS instance.
 
@@ -2377,6 +2446,9 @@ class PricingLoader:
         - Storage: monthly GB rate converted to hourly
         - Provisioned IOPS: for io1/io2 or gp3 custom IOPS above 3000 baseline
         - Backup storage: monthly GB rate converted to hourly
+
+        Plus an optional RDS Extended Support surcharge (MySQL and PostgreSQL
+        only), billed per vCPU-hour on the instance *and* its Multi-AZ standby.
 
         Pricing (us-east-1):
         - MySQL db.t3.micro: $0.017/hour
@@ -2398,6 +2470,9 @@ class PricingLoader:
             multi_az: Whether Multi-AZ deployment is enabled.
             region: AWS region (default "us-east-1").
             backup_storage_gb: Backup storage size in GB (default 0.0).
+            extended_support: Whether RDS Extended Support bills for this instance.
+            extended_support_tier: Extended-support pricing year (yr1_yr2 or yr3).
+            engine_version: Engine version, which names the extended-support usage type.
 
         Returns:
             List of LineItem objects for this RDS instance (>=4 line items).
@@ -2595,6 +2670,17 @@ class PricingLoader:
                         },
                     ),
                 )
+            extended_item = self._rds_extended_support_item(
+                engine=engine,
+                db_instance_class=db_instance_class,
+                region=region,
+                multi_az=multi_az,
+                extended_support=extended_support,
+                extended_support_tier=extended_support_tier,
+                engine_version=engine_version,
+            )
+            if extended_item is not None:
+                items.append(extended_item)
             return items
 
         except (KeyError, TypeError, ValueError) as e:
@@ -2690,7 +2776,107 @@ class PricingLoader:
                     },
                 ),
             )
+        extended_item = self._rds_extended_support_item(
+            engine=engine,
+            db_instance_class=db_instance_class,
+            region=region,
+            multi_az=multi_az,
+            extended_support=extended_support,
+            extended_support_tier=extended_support_tier,
+            engine_version=engine_version,
+        )
+        if extended_item is not None:
+            fallback_items.append(extended_item)
         return fallback_items
+
+    def _rds_extended_support_item(
+        self,
+        engine: str,
+        db_instance_class: str,
+        region: str,
+        multi_az: bool,
+        extended_support: bool,
+        extended_support_tier: str,
+        engine_version: str,
+    ) -> LineItem | None:
+        """Build the RDS Extended Support surcharge line item, if one bills.
+
+        Extended Support is a per-vCPU-hour surcharge for a major engine version
+        past its end-of-standard-support date. AWS charges it for the standby of
+        a Multi-AZ deployment too, so the quantity doubles there.
+
+        Args:
+            engine: Database engine type.
+            db_instance_class: Instance class, which determines the vCPU count.
+            region: AWS region.
+            multi_az: Whether the deployment is Multi-AZ (bills a standby).
+            extended_support: Whether extended support is billing.
+            extended_support_tier: ``yr3``, or anything else for Year 1 and Year 2.
+            engine_version: Engine version, which names the usage type.
+
+        Returns:
+            The surcharge LineItem, or None when extended support does not apply.
+        """
+        if not extended_support or engine not in ("mysql", "postgres"):
+            return None
+
+        tier = "yr3" if extended_support_tier == "yr3" else "yr1_yr2"
+        rate_key = f"{engine}_{tier}_per_vcpu_hour"
+        rate = self._lookup(
+            "rds",
+            region,
+            "extended_support",
+            rate_key,
+            default=DEFAULT_RDS_EXTENDED_SUPPORT_RATES[rate_key],
+        )
+        vcpus = self.get_rds_vcpu_count(db_instance_class)
+        quantity = Decimal(vcpus * (2 if multi_az else 1))
+        return LineItem(
+            usage_type=rds_extended_support(engine, engine_version, tier, region),
+            operation="CreateDBInstance",
+            unit="vCPU-Hours",
+            quantity=quantity,
+            rate=Decimal(str(rate)),
+            product_attributes={"region": region, "engine": engine},
+        )
+
+    def get_rds_vcpu_count(
+        self,
+        db_instance_class: str,
+    ) -> int:
+        """Get the vCPU count of an RDS instance class.
+
+        Used to scale the per-vCPU-hour Extended Support surcharge. The count
+        depends only on the instance class, so it lives in the artifact's
+        top-level ``global`` block rather than under a region. Unknown classes
+        fall back to DEFAULT_RDS_VCPUS and record the fallback, so a class
+        missing from the artifact surfaces rather than silently pricing
+        extended support at zero.
+
+        Args:
+            db_instance_class: Instance class (e.g., 'db.m5.large').
+
+        Returns:
+            The vCPU count, at least 1.
+        """
+        found, reason, value = self._traverse_root(
+            "global",
+            "rds",
+            "instance_vcpus",
+            db_instance_class,
+        )
+        if found and isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+            return value
+        if found:
+            reason = f"invalid value: {value!r}"
+        self._record_fallback(
+            "global",
+            "*",
+            f"rds.instance_vcpus.{db_instance_class}",
+            DEFAULT_RDS_VCPUS,
+            reason=reason,
+        )
+        return DEFAULT_RDS_VCPUS
 
     def get_rds_hourly_price(
         self,
@@ -2702,6 +2888,9 @@ class PricingLoader:
         multi_az: bool = False,
         region: str = "us-east-1",
         backup_storage_gb: float = 0.0,
+        extended_support: bool = False,
+        extended_support_tier: str = "yr1_yr2",
+        engine_version: str = "8.0",
     ) -> float:
         """Get the hourly price for an RDS instance."""
         return _sum_line_items(
@@ -2714,6 +2903,9 @@ class PricingLoader:
                 multi_az=multi_az,
                 region=region,
                 backup_storage_gb=backup_storage_gb,
+                extended_support=extended_support,
+                extended_support_tier=extended_support_tier,
+                engine_version=engine_version,
             )
         )
 
