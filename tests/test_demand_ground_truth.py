@@ -409,3 +409,21 @@ class TestZeroVariation:
             assert "demand_variation_cost" in checkpoint
             assert checkpoint["demand_variation_cost"] == 0.0
         assert _demand_records(run) == []
+
+
+def test_legacy_two_argument_demand_hook_still_called() -> None:
+    """An observer overriding the original ``(resource, timestamp)`` hook keeps working."""
+    from curgen.director.core import _accepts_demand_detail
+    from curgen.observers.base import Observer
+
+    class Legacy(Observer):
+        def on_demand_change(self, resource, timestamp):  # type: ignore[override]
+            pass
+
+    class Modern(Observer):
+        def on_demand_change(self, resource, timestamp, detail=None):  # type: ignore[override]
+            pass
+
+    assert _accepts_demand_detail(Legacy) is False
+    assert _accepts_demand_detail(Modern) is True
+    assert _accepts_demand_detail(Observer) is True

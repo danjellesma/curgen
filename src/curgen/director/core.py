@@ -21,6 +21,8 @@ curgen.director.services.<svc> as mixin classes. This module holds:
 
 from __future__ import annotations
 
+import functools
+import inspect
 import json
 import logging
 import random
@@ -336,7 +338,11 @@ class DirectorCoreMixin:
             return
         self._interval_ledger.record_change(resource, timestamp)
         for observer in self.observers:
-            observer.on_demand_change(resource, timestamp, detail)
+            if _accepts_demand_detail(type(observer)):
+                observer.on_demand_change(resource, timestamp, detail)
+            else:
+                # An observer written against the original two-argument hook keeps working.
+                observer.on_demand_change(resource, timestamp)
 
     def _notify_commitment_event(
         self, event_type: str, commitment: Commitment, timestamp: datetime
@@ -2597,3 +2603,33 @@ class FluxDirector(
 
         # Generate manifest file (US-016)
         self._generate_manifest()
+
+
+@functools.cache
+def _accepts_demand_detail(observer_type: type[Observer]) -> bool:
+    """Whether ``observer_type.on_demand_change`` accepts the ``detail`` argument.
+
+    ``detail`` was added to :meth:`Observer.on_demand_change` after the hook shipped, so a
+    third-party observer may still override it with ``(resource, timestamp)``. Checked once per
+    observer class.
+
+    Args:
+        observer_type: The observer's class.
+
+    Returns:
+        ``True`` if the hook takes a third positional argument, a ``detail`` keyword, or
+        ``*args``.
+    """
+    try:
+        signature = inspect.signature(observer_type.on_demand_change)
+    except (TypeError, ValueError):
+        return True
+    params = list(signature.parameters.values())
+    if any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in params):
+        return True
+    positional = [
+        p
+        for p in params
+        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    return len(positional) >= 4  # self, resource, timestamp, detail

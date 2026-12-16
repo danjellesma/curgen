@@ -48,7 +48,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   demand, so a detector can score against `total - demand_variation_cost` and not against the
   weekly rhythm. It is `0.0` when demand is off or nothing is varied.
 - **Observer hook signature.** `Observer.on_demand_change` takes a third argument,
-  `detail: DemandChangeDetail | None`. Third-party observers that override it must accept it.
+  `detail: DemandChangeDetail | None`. An observer that still overrides the original
+  two-argument form keeps working: the director checks the signature once per class and calls
+  it without `detail`.
 - **Generated usage inventory.** `docs/reference/demand.md` lists every resource type's metered
   attributes the demand process varies (full curve, damped or storage growth) and every type it
   leaves flat with the reason, generated from `DEMAND_ATTRIBUTES` and the new
