@@ -21,6 +21,8 @@ curgen.director.services.<svc> as mixin classes. This module holds:
 
 from __future__ import annotations
 
+import functools
+import inspect
 import json
 import logging
 import random
@@ -66,7 +68,7 @@ from curgen.models import (
     S3BucketState,
 )
 from curgen.naming import friendly_name
-from curgen.observers.base import Observer
+from curgen.observers.base import DemandChangeDetail, Observer
 from curgen.pricing import PricingLoader
 from curgen.scenario import (
     AccountConfig,
@@ -309,7 +311,12 @@ class DirectorCoreMixin:
         for observer in self.observers:
             observer.on_tag_change(resource, old_tags, new_tags, timestamp)
 
-    def _notify_demand_change(self, resource: Resource, timestamp: datetime) -> None:
+    def _notify_demand_change(
+        self,
+        resource: Resource,
+        timestamp: datetime,
+        detail: DemandChangeDetail | None = None,
+    ) -> None:
         """Record a demand-driven re-pricing and notify all observers.
 
         The demand process (see :mod:`curgen.director.demand`) changes a resource's metered
@@ -324,12 +331,18 @@ class DirectorCoreMixin:
         Args:
             resource: The resource whose metered attributes were repriced.
             timestamp: When the demand block boundary fell.
+            detail: The multiplier and per-attribute baseline/value pairs behind the
+                re-pricing, or ``None`` when a caller lacks them.
         """
         if self._suppress_notifications:
             return
         self._interval_ledger.record_change(resource, timestamp)
         for observer in self.observers:
-            observer.on_demand_change(resource, timestamp)
+            if _accepts_demand_detail(type(observer)):
+                observer.on_demand_change(resource, timestamp, detail)
+            else:
+                # An observer written against the original two-argument hook keeps working.
+                observer.on_demand_change(resource, timestamp)
 
     def _notify_commitment_event(
         self, event_type: str, commitment: Commitment, timestamp: datetime
@@ -574,6 +587,17 @@ class DirectorCoreMixin:
             # mutates the loaded scenario before constructing the director, so these
             # are the values this run actually used, not the scenario file's raw ones.
             "output": output_block,
+            # The effective demand settings after CLI overrides, including the cadence shape
+            # and time zone the curve actually used.
+            "demand": {
+                "enabled": self.demand_policy.enabled,
+                "cadence": {
+                    "profile": self.demand_policy.cadence.profile,
+                    "timezone": self.demand_policy.cadence.timezone,
+                    "hours": self.demand_policy.cadence.hours,
+                    "ramp_hours": self.demand_policy.cadence.ramp_hours,
+                },
+            },
             "expected_cost_changes": expected_cost_changes,
             # Everything that silently changed or dropped behaviour in this run.
             # Empty lists mean the scenario ran exactly as written.
@@ -2579,3 +2603,33 @@ class FluxDirector(
 
         # Generate manifest file (US-016)
         self._generate_manifest()
+
+
+@functools.cache
+def _accepts_demand_detail(observer_type: type[Observer]) -> bool:
+    """Whether ``observer_type.on_demand_change`` accepts the ``detail`` argument.
+
+    ``detail`` was added to :meth:`Observer.on_demand_change` after the hook shipped, so a
+    third-party observer may still override it with ``(resource, timestamp)``. Checked once per
+    observer class.
+
+    Args:
+        observer_type: The observer's class.
+
+    Returns:
+        ``True`` if the hook takes a third positional argument, a ``detail`` keyword, or
+        ``*args``.
+    """
+    try:
+        signature = inspect.signature(observer_type.on_demand_change)
+    except (TypeError, ValueError):
+        return True
+    params = list(signature.parameters.values())
+    if any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in params):
+        return True
+    positional = [
+        p
+        for p in params
+        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    return len(positional) >= 4  # self, resource, timestamp, detail

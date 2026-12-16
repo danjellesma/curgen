@@ -37,6 +37,7 @@ nav = [
     { "Templates" = "reference/templates.md" },
     { "Actions" = "reference/actions.md" },
     { "Selectors" = "reference/selectors.md" },
+    { "Demand" = "reference/demand.md" },
     { "Schema" = "reference/schema.md" },
     { "Pricing" = "reference/pricing.md" },
     { "Pricing file schema" = "reference/pricing-schema.md" },

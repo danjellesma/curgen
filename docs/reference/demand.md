@@ -1,0 +1,51 @@
+<!-- GENERATED FILE -- do not edit. Run `uv run python scripts/gen_docs.py`. -->
+
+# Demand Inventory
+
+Which metered usage dimensions the demand process varies and which it leaves flat — **15 variable resource types** (22 metered attributes) and **10 fixed resource types**.
+
+Generated from `curgen.demand.DEMAND_VARIABLE_SERVICES`, `curgen.demand.DEMAND_FIXED_SERVICES` and `curgen.director.demand.DEMAND_ATTRIBUTES`. "Variable" means the demand curve is on by default and mutates the listed attribute's **quantity** before an hour is rendered, never its rate, so CUR 2.0, FOCUS and ground truth all see the same interval ledger. A "full curve" attribute follows the weekly/business-hours curve and daily noise; a "damped" attribute follows it at half the swing, because capacity autoscales without matching load; a "storage growth" attribute accumulates once per UTC day instead of following the working week. A fixed resource type keeps whatever value its create or update path gave it. Cadence and the other demand settings are described in [`docs/scenarios.md`](../scenarios.md#demand).
+
+## Variable resource types
+
+| Resource type | Metered attribute | Kind |
+|---|---|---|
+| `apigateway` | `monthly_requests` | full curve |
+| `bedrock` | `hourly_input_tokens` | full curve |
+| `bedrock` | `hourly_output_tokens` | full curve |
+| `bedrock` | `hourly_cache_read_tokens` | full curve |
+| `bedrock` | `hourly_cache_write_tokens` | full curve |
+| `cloudfront` | `monthly_requests` | full curve |
+| `cloudfront` | `data_transfer_gb` | full curve |
+| `cloudwatchlogs` | `ingested_bytes_per_month` | full curve |
+| `cloudwatchlogs` | `stored_bytes` | storage growth |
+| `dynamodb` | `read_capacity_units` | damped |
+| `dynamodb` | `write_capacity_units` | damped |
+| `ecs_service` | `desired_count` | damped |
+| `ecs_service` | `running_count` | damped |
+| `eks_nodegroup` | `desired_size` | damped |
+| `elb` | `lcu_hours` | full curve |
+| `kms` | `monthly_requests` | full curve |
+| `lambda` | `invocations_per_hour` | full curve |
+| `natgateway` | `data_processed_gb` | full curve |
+| `s3` | `storage_bytes` | storage growth |
+| `secretsmanager` | `monthly_api_calls` | full curve |
+| `sns` | `monthly_notifications` | full curve |
+| `sqs` | `monthly_requests` | full curve |
+
+Fixed-fee components of a variable resource type — the ELB and NAT gateway hourly fees, the KMS key monthly fee, Secrets Manager's per-secret fee, AWS Support and every RI/SP row — also stay flat; only the metered attributes above move.
+
+## Fixed resource types
+
+| Resource type | Reason it stays flat |
+|---|---|
+| `data_transfer` | Billed per GB from the declared inter-AZ flow's gb_per_hour, which the flow and its pattern already drive. |
+| `ebs` | Fixed volume size, IOPS and throughput; billed per GB-month with no request-volume attribute. |
+| `ec2` | Already driven by fleet events and patterns; the bill is a fixed per-hour instance rate with no metered usage attribute. |
+| `ecs_cluster` | Billing container only: the cluster itself has no priced usage, only its services and tasks do. |
+| `ecs_task` | Fixed vCPU and memory per task billed at a flat Fargate rate; a service's task count is what varies (ecs_service). |
+| `eks_cluster` | Flat hourly cluster fee, plus a fixed extended-support surcharge; no metered usage dimension. |
+| `elasticache` | Fixed node count and node type billed per hour; no request-volume dimension is modelled. |
+| `opensearch` | Fixed instance count, instance types and EBS volume size billed per hour; no request-volume dimension is modelled. |
+| `rds` | Fixed instance class, multi-AZ flag and allocated storage billed per hour, with a flat extended-support surcharge; no request-volume dimension is modelled. |
+| `redshift` | Fixed node count and node type billed per hour; no request-volume dimension is modelled. |

@@ -8,6 +8,8 @@ state changes and time boundaries from the FluxDirector.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -17,6 +19,30 @@ from curgen.world import WorldState
 
 if TYPE_CHECKING:
     from curgen.commitments.models import Commitment
+
+
+@dataclass(frozen=True)
+class DemandChangeDetail:
+    """What the demand process changed on one resource.
+
+    Carried by :meth:`Observer.on_demand_change` so an observer that prices resources itself
+    can distinguish ordinary demand variation from a real change in capacity or configuration.
+    The demand process owns the attributes in :attr:`attributes` on that resource; the baseline
+    is the value the attribute would carry without the demand curve (the declared value, or the
+    value a scripted ``update_*`` last set), and the value is what the curve just wrote.
+
+    Attributes:
+        factor: The elastic multiplier applied for the demand block. For a damped attribute
+            (capacity that autoscales less than the load it serves) this is the damped
+            multiplier actually applied. For a storage-only resource it is the cumulative
+            growth against the baseline, i.e. ``value / baseline`` (``1.0`` when the baseline
+            is zero).
+        attributes: ``{attribute_name: (baseline, value)}`` for every metered attribute the
+            demand process owns on this resource.
+    """
+
+    factor: float
+    attributes: Mapping[str, tuple[float, float]]
 
 
 class Observer(ABC):
@@ -106,6 +132,7 @@ class Observer(ABC):
         self,
         resource: Resource,
         timestamp: datetime,
+        detail: DemandChangeDetail | None = None,
     ) -> None:
         """Handle a demand-driven re-pricing of a resource's metered attributes.
 
@@ -120,6 +147,8 @@ class Observer(ABC):
         Args:
             resource: The resource whose metered attributes were repriced.
             timestamp: The simulation time of the demand block boundary.
+            detail: The multiplier and per-attribute baseline/value pairs behind the
+                re-pricing, or ``None`` for a caller that does not have them.
         """
         ...
 

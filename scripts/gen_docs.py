@@ -31,6 +31,8 @@ from typing import Any
 
 import curgen.models as models
 from curgen.cli import build_parser
+from curgen.demand import DEMAND_FIXED_SERVICES, DEMAND_VARIABLE_SERVICES
+from curgen.director.demand import DEMAND_ATTRIBUTES
 from curgen.director.targets import ACTION_TARGET_TYPES
 from curgen.presets import list_presets
 from curgen.scenario import VALID_ACTIONS
@@ -472,6 +474,64 @@ def gen_selectors() -> Path:
         "`runtime` is Lambda's, and so on.",
     ]
     return _write("selectors.md", "\n".join(sections))
+
+
+# ------------------------------------------------------------------------- demand.md
+
+
+def _demand_kind(row: Any) -> str:
+    """Label how one demand attribute responds: storage growth, damped or full curve."""
+    if row.kind == "storage":
+        return "storage growth"
+    return "damped" if row.damped else "full curve"
+
+
+def gen_demand() -> Path:
+    """Generate ``docs/reference/demand.md`` from the demand service and attribute tables."""
+    variable_types = sorted(DEMAND_VARIABLE_SERVICES)
+    fixed_types = sorted(DEMAND_FIXED_SERVICES)
+    variable_rows = [
+        [f"`{resource_type}`", f"`{row.name}`", _demand_kind(row)]
+        for resource_type in variable_types
+        for row in DEMAND_ATTRIBUTES[resource_type]
+    ]
+    fixed_rows = [
+        [f"`{resource_type}`", DEMAND_FIXED_SERVICES[resource_type]]
+        for resource_type in fixed_types
+    ]
+    sections = [
+        "# Demand Inventory",
+        "",
+        "Which metered usage dimensions the demand process varies and which it leaves flat — "
+        f"**{len(variable_types)} variable resource types** ({len(variable_rows)} metered "
+        f"attributes) and **{len(fixed_types)} fixed resource types**.",
+        "",
+        "Generated from `curgen.demand.DEMAND_VARIABLE_SERVICES`, "
+        "`curgen.demand.DEMAND_FIXED_SERVICES` and "
+        '`curgen.director.demand.DEMAND_ATTRIBUTES`. "Variable" means the demand curve is '
+        "on by default and mutates the listed attribute's **quantity** before an hour is "
+        "rendered, never its rate, so CUR 2.0, FOCUS and ground truth all see the same "
+        'interval ledger. A "full curve" attribute follows the weekly/business-hours curve '
+        'and daily noise; a "damped" attribute follows it at half the swing, because '
+        'capacity autoscales without matching load; a "storage growth" attribute '
+        "accumulates once per UTC day instead of following the working week. A fixed "
+        "resource type keeps whatever value its create or update path gave it. Cadence and "
+        "the other demand settings are described in "
+        "[`docs/scenarios.md`](../scenarios.md#demand).",
+        "",
+        "## Variable resource types",
+        "",
+        _table(["Resource type", "Metered attribute", "Kind"], variable_rows),
+        "",
+        "Fixed-fee components of a variable resource type — the ELB and NAT gateway hourly "
+        "fees, the KMS key monthly fee, Secrets Manager's per-secret fee, AWS Support and "
+        "every RI/SP row — also stay flat; only the metered attributes above move.",
+        "",
+        "## Fixed resource types",
+        "",
+        _table(["Resource type", "Reason it stays flat"], fixed_rows),
+    ]
+    return _write("demand.md", "\n".join(sections))
 
 
 # ------------------------------------------------------------------------ pricing.md
@@ -949,6 +1009,7 @@ GENERATORS = {
     "templates.md": gen_templates,
     "actions.md": gen_actions,
     "selectors.md": gen_selectors,
+    "demand.md": gen_demand,
     "pricing.md": gen_pricing,
     "pricing-schema.md": gen_pricing_schema,
     "schema.md": gen_schema,

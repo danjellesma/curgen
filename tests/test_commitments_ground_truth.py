@@ -47,7 +47,8 @@ REGION = "us-east-1"
 START = "2024-01-01T00:00:00"
 T0 = datetime(2024, 1, 1, tzinfo=UTC)
 
-#: The seven keys the uncommitted answer key has always written.
+#: The keys the uncommitted answer key writes, including the additive
+#: ``demand_variation_cost``.
 ORIGINAL_CHECKPOINT_KEYS = {
     "timestamp",
     "event_type",
@@ -56,6 +57,7 @@ ORIGINAL_CHECKPOINT_KEYS = {
     "total_expected_cost",
     "cost_delta_from_previous_hour",
     "changes_this_hour",
+    "demand_variation_cost",
 }
 
 #: The eight keys a commitment-aware checkpoint adds.

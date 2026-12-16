@@ -7,6 +7,28 @@
   "duration_hours": 72,
   "total_resources_created": 15,
   "total_events_executed": 5,
+  "output": {
+    "ground_truth_enabled": true,
+    "cur": {
+      "aggregation_enabled": false,
+      "hourly_window_days": 7,
+      "compression": "zstd"
+    },
+    "focus_enabled": false,
+    "focus_versions": [],
+    "focus_granularity": null,
+    "split_cost_allocation": false,
+    "focus_files": []
+  },
+  "demand": {
+    "enabled": true,
+    "cadence": {
+      "profile": "none",
+      "timezone": "UTC",
+      "hours": "09:00-18:00",
+      "ramp_hours": 2.0
+    }
+  },
   "expected_cost_changes": [
     {
       "hour": 0,

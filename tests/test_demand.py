@@ -37,6 +37,7 @@ from pydantic import ValidationError
 
 from curgen.cur2_files import read_cur2_table
 from curgen.demand import (
+    DEMAND_FIXED_SERVICES,
     DEMAND_VARIABLE_SERVICES,
     DemandOverride,
     DemandPolicy,
@@ -741,12 +742,43 @@ _MODELS: dict[str, type[Resource]] = {
 }
 
 
+def _modelled_resource_types() -> set[str]:
+    """Every ``Resource.resource_type`` CURGen models, read from the resource classes."""
+    import curgen.models as models
+
+    return {
+        cls.model_fields["resource_type"].default
+        for name, cls in vars(models).items()
+        if isinstance(cls, type)
+        and issubclass(cls, Resource)
+        and cls is not Resource
+        and "resource_type" in cls.model_fields
+    }
+
+
 class TestDemandAttributeTable:
     """The table and the service set are maintained by hand; they must not drift."""
 
     def test_keys_match_the_variable_services(self) -> None:
         assert set(DEMAND_ATTRIBUTES) == DEMAND_VARIABLE_SERVICES
         assert set(_MODELS) == DEMAND_VARIABLE_SERVICES
+
+    def test_every_modelled_resource_type_is_classified_exactly_once(self) -> None:
+        """Every modelled resource type is either varied or flat, never both and never neither."""
+        variable = set(DEMAND_VARIABLE_SERVICES)
+        fixed = set(DEMAND_FIXED_SERVICES)
+        assert set(DEMAND_ATTRIBUTES) == variable
+        assert not (variable & fixed), (
+            f"resource types both variable and fixed: {sorted(variable & fixed)}"
+        )
+        modelled = _modelled_resource_types()
+        assert variable | fixed == modelled, (
+            "the demand inventory does not match the modelled resource types: "
+            f"missing {sorted(modelled - (variable | fixed))}, "
+            f"unmodelled {sorted((variable | fixed) - modelled)}"
+        )
+        for resource_type, reason in DEMAND_FIXED_SERVICES.items():
+            assert reason.strip(), f"{resource_type} has no reason for staying flat"
 
     def test_every_attribute_is_a_real_bounded_model_field(self) -> None:
         for resource_type, rows in DEMAND_ATTRIBUTES.items():

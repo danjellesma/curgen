@@ -11,7 +11,9 @@ never as far as the load itself because the provider absorbs the spikes.
 This module is the pure, stateless half of that: a :class:`DemandPolicy` (the scenario knobs),
 :func:`demand_block_start` (which demand block a timestamp belongs to),
 :func:`demand_factor` (that block's multiplier for one resource) and
-:func:`storage_daily_growth` (the much slower trend storage follows). Nothing here touches world
+:func:`storage_daily_growth` (the much slower trend storage follows). The optional
+:class:`CadencePolicy` selects between the coarse three-block UTC curve and the smooth,
+hourly-resolution, time-zone-aware ``business`` cadence. Nothing here touches world
 state, reads the clock or draws from a random generator, so the same inputs always produce the
 same number and a scenario stays byte-reproducible. The stateful side -- capturing a baseline,
 applying the factor and routing the new value through the interval ledger -- lives in
@@ -32,7 +34,10 @@ import hashlib
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from functools import lru_cache
+from typing import Literal
+from zoneinfo import ZoneInfo
 
 #: Domain tag mixed into the elastic factor's hash. Each independent draw family gets its own
 #: tag so storage noise is not correlated with the weekly/daily factor for the same resource.
@@ -49,10 +54,8 @@ _DAYS_PER_MONTH = 30.0
 #: Every ``Resource.resource_type`` the demand process varies: the keys a ``demand.overrides``
 #: block may name, and the services :mod:`curgen.director.demand` has an attribute table row
 #: for. Each one has a metered attribute in its billing key that a real estate does not hold
-#: constant. Services priced by a flat fee or a fixed instance count -- EC2, EBS, RDS,
-#: ElastiCache, OpenSearch, Redshift, the EKS cluster fee, ECS tasks, the KMS key fee and
-#: Secrets Manager's per-secret fee -- are deliberately absent: there is nothing for a demand
-#: curve to move.
+#: constant. Its complement is :data:`DEMAND_FIXED_SERVICES`, which records why each flat
+#: resource type stays flat; together the two cover every modelled resource type.
 DEMAND_VARIABLE_SERVICES: frozenset[str] = frozenset(
     {
         "apigateway",
@@ -73,6 +76,77 @@ DEMAND_VARIABLE_SERVICES: frozenset[str] = frozenset(
     }
 )
 
+#: Every modelled ``Resource.resource_type`` the demand process deliberately leaves flat,
+#: mapped to a one-line reason. These are the types with no row in
+#: :data:`curgen.director.demand.DEMAND_ATTRIBUTES`: a flat fee, a fixed instance count or a
+#: quantity another mechanism already drives has nothing for a demand curve to move. Fixed-fee
+#: *components* of a varied type -- ELB and NAT gateway hourly fees, the KMS key monthly fee,
+#: Secrets Manager's per-secret fee, AWS Support and every RI/SP row -- also stay flat, because
+#: only the metered attributes listed for that type are varied.
+DEMAND_FIXED_SERVICES: Mapping[str, str] = {
+    "data_transfer": (
+        "Billed per GB from the declared inter-AZ flow's gb_per_hour, which the flow and its "
+        "pattern already drive."
+    ),
+    "ebs": (
+        "Fixed volume size, IOPS and throughput; billed per GB-month with no request-volume "
+        "attribute."
+    ),
+    "ec2": (
+        "Already driven by fleet events and patterns; the bill is a fixed per-hour instance "
+        "rate with no metered usage attribute."
+    ),
+    "ecs_cluster": (
+        "Billing container only: the cluster itself has no priced usage, only its services "
+        "and tasks do."
+    ),
+    "ecs_task": (
+        "Fixed vCPU and memory per task billed at a flat Fargate rate; a service's task count "
+        "is what varies (ecs_service)."
+    ),
+    "eks_cluster": (
+        "Flat hourly cluster fee, plus a fixed extended-support surcharge; no metered usage "
+        "dimension."
+    ),
+    "elasticache": (
+        "Fixed node count and node type billed per hour; no request-volume dimension is modelled."
+    ),
+    "opensearch": (
+        "Fixed instance count, instance types and EBS volume size billed per hour; no "
+        "request-volume dimension is modelled."
+    ),
+    "rds": (
+        "Fixed instance class, multi-AZ flag and allocated storage billed per hour, with a "
+        "flat extended-support surcharge; no request-volume dimension is modelled."
+    ),
+    "redshift": (
+        "Fixed node count and node type billed per hour; no request-volume dimension is modelled."
+    ),
+}
+
+
+@dataclass(frozen=True)
+class CadencePolicy:
+    """The shape and time zone of the business-hours cadence.
+
+    Attributes:
+        profile: ``"none"`` keeps the coarse three-block UTC curve; ``"business"`` replaces
+            the business-hours step with a smooth, hourly-resolution curve evaluated in
+            :attr:`timezone`.
+        timezone: IANA time-zone name (for example ``"America/New_York"``). Only the
+            ``"business"`` profile reads it.
+        hours: The local working day as ``"HH:MM-HH:MM"``, start inclusive and end inclusive
+            at the evaluated instant, with start before end.
+        ramp_hours: Hours before the open and after the close over which the level smoothly
+            ramps between :attr:`DemandPolicy.off_hours_factor` and ``1.0``. ``0`` makes the
+            transition an instant step.
+    """
+
+    profile: Literal["none", "business"] = "none"
+    timezone: str = "UTC"
+    hours: str = "09:00-18:00"
+    ramp_hours: float = 2.0
+
 
 @dataclass(frozen=True)
 class DemandOverride:
@@ -89,6 +163,9 @@ class DemandOverride:
         noise: Half-width of the uniform per-resource, per-day noise, so ``0.12`` means
             ``+-12%``.
         storage_growth_pct_per_month: Compound monthly growth of storage attributes.
+        cadence: Optional cadence profile for this resource type: ``"none"`` falls back to the
+            default three-block curve even when the account uses ``"business"``, and
+            ``"business"`` opts a type into the smooth business-hours profile.
     """
 
     weekend_factor: float | None = None
@@ -96,6 +173,7 @@ class DemandOverride:
     off_hours_factor: float | None = None
     noise: float | None = None
     storage_growth_pct_per_month: float | None = None
+    cadence: Literal["none", "business"] | None = None
 
 
 @dataclass(frozen=True)
@@ -108,13 +186,16 @@ class DemandPolicy:
         weekend_factor: Multiplier on Saturday and Sunday, against ``1.0`` on weekdays.
         business_hours_utc: ``(start, end)`` UTC hours of the working day, start inclusive and
             end exclusive. ``(13, 23)`` is a US business day, so off hours cover the UTC night.
+            Ignored when :attr:`cadence` has profile ``"business"``.
         off_hours_factor: Multiplier outside business hours.
         noise: Half-width of the uniform per-resource, per-day noise. One draw per resource per
-            UTC day, so services and resources do not move in lockstep.
+            UTC day (per local date under the business cadence), so services and resources do
+            not move in lockstep.
         storage_growth_pct_per_month: Monthly compound growth of storage attributes (bucket
             bytes, log bytes kept). Storage does not follow the weekly cycle -- it accumulates.
         min_factor: Floor on the combined multiplier, so a resource never collapses to nothing
             at the bottom of a weekend night.
+        cadence: The shape and time zone of the working day.
         overrides: Per-``resource_type`` overrides, keyed by ``Resource.resource_type``.
     """
 
@@ -125,6 +206,7 @@ class DemandPolicy:
     noise: float = 0.12
     storage_growth_pct_per_month: float = 3.0
     min_factor: float = 0.05
+    cadence: CadencePolicy = field(default_factory=CadencePolicy)
     overrides: Mapping[str, DemandOverride] = field(default_factory=dict)
 
     def for_resource_type(self, resource_type: str) -> DemandPolicy:
@@ -152,6 +234,8 @@ class DemandPolicy:
             value = getattr(override, name)
             if value is not None:
                 merged[name] = value
+        if override.cadence is not None:
+            merged["cadence"] = replace(self.cadence, profile=override.cadence)
         # ``overrides`` is passed explicitly so dataclasses.replace keeps the field's mapping
         # type rather than inheriting a stale dict from this instance.
         merged["overrides"] = {}
@@ -171,6 +255,45 @@ def _as_utc(timestamp: datetime) -> datetime:
     if timestamp.tzinfo is None:
         return timestamp.replace(tzinfo=UTC)
     return timestamp.astimezone(UTC)
+
+
+@lru_cache(maxsize=32)
+def parse_cadence_hours(hours: str) -> tuple[float, float]:
+    """Parse a cadence ``"HH:MM-HH:MM"`` window into local hours since midnight.
+
+    Args:
+        hours: The declared local working day, e.g. ``"09:00-18:00"``. Hours may run up to
+            ``24:00`` for the end bound; minutes must be ``00``-``59``.
+
+    Returns:
+        ``(start, end)`` as floats on the local 0-24 hour clock.
+
+    Raises:
+        ValueError: If the string is not two ``HH:MM`` times, either time is out of range, or
+            the start is not strictly before the end.
+    """
+
+    def _parse_one(value: str) -> float:
+        parts = value.split(":")
+        if len(parts) != 2 or not all(len(part) == 2 and part.isdigit() for part in parts):
+            raise ValueError(f"hours must look like 'HH:MM-HH:MM', got {hours!r}")
+        hour, minute = int(parts[0]), int(parts[1])
+        if hour == 24 and minute == 0:
+            return 24.0
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            raise ValueError(
+                f"hours {hours!r} has an out-of-range time {value!r}; use 00:00 to 24:00"
+            )
+        return hour + minute / 60.0
+
+    pieces = hours.split("-")
+    if len(pieces) != 2:
+        raise ValueError(f"hours must look like 'HH:MM-HH:MM', got {hours!r}")
+    start = _parse_one(pieces[0])
+    end = _parse_one(pieces[1])
+    if start >= end:
+        raise ValueError(f"hours must have start before end, got {hours!r}")
+    return start, end
 
 
 def _unit_draw(*parts: object) -> float:
@@ -211,10 +334,13 @@ def demand_block_start(
 
     Returns:
         An aware UTC datetime at ``00:00``, ``business_start:00`` or ``business_end:00`` of
-        ``now_utc``'s date.
+        ``now_utc``'s date under the three-block curve, or the start of ``now_utc``'s UTC hour
+        under the ``business`` cadence.
     """
     now = _as_utc(now_utc)
     resolved = policy.for_resource_type(resource_type) if resource_type is not None else policy
+    if resolved.cadence.profile == "business":
+        return now.replace(minute=0, second=0, microsecond=0)
     start_hour, end_hour = resolved.business_hours_utc
     if now.hour < start_hour:
         return now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -236,7 +362,9 @@ def demand_factor(
     The multiplier is the product of three independent parts: whether the block's date is a
     weekend, whether the block's hour is inside business hours, and a per-resource, per-day
     noise draw. Two resources on the same day share the first two and differ only in the third,
-    so they do not move in lockstep.
+    so they do not move in lockstep. Under the ``business`` cadence the block is one UTC hour,
+    the worked day is smooth and evaluated in the cadence time zone, and weekend and noise are
+    keyed by the local date.
 
     Args:
         policy: The base policy, before ``resource_type``'s override is merged in.
@@ -253,12 +381,65 @@ def demand_factor(
     if not resolved.enabled:
         return 1.0
     block = _as_utc(block_start_utc)
+    if resolved.cadence.profile == "business":
+        return _business_demand_factor(resolved, seed, resource_id, block)
     day_factor = resolved.weekend_factor if block.date().weekday() >= 5 else 1.0
     start_hour, end_hour = resolved.business_hours_utc
     hours_factor = 1.0 if start_hour <= block.hour < end_hour else resolved.off_hours_factor
     draw = _unit_draw(_FACTOR_DOMAIN, seed, resource_id, block.date().isoformat())
     noise_factor = 1.0 + resolved.noise * (2.0 * draw - 1.0)
     return max(resolved.min_factor, day_factor * hours_factor * noise_factor)
+
+
+def _smoothstep(x: float) -> float:
+    """Return the cosine ease ``(1 - cos(pi * x)) / 2`` for ``x`` in ``[0, 1]``."""
+    return (1.0 - math.cos(math.pi * x)) / 2.0
+
+
+def _business_demand_factor(
+    policy: DemandPolicy,
+    seed: int,
+    resource_id: str,
+    block: datetime,
+) -> float:
+    """Return the multiplier for one UTC hour under the ``business`` cadence.
+
+    The hour is evaluated at its midpoint converted into the cadence time zone, so daylight
+    saving transitions follow the local wall clock and a local date can differ from the UTC
+    date. Weekend and noise are keyed by the evaluated local date.
+
+    Args:
+        policy: The policy resolved for ``resource_id``'s resource type (no overlays left).
+        seed: The scenario seed.
+        resource_id: The resource's id.
+        block: The start of the UTC hour block, aware UTC.
+
+    Returns:
+        The multiplier, floored at ``policy.min_factor``.
+    """
+    local = (block + timedelta(minutes=30)).astimezone(ZoneInfo(policy.cadence.timezone))
+    local_date = local.date()
+    local_time = (
+        local.hour
+        + local.minute / 60.0
+        + local.second / 3600.0
+        + local.microsecond / 3_600_000_000.0
+    )
+    start, end = parse_cadence_hours(policy.cadence.hours)
+    ramp = policy.cadence.ramp_hours
+    off = policy.off_hours_factor
+    if start <= local_time <= end:
+        level = 1.0
+    elif ramp > 0.0 and start - ramp <= local_time < start:
+        level = off + (1.0 - off) * _smoothstep((local_time - (start - ramp)) / ramp)
+    elif ramp > 0.0 and end < local_time <= end + ramp:
+        level = off + (1.0 - off) * _smoothstep(1.0 - (local_time - end) / ramp)
+    else:
+        level = off
+    day_factor = policy.weekend_factor if local_date.weekday() >= 5 else 1.0
+    draw = _unit_draw(_FACTOR_DOMAIN, seed, resource_id, local_date.isoformat())
+    noise_factor = 1.0 + policy.noise * (2.0 * draw - 1.0)
+    return max(policy.min_factor, day_factor * level * noise_factor)
 
 
 def damped(factor: float, damping: float = 0.5) -> float:

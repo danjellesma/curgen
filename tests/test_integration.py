@@ -196,6 +196,15 @@ class TestOutputFilesExist:
             "split_cost_allocation": False,
             "focus_files": [],
         }
+        assert manifest["demand"] == {
+            "enabled": True,
+            "cadence": {
+                "profile": "none",
+                "timezone": "UTC",
+                "hours": "09:00-18:00",
+                "ramp_hours": 2.0,
+            },
+        }
         # No existing key was renamed or removed.
         assert set(manifest) == {
             "scenario_path",
@@ -207,6 +216,7 @@ class TestOutputFilesExist:
             "total_resources_created",
             "total_events_executed",
             "output",
+            "demand",
             "expected_cost_changes",
             "diagnostics",
         }

@@ -402,6 +402,7 @@ def run_simulation(
     days: int | None = None,
     start: str | None = None,
     label: str | None = None,
+    cadence: str | None = None,
 ) -> int:
     """Run a CURGen simulation.
 
@@ -447,6 +448,8 @@ def run_simulation(
         days: Override the simulated duration, in days.
         start: Override ``simulation.start_date`` (``YYYY-MM-DD``).
         label: Display name for the header (e.g. the preset name).
+        cadence: Optional ``"none"`` or ``"business"`` override for
+            ``demand.cadence.profile``. ``"business"`` also enables demand.
 
     Returns:
         Exit code (0 for success, non-zero for failure).
@@ -465,6 +468,17 @@ def run_simulation(
     # Apply CLI overrides
     if seed is not None:
         scenario.seed = seed
+
+    # An explicit --cadence overrides demand.cadence.profile. Selecting business also enables
+    # demand, so the flag works on scenarios that turned the curve off.
+    if cadence is not None:
+        if cadence == "business":
+            scenario.demand.cadence.profile = "business"
+            scenario.demand.enabled = True
+        elif cadence == "none":
+            scenario.demand.cadence.profile = "none"
+        else:
+            raise ValueError(f"Unknown cadence {cadence!r}; supported: none, business")
 
     # An explicit --fidelity overrides the scenario's output.cur.aggregation_enabled.
     if fidelity is not None:
@@ -825,6 +839,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Override the random seed from the scenario file",
     )
     run_parser.add_argument(
+        "--cadence",
+        type=str,
+        choices=["none", "business"],
+        default=None,
+        help=(
+            "Override demand.cadence.profile: 'business' uses a smooth, time-zone-aware "
+            "business-hours curve and enables demand; 'none' keeps the three-block UTC curve. "
+            "Default: the scenario's demand.cadence.profile"
+        ),
+    )
+    run_parser.add_argument(
         "--progress",
         action=argparse.BooleanOptionalAction,
         default=None,
@@ -1144,6 +1169,7 @@ def main(argv: list[str] | None = None) -> int:
             days=args.days,
             start=args.start,
             label=label,
+            cadence=args.cadence,
         )
 
     if args.command == "new":

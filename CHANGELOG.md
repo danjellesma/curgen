@@ -6,6 +6,56 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Business-hours cadence
+
+- **A smooth, time-zone-aware business cadence**
+  ([#57](https://github.com/danjellesma/curgen/issues/57)). A new nested `demand.cadence` block
+  takes `profile` (`none`, the default, or `business`), `timezone` (an IANA name such as
+  `America/New_York`), `hours` (`"HH:MM-HH:MM"` local, start before end) and `ramp_hours`
+  (smooth cosine ramps before open and after close; `0` is a step; ramps may not cross local
+  midnight). Under `business`, each UTC hour is evaluated at its midpoint converted to local
+  time, so daylight saving follows the local clock. Weekends and noise are keyed by the local
+  date, `business_hours_utc` is ignored, storage still grows once a day without shrinking
+  overnight, and damped capacities still follow at half swing. `profile: none` leaves the
+  original three-block UTC curve and all existing output byte-identical.
+- **Hourly evaluation, but splits only on a real change.** The director re-evaluates the curve
+  each hour under the business profile yet records a billing change only when a metered value
+  actually moves, so plateau and night hours add no interval splits. Ground truth keeps demand
+  changes as `state_change` records with `cause: "demand"` and never puts them in
+  `expected_cost_changes` or anomaly metadata, so CUR 2.0, FOCUS and ground truth still
+  reconcile.
+- **Per-type opt-out and a CLI switch.** A per-resource-type override may set
+  `cadence: none` to keep that service family on the three-block curve (for overnight batch
+  workloads). `curgen run --cadence none|business` overrides `demand.cadence.profile`, and
+  `--cadence business` also enables demand; in YAML, a business cadence with
+  `demand.enabled: false` is a validation error. `manifest.json` now carries a top-level
+  `demand` block recording `enabled` and the effective `cadence` profile, timezone, hours and
+  ramp. The scenario docs explain how the cadence composes with hand-written schedules.
+- **Per-type demand blocks.** Demand blocks are now resolved per resource type, so a per-type
+  `business_hours_utc` override re-prices at that type's own boundaries instead of the
+  account's.
+- **Cost.** `--cadence business` adds interval splits during the ramps: on
+  `large_multi_service` wall time rises about 30% and output size about 1.5x; on the
+  `serverless` preset wall time rises about 76%. Runs without it are unchanged.
+
+### Demand variation in ground truth and a usage inventory
+
+- **Ground truth separates normal variation from real changes**
+  ([#56](https://github.com/danjellesma/curgen/issues/56)). A `state_change` record with
+  `cause: "demand"` now carries a `demand` object: the applied factor, each owned attribute's
+  baseline and value, and the resource's hourly list cost at baseline and now. Each
+  `hourly_checkpoint` gains `demand_variation_cost`, the hour's cost above or below baseline
+  demand, so a detector can score against `total - demand_variation_cost` and not against the
+  weekly rhythm. It is `0.0` when demand is off or nothing is varied.
+- **Observer hook signature.** `Observer.on_demand_change` takes a third argument,
+  `detail: DemandChangeDetail | None`. An observer that still overrides the original
+  two-argument form keeps working: the director checks the signature once per class and calls
+  it without `detail`.
+- **Generated usage inventory.** `docs/reference/demand.md` lists every resource type's metered
+  attributes the demand process varies (full curve, damped or storage growth) and every type it
+  leaves flat with the reason, generated from `DEMAND_ATTRIBUTES` and the new
+  `DEMAND_FIXED_SERVICES`. A test fails if a modelled resource type is in neither list.
+
 ### RDS and EKS extended support
 
 - **New scenario flags and director actions.** `extended_support` (RDS and EKS) and RDS

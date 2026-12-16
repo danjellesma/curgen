@@ -25,6 +25,7 @@ Generated from the argparse parsers in `src/curgen/cli.py`, so this table cannot
 | `--fidelity` | unset, one of `full`, `aggregated` | CUR granularity: 'full' is hourly throughout; 'aggregated' rolls usage before the last output.cur.hourly_window_days days up to daily rows. Default: the scenario's output.cur.aggregation_enabled, which is off unless set |
 | `--dry-run` | off | Show configuration without running simulation |
 | `--seed` | unset | Override the random seed from the scenario file |
+| `--cadence` | unset, one of `none`, `business` | Override demand.cadence.profile: 'business' uses a smooth, time-zone-aware business-hours curve and enables demand; 'none' keeps the three-block UTC curve. Default: the scenario's demand.cadence.profile |
 | `--progress`, `--no-progress` | unset | Progress display. Default: a live in-place bar when stdout is a terminal, a few plain milestone lines otherwise. --progress forces plain lines even when piped; --no-progress turns progress off |
 | `--strict` | off | Exit 3 if the run silently degraded: a scripted event matched no resources, an action refused a resource it selected, or a price fell back to a default |
 | `--no-ground-truth` | unset | Skip ground-truth JSONL generation and emit CUR only. Saves the per-hour full re-pricing of every resource (~27% of runtime) |
