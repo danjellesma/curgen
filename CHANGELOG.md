@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Business-hours cadence
+
+- **A smooth, time-zone-aware business cadence**
+  ([#57](https://github.com/danjellesma/curgen/issues/57)). A new nested `demand.cadence` block
+  takes `profile` (`none`, the default, or `business`), `timezone` (an IANA name such as
+  `America/New_York`), `hours` (`"HH:MM-HH:MM"` local, start before end) and `ramp_hours`
+  (smooth cosine ramps before open and after close; `0` is a step; ramps may not cross local
+  midnight). Under `business`, each UTC hour is evaluated at its midpoint converted to local
+  time, so daylight saving follows the local clock. Weekends and noise are keyed by the local
+  date, `business_hours_utc` is ignored, storage still grows once a day without shrinking
+  overnight, and damped capacities still follow at half swing. `profile: none` leaves the
+  original three-block UTC curve and all existing output byte-identical.
+- **Hourly evaluation, but splits only on a real change.** The director re-evaluates the curve
+  each hour under the business profile yet records a billing change only when a metered value
+  actually moves, so plateau and night hours add no interval splits. Ground truth keeps demand
+  changes as `state_change` records with `cause: "demand"` and never puts them in
+  `expected_cost_changes` or anomaly metadata, so CUR 2.0, FOCUS and ground truth still
+  reconcile.
+- **Per-type opt-out and a CLI switch.** A per-resource-type override may set
+  `cadence: none` to keep that service family on the three-block curve (for overnight batch
+  workloads). `curgen run --cadence none|business` overrides `demand.cadence.profile`, and
+  `--cadence business` also enables demand; in YAML, a business cadence with
+  `demand.enabled: false` is a validation error. `manifest.json` now carries a top-level
+  `demand` block recording `enabled` and the effective `cadence` profile, timezone, hours and
+  ramp. The scenario docs explain how the cadence composes with hand-written schedules.
+
 ### RDS and EKS extended support
 
 - **New scenario flags and director actions.** `extended_support` (RDS and EKS) and RDS

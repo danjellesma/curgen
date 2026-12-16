@@ -574,6 +574,17 @@ class DirectorCoreMixin:
             # mutates the loaded scenario before constructing the director, so these
             # are the values this run actually used, not the scenario file's raw ones.
             "output": output_block,
+            # The effective demand settings after CLI overrides, including the cadence shape
+            # and time zone the curve actually used.
+            "demand": {
+                "enabled": self.demand_policy.enabled,
+                "cadence": {
+                    "profile": self.demand_policy.cadence.profile,
+                    "timezone": self.demand_policy.cadence.timezone,
+                    "hours": self.demand_policy.cadence.hours,
+                    "ramp_hours": self.demand_policy.cadence.ramp_hours,
+                },
+            },
             "expected_cost_changes": expected_cost_changes,
             # Everything that silently changed or dropped behaviour in this run.
             # Empty lists mean the scenario ran exactly as written.

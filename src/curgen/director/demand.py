@@ -189,11 +189,22 @@ class DemandDirectorMixin(DirectorCoreMixin):
         """
         if not self.demand_policy.enabled:
             return
-        block_start = demand_block_start(timestamp, self.demand_policy)
+        resolved_policies: dict[str, DemandPolicy] = {}
+        block_starts: dict[str, datetime] = {}
         for resource in self.world.resources.values():
             rows = DEMAND_ATTRIBUTES.get(resource.resource_type)
             if rows is None:
                 continue
+            policy = resolved_policies.get(resource.resource_type)
+            if policy is None:
+                policy = self.demand_policy.for_resource_type(resource.resource_type)
+                resolved_policies[resource.resource_type] = policy
+            block_start = block_starts.get(resource.resource_type)
+            if block_start is None:
+                # Resolve the block per resource type: a per-type cadence override can switch a
+                # service between the hourly business profile and the three-block curve.
+                block_start = demand_block_start(timestamp, policy)
+                block_starts[resource.resource_type] = block_start
             # The cheap check comes first: every attribute already priced for this block and
             # untouched since means there is nothing to do for this resource. The loop is
             # inlined rather than an ``all(...)`` generator on purpose -- it is the hot path,
@@ -211,7 +222,6 @@ class DemandDirectorMixin(DirectorCoreMixin):
             # would dirty the world state for nothing.
             if not is_billable(resource=resource):
                 continue
-            policy = self.demand_policy.for_resource_type(resource.resource_type)
             changed = False
             for row in rows:
                 if self._apply_demand_attribute(resource, row, policy, block_start):

@@ -14,6 +14,7 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
@@ -29,7 +30,13 @@ from curgen.commitments.models import (
 )
 from curgen.commitments.normalization import parse_instance_family_and_size
 from curgen.data import data_root
-from curgen.demand import DEMAND_VARIABLE_SERVICES, DemandOverride, DemandPolicy
+from curgen.demand import (
+    DEMAND_VARIABLE_SERVICES,
+    CadencePolicy,
+    DemandOverride,
+    DemandPolicy,
+    parse_cadence_hours,
+)
 from curgen.discounts import DISCOUNTABLE_SERVICES, DiscountConfig
 from curgen.marketplace import MarketplaceSubscriptionConfig
 from curgen.parquet_writer import ParquetCompression
@@ -2047,6 +2054,77 @@ def _validate_business_hours_window(
     return value
 
 
+class CadenceConfig(BaseModel):
+    """Shape and time zone of the demand curve's working day.
+
+    The default ``profile: none`` keeps the coarse three-block UTC curve and leaves every
+    existing scenario byte-identical. ``profile: business`` replaces the business-hours part
+    with a smooth, hourly-resolution curve evaluated in :attr:`timezone`: the working day runs
+    from :attr:`hours`, the weekend is the local Saturday/Sunday, the noise draw is keyed by
+    the local date, and :attr:`ramp_hours` eases between ``off_hours_factor`` and ``1.0`` on
+    both sides. Ramps may not cross local midnight.
+
+    Attributes:
+        profile: ``"none"`` (default) or ``"business"``.
+        timezone: IANA time-zone name, e.g. ``"America/New_York"``.
+        hours: Local working day as ``"HH:MM-HH:MM"``, start before end.
+        ramp_hours: Hours of smooth ramp before open and after close, ``>= 0``; ``0`` is a step.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    profile: Literal["none", "business"] = Field(
+        default="none", description="Cadence profile: 'none' (three-block UTC curve) or 'business'"
+    )
+    timezone: str = Field(default="UTC", description="IANA time-zone name for the business profile")
+    hours: str = Field(
+        default="09:00-18:00",
+        description="Local working day as 'HH:MM-HH:MM', start before end",
+    )
+    ramp_hours: float = Field(
+        default=2.0,
+        ge=0,
+        description="Hours of smooth ramp before open and after close (0 is a step)",
+    )
+
+    @field_validator("timezone")
+    @classmethod
+    def validate_timezone(cls, v: str) -> str:
+        """Reject a time-zone name the standard zoneinfo database cannot load."""
+        try:
+            ZoneInfo(v)
+        except (ZoneInfoNotFoundError, ValueError) as e:
+            raise ValueError(f"cadence.timezone {v!r} is not a valid IANA time-zone name") from e
+        return v
+
+    @field_validator("hours")
+    @classmethod
+    def validate_hours(cls, v: str) -> str:
+        """Reject a working-day window that is malformed, reversed or empty."""
+        parse_cadence_hours(v)
+        return v
+
+    @model_validator(mode="after")
+    def validate_ramps_within_local_day(self) -> CadenceConfig:
+        """Reject a ramp that would run past local midnight on either side."""
+        start, end = parse_cadence_hours(self.hours)
+        if start - self.ramp_hours < 0 or end + self.ramp_hours > 24:
+            raise ValueError(
+                f"cadence hours {self.hours!r} with ramp_hours={self.ramp_hours} crosses local "
+                "midnight; widen the gap between hours and the day bounds or lower ramp_hours"
+            )
+        return self
+
+    def to_policy(self) -> CadencePolicy:
+        """Convert this block into the frozen policy dataclass the curve reads."""
+        return CadencePolicy(
+            profile=self.profile,
+            timezone=self.timezone,
+            hours=self.hours,
+            ramp_hours=self.ramp_hours,
+        )
+
+
 class DemandOverrideConfig(BaseModel):
     """Per-resource-type overrides of the ``demand:`` block.
 
@@ -2059,6 +2137,8 @@ class DemandOverrideConfig(BaseModel):
         off_hours_factor: Multiplier outside business hours, ``0 <= x <= 1``.
         noise: Half-width of the per-resource, per-day noise, ``0 <= x <= 1``.
         storage_growth_pct_per_month: Monthly compound growth of storage, ``0 <= x <= 100``.
+        cadence: Optional cadence profile for this resource type: ``"none"`` opts out of a
+            ``"business"`` account cadence and falls back to the three-block curve.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -2084,6 +2164,10 @@ class DemandOverrideConfig(BaseModel):
         ge=0,
         le=100,
         description="Monthly compound growth of storage attributes",
+    )
+    cadence: Literal["none", "business"] | None = Field(
+        default=None,
+        description="Cadence profile for this resource type: 'none' uses the three-block curve",
     )
 
     @field_validator("business_hours_utc")
@@ -2112,6 +2196,9 @@ class DemandConfig(BaseModel):
         off_hours_factor: Multiplier outside business hours.
         noise: Half-width of the uniform per-resource, per-day noise.
         storage_growth_pct_per_month: Monthly compound growth of storage attributes.
+        cadence: Shape and time zone of the working day. The default ``profile: none`` keeps
+            the three-block UTC curve; ``profile: business`` enables the smooth, hourly,
+            time-zone-aware working week.
         overrides: Per-resource-type overrides, keyed by the ``resource_type`` CURGen models
             (``lambda``, ``s3``, ...). Only the resource types the demand process can vary are
             accepted.
@@ -2138,6 +2225,10 @@ class DemandConfig(BaseModel):
     )
     storage_growth_pct_per_month: float = Field(
         default=3.0, ge=0, le=100, description="Monthly compound growth of storage attributes"
+    )
+    cadence: CadenceConfig = Field(
+        default_factory=CadenceConfig,
+        description="Working-day shape and time zone used by the demand curve",
     )
     overrides: dict[str, DemandOverrideConfig] = Field(
         default_factory=dict,
@@ -2166,6 +2257,7 @@ class DemandConfig(BaseModel):
             off_hours_factor=self.off_hours_factor,
             noise=self.noise,
             storage_growth_pct_per_month=self.storage_growth_pct_per_month,
+            cadence=self.cadence.to_policy(),
             overrides={
                 resource_type: DemandOverride(
                     weekend_factor=override.weekend_factor,
@@ -2173,6 +2265,7 @@ class DemandConfig(BaseModel):
                     off_hours_factor=override.off_hours_factor,
                     noise=override.noise,
                     storage_growth_pct_per_month=override.storage_growth_pct_per_month,
+                    cadence=override.cadence,
                 )
                 for resource_type, override in self.overrides.items()
             },
@@ -2456,6 +2549,16 @@ class ScenarioConfig(BaseModel):
             raise ValueError(
                 f"demand.overrides has key {resource_type!r}, which is not a resource type the "
                 f"demand process varies. Valid resource types: {valid}."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_demand_cadence(self) -> ScenarioConfig:
+        """Reject a business cadence configured alongside a disabled demand process."""
+        if self.demand.cadence.profile == "business" and not self.demand.enabled:
+            raise ValueError(
+                "demand.cadence.profile is 'business' but demand.enabled is false; "
+                "enable demand or set demand.cadence.profile to 'none'"
             )
         return self
 

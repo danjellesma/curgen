@@ -756,6 +756,11 @@ demand:
   off_hours_factor: 0.6         # outside business hours
   noise: 0.12                   # uniform plus or minus 12%, one draw per resource per UTC day
   storage_growth_pct_per_month: 3.0
+  cadence:
+    profile: none               # none keeps the three-block UTC curve; business is smooth
+    timezone: UTC               # IANA name, read by the business profile
+    hours: "09:00-18:00"        # local HH:MM-HH:MM, start before end
+    ramp_hours: 2               # smooth hours before open and after close (0 is a step)
   overrides:
     sqs: {weekend_factor: 0.8}  # per-resource-type settings, replacing the block's for that family
 ```
@@ -764,10 +769,14 @@ demand:
 |---|---|---|
 | `enabled` | `true` | Whether the curve runs at all |
 | `weekend_factor` | `0.55` | Multiplier on Saturday and Sunday, against `1.0` on a weekday |
-| `business_hours_utc` | `[13, 23]` | The working day as UTC hours, start inclusive and end exclusive |
-| `off_hours_factor` | `0.6` | Multiplier outside `business_hours_utc` |
+| `business_hours_utc` | `[13, 23]` | The working day as UTC hours, start inclusive and end exclusive; ignored under `cadence.profile: business` |
+| `off_hours_factor` | `0.6` | Multiplier outside business hours |
 | `noise` | `0.12` | Half-width of the uniform per-resource, per-day noise |
 | `storage_growth_pct_per_month` | `3.0` | Monthly compound growth of storage attributes |
+| `cadence.profile` | `none` | `none` keeps the three-block UTC curve; `business` turns on the smooth, hourly, time-zone-aware working week |
+| `cadence.timezone` | `UTC` | IANA time-zone name the business profile evaluates its local clock in |
+| `cadence.hours` | `"09:00-18:00"` | Local working day as `HH:MM-HH:MM`, start before end |
+| `cadence.ramp_hours` | `2` | Hours of cosine-eased ramp before open and after close; `0` makes the transitions steps |
 
 The multiplier is `weekday/weekend × business-hours/off-hours × (1 + noise)`, floored at `0.05` so
 a resource never collapses to nothing at the bottom of a weekend night. It is applied by changing
@@ -803,17 +812,53 @@ month grows by roughly the declared percentage.
 
 ### Three blocks a day, and reproducibility
 
-The multiplier is constant inside a demand block, and a UTC day has at most three: midnight to
-the business-hours start, the business day itself, and the off-hours block after it. So the curve
-is recomputed at most three times a day, and a resource gains at most a couple of extra billing
-intervals per day rather than a new interval every hour. Rendered hours stay piecewise flat.
+By default (`cadence.profile: none`) the multiplier is constant inside a demand block, and a UTC
+day has at most three: midnight to the business-hours start, the business day itself, and the
+off-hours block after it. So the curve is recomputed at most three times a day, and a resource
+gains at most a couple of extra billing intervals per day rather than a new interval every hour.
+Rendered hours stay piecewise flat, and this default is unchanged from the original demand
+process.
 
-Noise is one draw per resource per UTC day, a stable hash of the scenario seed, the resource id
-and the date. Two resources therefore never move together, and the same scenario and seed produce
-byte-identical output — the draws are hashes, not state carried in a random generator. Each
-demand-driven re-pricing is recorded in ground truth as a `state_change` record with
-`cause: "demand"` and the state repeated on both sides, so per-event deltas still integrate to the
-hourly checkpoints.
+Noise is one draw per resource per UTC day (or per local day under the business cadence), a
+stable hash of the scenario seed, the resource id and the date. Two resources therefore never
+move together, and the same scenario and seed produce byte-identical output — the draws are
+hashes, not state carried in a random generator. Each demand-driven re-pricing is recorded in
+ground truth as a `state_change` record with `cause: "demand"` and the state repeated on both
+sides, so per-event deltas still integrate to the hourly checkpoints. The daily and weekly rhythm
+never becomes a ground-truth cost change or anomaly; scripted changes remain the only entries in
+the manifest's `expected_cost_changes`.
+
+### The `business` cadence
+
+`cadence.profile: business` replaces the business-hours step with a smooth, hourly-resolution,
+time-zone-aware curve. Each UTC hour is evaluated at its midpoint converted into the cadence time
+zone, so daylight-saving changes follow the local wall clock:
+
+- During local `hours` the hours factor is `1.0`; outside it is `off_hours_factor`.
+- `ramp_hours` eases between the two with a cosine curve over the hours before open and after
+  close. `0` makes the transition a step. A ramp may not cross local midnight: `hours` must
+  satisfy `start - ramp_hours >= 0` and `end + ramp_hours <= 24`.
+- `weekend_factor` applies when the **local** date is Saturday or Sunday, and the noise draw is
+  keyed by the **local** date.
+- `business_hours_utc` is ignored. Storage still grows once a day and never shrinks, and damped
+  capacities still follow the curve at half its swing.
+
+The director re-evaluates the curve every hour under this profile, but records a billing change
+only when the resulting value actually differs from the current one. Plateau and night hours
+therefore add no interval splits; only hours on a ramp or at a day boundary do.
+
+`--cadence business` on the CLI overrides `demand.cadence.profile` and also enables demand, so it
+works on a scenario with `demand: {enabled: false}`; `--cadence none` switches back to the
+three-block curve. In YAML, `cadence.profile: business` together with `demand.enabled: false` is a
+validation error. See the [CLI reference](reference/cli.md) for the flag.
+
+A resource-type override can opt out of an account's business cadence with
+`overrides.<type>.cadence: none` (for batch jobs that run overnight, for example), falling back to
+the default three-block curve for that type only. The business cadence multiplies whatever
+baseline a scripted `update_*` or `invoke_functions` schedule sets, so a scenario that also
+hand-writes a business-hours rhythm — such as the `serverless` preset's `api_business_hours`
+pattern — will show both layered. When using `cadence: business`, drop the hand-written rhythm to
+avoid applying the cycle twice.
 
 ### Overrides, opt-out and `patterns`
 
@@ -947,6 +992,9 @@ the offending path:
   `0 <= rate < 100`
 - a `demand.business_hours_utc` window (on the block or an override) that does not satisfy
   `0 <= start < end <= 24`, or a knob outside its allowed range
+- a `demand.cadence.timezone` that is not a valid IANA name, malformed or reversed
+  `demand.cadence.hours`, or `demand.cadence.ramp_hours` that would cross local midnight
+- `demand.cadence.profile: business` with `demand.enabled: false`
 - a `demand.overrides` key that is not a resource type the demand curve can vary
 - a `support.billing_account` that is not a declared account id
 - credits, refunds or tax in a run whose `start_date` is not on the hour
