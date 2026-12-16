@@ -66,7 +66,7 @@ from curgen.models import (
     S3BucketState,
 )
 from curgen.naming import friendly_name
-from curgen.observers.base import Observer
+from curgen.observers.base import DemandChangeDetail, Observer
 from curgen.pricing import PricingLoader
 from curgen.scenario import (
     AccountConfig,
@@ -309,7 +309,12 @@ class DirectorCoreMixin:
         for observer in self.observers:
             observer.on_tag_change(resource, old_tags, new_tags, timestamp)
 
-    def _notify_demand_change(self, resource: Resource, timestamp: datetime) -> None:
+    def _notify_demand_change(
+        self,
+        resource: Resource,
+        timestamp: datetime,
+        detail: DemandChangeDetail | None = None,
+    ) -> None:
         """Record a demand-driven re-pricing and notify all observers.
 
         The demand process (see :mod:`curgen.director.demand`) changes a resource's metered
@@ -324,12 +329,14 @@ class DirectorCoreMixin:
         Args:
             resource: The resource whose metered attributes were repriced.
             timestamp: When the demand block boundary fell.
+            detail: The multiplier and per-attribute baseline/value pairs behind the
+                re-pricing, or ``None`` when a caller lacks them.
         """
         if self._suppress_notifications:
             return
         self._interval_ledger.record_change(resource, timestamp)
         for observer in self.observers:
-            observer.on_demand_change(resource, timestamp)
+            observer.on_demand_change(resource, timestamp, detail)
 
     def _notify_commitment_event(
         self, event_type: str, commitment: Commitment, timestamp: datetime

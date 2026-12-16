@@ -39,8 +39,16 @@ This example is from `scenarios/archetypes/saas_startup.yaml`, shortened.
 **`ground_truth/ground_truth_YYYY-MM-DD.jsonl`** holds a line per event. Two record types matter
 most here:
 
-- `hourly_checkpoint` gives the expected total and the change from the previous hour.
-- `state_change` gives the cost delta of a single resource transition, with its `resource_id`.
+- `hourly_checkpoint` gives the expected total, the change from the previous hour, and
+  `demand_variation_cost`, the part of the total that is ordinary demand variation.
+- `state_change` gives the cost delta of a single resource transition, with its `resource_id`, and
+  carries `cause`. Ordinary demand re-pricing uses `cause: "demand"`, repeats the state, and
+  includes a `demand` object with the multiplier, each attribute's baseline and value, and the
+  hourly list cost at both.
+
+To avoid scoring traffic noise as an incident, compare against
+`total_expected_cost - demand_variation_cost` (the baseline-demand bill), or ignore cost steps
+whose `state_change` has `cause: "demand"`.
 
 ## Find the cost changes
 

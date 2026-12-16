@@ -94,7 +94,7 @@ from curgen.models import (
     SNSTopicResource,
     SQSQueueResource,
 )
-from curgen.observers.base import Observer
+from curgen.observers.base import DemandChangeDetail, Observer
 from curgen.pricing import PricingLoader, sum_line_items
 from curgen.scenario import SimulationConfig
 from curgen.support import (
@@ -246,6 +246,17 @@ class GroundTruthObserver(Observer):
         # `_billed_cost_delta` for why per-event deltas cannot be derived from
         # the state transition alone.
         self._billed_cost: dict[str, float] = {}
+        # resource_id -> {demand attribute: (baseline, last demand-written value)}.
+        # A resource enters only when the demand process first re-prices it (or
+        # changes one of its attributes again), so a run with demand disabled or
+        # an EC2-only world never fills this map and costs nothing.
+        self._demand_attribute_state: dict[str, dict[str, tuple[float, float]]] = {}
+        # resource_id -> current hourly list cost minus the cost priced at the
+        # demand baseline attributes. Updated only when a demand change, scripted
+        # state/attribute change or termination touches the resource; the hourly
+        # checkpoint sums these cached values instead of re-pricing every
+        # resource every hour.
+        self._demand_variation: dict[str, float] = {}
         self._marketplace = tuple(marketplace_subscriptions)
         self._adjustments = adjustments
         #: The scenario's resolved discount, or ``None``. It never changes a
@@ -655,6 +666,130 @@ class GroundTruthObserver(Observer):
             self._billed_cost[resource.id] = (
                 self._get_hourly_cost(resource) if is_billable(resource=resource) else 0.0
             )
+            self._demand_variation.pop(resource.id, None)
+
+    def _interval_hourly_cost(
+        self,
+        resource: Resource,
+        baseline_attributes: Mapping[str, float] | None = None,
+    ) -> float:
+        """Price one hour of a resource through the shared interval-line-item path.
+
+        Used for the demand ground-truth fields only. Both CUR 2.0 and the
+        commitment allocator price an interval's line items with
+        :func:`get_interval_line_items`; pricing the baseline copy the same way
+        keeps the reported ``baseline_hourly_cost`` and the variation cache on
+        the same arithmetic as the bill they explain. A baseline copy is made
+        with :meth:`pydantic.BaseModel.model_copy`, so the live resource is
+        never mutated.
+
+        Args:
+            resource: The resource to price.
+            baseline_attributes: Demand attributes to override with their baseline
+                values, or ``None`` to price the resource as it stands.
+
+        Returns:
+            The resource's unblended, pre-commitment, pre-discount list cost for
+            one hour.
+        """
+        target: Resource = resource
+        if baseline_attributes:
+            updates: dict[str, object] = {}
+            for name, value in baseline_attributes.items():
+                if not hasattr(resource, name):
+                    continue
+                current = getattr(resource, name)
+                if isinstance(current, int) and not isinstance(current, bool):
+                    updates[name] = int(round(value))
+                else:
+                    updates[name] = float(value)
+            target = resource.model_copy(update=updates)
+        hour_start = self.world_state.current_time
+        interval = BillingInterval(
+            resource_id=target.id,
+            resource_type=target.resource_type,
+            account_id=target.account_id,
+            region=target.region,
+            start_time=hour_start,
+            end_time=hour_start + timedelta(hours=1),
+            key=extract_billing_key(target),
+            is_billable=True,
+            availability_zone=target.availability_zone,
+        )
+        return sum_line_items(get_interval_line_items(interval, self.pricing_loader))
+
+    def _demand_hourly_costs(
+        self,
+        resource: Resource,
+        baselines: Mapping[str, float],
+    ) -> tuple[float, float]:
+        """Return ``(baseline_hourly_cost, hourly_cost)`` for a resource.
+
+        A non-billable resource contributes nothing to the checkpoint total at
+        either attribute set, so both costs are ``0.0``.
+
+        Args:
+            resource: The live resource.
+            baselines: Baseline values for every demand-owned attribute on it.
+
+        Returns:
+            The list cost at baseline attributes and at current attributes.
+        """
+        if not is_billable(resource=resource):
+            return 0.0, 0.0
+        baseline_cost = self._interval_hourly_cost(resource, baselines)
+        hourly_cost = self._interval_hourly_cost(resource)
+        return baseline_cost, hourly_cost
+
+    def _refresh_demand_variation(self, resource: Resource) -> None:
+        """Rebase scripted attribute changes and refresh this resource's variation.
+
+        Called from the observer hooks that can alter a resource's cost without
+        a demand notification: a scripted state change or ``update_*``, a tag
+        change carrying an S3 storage update, and termination. Only resources
+        the demand process has already re-priced have baselines to compare
+        against; everything else stays out of the cache.
+
+        A scripted update writes the same metered attributes the demand process
+        does. The demand process adopts that value as its new baseline on the
+        next block, so ground truth adopts it here immediately: any attribute
+        whose current value differs from the last value the demand process wrote
+        becomes the new baseline. That keeps the variation cache equal to the
+        gap between the current bill and the no-demand bill after every event.
+
+        Args:
+            resource: The resource whose state or attributes just changed.
+        """
+        attributes = self._demand_attribute_state.get(resource.id)
+        if attributes is None:
+            return
+        for name, pair in attributes.items():
+            current = float(getattr(resource, name))
+            if current != pair[1]:
+                attributes[name] = (current, current)
+        baselines = {name: values[0] for name, values in attributes.items()}
+        baseline_cost, hourly_cost = self._demand_hourly_costs(resource, baselines)
+        self._demand_variation[resource.id] = hourly_cost - baseline_cost
+
+    def _demand_variation_total(self) -> float:
+        """Sum the cached demand variation of every billable resource.
+
+        Reads only the per-resource cache populated by demand changes and
+        scripted events, never re-pricing the world each hour. Returns exactly
+        ``0.0`` while the cache is empty (demand disabled, or nothing varied).
+
+        Returns:
+            The hour's total demand-driven difference between current and
+            baseline list cost.
+        """
+        total = 0.0
+        for resource_id, variation in self._demand_variation.items():
+            if variation == 0.0:
+                continue
+            resource = self.world_state.resources.get(resource_id)
+            if resource is not None and is_billable(resource=resource):
+                total += variation
+        return total
 
     def prime_previous_hour_cost(self, timestamp: datetime) -> None:
         """Seed ``previous_hour_cost`` from the commitment-aware hour-0 summary.
@@ -1078,9 +1213,15 @@ class GroundTruthObserver(Observer):
             new_state: The new state of the resource.
             timestamp: The simulation time when the change occurred.
         """
+        self._refresh_demand_variation(resource)
         self._record_state_change(resource, old_state, new_state, timestamp, cause="scripted_event")
 
-    def on_demand_change(self, resource: Resource, timestamp: datetime) -> None:
+    def on_demand_change(
+        self,
+        resource: Resource,
+        timestamp: datetime,
+        detail: DemandChangeDetail | None = None,
+    ) -> None:
         """Handle a demand-driven re-pricing of a resource's metered attributes.
 
         The resource's state did not change, but its hourly cost did, so this records a
@@ -1095,12 +1236,44 @@ class GroundTruthObserver(Observer):
         cost, not to know how the quantity got there, and a service whose price has a tier or a
         free allowance would not price linearly with the multiplier.
 
+        When ``detail`` is given, the record also carries a ``demand`` object: the applied
+        multiplier, each attribute's baseline and value, and the resource's hourly list cost at
+        baseline attributes versus current attributes. The same baseline/current gap refreshes
+        the per-resource variation cache the hourly checkpoint sums.
+
         Args:
             resource: The resource whose metered attributes were repriced.
             timestamp: The simulation time of the demand block boundary.
+            detail: The multiplier and per-attribute baseline/value pairs behind the
+                re-pricing, or ``None`` for a caller that does not have them.
         """
+        demand_payload: dict[str, object] | None = None
+        if detail is not None:
+            attributes = {
+                name: (float(baseline), float(value))
+                for name, (baseline, value) in detail.attributes.items()
+            }
+            self._demand_attribute_state[resource.id] = dict(attributes)
+            baseline_cost, hourly_cost = self._demand_hourly_costs(
+                resource, {name: pair[0] for name, pair in attributes.items()}
+            )
+            self._demand_variation[resource.id] = hourly_cost - baseline_cost
+            demand_payload = {
+                "factor": float(detail.factor),
+                "attributes": {
+                    name: {"baseline": baseline, "value": value}
+                    for name, (baseline, value) in attributes.items()
+                },
+                "baseline_hourly_cost": baseline_cost,
+                "hourly_cost": hourly_cost,
+            }
         self._record_state_change(
-            resource, resource.state, resource.state, timestamp, cause="demand"
+            resource,
+            resource.state,
+            resource.state,
+            timestamp,
+            cause="demand",
+            demand=demand_payload,
         )
 
     def _record_state_change(
@@ -1111,6 +1284,7 @@ class GroundTruthObserver(Observer):
         timestamp: datetime,
         *,
         cause: str,
+        demand: Mapping[str, object] | None = None,
     ) -> None:
         """Write one ``state_change`` record for ``resource``.
 
@@ -1122,6 +1296,8 @@ class GroundTruthObserver(Observer):
             timestamp: The simulation time when the event occurred.
             cause: Why this record exists: ``"scripted_event"`` for a lifecycle transition,
                 ``"demand"`` for a demand-driven re-pricing that left the state alone.
+            demand: The ``demand`` object for a demand re-pricing, or ``None`` for other
+                causes.
         """
         self._ensure_file_for_date(timestamp)
 
@@ -1174,6 +1350,9 @@ class GroundTruthObserver(Observer):
             record["engine"] = resource.engine
             record["multi_az"] = resource.multi_az
 
+        if demand is not None:
+            record["demand"] = demand
+
         self._write_record(record)
         self.changes_this_hour += 1
 
@@ -1200,6 +1379,7 @@ class GroundTruthObserver(Observer):
         marketplace_cost = self._record_marketplace_events(timestamp)
         hour_start = self._ensure_utc(timestamp)
         hour_end = hour_start + timedelta(hours=1)
+        demand_variation_cost = self._demand_variation_total()
 
         if self.commitment_ledger.is_empty:
             self._accumulate_resources(hour_start, hour_end)
@@ -1218,6 +1398,7 @@ class GroundTruthObserver(Observer):
             }
             if self._marketplace:
                 record["marketplace_cost"] = marketplace_cost
+            record["demand_variation_cost"] = demand_variation_cost
 
             self._write_record(record)
 
@@ -1264,6 +1445,7 @@ class GroundTruthObserver(Observer):
         }
         if self._marketplace:
             record["marketplace_cost"] = marketplace_cost
+        record["demand_variation_cost"] = demand_variation_cost
 
         self._write_record(record)
 
@@ -1421,6 +1603,7 @@ class GroundTruthObserver(Observer):
             new_tags: The new tags of the resource.
             timestamp: The simulation time when the change occurred.
         """
+        self._refresh_demand_variation(resource)
         self._ensure_file_for_date(timestamp)
 
         # Calculate tag changes

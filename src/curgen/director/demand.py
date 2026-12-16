@@ -38,6 +38,7 @@ types simply have no row in :data:`DEMAND_ATTRIBUTES`.
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Literal
@@ -52,6 +53,7 @@ from curgen.demand import (
     storage_noise_unit,
 )
 from curgen.models import EKSNodeGroupResource
+from curgen.observers.base import DemandChangeDetail
 
 if TYPE_CHECKING:
     from curgen.models import Resource
@@ -135,7 +137,12 @@ class DemandState:
     Attributes:
         baseline: The attribute's value as it was before the demand process touched it, or as
             a scripted ``update_*`` event last set it. Multipliers are always applied to this
-            and never to the previous result, so factors cannot compound.
+            and never to the previous result, so factors cannot compound. For a storage
+            attribute this composes with yesterday's growth, so it already carries the trend.
+        origin: The baseline before any storage growth: the declared value, or the value a
+            scripted ``update_*`` event last set. For an elastic attribute it equals
+            ``baseline``. This is what demand ground truth reports as the attribute's
+            baseline, so the bill at baseline attributes is the no-demand bill.
         last_set: The value this process last wrote. A current value that differs means
             something else has changed the attribute, and the baseline has to be re-captured.
         last_block: The demand block start this attribute was last recomputed for, so an hour
@@ -145,6 +152,7 @@ class DemandState:
     """
 
     baseline: float
+    origin: float
     last_set: float
     last_block: datetime | None
 
@@ -223,11 +231,21 @@ class DemandDirectorMixin(DirectorCoreMixin):
             if not is_billable(resource=resource):
                 continue
             changed = False
+            factors: dict[str, float] = {}
             for row in rows:
-                if self._apply_demand_attribute(resource, row, policy, block_start):
+                row_changed, applied_factor = self._apply_demand_attribute(
+                    resource, row, policy, block_start
+                )
+                if row_changed:
                     changed = True
+                if applied_factor is not None:
+                    if row.kind == "elastic":
+                        factors["elastic"] = applied_factor
+                    elif row.kind not in factors:
+                        factors[row.kind] = applied_factor
             if changed:
-                self._notify_demand_change(resource, timestamp)
+                detail = self._demand_change_detail(resource, rows, factors)
+                self._notify_demand_change(resource, timestamp, detail)
 
     @staticmethod
     def _is_up_to_date(
@@ -271,7 +289,7 @@ class DemandDirectorMixin(DirectorCoreMixin):
         row: DemandAttribute,
         policy: DemandPolicy,
         block_start: datetime,
-    ) -> bool:
+    ) -> tuple[bool, float | None]:
         """Recompute one attribute of one resource.
 
         Args:
@@ -281,13 +299,15 @@ class DemandDirectorMixin(DirectorCoreMixin):
             block_start: The start of the demand block, as :func:`demand_block_start` returns.
 
         Returns:
-            Whether the attribute's value actually changed, i.e. whether the resource needs a
-            ledger record and an observer notification.
+            ``(changed, factor)``: whether the attribute's value actually changed, and the
+            multiplier applied to its baseline. For a storage attribute ``factor`` is the
+            cumulative growth against the pre-growth baseline (``value / origin``). Skipped
+            attributes report ``None`` because no new multiplier was computed.
         """
         states = self._demand_state.setdefault(resource.id, {})
         state = states.get(row.name)
         if self._is_up_to_date(resource, row, state, block_start):
-            return False
+            return False, None
         current = float(getattr(resource, row.name))
         if row.kind == "storage":
             if (
@@ -295,12 +315,15 @@ class DemandDirectorMixin(DirectorCoreMixin):
                 and state.last_block is not None
                 and (state.last_block.date() == block_start.date())
             ):
-                return False
+                return False, None
             # A scripted event that resized the bucket is the new baseline; otherwise grow
             # yesterday's baseline by one day of storage trend.
             if state is None or current != state.last_set:
+                origin = current
                 baseline = current
             else:
+                assert state is not None
+                origin = state.origin
                 baseline = state.baseline * storage_daily_growth(
                     policy, resource_type=resource.resource_type
                 )
@@ -308,6 +331,8 @@ class DemandDirectorMixin(DirectorCoreMixin):
                 self.scenario.seed, resource.id, block_start
             )
             new_value = self._clamp(resource, row, baseline * jitter)
+            factor = float(new_value) / origin if origin else 1.0
+            origin_baseline = origin
         else:
             # Adopt a value something else set (a scripted update) as the new baseline rather
             # than compounding this block's factor onto it.
@@ -322,13 +347,47 @@ class DemandDirectorMixin(DirectorCoreMixin):
             if row.damped:
                 factor = damped(factor)
             new_value = self._clamp(resource, row, baseline * factor)
+            origin_baseline = baseline
         states[row.name] = DemandState(
-            baseline=baseline, last_set=float(new_value), last_block=block_start
+            baseline=baseline,
+            origin=origin_baseline,
+            last_set=float(new_value),
+            last_block=block_start,
         )
         if float(new_value) == current:
-            return False
+            return False, factor
         setattr(resource, row.name, new_value)
-        return True
+        return True, factor
+
+    def _demand_change_detail(
+        self,
+        resource: Resource,
+        rows: tuple[DemandAttribute, ...],
+        factors: Mapping[str, float],
+    ) -> DemandChangeDetail:
+        """Describe the baseline, new value and multiplier behind one demand change.
+
+        Args:
+            resource: The resource whose attributes just moved.
+            rows: The demand table rows owned by this resource type.
+            factors: The factor computed per attribute kind (``"elastic"`` / ``"storage"``).
+
+        Returns:
+            The detail passed to observers. Every attribute the demand process owns on this
+            resource appears, with its pre-growth baseline and current value, not only the
+            attributes whose value changed on this block.
+        """
+        states = self._demand_state.get(resource.id, {})
+        attributes: dict[str, tuple[float, float]] = {}
+        for row in rows:
+            state = states.get(row.name)
+            value = float(getattr(resource, row.name))
+            baseline = state.origin if state is not None else value
+            attributes[row.name] = (baseline, value)
+        factor = factors.get("elastic")
+        if factor is None:
+            factor = factors.get("storage", 1.0)
+        return DemandChangeDetail(factor=float(factor), attributes=attributes)
 
     def _clamp(self, resource: Resource, row: DemandAttribute, value: float) -> int | float:
         """Clamp and round a computed attribute value to what its model field accepts.

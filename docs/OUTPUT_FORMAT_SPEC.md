@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.20
+**Version:** 3.21
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.21 | 2026-12-16 | Ground truth distinguishes normal demand variation from real cost changes. A `state_change` record with `cause: "demand"` now carries a `demand` object (the applied multiplier, each metered attribute's baseline and value, and the resource's hourly list cost at baseline versus current attributes). Every `hourly_checkpoint` gains `demand_variation_cost`, the sum across billable resources of the current-minus-baseline list cost, so `total_expected_cost - demand_variation_cost` is the baseline-demand bill. It is `0.0` when demand is disabled or nothing varies. Existing fields and record order are unchanged. |
 | 3.20 | 2026-12-13 | AWS Support plan fees are simulated, opt-in via a scenario `support:` block. CUR 2.0 emits one `Usage` line per billing period (`AWSSupportDeveloper` / `AWSSupportBusiness` / `AWSSupportEnterprise`, usage type `Dollar`), computed from the period's gross AWS charges with the plan minimum; a declared EDP or private-rate discount nets the support line without changing the fee base. Ground truth adds the `support_charge` record type. FOCUS output is unchanged and does not include support. A run without a `support:` block is byte-identical. |
 | 3.19 | 2026-12-13 | CUR 2.0 can emit split cost allocation data, opt-in via `output.split_cost_allocation` / `--split-cost-allocation` (off by default). An EKS node-group hour and an ECS-on-EC2 host hour each gain one zero-cost `AmazonEKS` / `AmazonECS` row per synthesized pod or task per vCPU and GB hour, filling the eleven `split_line_item_*` columns; the host rows themselves keep them null. The split is apportioned from each host hour's amortized (effective) cost, so commitment coverage is carried through, and its `net_` pair is apportioned from the net effective cost, so a declared EDP or private-pricing discount lowers the net split without moving the gross one; `Credit`, `Refund` and `Tax` rows never enter a host's cost basis. Invoice totals are unchanged and FOCUS output is unchanged; with the flag off the run writes the same rows and Parquet bytes as before (the eleven columns were already present as typed nulls, and only their `in_scope` metadata flips to `true`). `manifest.json` records the switch, which `--split-cost-allocation` / `--no-split-cost-allocation` override. |
 | 3.18 | 2026-12-13 | EDP and private-pricing discounts are simulated: a scenario declares a `discount:` block (a default rate, per-service overrides and an `include_marketplace` opt-in). CUR 2.0 keeps the gross in `line_item_unblended_cost`, fills `discount_total_discount` and the `discount` map, makes every `*_net_*` column net of the rate and adds one negative `EdpDiscount` / `PrivateRateDiscount` line item per discounted charge (`discount` and `discount_total_discount` are now in scope); FOCUS bills the reduced price inside the charge, with `ListCost` staying public. Credits, refunds and tax compose with it: both of their bases are the charge after the discount. A run without a `discount:` block is unchanged. |
@@ -569,6 +570,48 @@ Individual record types then add their own fields:
 }
 ```
 
+**Demand Change Event:** the demand process (see [`demand`](scenarios.md#demand) in the scenario
+reference) re-prices metered attributes on a schedule without changing a resource's state. It
+writes a `state_change` with the state repeated on both sides and `cause` `"demand"`. The record
+adds a `demand` object explaining the re-pricing:
+
+```json
+{
+  "timestamp": "2024-01-01T13:00:00",
+  "event_type": "state_change",
+  "resource_id": "arn:aws:lambda:us-east-1:123456789012:function:orders",
+  "resource_type": "lambda",
+  "previous_state": "active",
+  "new_state": "active",
+  "cost_delta": 0.000482234,
+  "cause": "demand",
+  "function_name": "orders",
+  "runtime": "python3.12",
+  "memory_mb": 256,
+  "invocations_per_hour": 2050,
+  "avg_duration_ms": 100,
+  "demand": {
+    "factor": 1.025,
+    "attributes": {
+      "invocations_per_hour": {"baseline": 2000.0, "value": 2050.0}
+    },
+    "baseline_hourly_cost": 0.001233335,
+    "hourly_cost": 0.001264505
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `demand.factor` | The elastic multiplier for the demand block, or the damped multiplier actually applied for autoscaled capacity. For a storage-only resource it is the cumulative growth against the baseline (`value / baseline`, or `1.0` when the baseline is zero). |
+| `demand.attributes` | `{attribute: {"baseline": x, "value": y}}` for every metered attribute the demand process owns on that resource. `baseline` is the declared value or the value a scripted `update_*` last set; `value` is what the curve just wrote. |
+| `demand.baseline_hourly_cost` | The resource's unblended, pre-commitment, pre-discount list cost for one hour priced with the baseline attribute values. |
+| `demand.hourly_cost` | The same hourly list cost priced with the current attribute values. |
+
+`cost_delta` is still the change from this resource's previous hourly cost, so demand records
+continue to integrate with the hourly checkpoints. A scripted `update_*` event rebases the
+baseline to its new value; its own `state_change` keeps `cause: "scripted_event"`.
+
 **Hourly Checkpoint:**
 ```json
 {
@@ -586,9 +629,18 @@ Individual record types then add their own fields:
   "ri_coverage_pct": 40.0,
   "sp_coverage_pct": 35.0,
   "cost_delta_from_previous_hour": 0.104,
-  "changes_this_hour": 1
+  "changes_this_hour": 1,
+  "demand_variation_cost": 0.0
 }
 ```
+
+`demand_variation_cost` is the hour's total demand variation: the sum across billable resources
+of `hourly list cost at current attributes - hourly list cost at baseline attributes`. The costs
+are unblended, before commitments and discounts, so `total_expected_cost - demand_variation_cost`
+is the baseline-demand bill. The field is always present and is exactly `0.0` when demand is
+disabled or no resource's attributes vary (for example an EC2-only world). To score a detector
+against real changes, compare its findings with `total_expected_cost - demand_variation_cost`, or
+ignore cost steps already explained by a `cause: "demand"` record.
 
 When the commitment ledger is non-empty, a checkpoint gains eight cost and coverage fields:
 
@@ -609,6 +661,9 @@ A checkpoint at hour *H* reports the delta of the hour that just closed, so an e
 hour *H-1* first appears in the checkpoint at *H*. `cost_delta` on a state change is non-zero
 only when the transition crosses the billable boundary (non-billable → billable, or the reverse);
 transitions between two billable states report `0.0` even when the priced attributes changed.
+A demand change is the deliberate exception: it always reports the change in hourly cost it
+caused, even though both states are identical, because the attribute mutation is a real cost
+step on the bill.
 
 **Tag Change Event:**
 ```json

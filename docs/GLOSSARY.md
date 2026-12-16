@@ -319,9 +319,14 @@ you would be eyeballing two spreadsheets hoping they agree.
 
 | `event_type` | Emitted | Carries |
 |---|---|---|
-| `state_change` | Every resource transition | `previous_state`, `new_state`, `cost_delta`, resource id/type |
-| `hourly_checkpoint` | Every hour | `total_expected_cost`, `cost_delta_from_previous_hour`, `active_resources`, `changes_this_hour` |
+| `state_change` | Every resource transition | `previous_state`, `new_state`, `cost_delta`, resource id/type, `cause`; `cause: "demand"` records add the `demand` object (factor, attribute baselines/values, baseline/current hourly list cost) |
+| `hourly_checkpoint` | Every hour | `total_expected_cost`, `cost_delta_from_previous_hour`, `active_resources`, `changes_this_hour`, `demand_variation_cost` |
 | `tag_change` | Every tag mutation | `added_tags`, `modified_tags`, `removed_tags`, `cost_delta: 0.0` |
+
+`demand_variation_cost` is the hour's ordinary demand variation — current list cost minus list
+cost at the no-demand baseline attributes — so `total_expected_cost - demand_variation_cost` is
+the bill at baseline demand and a detector can score real changes against that instead of against
+the noisy total. It is `0.0` when demand is disabled or nothing varies.
 
 Plus `ground_truth/anomalies.json` when the scenario defines anomalies — the detection target list.
 
