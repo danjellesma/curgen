@@ -798,7 +798,9 @@ Everything priced by a flat fee or a fixed count stays exactly where the scenari
 DynamoDB storage, the EKS cluster fee, the ECS task itself (a service's task *count* is what
 bills), the KMS key monthly fee, Secrets Manager's per-secret fee and every RI/SP row. There is
 nothing for a curve to move in a flat fee or a fixed instance count, and an EKS node group's
-`desired_size` is still clamped to its own `min_size`/`max_size` window.
+`desired_size` is still clamped to its own `min_size`/`max_size` window. The full
+per-resource-type inventory of what varies and what stays flat, with the reason for each, is in
+the [demand reference](reference/demand.md).
 
 Capacity that autoscales in reality follows a **damped** curve at half the swing of request
 volume, because providers absorb spikes and leave headroom. That applies to DynamoDB capacity,

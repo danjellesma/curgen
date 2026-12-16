@@ -54,10 +54,8 @@ _DAYS_PER_MONTH = 30.0
 #: Every ``Resource.resource_type`` the demand process varies: the keys a ``demand.overrides``
 #: block may name, and the services :mod:`curgen.director.demand` has an attribute table row
 #: for. Each one has a metered attribute in its billing key that a real estate does not hold
-#: constant. Services priced by a flat fee or a fixed instance count -- EC2, EBS, RDS,
-#: ElastiCache, OpenSearch, Redshift, the EKS cluster fee, ECS tasks, the KMS key fee and
-#: Secrets Manager's per-secret fee -- are deliberately absent: there is nothing for a demand
-#: curve to move.
+#: constant. Its complement is :data:`DEMAND_FIXED_SERVICES`, which records why each flat
+#: resource type stays flat; together the two cover every modelled resource type.
 DEMAND_VARIABLE_SERVICES: frozenset[str] = frozenset(
     {
         "apigateway",
@@ -77,6 +75,54 @@ DEMAND_VARIABLE_SERVICES: frozenset[str] = frozenset(
         "sqs",
     }
 )
+
+#: Every modelled ``Resource.resource_type`` the demand process deliberately leaves flat,
+#: mapped to a one-line reason. These are the types with no row in
+#: :data:`curgen.director.demand.DEMAND_ATTRIBUTES`: a flat fee, a fixed instance count or a
+#: quantity another mechanism already drives has nothing for a demand curve to move. Fixed-fee
+#: *components* of a varied type -- ELB and NAT gateway hourly fees, the KMS key monthly fee,
+#: Secrets Manager's per-secret fee, AWS Support and every RI/SP row -- also stay flat, because
+#: only the metered attributes listed for that type are varied.
+DEMAND_FIXED_SERVICES: Mapping[str, str] = {
+    "data_transfer": (
+        "Billed per GB from the declared inter-AZ flow's gb_per_hour, which the flow and its "
+        "pattern already drive."
+    ),
+    "ebs": (
+        "Fixed volume size, IOPS and throughput; billed per GB-month with no request-volume "
+        "attribute."
+    ),
+    "ec2": (
+        "Already driven by fleet events and patterns; the bill is a fixed per-hour instance "
+        "rate with no metered usage attribute."
+    ),
+    "ecs_cluster": (
+        "Billing container only: the cluster itself has no priced usage, only its services "
+        "and tasks do."
+    ),
+    "ecs_task": (
+        "Fixed vCPU and memory per task billed at a flat Fargate rate; a service's task count "
+        "is what varies (ecs_service)."
+    ),
+    "eks_cluster": (
+        "Flat hourly cluster fee, plus a fixed extended-support surcharge; no metered usage "
+        "dimension."
+    ),
+    "elasticache": (
+        "Fixed node count and node type billed per hour; no request-volume dimension is modelled."
+    ),
+    "opensearch": (
+        "Fixed instance count, instance types and EBS volume size billed per hour; no "
+        "request-volume dimension is modelled."
+    ),
+    "rds": (
+        "Fixed instance class, multi-AZ flag and allocated storage billed per hour, with a "
+        "flat extended-support surcharge; no request-volume dimension is modelled."
+    ),
+    "redshift": (
+        "Fixed node count and node type billed per hour; no request-volume dimension is modelled."
+    ),
+}
 
 
 @dataclass(frozen=True)
