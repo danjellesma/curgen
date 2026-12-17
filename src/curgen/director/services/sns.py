@@ -276,6 +276,7 @@ class SNSDirectorMixin(DirectorCoreMixin):
 
         if monthly_notifications is not None:
             resource.monthly_notifications = monthly_notifications
+            self._demand_rebase(resource, "monthly_notifications")
         self._record_billing_change(resource, current_time)
 
         self._notify_state_change(

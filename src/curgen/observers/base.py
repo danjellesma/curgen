@@ -8,7 +8,7 @@ state changes and time boundaries from the FluxDirector.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -149,6 +149,27 @@ class Observer(ABC):
             timestamp: The simulation time of the demand block boundary.
             detail: The multiplier and per-attribute baseline/value pairs behind the
                 re-pricing, or ``None`` for a caller that does not have them.
+        """
+        ...
+
+    def on_demand_rebase(  # noqa: B027, ARG002 - optional hook, no-op by default
+        self,
+        resource: Resource,
+        attribute_names: Sequence[str],
+    ) -> None:
+        """Handle a scripted update explicitly writing demand-owned attributes.
+
+        Called by the FluxDirector immediately after a scripted ``update_*`` handler writes the
+        metered attributes it owns, even when the value equals what the demand process last
+        wrote. Observers that track demand baselines can adopt the current value as the new
+        baseline here. The default is a no-op, so observers that do not model demand need not
+        implement it and existing subclasses, including third-party and test ones, keep
+        working unchanged. No state-change event is emitted by the director for this hook; the
+        handler's normal notification still follows.
+
+        Args:
+            resource: The resource whose metered attributes were written.
+            attribute_names: The demand-owned attributes the update explicitly supplied.
         """
         ...
 

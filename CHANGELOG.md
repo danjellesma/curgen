@@ -26,6 +26,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the write phase dropped from 2m36s to 1m42s, and peak RSS rose from 6.7 GB to 8.9 GB because
   four months each hold a Parquet row group of buffered rows.
 
+### Demand re-basing
+
+- **A scripted update always becomes the new demand baseline.** The demand process recognised a
+  scripted `update_*` by comparing the attribute with the value it last wrote, so an update that
+  wrote exactly that value was ignored: later hours kept scaling the old baseline, and ground
+  truth's `demand.attributes[*].baseline` and `demand_variation_cost` were wrong from then on.
+  Update handlers now name the attributes they set, and demand and ground truth both adopt them.
+  An update of one attribute leaves the resource's other baselines alone. Output changes only for
+  scenarios that hit the coincidence (#71).
+
 ### Seasonality and trend
 
 - **Long-term demand variation.** `demand.seasonality` selects a yearly `profile` (`none`,

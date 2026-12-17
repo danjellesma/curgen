@@ -251,6 +251,8 @@ class LambdaDirectorMixin(DirectorCoreMixin):
             resource.invocations_per_hour = count
         if avg_duration_ms is not None:
             resource.avg_duration_ms = avg_duration_ms
+        if count is not None:
+            self._demand_rebase(resource, "invocations_per_hour")
 
         current_time = self._get_simulation_time()
         self._record_billing_change(resource, current_time)

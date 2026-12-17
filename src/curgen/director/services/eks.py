@@ -517,6 +517,8 @@ class EKSDirectorMixin(DirectorCoreMixin):
             resource.min_size = min_size
         if max_size is not None:
             resource.max_size = max_size
+        if desired_size is not None:
+            self._demand_rebase(resource, "desired_size")
 
         resource.nodegroup_state = EKSNodeGroupState.UPDATING
         resource.state_transitions.append(

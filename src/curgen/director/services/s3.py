@@ -288,6 +288,8 @@ class S3DirectorMixin(DirectorCoreMixin):
         if storage_class is not None:
             resource.storage_class = S3StorageClass(storage_class)
 
+        if storage_bytes is not None:
+            self._demand_rebase(resource, "storage_bytes")
         self._record_billing_change(resource, current_time)
 
         # Notify via tag change for tracking purposes

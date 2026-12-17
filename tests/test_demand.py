@@ -719,6 +719,622 @@ class TestStorageAccumulates:
 
 
 # ---------------------------------------------------------------------------
+# Scripted writes re-base demand even when they equal the last demand value
+# ---------------------------------------------------------------------------
+
+
+class TestScriptedRebaseCoincidesWithDemand:
+    """A scripted update writing exactly the current demand value still re-bases."""
+
+    def test_scripted_write_equal_to_demanded_value_rebases(self, tmp_path: Path) -> None:
+        """Issue #71: writing the value demand just wrote is a new baseline, not a no-op."""
+        policy = DemandPolicy(overrides={"sqs": DemandOverride(noise=0)})
+        block = demand_block_start(
+            datetime(2024, 1, 1, 1, 0, tzinfo=UTC), policy, resource_type="sqs"
+        )
+        factor = demand_factor(policy, SEED, "queue", block, resource_type="sqs")
+        written = int(round(1_000_000 * factor))
+        assert factor == pytest.approx(DemandPolicy().off_hours_factor)
+
+        yaml_text = (
+            _HEADER.replace(f"duration_hours: {WEEK_HOURS}", "duration_hours: 24")
+            + f"""\
+demand:
+  overrides:
+    sqs:
+      noise: 0
+scripted_events:
+  - hour: 0
+    action: create_sqs_queues
+    count: 1
+  # Hour 1 already carries the off-hours factor, so demand has just written
+  # `written`; the scripted update repeats that exact value as the new baseline.
+  - hour: 1
+    action: update_sqs_queues
+    count: 1
+    selector: resource_type=sqs
+    monthly_requests: {written}
+"""
+        )
+        run = _run_scenario(tmp_path, yaml_text)
+        queue_id = _resource_id(run.director.world, "sqs")
+
+        state = run.director._demand_state[queue_id]["monthly_requests"]
+        assert state.baseline == written
+        assert state.origin == written
+        # The final hour (23:00) is another off-hours block, so the last value is scaled from
+        # the new baseline rather than being the baseline itself.
+        assert state.last_set == round(written * factor)
+        assert state.rebase is False
+
+        # SQS renders monthly requests as an hourly average (requests / 730 hours).
+        rows = {
+            row["line_item_usage_start_date"].hour: row
+            for row in run.cur_rows
+            if row["line_item_resource_id"] == queue_id
+            and row["line_item_usage_type"] == "Requests-RBP"
+            and row["line_item_usage_start_date"].date() == date(2024, 1, 1)
+        }
+        assert float(rows[2]["line_item_usage_amount"]) == pytest.approx(
+            round(written * factor) / 730, abs=1e-6
+        )
+        assert float(rows[13]["line_item_usage_amount"]) == pytest.approx(written / 730, abs=1e-6)
+
+        demand_records = [
+            record
+            for record in run.ground_truth
+            if record.get("event_type") == "state_change"
+            and record.get("cause") == "demand"
+            and record.get("resource_id") == queue_id
+        ]
+        by_hour = {
+            datetime.fromisoformat(record["timestamp"]).hour: record
+            for record in demand_records
+            if datetime.fromisoformat(record["timestamp"]).date() == date(2024, 1, 1)
+        }
+        hour_2 = by_hour[2]["demand"]
+        assert hour_2["attributes"]["monthly_requests"]["baseline"] == written
+        assert hour_2["attributes"]["monthly_requests"]["value"] == pytest.approx(
+            round(written * factor), abs=1e-6
+        )
+        hour_13 = by_hour[13]["demand"]
+        assert hour_13["attributes"]["monthly_requests"]["baseline"] == written
+        assert hour_13["attributes"]["monthly_requests"]["value"] == pytest.approx(
+            written, abs=1e-6
+        )
+
+        checkpoints = {
+            record["hour"]: record
+            for record in run.ground_truth
+            if record.get("event_type") == "hourly_checkpoint"
+        }
+        for hour in (2, 13):
+            expected_variation = (
+                by_hour[hour]["demand"]["hourly_cost"]
+                - by_hour[hour]["demand"]["baseline_hourly_cost"]
+            )
+            assert checkpoints[hour]["demand_variation_cost"] == pytest.approx(
+                expected_variation, abs=1e-9
+            )
+
+    def test_partial_dynamodb_update_leaves_the_other_attribute_baseline(
+        self, tmp_path: Path
+    ) -> None:
+        """Updating only RCU must not re-base WCU at its currently demand-scaled value."""
+        policy = DemandPolicy(overrides={"dynamodb": DemandOverride(noise=0)})
+        block = demand_block_start(
+            datetime(2024, 1, 1, 1, 0, tzinfo=UTC), policy, resource_type="dynamodb"
+        )
+        factor = damped(demand_factor(policy, SEED, "table", block, resource_type="dynamodb"))
+        written_rcu = int(round(10 * factor))
+        assert factor == pytest.approx(0.8)
+        assert written_rcu == 8
+
+        yaml_text = (
+            _HEADER.replace(f"duration_hours: {WEEK_HOURS}", "duration_hours: 4")
+            + f"""\
+demand:
+  overrides:
+    dynamodb:
+      noise: 0
+scripted_events:
+  - hour: 0
+    action: create_tables
+    count: 1
+    billing_mode: PROVISIONED
+    rcu: 10
+    wcu: 10
+    storage_gb: 5.0
+  # Hour 2 demand has already scaled both capacities to 8; this repeats the
+  # demanded RCU exactly while leaving WCU alone.
+  - hour: 2
+    action: update_table_capacity
+    count: 1
+    selector: resource_type=dynamodb
+    rcu: {written_rcu}
+"""
+        )
+        run = _run_scenario(tmp_path, yaml_text)
+        table_id = _resource_id(run.director.world, "dynamodb")
+        states = run.director._demand_state[table_id]
+
+        scaled = round(written_rcu * factor)
+        assert states["read_capacity_units"].baseline == written_rcu
+        assert states["read_capacity_units"].origin == written_rcu
+        assert states["read_capacity_units"].last_set == scaled
+        assert states["write_capacity_units"].baseline == 10
+        assert states["write_capacity_units"].origin == 10
+        assert states["write_capacity_units"].last_set == written_rcu
+
+        hour_3 = next(
+            record
+            for record in run.ground_truth
+            if record.get("event_type") == "state_change"
+            and record.get("cause") == "demand"
+            and record.get("resource_id") == table_id
+            and datetime.fromisoformat(record["timestamp"]).hour == 3
+        )["demand"]
+        assert hour_3["attributes"]["read_capacity_units"] == {
+            "baseline": written_rcu,
+            "value": scaled,
+        }
+        assert hour_3["attributes"]["write_capacity_units"] == {
+            "baseline": 10,
+            "value": written_rcu,
+        }
+
+
+class TestStorageScriptedRebase:
+    """A same-day scripted write keeps its value and is adopted the next UTC day."""
+
+    @staticmethod
+    def _yaml(duration_hours: int) -> str:
+        return (
+            _HEADER.replace(f"duration_hours: {WEEK_HOURS}", f"duration_hours: {duration_hours}")
+            + """\
+demand:
+  overrides:
+    s3:
+      noise: 0
+scripted_events:
+  - hour: 0
+    action: create_s3_buckets
+    count: 1
+  - hour: 1
+    action: update_s3_bucket_storage
+    count: 1
+    selector: resource_type=s3
+    storage_gb: 100
+  # Day 1 demand has just written 100 GiB again; repeat that exact value inside
+  # the same UTC day so the flag has to survive the same-day early return.
+  - hour: 25
+    action: update_s3_bucket_storage
+    count: 1
+    selector: resource_type=s3
+    storage_gb: 100
+"""
+        )
+
+    def test_flag_survives_the_same_day_early_return(self, tmp_path: Path) -> None:
+        run = _run_scenario(tmp_path, self._yaml(27))
+        bucket_id = _resource_id(run.director.world, "s3")
+        bucket = run.director.world.get_resource(bucket_id)
+        state = run.director._demand_state[bucket_id]["storage_bytes"]
+        assert bucket is not None
+        assert bucket.storage_bytes == 100 * 1024**3
+        # Hour 26 ran after the hour-25 write and returned early, leaving the flag set.
+        assert state.rebase is True
+        assert state.baseline == 100 * 1024**3
+        assert state.last_block is not None
+        assert state.last_block.date() == date(2024, 1, 2)
+
+    def test_flag_is_consumed_on_the_next_utc_day(self, tmp_path: Path) -> None:
+        run = _run_scenario(tmp_path, self._yaml(49))
+        bucket_id = _resource_id(run.director.world, "s3")
+        bucket = run.director.world.get_resource(bucket_id)
+        state = run.director._demand_state[bucket_id]["storage_bytes"]
+        written = 100 * 1024**3
+        assert bucket is not None
+        assert bucket.storage_bytes == written
+        assert state.rebase is False
+        assert state.baseline == written
+        assert state.origin == written
+        assert state.last_set == written
+
+        day_2 = [
+            float(row["line_item_usage_amount"])
+            for row in run.cur_rows
+            if row["line_item_resource_id"] == bucket_id
+            and row["line_item_usage_start_date"].date() == date(2024, 1, 3)
+            and row["line_item_usage_type"] == "TimedStorage-ByteHrs"
+        ]
+        assert day_2
+        # S3 bills GiB-months prorated to the hour, so 100 GiB is 100 / 730 per hour.
+        assert all(value == pytest.approx(100 / 730, abs=1e-9) for value in day_2)
+
+
+# ---------------------------------------------------------------------------
+# Update handlers signal demand explicitly for the attributes they supply
+# ---------------------------------------------------------------------------
+
+_ACCOUNT = "123456789012"
+_REGION = "us-east-1"
+
+
+def _create_rebase_resource(director: FluxDirector, kind: str) -> str:
+    """Create one ACTIVE/AVAILABLE resource for an update-handler rebase test."""
+    if kind == "bedrock":
+        resource_id = director.create_bedrock_endpoint(
+            endpoint_name="endpoint", account_id=_ACCOUNT, region=_REGION
+        )
+    elif kind == "apigateway":
+        resource_id = director.create_api_gateway(
+            api_type="REST", account_id=_ACCOUNT, region=_REGION
+        )
+    elif kind == "elb":
+        resource_id = director.create_load_balancer(
+            lb_type="application", scheme="internet-facing", account_id=_ACCOUNT, region=_REGION
+        )
+    elif kind == "eks_nodegroup":
+        resource_id = director.create_eks_nodegroup(
+            cluster_name="cluster",
+            nodegroup_name="nodegroup",
+            instance_types=["t3.medium"],
+            desired_size=2,
+            min_size=1,
+            max_size=5,
+            disk_size=20,
+            account_id=_ACCOUNT,
+            region=_REGION,
+        )
+    elif kind == "s3":
+        resource_id = director.create_s3_bucket(
+            bucket_name="bucket", account_id=_ACCOUNT, region=_REGION
+        )
+    elif kind == "dynamodb":
+        resource_id = director.create_table(
+            table_name="table",
+            billing_mode="PROVISIONED",
+            account_id=_ACCOUNT,
+            region=_REGION,
+            rcu=10,
+            wcu=10,
+        )
+    elif kind == "sqs":
+        resource_id = director.create_sqs_queue(
+            queue_name="queue", account_id=_ACCOUNT, region=_REGION
+        )
+    elif kind == "lambda":
+        resource_id = director.create_function(
+            function_name="function",
+            runtime="python3.12",
+            memory_mb=128,
+            timeout_seconds=3,
+            account_id=_ACCOUNT,
+            region=_REGION,
+        )
+    elif kind == "sns":
+        resource_id = director.create_sns_topic(
+            topic_name="topic", account_id=_ACCOUNT, region=_REGION
+        )
+    elif kind == "ecs_service":
+        resource_id = director.create_ecs_service(
+            cluster_name="cluster",
+            service_name="service",
+            task_definition="task:1",
+            desired_count=1,
+            launch_type="FARGATE",
+            cpu="256",
+            memory="512",
+            account_id=_ACCOUNT,
+            region=_REGION,
+        )
+    elif kind == "natgateway":
+        resource_id = director.create_nat_gateway(account_id=_ACCOUNT, region=_REGION)
+    elif kind == "secretsmanager":
+        resource_id = director.create_secret(
+            secret_name="secret", account_id=_ACCOUNT, region=_REGION
+        )
+    else:  # pragma: no cover - guarded by the parametrised table below
+        raise AssertionError(f"unknown resource kind {kind!r}")
+    director.env.run(until=director.env.now + 1000)
+    return resource_id
+
+
+@pytest.mark.parametrize(
+    ("kind", "update", "expected"),
+    [
+        pytest.param(
+            "bedrock",
+            lambda d, rid: d.update_bedrock_endpoint(
+                rid,
+                hourly_input_tokens=11,
+                hourly_output_tokens=22,
+                hourly_cache_read_tokens=33,
+                hourly_cache_write_tokens=44,
+            ),
+            (
+                "hourly_input_tokens",
+                "hourly_output_tokens",
+                "hourly_cache_read_tokens",
+                "hourly_cache_write_tokens",
+            ),
+            id="bedrock-all-tokens",
+        ),
+        pytest.param(
+            "bedrock",
+            lambda d, rid: d.update_bedrock_endpoint(rid, hourly_output_tokens=22),
+            ("hourly_output_tokens",),
+            id="bedrock-only-supplied-token",
+        ),
+        pytest.param(
+            "bedrock",
+            lambda d, rid: d.update_bedrock_endpoint(rid, model_id="other-model"),
+            None,
+            id="bedrock-model-only",
+        ),
+        pytest.param(
+            "apigateway",
+            lambda d, rid: d.update_api_gateway(rid, monthly_requests=250),
+            ("monthly_requests",),
+            id="api-gateway",
+        ),
+        pytest.param(
+            "apigateway",
+            lambda d, rid: d.update_api_gateway(rid),
+            None,
+            id="api-gateway-no-requests",
+        ),
+        pytest.param(
+            "elb",
+            lambda d, rid: d.update_load_balancer(rid, lcu_hours=1.5),
+            ("lcu_hours",),
+            id="elb",
+        ),
+        pytest.param(
+            "elb",
+            lambda d, rid: d.update_load_balancer(rid),
+            None,
+            id="elb-no-lcu",
+        ),
+        pytest.param(
+            "eks_nodegroup",
+            lambda d, rid: d.scale_eks_nodegroup(rid, desired_size=3, min_size=2, max_size=6),
+            ("desired_size",),
+            id="eks-desired-size-only",
+        ),
+        pytest.param(
+            "eks_nodegroup",
+            lambda d, rid: d.scale_eks_nodegroup(rid, min_size=2, max_size=6),
+            None,
+            id="eks-bounds-only",
+        ),
+        pytest.param(
+            "s3",
+            lambda d, rid: d.update_s3_bucket_storage(rid, storage_bytes=123456, object_count=7),
+            ("storage_bytes",),
+            id="s3-storage",
+        ),
+        pytest.param(
+            "s3",
+            lambda d, rid: d.update_s3_bucket_storage(rid, object_count=7),
+            None,
+            id="s3-object-count-only",
+        ),
+        pytest.param(
+            "dynamodb",
+            lambda d, rid: d.update_table_capacity(rid, rcu=20, wcu=30),
+            ("read_capacity_units", "write_capacity_units"),
+            id="dynamodb-both",
+        ),
+        pytest.param(
+            "dynamodb",
+            lambda d, rid: d.update_table_capacity(rid, rcu=20),
+            ("read_capacity_units",),
+            id="dynamodb-rcu-only",
+        ),
+        pytest.param(
+            "dynamodb",
+            lambda d, rid: d.update_table_capacity(rid, wcu=30),
+            ("write_capacity_units",),
+            id="dynamodb-wcu-only",
+        ),
+        pytest.param(
+            "sqs",
+            lambda d, rid: d.update_sqs_queue(rid, monthly_requests=500),
+            ("monthly_requests",),
+            id="sqs",
+        ),
+        pytest.param(
+            "sqs",
+            lambda d, rid: d.update_sqs_queue(rid),
+            None,
+            id="sqs-no-requests",
+        ),
+        pytest.param(
+            "lambda",
+            lambda d, rid: d.invoke_function(rid, count=5000),
+            ("invocations_per_hour",),
+            id="lambda-count",
+        ),
+        pytest.param(
+            "lambda",
+            lambda d, rid: d.invoke_function(rid, count=None, avg_duration_ms=250),
+            None,
+            id="lambda-duration-only",
+        ),
+        pytest.param(
+            "sns",
+            lambda d, rid: d.update_sns_topic(rid, monthly_notifications=500),
+            ("monthly_notifications",),
+            id="sns",
+        ),
+        pytest.param(
+            "sns",
+            lambda d, rid: d.update_sns_topic(rid),
+            None,
+            id="sns-no-notifications",
+        ),
+        pytest.param(
+            "ecs_service",
+            lambda d, rid: d.update_ecs_service(rid, desired_count=2),
+            ("desired_count",),
+            id="ecs-scale-up",
+        ),
+        pytest.param(
+            "ecs_service",
+            lambda d, rid: d.update_ecs_service(rid, desired_count=1),
+            ("desired_count", "running_count"),
+            id="ecs-running-matches-desired",
+        ),
+        pytest.param(
+            "ecs_service",
+            lambda d, rid: d.update_ecs_service(rid),
+            None,
+            id="ecs-no-desired-count",
+        ),
+        pytest.param(
+            "natgateway",
+            lambda d, rid: d.update_nat_gateway(rid, data_processed_gb=50.5),
+            ("data_processed_gb",),
+            id="nat-gateway",
+        ),
+        pytest.param(
+            "natgateway",
+            lambda d, rid: d.update_nat_gateway(rid),
+            None,
+            id="nat-gateway-no-data",
+        ),
+        pytest.param(
+            "secretsmanager",
+            lambda d, rid: d.update_secret(rid, monthly_api_calls=900),
+            ("monthly_api_calls",),
+            id="secrets-manager",
+        ),
+        pytest.param(
+            "secretsmanager",
+            lambda d, rid: d.update_secret(rid),
+            None,
+            id="secrets-manager-no-calls",
+        ),
+    ],
+)
+def test_update_handlers_rebase_only_supplied_demand_attributes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    update: Callable[[FluxDirector, str], bool],
+    expected: tuple[str, ...] | None,
+) -> None:
+    """Every update handler calls ``_demand_rebase`` with only the supplied attributes."""
+    director = FluxDirector(
+        scenario=ScenarioConfig.model_validate(_MINIMAL_SCENARIO), output_dir=tmp_path
+    )
+    resource_id = _create_rebase_resource(director, kind)
+    calls: list[tuple[str, tuple[str, ...]]] = []
+    original = director._demand_rebase
+
+    def spy(resource: Resource, *names: str) -> None:
+        calls.append((resource.id, names))
+        original(resource, *names)
+
+    monkeypatch.setattr(director, "_demand_rebase", spy)
+
+    assert update(director, resource_id) is True
+    if expected is None:
+        assert calls == []
+    else:
+        assert calls == [(resource_id, expected)]
+
+
+def test_service_lifecycle_writes_do_not_call_demand_rebase(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ECS creation/task-start/termination lifecycle writes leave demand baselines alone."""
+    director = FluxDirector(
+        scenario=ScenarioConfig.model_validate(_MINIMAL_SCENARIO), output_dir=tmp_path
+    )
+    calls: list[tuple[str, tuple[str, ...]]] = []
+    original = director._demand_rebase
+
+    def spy(resource: Resource, *names: str) -> None:
+        calls.append((resource.id, names))
+        original(resource, *names)
+
+    monkeypatch.setattr(director, "_demand_rebase", spy)
+    resource_id = director.create_ecs_service(
+        cluster_name="cluster",
+        service_name="service",
+        task_definition="task:1",
+        desired_count=1,
+        launch_type="FARGATE",
+        cpu="256",
+        memory="512",
+        account_id=_ACCOUNT,
+        region=_REGION,
+    )
+    director.env.run(until=director.env.now + 1000)
+    service = director.world.get_resource(resource_id)
+    assert service is not None
+    assert service.running_count == 1
+    assert calls == []
+
+    assert director.delete_ecs_service(resource_id) is True
+    director.env.run(until=director.env.now + 1000)
+    assert calls == []
+
+
+def test_demand_rebase_marks_existing_state_and_notifies_observers(tmp_path: Path) -> None:
+    """The hook flags only existing state, guards empty names and tolerates bare observers."""
+    from curgen.director.demand import DemandState
+
+    director = FluxDirector(
+        scenario=ScenarioConfig.model_validate(_MINIMAL_SCENARIO), output_dir=tmp_path
+    )
+    resource_id = director.create_sqs_queue(queue_name="queue", account_id=_ACCOUNT, region=_REGION)
+    resource = director.world.get_resource(resource_id)
+    assert resource is not None
+    state = DemandState(
+        baseline=100.0,
+        origin=100.0,
+        last_set=60.0,
+        last_block=datetime(2024, 1, 1, tzinfo=UTC),
+    )
+    director._demand_state[resource_id] = {"monthly_requests": state}
+
+    class BareObserver:
+        pass
+
+    class RecordingObserver:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, tuple[str, ...]]] = []
+
+        def on_demand_rebase(self, resource: Resource, names: tuple[str, ...]) -> None:
+            self.calls.append((resource.id, names))
+
+    bare = BareObserver()
+    recording = RecordingObserver()
+    director.add_observer(bare)  # type: ignore[arg-type]
+    director.add_observer(recording)  # type: ignore[arg-type]
+
+    director._demand_rebase(resource)
+    assert recording.calls == []
+    assert state.rebase is False
+
+    director._demand_rebase(resource, "monthly_requests", "not_tracked")
+    assert state.rebase is True
+    assert "not_tracked" not in director._demand_state[resource_id]
+    assert recording.calls == [(resource_id, ("monthly_requests", "not_tracked"))]
+
+    recording.calls.clear()
+    state.rebase = False
+    director._suppress_notifications = True
+    director._demand_rebase(resource, "monthly_requests")
+    assert state.rebase is True
+    assert recording.calls == []
+
+
+# ---------------------------------------------------------------------------
 # The hand-maintained attribute table
 # ---------------------------------------------------------------------------
 

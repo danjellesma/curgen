@@ -773,6 +773,36 @@ class GroundTruthObserver(Observer):
         baseline_cost, hourly_cost = self._demand_hourly_costs(resource, baselines)
         self._demand_variation[resource.id] = hourly_cost - baseline_cost
 
+    def on_demand_rebase(self, resource: Resource, attribute_names: Sequence[str]) -> None:
+        """Adopt explicitly supplied scripted attribute values as new demand baselines.
+
+        Called by the director right after an ``update_*`` handler writes a demand-owned
+        attribute, before the handler's own notification. Comparing current values with the
+        last demand-written value misses a write equal to that value, so the hook names the
+        attributes the caller supplied instead. Only attributes already tracked for this
+        resource are updated; no event record is emitted here.
+
+        Args:
+            resource: The resource whose metered attributes were written.
+            attribute_names: The demand-owned attributes the update explicitly supplied.
+        """
+        attributes = self._demand_attribute_state.get(resource.id)
+        if attributes is None:
+            return
+        changed = False
+        for name in attribute_names:
+            if name not in attributes:
+                continue
+            current = float(getattr(resource, name))
+            if attributes[name] != (current, current):
+                attributes[name] = (current, current)
+                changed = True
+        if not changed:
+            return
+        baselines = {name: values[0] for name, values in attributes.items()}
+        baseline_cost, hourly_cost = self._demand_hourly_costs(resource, baselines)
+        self._demand_variation[resource.id] = hourly_cost - baseline_cost
+
     def _demand_variation_total(self) -> float:
         """Sum the cached demand variation of every billable resource.
 

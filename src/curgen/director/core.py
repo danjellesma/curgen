@@ -352,6 +352,35 @@ class DirectorCoreMixin:
                 # An observer written against the original two-argument hook keeps working.
                 observer.on_demand_change(resource, timestamp)
 
+    def _demand_rebase(self, resource: Resource, *attribute_names: str) -> None:
+        """Mark demand-owned attributes explicitly written by a scripted update for re-basing.
+
+        Demand normally infers that a scripted ``update_*`` moved an attribute by comparing its
+        current value with ``DemandState.last_set``. That misses an update which writes exactly
+        the value demand last wrote, so update handlers call this immediately after writing the
+        attributes the caller supplied. Only existing state is flagged -- no state is created
+        for a resource or attribute the demand process has not priced yet -- and the flag is
+        consumed by the next demand pass (which re-captures the written value as the baseline).
+
+        Args:
+            resource: The resource whose metered attributes were written.
+            attribute_names: The demand-owned attributes the update explicitly supplied.
+        """
+        if not attribute_names:
+            return
+        states = self._demand_state.get(resource.id)
+        if states is not None:
+            for name in attribute_names:
+                state = states.get(name)
+                if state is not None:
+                    state.rebase = True
+        if self._suppress_notifications:
+            return
+        for observer in self.observers:
+            hook = getattr(observer, "on_demand_rebase", None)
+            if hook is not None:
+                hook(resource, attribute_names)
+
     def _notify_commitment_event(
         self, event_type: str, commitment: Commitment, timestamp: datetime
     ) -> None:

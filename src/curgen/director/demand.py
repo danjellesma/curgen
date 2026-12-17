@@ -150,12 +150,16 @@ class DemandState:
             tick whose block has not moved can skip the attribute entirely instead of
             recomputing an identical value. Storage compares only its date (bytes grow once per
             UTC day, not once per block); ``None`` means nothing has been recomputed yet.
+        rebase: Set by :meth:`DirectorCoreMixin._demand_rebase` when a scripted ``update_*``
+            explicitly wrote this attribute, even if the value equals ``last_set``. The next
+            recompute adopts the current value as the new baseline and clears the flag.
     """
 
     baseline: float
     origin: float
     last_set: float
     last_block: datetime | None
+    rebase: bool = False
 
 
 #: How far the per-day storage jitter can pull the growth curve, as a fraction of the policy's
@@ -273,9 +277,12 @@ class DemandDirectorMixin(DirectorCoreMixin):
             changed it since. Elastic attributes require the same block start; storage
             attributes only the same UTC date, because bytes grow once a day. A value that
             differs from ``state.last_set`` means a scripted ``update_*`` moved the attribute,
-            so it is *not* up to date and the next pass re-bases on the new value.
+            so it is *not* up to date and the next pass re-bases on the new value. A flagged
+            state is likewise stale even if its value still equals ``last_set``.
         """
         if state is None or state.last_block is None:
+            return False
+        if state.rebase:
             return False
         if row.kind == "storage":
             if state.last_block.date() != block_start.date():
@@ -319,7 +326,7 @@ class DemandDirectorMixin(DirectorCoreMixin):
                 return False, None
             # A scripted event that resized the bucket is the new baseline; otherwise grow
             # yesterday's baseline by one day of storage trend.
-            if state is None or current != state.last_set:
+            if state is None or current != state.last_set or state.rebase:
                 origin = current
                 baseline = current
             else:
@@ -337,7 +344,11 @@ class DemandDirectorMixin(DirectorCoreMixin):
         else:
             # Adopt a value something else set (a scripted update) as the new baseline rather
             # than compounding this block's factor onto it.
-            baseline = current if state is None or current != state.last_set else state.baseline
+            baseline = (
+                current
+                if state is None or current != state.last_set or state.rebase
+                else state.baseline
+            )
             factor = demand_factor(
                 policy,
                 self.scenario.seed,

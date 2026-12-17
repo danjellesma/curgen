@@ -30,7 +30,7 @@ import pytest
 from curgen.director import FluxDirector
 from curgen.director.demand import DEMAND_ATTRIBUTES
 from curgen.observers.ground_truth import GroundTruthObserver
-from curgen.scenario import load_scenario
+from curgen.scenario import ScenarioConfig, load_scenario
 from tests.test_demand import SEED, WEEK_HOURS, WEEK_START
 
 _HEADER = f"""\
@@ -409,6 +409,58 @@ class TestZeroVariation:
             assert "demand_variation_cost" in checkpoint
             assert checkpoint["demand_variation_cost"] == 0.0
         assert _demand_records(run) == []
+
+
+def test_on_demand_rebase_adopts_supplied_baselines_without_writing_an_event(
+    tmp_path: Path,
+) -> None:
+    """The rebase hook updates ground-truth baselines immediately and emits no record."""
+    scenario = ScenarioConfig.model_validate(
+        {
+            "seed": SEED,
+            "company": "Test Corp",
+            "simulation": {
+                "start_date": f"{WEEK_START}Z",
+                "duration_hours": 24,
+                "accounts": [
+                    {"id": "123456789012", "name": "Production", "regions": ["us-east-1"]}
+                ],
+            },
+            "scripted_events": [],
+        }
+    )
+    output = tmp_path / "run"
+    director = FluxDirector(scenario=scenario, output_dir=output)
+    queue_id = director.create_sqs_queue(
+        queue_name="queue", account_id="123456789012", region="us-east-1"
+    )
+    director.env.run(until=director.env.now + 100)
+    queue = director.world.get_resource(queue_id)
+    assert queue is not None
+    queue.monthly_requests = 600
+    observer = GroundTruthObserver(
+        output_dir=output,
+        world_state=director.world,
+        pricing_loader=director.pricing_loader,
+    )
+    observer._demand_attribute_state[queue_id] = {"monthly_requests": (1000.0, 600.0)}
+    observer._demand_variation[queue_id] = -1.0
+
+    observer.on_demand_rebase(queue, ("monthly_requests", "not_tracked"))
+    assert observer._demand_attribute_state[queue_id] == {"monthly_requests": (600.0, 600.0)}
+    assert observer._demand_variation[queue_id] == pytest.approx(0.0)
+    assert not (output / "ground_truth").exists()
+
+    # A resource with no tracked demand attributes is a no-op.
+    other_id = director.create_sqs_queue(
+        queue_name="other", account_id="123456789012", region="us-east-1"
+    )
+    other = director.world.get_resource(other_id)
+    assert other is not None
+    observer.on_demand_rebase(other, ("monthly_requests",))
+    assert other_id not in observer._demand_attribute_state
+    assert other_id not in observer._demand_variation
+    assert not (output / "ground_truth").exists()
 
 
 def test_legacy_two_argument_demand_hook_still_called() -> None:
