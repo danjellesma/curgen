@@ -873,10 +873,19 @@ class TestCUR2:
         ]
 
     def test_identity_ids_stay_unique_across_the_run(self, shipped_run: Path) -> None:
-        ((total, distinct),) = _cur(
-            shipped_run, "SELECT count(*), count(DISTINCT identity_line_item_id) FROM cur"
+        rows = _cur(
+            shipped_run,
+            "SELECT BILLING_PERIOD, identity_line_item_id FROM cur "
+            "ORDER BY BILLING_PERIOD, identity_line_item_id",
         )
-        assert total == distinct
+        by_period: dict[str, list[str]] = {}
+        for period, line_id in rows:
+            by_period.setdefault(period, []).append(line_id)
+        assert set(by_period) >= {"2024-01", "2024-02"}
+        for period, ids in by_period.items():
+            assert ids == [f"{period}-{ordinal:09d}" for ordinal in range(1, len(ids) + 1)]
+        all_ids = [line_id for ids in by_period.values() for line_id in ids]
+        assert len(set(all_ids)) == len(all_ids)
         ((period_rows,),) = _cur(
             shipped_run,
             "SELECT count(*) FROM cur WHERE line_item_line_item_type IN "

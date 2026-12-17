@@ -346,10 +346,18 @@ class TestCUR2:
         assert rows == [(74, True, True, True, True)]
 
     def test_rows_are_numbered_uniquely(self, run_dir: Path) -> None:
-        ((total, distinct),) = _cur(
-            run_dir, "SELECT count(*), count(DISTINCT identity_line_item_id) FROM cur"
+        rows = _cur(
+            run_dir,
+            "SELECT BILLING_PERIOD, identity_line_item_id FROM cur "
+            "ORDER BY BILLING_PERIOD, identity_line_item_id",
         )
-        assert total == distinct
+        by_period: dict[str, list[str]] = {}
+        for period, line_id in rows:
+            by_period.setdefault(period, []).append(line_id)
+        for period, ids in by_period.items():
+            assert ids == [f"{period}-{ordinal:09d}" for ordinal in range(1, len(ids) + 1)]
+        all_ids = [line_id for ids in by_period.values() for line_id in ids]
+        assert len(set(all_ids)) == len(all_ids)
 
     def test_without_commitments(self, tmp_path: Path) -> None:
         """The on-demand fast path bills the same Marketplace rows."""

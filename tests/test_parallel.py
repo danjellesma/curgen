@@ -2,9 +2,9 @@
 
 The CUR 2.0 and FOCUS renderers hand row chunks to worker threads
 (:mod:`curgen.parallel`). The contract is that the worker count never changes a
-byte of output, so the end-to-end test renders a run large enough to need
-several chunks per billing period with one worker and with four, and compares
-every Parquet file.
+byte of output, so the end-to-end test renders a run spanning three billing
+periods, large enough to need several chunks per period, with one worker and
+with four, and compares every Parquet file.
 """
 
 from __future__ import annotations
@@ -93,7 +93,11 @@ class TestOrderedMap:
 
 
 def _run(output: Path, jobs: int) -> Path:
-    """Run the ``startup`` preset with CUR 2.0 and FOCUS output; return the run directory."""
+    """Run the ``startup`` preset for three billing periods; return the run directory.
+
+    The preset starts on 2026-10-01, so 62 days runs through 2026-12-01 and
+    spans 2026-10, 2026-11 and 2026-12.
+    """
     code = run_simulation(
         str(resolve_preset("startup")),
         str(output),
@@ -102,6 +106,7 @@ def _run(output: Path, jobs: int) -> Path:
         ground_truth=False,
         focus=True,
         jobs=jobs,
+        days=62,
     )
     assert code == 0
     (run_dir,) = output.iterdir()
@@ -111,12 +116,19 @@ def _run(output: Path, jobs: int) -> Path:
 def test_worker_count_does_not_change_output(tmp_path: Path) -> None:
     """One worker and four workers write byte-identical CUR 2.0 and FOCUS files.
 
-    A ``startup`` month bills more rows than one render chunk, so each period is
-    split across several chunks and the threaded path really runs out of order.
+    The 62-day ``startup`` run spans three billing periods, and each of the
+    first two bills more rows than one render chunk, so the periods are split
+    across several chunks and the threaded path really runs out of order within
+    and across periods.
     """
     serial = _run(tmp_path / "serial", jobs=1)
     threaded = _run(tmp_path / "threaded", jobs=4)
 
+    assert [f.parent.name for f in cur2_parquet_files(serial)] == [
+        "BILLING_PERIOD=2026-10",
+        "BILLING_PERIOD=2026-11",
+        "BILLING_PERIOD=2026-12",
+    ]
     serial_files = cur2_parquet_files(serial) + focus_parquet_files(serial)
     threaded_files = cur2_parquet_files(threaded) + focus_parquet_files(threaded)
     assert [f.relative_to(serial) for f in serial_files] == [

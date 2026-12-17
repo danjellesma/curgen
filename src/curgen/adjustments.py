@@ -391,6 +391,33 @@ class BaseCostAccumulator:
         if resource_id:
             self.resources.add((account_id, product_code, resource_id))
 
+    def merge(self, other: BaseCostAccumulator) -> None:
+        """Fold another accumulator's buckets and billed resources into this one.
+
+        Keys include ``period_start`` (and ``usage_date``), so per-period
+        accumulators have disjoint keys: a missing bucket copies the other's
+        exact ``Decimal`` charge and eligible values, and an existing one adds
+        them with exact ``Decimal`` addition. Merging therefore yields the same
+        totals as adding every charge directly to this accumulator, regardless
+        of how the work was split across threads. Callers serialize merges into
+        a shared accumulator (CUR 2.0 orders its period tails with events, so
+        only one period touches the run-wide accumulator at a time); no lock is
+        needed when that ordering holds.
+
+        Args:
+            other: The accumulator to merge from. Its dict and set are not
+                modified, and its ``Decimal`` values are immutable, so copying
+                them is safe.
+        """
+        for key, (charge, eligible) in other.costs.items():
+            bucket = self.costs.get(key)
+            if bucket is None:
+                self.costs[key] = [charge, eligible]
+            else:
+                bucket[0] += charge
+                bucket[1] += eligible
+        self.resources.update(other.resources)
+
 
 def validate_refund_resources(
     adjustments: ResolvedAdjustments, billed: Iterable[tuple[str, str, str]]

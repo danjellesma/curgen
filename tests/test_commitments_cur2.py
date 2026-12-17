@@ -865,7 +865,7 @@ class TestDeterminismAndNetColumns:
             events=[_launch(count=2)],
         )
 
-    def test_two_runs_are_identical_and_ids_are_contiguous(self, tmp_path: Path) -> None:
+    def test_two_runs_are_identical_and_ids_are_month_prefixed(self, tmp_path: Path) -> None:
         scenario = self._scenario()
         first = _run(tmp_path, scenario, name="first")
         second = _run(tmp_path, scenario, name="second")
@@ -873,13 +873,14 @@ class TestDeterminismAndNetColumns:
         assert read_cur2_table(first).equals(read_cur2_table(second))
 
         ids = [
-            int(row[0])
+            row[0]
             for row in _rows(
                 first,
-                "SELECT identity_line_item_id FROM read_parquet('{p}')",
+                "SELECT identity_line_item_id FROM read_parquet('{p}') "
+                "ORDER BY identity_line_item_id",
             )
         ]
-        assert sorted(ids) == list(range(1, len(ids) + 1))
+        assert ids == [f"2024-01-{ordinal:09d}" for ordinal in range(1, len(ids) + 1)]
         assert _scalar(
             first,
             "SELECT count(DISTINCT identity_line_item_id) FROM read_parquet('{p}')",

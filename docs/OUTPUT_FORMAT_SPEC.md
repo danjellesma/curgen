@@ -92,7 +92,7 @@ AWS bills by calendar month, and so does CURGen:
 - **Row placement.** A row belongs to the month its `line_item_usage_start_date` falls in. Rows are hourly and months start on the hour, so no row spans two months.
 - **`bill_billing_period_start_date` / `bill_billing_period_end_date`.** These are the full calendar month (first of the month 00:00 UTC to the first of the next month), even when the run covers only part of it.
 - **`bill_invoice_id`.** This is `curgen-<seed>-<YYYYMM>`, one invoice per month.
-- **`identity_line_item_id`.** IDs run `1..n` across the whole run, in month order, so a union of all months has no duplicate IDs.
+- **`identity_line_item_id`.** IDs are `<YYYY-MM>-<9-digit ordinal>` (for example `2026-11-000000001`), restarting at `1` in each billing period in file row order. IDs are unique within a period, and the month prefix keeps them unique across the whole run; this matches AWS's per-partition uniqueness.
 
 Each `curgen-cur2-Manifest.json` holds:
 
@@ -126,7 +126,7 @@ Off by default (`--fidelity full`). Turn it on with `--fidelity aggregated` or w
 
 ### Rendering Model
 
-`CUR2Observer` is **ledger-driven**, not event-driven: `on_state_change`, `on_hour_boundary`, and `on_tag_change` are no-ops. The director closes every open billing interval at simulation end. Only then does `finalize()` render the closed-interval ledger, one billing period at a time. Within a period it emits daily rollups first (when aggregating), then hourly rows one window of hours at a time. Each block is rendered 65,536 rows at a time and streamed to that month's file. No step holds the whole run's hourly rows at once.
+`CUR2Observer` is **ledger-driven**, not event-driven: `on_state_change`, `on_hour_boundary`, and `on_tag_change` are no-ops. The director closes every open billing interval at simulation end. Only then does `finalize()` render the closed-interval ledger per billing period. With `--jobs` above 1, several periods render and write their own files concurrently on worker threads (submitted in period order), while one worker keeps the sequential loop. Within a period it still emits daily rollups first (when aggregating), then hourly rows one window of hours at a time. Each block is rendered 65,536 rows at a time and streamed to that month's file. Each concurrent period holds its own bounded writer and render buffers, but no step holds the whole run's hourly rows at once.
 
 ### Schema
 
@@ -234,7 +234,7 @@ A scenario's `credits`, `refunds` and `tax` (see [Scenarios](scenarios.md#credit
 | `Refund` | null | `Refund` | One hour on the refund's date | Negative: the refunded amount |
 | `Tax` | The declared tax type (`VAT`, `USSalesTax`, `GST`, ...) | `Anniversary` | The billing period clipped to the run | Positive: `rate` times the period's net base |
 
-Every cost column (`line_item_unblended_cost`, `line_item_blended_cost`, `line_item_net_unblended_cost`) holds the same signed amount, with the matching `*_rate` columns formatted like any other row and `line_item_usage_amount` `1`. `pricing_public_on_demand_cost` is `0`: nothing was consumed at list price. `pricing_term` and `pricing_unit` are null. `line_item_line_item_description` is the credit or refund name, or `<tax_type> on <billing entity> charges` for tax. `line_item_product_code`/`product_servicecode` is the product code the adjustment belongs to, and `bill_billing_entity` matches the entity taxed, so a tax row on Marketplace charges keeps the listing's seller as `line_item_legal_entity`. A refund that declares `resource_id` carries it as `line_item_resource_id`; all other adjustment rows leave it null. `identity_line_item_id` continues the run's numbering, so it stays unique.
+Every cost column (`line_item_unblended_cost`, `line_item_blended_cost`, `line_item_net_unblended_cost`) holds the same signed amount, with the matching `*_rate` columns formatted like any other row and `line_item_usage_amount` `1`. `pricing_public_on_demand_cost` is `0`: nothing was consumed at list price. `pricing_term` and `pricing_unit` are null. `line_item_line_item_description` is the credit or refund name, or `<tax_type> on <billing entity> charges` for tax. `line_item_product_code`/`product_servicecode` is the product code the adjustment belongs to, and `bill_billing_entity` matches the entity taxed, so a tax row on Marketplace charges keeps the listing's seller as `line_item_legal_entity`. A refund that declares `resource_id` carries it as `line_item_resource_id`; all other adjustment rows leave it null. `identity_line_item_id` continues its period's ordinal sequence with the same month prefix, so it stays unique across the run.
 
 Credits are applied to *credit-eligible* charges only: AWS-entity usage and recurring-fee rows. Upfront fees and every Marketplace row are ineligible, and two credits never use the same charge. Tax is computed per `(account, product code, billing entity)` on the period's charges after credits and refunds; a key whose net base is zero or negative gets no tax row, and several tax entries tax the same base independently.
 

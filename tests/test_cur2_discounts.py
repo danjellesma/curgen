@@ -292,7 +292,7 @@ class TestDiscountedUsageRows:
 
         ids = table.column("identity_line_item_id").to_pylist()
         assert len(set(ids)) == len(ids)
-        assert ids == [str(index) for index in range(1, len(ids) + 1)]
+        assert ids == [f"2024-01-{index:09d}" for index in range(1, len(ids) + 1)]
 
     def test_gross_to_net_reconciliation_adds_up(self, tmp_path: Path) -> None:
         """Net equals gross, and both are 90% of the same run without a discount."""

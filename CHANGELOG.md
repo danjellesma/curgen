@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Concurrent billing periods
+
+- **CUR 2.0 writes several months at once.** Each calendar month's file is rendered and written
+  by its own worker, so the single-threaded Parquet encoder no longer serializes a long run. The
+  `--jobs` budget is split between months and the chunk pool inside each month, keeping the total
+  at `--jobs` threads: a one-month run renders its chunks on every worker, a year-long run writes
+  four months at once. Credits, refunds, tax and the support fee are still computed strictly in
+  month order (each month accumulates its own charges, then waits for the previous month's tail),
+  so their amounts are unchanged. Output is byte-identical for every `--jobs` value.
+- **Breaking output change: `identity_line_item_id` restarts each month.** It was a run-wide
+  `1..n` integer; it is now `<YYYY-MM>-<9-digit ordinal>`, for example `2026-11-000000001`,
+  numbered in file row order across every row type in the month (usage, discount, commitment,
+  split cost, Marketplace, adjustment and support rows). The month prefix keeps IDs unique across
+  the run, and per-month numbering matches AWS, which only promises uniqueness within a billing
+  period. Consumers that parse the old integer IDs need updating. Every other column is unchanged:
+  the golden fixture differs only in this column.
+- **Effect.** On the `medium` preset over 365 days (8 cores, default 4 workers, no ground truth),
+  the write phase dropped from 2m36s to 1m42s, and peak RSS rose from 6.7 GB to 8.9 GB because
+  four months each hold a Parquet row group of buffered rows.
+
 ### Seasonality and trend
 
 - **Long-term demand variation.** `demand.seasonality` selects a yearly `profile` (`none`,

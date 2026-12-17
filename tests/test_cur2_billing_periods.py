@@ -6,8 +6,9 @@ Layout, mirroring the AWS CUR 2.0 export::
     cur2/metadata/BILLING_PERIOD=YYYY-MM/curgen-cur2-Manifest.json
 
 A row belongs to the month its usage starts in; ``bill_billing_period_*`` are
-that month's bounds and ``bill_invoice_id`` is per month. Line item IDs run
-``1..n`` across the whole run, so the union of months has no duplicates.
+that month's bounds and ``bill_invoice_id`` is per month. Line item IDs are
+per-period ordinals ``YYYY-MM-000000001`` that restart each month, so the
+month prefix keeps the union of months duplicate-free.
 """
 
 from __future__ import annotations
@@ -135,9 +136,13 @@ class TestPartitionedLayout:
         assert set(jan.column("bill_invoice_id").to_pylist()) == {"curgen-42-202401"}
         assert set(feb.column("bill_invoice_id").to_pylist()) == {"curgen-42-202402"}
 
-    def test_line_item_ids_are_unique_across_months(self, tmp_path: Path) -> None:
+    def test_line_item_ids_restart_per_month_and_stay_unique(self, tmp_path: Path) -> None:
         table = read_cur2_table(_run(tmp_path, FEB - timedelta(hours=4), 8))
-        assert table.column("identity_line_item_id").to_pylist() == [str(i) for i in range(1, 9)]
+        ids = table.column("identity_line_item_id").to_pylist()
+        assert ids == [f"2024-01-{i:09d}" for i in range(1, 5)] + [
+            f"2024-02-{i:09d}" for i in range(1, 5)
+        ]
+        assert len(set(ids)) == len(ids)
 
     def test_run_ending_at_month_end_writes_one_partition(self, tmp_path: Path) -> None:
         run = _run(tmp_path, FEB - timedelta(hours=4), 4)

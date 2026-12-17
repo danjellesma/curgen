@@ -225,7 +225,9 @@ class TestDailyRows:
             24 * hourly[0]["line_item_unblended_cost"]
         )
         assert daily[0]["line_item_unblended_rate"] == hourly[0]["line_item_unblended_rate"]
-        assert [r["identity_line_item_id"] for r in rows] == [str(i) for i in range(1, 27)]
+        assert [r["identity_line_item_id"] for r in rows] == [
+            f"2024-01-{i:09d}" for i in range(1, 27)
+        ]
         starts = [r["line_item_usage_start_date"] for r in rows]
         assert starts == sorted(starts)
 

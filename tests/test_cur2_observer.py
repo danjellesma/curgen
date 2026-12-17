@@ -437,7 +437,7 @@ class TestBillAndIdentityColumns:
         assert pylist(table, "pricing_currency") == ["USD"] * 2
 
     def test_identity_columns_populated(self, tmp_path: Path) -> None:
-        """Line item IDs are sequential and time intervals are hourly ISO ranges."""
+        """Line item IDs are month-prefixed per-period ordinals; intervals are hourly ISO ranges."""
         resource = make_ec2("i-ident")
         world = WorldState(seed=1)
         world.add_resource(resource)
@@ -445,7 +445,10 @@ class TestBillAndIdentityColumns:
         make_observer(tmp_path, ledger, world).finalize()
 
         table = read_cur2(tmp_path)
-        assert pylist(table, "identity_line_item_id") == ["1", "2"]
+        assert pylist(table, "identity_line_item_id") == [
+            "2026-01-000000001",
+            "2026-01-000000002",
+        ]
         assert pylist(table, "identity_time_interval") == [
             "2026-01-01T00:00:00Z/2026-01-01T01:00:00Z",
             "2026-01-01T01:00:00Z/2026-01-01T02:00:00Z",

@@ -85,6 +85,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -1550,8 +1552,9 @@ def _with_discount_rows(frame: pl.DataFrame, discount: DiscountPolicy) -> pl.Dat
 
     The row is placed immediately after its charge (by interleaving on the
     frame's own order) rather than appended to the block, so ``usage_start``
-    stays non-decreasing across the file and ``identity_line_item_id``
-    assignment stays deterministic. Each discount row also inherits its charge's
+    stays non-decreasing across the file and the period's
+    ``identity_line_item_id`` ordinals are assigned in row order. Each discount
+    row also inherits its charge's
     :data:`_CREDIT_BASE_COLUMN`, which the adjustment accumulator reads to lower
     the credit-eligible amount by the discount on eligible usage only.
 
@@ -1654,9 +1657,10 @@ def _build_cur2_table(
             account ID (see :func:`curgen.scenario.resolve_payer_account_ids`).
         billing_period: The (start, end) of the billing period (sim window).
         invoice_id: Deterministic invoice ID for this run.
-        row_offset: Number of rows already emitted in prior chunks, so
-            ``identity_line_item_id`` continues ``1..n`` across the whole
-            file rather than restarting at 1 for each chunk.
+        row_offset: Number of rows already emitted in this period's earlier
+            chunks, so ``identity_line_item_id`` -- the period's
+            ``YYYY-MM-`` month prefix plus a nine-digit ordinal starting at
+            ``000000001`` in each billing period -- continues after them.
         marketplace_products: Marketplace product code -> ``(seller, product
             name)``. Rows with one of these codes bill under the AWS
             Marketplace entity with the seller as legal entity. Empty or
@@ -1795,8 +1799,13 @@ def _build_cur2_table(
         )
 
     derived = hourly.select(
-        identity_line_item_id=pl.int_range(row_offset + 1, row_offset + n + 1, dtype=pl.Int64).cast(
-            pl.Utf8
+        identity_line_item_id=pl.concat_str(
+            [
+                pl.lit(f"{period_start:%Y-%m}-"),
+                pl.int_range(row_offset + 1, row_offset + n + 1, dtype=pl.Int64)
+                .cast(pl.Utf8)
+                .str.zfill(9),
+            ]
         ),
         identity_time_interval=pl.format(
             "{}/{}",
@@ -1959,11 +1968,13 @@ def _iter_cur2_tables(
 
     Re-cuts the windows from :func:`_iter_hourly_windows` into chunks of
     exactly ``chunk_size`` rows (see :func:`_rechunk`) and threads a running
-    row offset through so ``identity_line_item_id`` stays ``1..n`` across the
-    whole run. ``tags_by_interval`` is converted to two dense per-interval
-    arrays (``user_`` for ``resource_tags``, ``resourceTags/`` for ``tags``)
-    reused by every chunk's gather; a caller rendering several periods passes
-    them in as ``tag_arrays`` so they are built once per run, not per period.
+    row offset through so ``identity_line_item_id`` -- the period's
+    ``YYYY-MM-`` month prefix plus a nine-digit ordinal starting at
+    ``000000001`` in each billing period -- continues across the period's
+    chunks. ``tags_by_interval`` is converted to two dense per-interval arrays
+    (``user_`` for ``resource_tags``, ``resourceTags/`` for ``tags``) reused by
+    every chunk's gather; a caller rendering several periods passes them in as
+    ``tag_arrays`` so they are built once per run, not per period.
 
     With ``jobs > 1`` up to ``jobs`` chunks render at once on worker threads
     (see :func:`curgen.parallel.ordered_map`). Each chunk's row offset is fixed
@@ -1980,8 +1991,10 @@ def _iter_cur2_tables(
             account ID (see :func:`curgen.scenario.resolve_payer_account_ids`).
         billing_period: The (start, end) of the billing period (sim window).
         invoice_id: Deterministic invoice ID for this run.
-        row_offset: Rows already emitted in earlier billing periods, so
-            ``identity_line_item_id`` is unique across the whole run.
+        row_offset: Rows already emitted in this period's earlier chunks. The
+            per-period month prefix and ordinal keep
+            ``identity_line_item_id`` unique across the whole run even though
+            each period restarts its ordinal at 1.
         chunk_size: Rows per rendered table; must divide the writer's
             row-group size.
         marketplace_products: Marketplace product code -> ``(seller, product
@@ -2216,8 +2229,9 @@ def _build_adjustment_table(
         payer_account_ids: Effective payer account ID keyed by member account ID.
         billing_period: The period's ``(start, exclusive end)``.
         invoice_id: The period's deterministic invoice ID.
-        row_offset: Rows already written in this period, so
-            ``identity_line_item_id`` continues the period's numbering.
+        row_offset: Rows already written in this period, so the adjustment
+            rows' ``identity_line_item_id`` ordinals continue after them under
+            the period's ``YYYY-MM-`` prefix.
         marketplace_products: Marketplace product code -> ``(seller, product
             name)``, so a tax row on a listing keeps that listing's identity.
 
@@ -2251,7 +2265,10 @@ def _build_adjustment_table(
         "bill_payer_account_name": [
             account_names.get(payer_account_ids.get(record.account_id) or "") for record in records
         ],
-        "identity_line_item_id": [str(row_offset + ordinal) for ordinal in range(1, n + 1)],
+        "identity_line_item_id": [
+            f"{period_start:%Y-%m}-{ordinal:09d}"
+            for ordinal in range(row_offset + 1, row_offset + n + 1)
+        ],
         "identity_time_interval": [
             f"{record.usage_start.strftime(_ISO_FORMAT)}/{record.usage_end.strftime(_ISO_FORMAT)}"
             for record in records
@@ -2347,8 +2364,9 @@ def _build_support_table(
         payer_account_ids: Effective payer account ID keyed by member account ID.
         billing_period: The period's ``(start, exclusive end)``.
         invoice_id: The period's deterministic invoice ID.
-        row_offset: Rows already written in this period, so
-            ``identity_line_item_id`` continues the period's numbering.
+        row_offset: Rows already written in this period, so the support row's
+            ``identity_line_item_id`` continues after them under the period's
+            ``YYYY-MM-`` prefix.
         usage_start: First hour of the charge period.
         usage_end: Exclusive end of the charge period.
 
@@ -3861,11 +3879,12 @@ class CUR2Observer(Observer):
             tags_by_interval[self._split_tag_index] = ()
             self._split_context = self._build_split_context(intervals)
 
-        rows_written = 0
         # One accumulator for the whole run: credits carry across periods, and
         # refund resource IDs are validated against every period before any
         # adjustment is written. Runs without adjustments take the untouched
-        # fast path.
+        # fast path. Concurrent period workers accumulate into their own local
+        # accumulators and merge into these run-wide ones strictly in period
+        # order (see _render_period and _with_period_tail).
         accumulator: BaseCostAccumulator | None = (
             None if self._adjustments.is_empty else BaseCostAccumulator()
         )
@@ -3882,7 +3901,115 @@ class CUR2Observer(Observer):
         # cover every interval, so rebuilding them per period cost
         # O(periods x intervals) and dominated long runs.
         tag_arrays = _cur2_tag_arrays(tags_by_interval)
-        for period in self._billing_periods:
+
+        # Split the worker budget between months and the chunk pool inside each
+        # month, so the total stays at ``self._jobs`` threads: a one-month run
+        # renders its chunks on every worker, a year-long run writes
+        # ``self._jobs`` months at once with one chunk thread each. Running both
+        # pools at full width multiplied in-flight chunks (jobs x jobs) and
+        # nearly doubled peak memory for a small speedup.
+        periods = self._billing_periods
+        period_jobs = max(1, min(self._jobs, len(periods)))
+        chunk_jobs = max(1, self._jobs // period_jobs)
+
+        if period_jobs == 1:
+            # One month at a time: keep the simple sequential loop with no
+            # cross-period coordination events.
+            for period in periods:
+                self._render_period(
+                    period,
+                    anchored=anchored,
+                    width=width,
+                    commitment_context=commitment_context,
+                    tags_by_interval=tags_by_interval,
+                    tag_arrays=tag_arrays,
+                    accumulator=accumulator,
+                    support_costs=support_costs,
+                    chunk_jobs=chunk_jobs,
+                )
+            return
+
+        # Periods are submitted in period order to the pool's FIFO work queue.
+        # Hence a period's predecessor is always already running or finished
+        # when the worker starts, so waiting on the predecessor's tail event
+        # cannot deadlock. Each worker renders and writes its own period file
+        # while the previous period's tail is already done; the only shared
+        # state is the run-wide accumulators and self._adjustment_state, which
+        # are touched strictly in period order after the wait.
+        tail_done = [threading.Event() for _ in periods] if needs_billing else []
+        with ThreadPoolExecutor(
+            max_workers=period_jobs, thread_name_prefix="curgen-period"
+        ) as pool:
+            futures = [
+                pool.submit(
+                    self._render_period,
+                    period,
+                    anchored=anchored,
+                    width=width,
+                    commitment_context=commitment_context,
+                    tags_by_interval=tags_by_interval,
+                    tag_arrays=tag_arrays,
+                    accumulator=accumulator,
+                    support_costs=support_costs,
+                    wait_for=tail_done[index - 1] if tail_done and index > 0 else None,
+                    signal=tail_done[index] if tail_done else None,
+                    chunk_jobs=chunk_jobs,
+                )
+                for index, period in enumerate(periods)
+            ]
+            for future in futures:
+                future.result()
+
+    def _render_period(
+        self,
+        period: tuple[datetime, datetime],
+        *,
+        anchored: pl.DataFrame,
+        width: timedelta,
+        commitment_context: _CommitmentRenderContext | None,
+        tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
+        tag_arrays: tuple[pa.Array[Any], pa.Array[Any]],
+        accumulator: BaseCostAccumulator | None,
+        support_costs: BaseCostAccumulator | None,
+        wait_for: threading.Event | None = None,
+        signal: threading.Event | None = None,
+        chunk_jobs: int = 1,
+    ) -> None:
+        """Render and write one billing period's data file and manifest.
+
+        The period streams its usage rows through ``_iter_cur2_tables`` with
+        ``jobs=chunk_jobs``, this period's share of the worker budget (see
+        :meth:`finalize`). The output is byte-identical to a serial run. When the scenario has adjustments or a support plan,
+        charges are folded into local accumulators for this period and folded
+        into the run-wide ones in the period's tail (see
+        :meth:`_with_period_tail`).
+
+        Args:
+            period: The billing period's ``(start, exclusive end)``.
+            anchored: Anchored intervals with a ``tag_set`` column.
+            width: Hourly window width.
+            commitment_context: Commitment rendering state, or ``None`` for the
+                zero-commitment fast path.
+            tags_by_interval: Filtered, sorted customer tags keyed by
+                ``interval_idx``.
+            tag_arrays: Pre-built per-interval tag arrays shared by all periods.
+            accumulator: The run-wide adjustment accumulator, or ``None`` when
+                no adjustments are declared.
+            support_costs: The run-wide gross-charge accumulator, or ``None``
+                when no support plan is declared.
+            wait_for: The predecessor period's tail-complete event, or ``None``
+                for the first period or the sequential path.
+            signal: This period's tail-complete event, or ``None`` for the
+                sequential path. Always set in ``finally`` so an error cannot
+                leave a successor blocked forever.
+            chunk_jobs: Worker threads rendering this period's chunks.
+        """
+        try:
+            # Local accumulators keep the streaming pass independent of other
+            # periods; their keys include period_start, so merging them into
+            # the run-wide accumulators is exact and order-independent.
+            local_accumulator = None if accumulator is None else BaseCostAccumulator()
+            local_support_costs = None if support_costs is None else BaseCostAccumulator()
             blocks = self._period_rows(
                 anchored, period, width, commitment_context=commitment_context
             )
@@ -3891,14 +4018,17 @@ class CUR2Observer(Observer):
                 # discounts, before chunking, so window and row-group sizing
                 # see the rows they will actually write.
                 blocks = (_with_discount_rows(block, self._discount) for block in blocks)
-            if needs_billing:
+            if local_accumulator is not None or local_support_costs is not None:
                 # Accumulate the interleaved blocks, so the base the adjustments
                 # are computed from is the gross charge plus the negative
                 # discount row that offsets it -- the charge after discount,
                 # exactly as FOCUS bills it -- while the support fee base keeps
                 # the gross charge with the discount rows filtered out.
                 blocks = self._accumulating_frames(
-                    blocks, accumulator, period, support_costs=support_costs
+                    blocks,
+                    local_accumulator,
+                    period,
+                    support_costs=local_support_costs,
                 )
             tables = _iter_cur2_tables(
                 blocks,
@@ -3907,21 +4037,28 @@ class CUR2Observer(Observer):
                 payer_account_ids=self._payer_account_ids,
                 billing_period=period,
                 invoice_id=self.invoice_id(period[0]),
-                row_offset=rows_written,
+                row_offset=0,
                 marketplace_products=self._marketplace_products,
                 discount=self._discount,
                 tag_arrays=tag_arrays,
-                jobs=self._jobs,
+                jobs=chunk_jobs,
             )
-            if needs_billing:
+            if local_accumulator is not None or local_support_costs is not None:
                 tables = self._with_period_tail(
                     tables,
                     accumulator,
                     period,
-                    row_offset=rows_written,
+                    row_offset=0,
                     support_costs=support_costs,
+                    local_accumulator=local_accumulator,
+                    local_support_costs=local_support_costs,
+                    wait_for=wait_for,
+                    signal=signal,
                 )
-            rows_written += self._write_period(period, tables)
+            self._write_period(period, tables)
+        finally:
+            if signal is not None:
+                signal.set()
 
     def _accumulating_frames(
         self,
@@ -3935,11 +4072,13 @@ class CUR2Observer(Observer):
 
         Args:
             frames: The period's row blocks from :meth:`_period_rows`.
-            accumulator: The run's adjustment accumulator, or ``None`` when the
+            accumulator: The period's adjustment accumulator (merged into the
+                run-wide one by :meth:`_with_period_tail`), or ``None`` when the
                 scenario declares no adjustments.
             period: The period those blocks belong to.
-            support_costs: The gross-charge accumulator the support fee base
-                reads, or ``None`` when the scenario declares no support plan.
+            support_costs: The period's gross-charge accumulator the support
+                fee base reads, or ``None`` when the scenario declares no
+                support plan.
 
         Yields:
             The same blocks, in order.
@@ -3963,6 +4102,10 @@ class CUR2Observer(Observer):
         *,
         row_offset: int,
         support_costs: BaseCostAccumulator | None,
+        local_accumulator: BaseCostAccumulator | None = None,
+        local_support_costs: BaseCostAccumulator | None = None,
+        wait_for: threading.Event | None = None,
+        signal: threading.Event | None = None,
     ) -> Iterator[pa.Table]:
         """Yield a period's rendered tables, then its adjustment and support rows.
 
@@ -3971,18 +4114,37 @@ class CUR2Observer(Observer):
         written after them, so the file keeps its usage-first order. The period's
         AWS Support charge follows the adjustment rows for the same reason: its
         fee base is every charge the period billed. Their identity IDs continue
-        the period's numbering, which is known exactly because the tables are
-        consumed here.
+        the period's month-prefixed ordinals, which are known exactly because
+        the tables are consumed here.
+
+        In the concurrent path, the tail waits for the predecessor period's
+        tail to finish, merges this period's local accumulators into the
+        run-wide ones, computes the tail tables, yields them, and only then
+        signals the successor -- after the tail tables have been handed to the
+        writer stream, so the writer's final flush and close can overlap with
+        the next period's tail. Per-period accumulation is exact because
+        :class:`~curgen.adjustments.BaseCostAccumulator` keys include
+        ``period_start`` and ``usage_date``, each period sums its routes in the
+        same order as before, and ``compute_adjustments`` /
+        ``compute_period_support`` filter by ``period_start``.
 
         Args:
             tables: The period's rendered tables, in row order.
-            accumulator: The run's adjustment accumulator, already fed with
-                this period's charges, or ``None`` when no adjustments are
-                declared.
+            accumulator: The run-wide adjustment accumulator, or ``None`` when
+                no adjustments are declared.
             period: The period's ``(start, exclusive end)``.
-            row_offset: Rows written in earlier periods.
-            support_costs: The gross-charge accumulator, already fed with this
-                period's charges, or ``None`` when no support plan is declared.
+            row_offset: Rows already written earlier in this period's file.
+            support_costs: The run-wide gross-charge accumulator, or ``None``
+                when no support plan is declared.
+            local_accumulator: This period's local adjustment accumulator to
+                merge before computing, or ``None``.
+            local_support_costs: This period's local gross-charge accumulator
+                to merge before computing, or ``None``.
+            wait_for: The predecessor period's tail-complete event to wait on
+                before touching shared tail state, or ``None`` for the first
+                period or the sequential path.
+            signal: This period's tail-complete event, set after the tail
+                tables have been handed to the caller (or on error/close).
 
         Yields:
             The period's tables, then one adjustment table when the period has
@@ -3990,59 +4152,79 @@ class CUR2Observer(Observer):
             declared.
         """
         written = 0
-        for table in tables:
-            written += table.num_rows
-            yield table
-        next_row = row_offset + written
-        period_records: Sequence[AdjustmentRecord] = []
-        if accumulator is not None:
-            period_records, self._adjustment_state = compute_adjustments(
-                self._adjustments,
-                period_start=period[0],
-                period_end=period[1],
-                run_start=self._sim_start,
-                run_end=self._sim_end,
-                costs=accumulator.costs,
-                state=self._adjustment_state,
-            )
-            if period_records:
-                adjustment_table = _build_adjustment_table(
-                    period_records,
-                    account_names=self._account_names,
-                    payer_account_ids=self._payer_account_ids,
-                    billing_period=period,
-                    invoice_id=self.invoice_id(period[0]),
-                    row_offset=next_row,
-                    marketplace_products=self._marketplace_products,
+        try:
+            for table in tables:
+                written += table.num_rows
+                yield table
+            next_row = row_offset + written
+            if wait_for is not None:
+                wait_for.wait()
+            # Shared tail state is only touched after the predecessor signaled,
+            # so access is strictly in period order without a lock. Keys include
+            # period_start, so per-period accumulators have disjoint keys.
+            if accumulator is not None and local_accumulator is not None:
+                accumulator.merge(local_accumulator)
+            if support_costs is not None and local_support_costs is not None:
+                support_costs.merge(local_support_costs)
+            period_records: Sequence[AdjustmentRecord] = []
+            tail_tables: list[pa.Table] = []
+            if accumulator is not None:
+                period_records, self._adjustment_state = compute_adjustments(
+                    self._adjustments,
+                    period_start=period[0],
+                    period_end=period[1],
+                    run_start=self._sim_start,
+                    run_end=self._sim_end,
+                    costs=accumulator.costs,
+                    state=self._adjustment_state,
                 )
-                next_row += adjustment_table.num_rows
-                yield adjustment_table
-        if support_costs is not None:
-            # Guarded by finalize: support_costs exists only when a policy does.
-            assert self._support is not None
-            credit_total = (
-                credit_total_for_period(period_records, self._support)
-                if period_records
-                else Decimal(0)
-            )
-            charge = compute_period_support(
-                self._support,
-                costs=support_costs.costs,
-                period_start=period[0],
-                credit_total=credit_total,
-            )
-            yield _build_support_table(
-                charge,
-                self._support,
-                self._discount,
-                account_names=self._account_names,
-                payer_account_ids=self._payer_account_ids,
-                billing_period=period,
-                invoice_id=self.invoice_id(period[0]),
-                row_offset=next_row,
-                usage_start=max(period[0], self._sim_start),
-                usage_end=min(period[1], self._sim_end),
-            )
+                if period_records:
+                    adjustment_table = _build_adjustment_table(
+                        period_records,
+                        account_names=self._account_names,
+                        payer_account_ids=self._payer_account_ids,
+                        billing_period=period,
+                        invoice_id=self.invoice_id(period[0]),
+                        row_offset=next_row,
+                        marketplace_products=self._marketplace_products,
+                    )
+                    next_row += adjustment_table.num_rows
+                    tail_tables.append(adjustment_table)
+            if support_costs is not None:
+                # Guarded by finalize: support_costs exists only when a policy does.
+                assert self._support is not None
+                credit_total = (
+                    credit_total_for_period(period_records, self._support)
+                    if period_records
+                    else Decimal(0)
+                )
+                charge = compute_period_support(
+                    self._support,
+                    costs=support_costs.costs,
+                    period_start=period[0],
+                    credit_total=credit_total,
+                )
+                tail_tables.append(
+                    _build_support_table(
+                        charge,
+                        self._support,
+                        self._discount,
+                        account_names=self._account_names,
+                        payer_account_ids=self._payer_account_ids,
+                        billing_period=period,
+                        invoice_id=self.invoice_id(period[0]),
+                        row_offset=next_row,
+                        usage_start=max(period[0], self._sim_start),
+                        usage_end=min(period[1], self._sim_end),
+                    )
+                )
+            for table in tail_tables:
+                yield table
+        finally:
+            # Signal after the tail tables have been handed to the writer (or
+            # if anything failed first), never after waiting for the file flush.
+            if signal is not None:
+                signal.set()
 
     def _build_commitment_context(
         self,
