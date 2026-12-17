@@ -163,3 +163,10 @@ scripted_events:
   - {hour: 432, action: create_rds_instances, account_id: '518599455849', count: 1, db_instance_class: db.r6g.4xlarge, engine: postgres, multi_az: true, allocated_storage: 2000, tags: {team: orders, env: prod, service: orders-db, CostCenter: CC-310, stack: prod-orders, generation: v2}}
   # Day 19: the old replica goes once traffic has moved
   - {hour: 468, action: delete_rds_instances, count: 1, selector: 'resource_type=rds,tag:role=read-replica,tag:stack=prod-orders'}
+
+# Slow demand change across a year: a b2b (enterprise-buyer) seasonal shape and 2.5%/month growth of
+# request-driven usage. A 30-day run barely shows it; run with --days 365 to see it.
+demand:
+  trend_pct_per_month: 2.5
+  seasonality:
+    profile: b2b

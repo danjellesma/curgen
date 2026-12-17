@@ -96,3 +96,10 @@ scripted_events:
   - {hour: 432, action: create_api_gateways, account_id: '757662983744', count: 2, api_type: HTTP, monthly_requests: 300000000, api_name: public-api-v2, tags: {team: api, env: prod, service: public-api-v2, CostCenter: CC-710}}
   # Day 21: core tables raised ahead of a launch
   - {hour: 504, action: update_table_capacity, count: 4, selector: 'billing_mode=PROVISIONED,tag:service=core-tables,tag:env=prod', rcu: 3000, wcu: 1500}
+
+# Slow demand change across a year: a b2b (enterprise-buyer) seasonal shape and 3%/month growth of
+# request-driven usage. A 30-day run barely shows it; run with --days 365 to see it.
+demand:
+  trend_pct_per_month: 3
+  seasonality:
+    profile: b2b

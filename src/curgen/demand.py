@@ -30,11 +30,12 @@ billing-change path the interval ledger already understands.
 
 from __future__ import annotations
 
+import calendar
 import hashlib
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -50,6 +51,16 @@ _STORAGE_DOMAIN = "curgen.demand.storage"
 #: into a daily one. A fixed 30 keeps the curve smooth and deterministic; using the real length
 #: of each month would make growth depend on the calendar.
 _DAYS_PER_MONTH = 30.0
+
+#: Named yearly seasonality profiles, January through December, as multipliers of the monthly
+#: baseline. Each value is the level for the month's midpoint (the 15th); the curve
+#: interpolates linearly between midpoints and wraps December to January. ``retail`` peaks in
+#: November and December, while ``b2b`` dips in the northern-hemisphere summer and around
+#: year end.
+SEASONALITY_PROFILES: Mapping[str, tuple[float, ...]] = {
+    "retail": (0.85, 0.85, 0.95, 0.95, 1.0, 1.0, 1.05, 1.05, 1.0, 1.05, 1.3, 1.5),
+    "b2b": (1.05, 1.05, 1.05, 1.0, 1.0, 0.95, 0.9, 0.85, 1.05, 1.05, 1.0, 0.85),
+}
 
 #: Every ``Resource.resource_type`` the demand process varies: the keys a ``demand.overrides``
 #: block may name, and the services :mod:`curgen.director.demand` has an attribute table row
@@ -149,6 +160,25 @@ class CadencePolicy:
 
 
 @dataclass(frozen=True)
+class SeasonalityPolicy:
+    """The yearly seasonal shape of the demand curve.
+
+    Attributes:
+        profile: ``"none"`` applies no seasonality (unless :attr:`monthly` overrides it),
+            ``"retail"`` or ``"b2b"`` selects a named January-to-December profile from
+            :data:`SEASONALITY_PROFILES`.
+        amplitude: Scales each month's deviation from ``1.0``: the effective value is
+            ``1 + amplitude * (raw - 1)``. ``0`` flattens any profile to ``1.0``.
+        monthly: Optional twelve positive floats (January through December) that replace
+            the named profile entirely.
+    """
+
+    profile: Literal["none", "retail", "b2b"] = "none"
+    amplitude: float = 1.0
+    monthly: tuple[float, ...] | None = None
+
+
+@dataclass(frozen=True)
 class DemandOverride:
     """Per-resource-type overrides of :class:`DemandPolicy`.
 
@@ -166,6 +196,12 @@ class DemandOverride:
         cadence: Optional cadence profile for this resource type: ``"none"`` falls back to the
             default three-block curve even when the account uses ``"business"``, and
             ``"business"`` opts a type into the smooth business-hours profile.
+        trend_pct_per_month: Optional compound monthly growth (negative for decline) of
+            elastic demand, replacing the account trend for this type.
+        month_end_factor: Optional multiplier on the last three UTC days of each month,
+            replacing the account factor for this type.
+        seasonality: Optional seasonality block for this type; replaces the whole account
+            seasonality block rather than merging field by field.
     """
 
     weekend_factor: float | None = None
@@ -174,6 +210,9 @@ class DemandOverride:
     noise: float | None = None
     storage_growth_pct_per_month: float | None = None
     cadence: Literal["none", "business"] | None = None
+    trend_pct_per_month: float | None = None
+    month_end_factor: float | None = None
+    seasonality: SeasonalityPolicy | None = None
 
 
 @dataclass(frozen=True)
@@ -196,6 +235,10 @@ class DemandPolicy:
         min_factor: Floor on the combined multiplier, so a resource never collapses to nothing
             at the bottom of a weekend night.
         cadence: The shape and time zone of the working day.
+        trend_pct_per_month: Compound monthly growth (negative for decline) of elastic
+            demand, applied from the simulation start date so day zero is the baseline.
+        month_end_factor: Multiplier on the last three UTC calendar days of each month.
+        seasonality: The yearly seasonal profile, amplitude and optional monthly override.
         overrides: Per-``resource_type`` overrides, keyed by ``Resource.resource_type``.
     """
 
@@ -207,6 +250,9 @@ class DemandPolicy:
     storage_growth_pct_per_month: float = 3.0
     min_factor: float = 0.05
     cadence: CadencePolicy = field(default_factory=CadencePolicy)
+    trend_pct_per_month: float = 0.0
+    month_end_factor: float = 1.0
+    seasonality: SeasonalityPolicy = field(default_factory=SeasonalityPolicy)
     overrides: Mapping[str, DemandOverride] = field(default_factory=dict)
 
     def for_resource_type(self, resource_type: str) -> DemandPolicy:
@@ -230,12 +276,18 @@ class DemandPolicy:
             "off_hours_factor",
             "noise",
             "storage_growth_pct_per_month",
+            "trend_pct_per_month",
+            "month_end_factor",
         ):
             value = getattr(override, name)
             if value is not None:
                 merged[name] = value
         if override.cadence is not None:
             merged["cadence"] = replace(self.cadence, profile=override.cadence)
+        if override.seasonality is not None:
+            # A per-type seasonality block replaces the account block as a whole; the
+            # profile, amplitude and monthly values are not merged field by field.
+            merged["seasonality"] = override.seasonality
         # ``overrides`` is passed explicitly so dataclasses.replace keeps the field's mapping
         # type rather than inheriting a stale dict from this instance.
         merged["overrides"] = {}
@@ -440,6 +492,114 @@ def _business_demand_factor(
     draw = _unit_draw(_FACTOR_DOMAIN, seed, resource_id, local_date.isoformat())
     noise_factor = 1.0 + policy.noise * (2.0 * draw - 1.0)
     return max(policy.min_factor, day_factor * level * noise_factor)
+
+
+def effective_monthly_values(seasonality: SeasonalityPolicy) -> tuple[float, ...]:
+    """Return the twelve effective January-to-December multipliers.
+
+    A custom :attr:`monthly` list replaces the named profile; otherwise the profile's
+    values are used. Each raw value ``r`` becomes ``1 + amplitude * (r - 1)``, so an
+    amplitude of ``0`` flattens the year to ``1.0`` and an amplitude of ``2`` doubles every
+    month's deviation from the baseline. ``profile: none`` with no custom list yields twelve
+    exactly-one values.
+
+    Args:
+        seasonality: The seasonality policy to resolve.
+
+    Returns:
+        Twelve effective floats, January first.
+    """
+    if seasonality.monthly is not None:
+        raw = seasonality.monthly
+    elif seasonality.profile != "none":
+        raw = SEASONALITY_PROFILES[seasonality.profile]
+    else:
+        return (1.0,) * 12
+    return tuple(1.0 + seasonality.amplitude * (value - 1.0) for value in raw)
+
+
+def _seasonality_factor(monthly: tuple[float, ...], day: date) -> float:
+    """Return the seasonality multiplier for one UTC calendar date.
+
+    Each month's value is treated as the level at the midpoint of the month (the 15th) and
+    the curve interpolates linearly by day between adjacent midpoints, wrapping December to
+    January across the year boundary. Evaluating per date keeps the multiplier constant
+    within a UTC day and removes any step at a month boundary.
+
+    Args:
+        monthly: Twelve effective monthly values, January first.
+        day: The UTC calendar date to evaluate.
+
+    Returns:
+        The interpolated seasonal multiplier.
+    """
+    month = day.month
+    if day.day < 15:
+        previous_month = 12 if month == 1 else month - 1
+        previous_year = day.year - 1 if month == 1 else day.year
+        previous_date = date(previous_year, previous_month, 15)
+        next_date = date(day.year, month, 15)
+        previous_value = monthly[previous_month - 1]
+        next_value = monthly[month - 1]
+    else:
+        next_month = 1 if month == 12 else month + 1
+        next_year = day.year + 1 if month == 12 else day.year
+        previous_date = date(day.year, month, 15)
+        next_date = date(next_year, next_month, 15)
+        previous_value = monthly[month - 1]
+        next_value = monthly[next_month - 1]
+    span_days = (next_date - previous_date).days
+    fraction = (day - previous_date).days / span_days
+    return previous_value + (next_value - previous_value) * fraction
+
+
+def long_term_factor(
+    policy: DemandPolicy,
+    block_start_utc: datetime,
+    run_start_utc: datetime,
+    *,
+    resource_type: str | None = None,
+) -> float:
+    """Return the slow demand multiplier for one block: seasonal x trend x month-end.
+
+    This is the long-term half of the demand curve and is constant within one UTC calendar
+    date. It is applied to elastic attributes without damping (so autoscaled capacities
+    follow a slow change fully), and not to storage attributes, which compound through
+    :func:`storage_daily_growth` instead.
+
+    The seasonality part interpolates the effective monthly values between mid-month
+    points (see :func:`effective_monthly_values`). The trend part compounds
+    ``(1 + pct / 100) ** (elapsed_days / 30)`` from the simulation's start UTC date, so
+    day zero is the baseline. The month-end part multiplies blocks on the last three UTC
+    calendar days of a month by ``month_end_factor``.
+
+    Args:
+        policy: The base policy, before ``resource_type``'s override is merged in.
+        block_start_utc: A demand block start, as returned by :func:`demand_block_start`.
+        run_start_utc: The simulation's start timestamp; trend is anchored to its UTC date.
+        resource_type: The resource's ``Resource.resource_type``, when the caller has one.
+
+    Returns:
+        The combined multiplier, or exactly ``1.0`` when the policy is disabled or all
+        three long-term knobs are at their defaults.
+    """
+    resolved = policy.for_resource_type(resource_type) if resource_type is not None else policy
+    if not resolved.enabled:
+        return 1.0
+    day = _as_utc(block_start_utc).date()
+    factor = 1.0
+    seasonality = resolved.seasonality
+    if seasonality.monthly is not None or seasonality.profile != "none":
+        factor *= _seasonality_factor(effective_monthly_values(seasonality), day)
+    if resolved.trend_pct_per_month != 0.0:
+        elapsed_days = (day - _as_utc(run_start_utc).date()).days
+        trend = math.pow(1.0 + resolved.trend_pct_per_month / 100.0, elapsed_days / _DAYS_PER_MONTH)
+        factor *= trend
+    if resolved.month_end_factor != 1.0:
+        last_day = calendar.monthrange(day.year, day.month)[1]
+        if day.day > last_day - 3:
+            factor *= resolved.month_end_factor
+    return factor
 
 
 def damped(factor: float, damping: float = 0.5) -> float:

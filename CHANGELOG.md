@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Seasonality and trend
+
+- **Long-term demand variation.** `demand.seasonality` selects a yearly `profile` (`none`,
+  `retail` or `b2b`), scales its deviation from `1.0` with `amplitude`, and accepts an optional
+  twelve-value `monthly` list (January through December) that replaces the profile. Each month's
+  effective value `1 + amplitude * (raw - 1)` is treated as its mid-month level and interpolated
+  linearly by UTC date between adjacent midpoints, wrapping December to January, so there is no
+  step at a month boundary. `demand.trend_pct_per_month` adds compound growth (negative for
+  decline) as `(1 + pct / 100) ** (elapsed_days / 30)` anchored to the simulation start UTC
+  date, and `demand.month_end_factor` multiplies the last three UTC calendar days of each month.
+- **How it composes.** The total elastic multiplier is the short-term weekly/business-hours/noise
+  factor times seasonality, trend and month-end. Damping applies to the short-term factor only, so
+  autoscaled capacities follow a slow change in full, and the combined factor keeps the existing
+  floor. Storage attributes are unaffected and still grow only through
+  `storage_growth_pct_per_month`. Because the long-term factor is constant within a UTC day and
+  demand blocks already change daily, it adds no new interval splits. Per-resource-type overrides
+  accept all three knobs; a seasonality override replaces the whole block.
+- **Unchanged when omitted, and recorded when used.** With the new fields at their defaults
+  (`0.0`, `1.0`, `profile: none`) output is byte-identical to before, and `manifest.json` is
+  unchanged. When any is non-default the manifest's `demand` block gains
+  `trend_pct_per_month`, `month_end_factor` and a `seasonality` object carrying the profile,
+  amplitude and effective twelve monthly values. Configuration rejects a `monthly` list that is
+  not exactly twelve positive values, an unknown profile and out-of-range knobs.
+
 ### Faster year-long runs
 
 - **CUR 2.0 and FOCUS rows render on several threads.** Turning a chunk of hourly rows into an

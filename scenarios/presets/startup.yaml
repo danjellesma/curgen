@@ -136,3 +136,10 @@ scripted_events:
   - {hour: 384, action: launch_instances, account_id: '737927485622', count: 2, instance_type: c6i.2xlarge, tags: {team: product, env: prod, service: app-api, CostCenter: CC-200, stack: prod, deploy: v4.2}}
   # Day 21: state tables raised after a usage alert
   - {hour: 504, action: update_table_capacity, count: 1, selector: 'billing_mode=PROVISIONED,tag:stack=prod', rcu: 400, wcu: 200}
+
+# Slow demand change across a year: a b2b (enterprise-buyer) seasonal shape and 4%/month growth of
+# request-driven usage. A 30-day run barely shows it; run with --days 365 to see it.
+demand:
+  trend_pct_per_month: 4
+  seasonality:
+    profile: b2b

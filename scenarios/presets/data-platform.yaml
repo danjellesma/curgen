@@ -116,3 +116,12 @@ scripted_events:
   - {hour: 384, action: delete_redshift_clusters, count: 1, selector: 'resource_type=redshift,tag:service=warehouse,tag:env=prod'}
   # Day 16: lake backfill lands
   - {hour: 400, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:service=lake-curated', storage_gb: 180000}
+
+# Slow demand change across a year: a b2b (enterprise-buyer) seasonal shape and 2%/month growth of
+# request-driven usage, plus month-end reporting load on the last three days of each
+# month. Run with --days 365 to see the year.
+demand:
+  trend_pct_per_month: 2
+  seasonality:
+    profile: b2b
+  month_end_factor: 1.3

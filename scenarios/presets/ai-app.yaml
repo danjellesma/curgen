@@ -63,3 +63,10 @@ scripted_events:
 
   # Day 22 (Hour 528): Decommission temporary evaluation endpoint in dev
   - {hour: 528, action: delete_bedrock_endpoints, selector: 'endpoint_name=dev-eval-endpoint'}
+
+# Slow demand change across a year: a b2b (enterprise-buyer) seasonal shape and 6%/month growth of
+# request-driven usage. A 30-day run barely shows it; run with --days 365 to see it.
+demand:
+  trend_pct_per_month: 6
+  seasonality:
+    profile: b2b

@@ -761,6 +761,12 @@ demand:
     timezone: UTC               # IANA name, read by the business profile
     hours: "09:00-18:00"        # local HH:MM-HH:MM, start before end
     ramp_hours: 2               # smooth hours before open and after close (0 is a step)
+  trend_pct_per_month: 0.0      # compound monthly growth of elastic demand
+  month_end_factor: 1.0         # multiplier on the last three UTC days of each month
+  seasonality:
+    profile: none               # none, retail or b2b; monthly overrides it
+    amplitude: 1.0              # scales the deviation from 1.0; 0 flattens the year
+    monthly: null               # optional twelve positive values, January..December
   overrides:
     sqs: {weekend_factor: 0.8}  # per-resource-type settings, replacing the block's for that family
 ```
@@ -777,6 +783,11 @@ demand:
 | `cadence.timezone` | `UTC` | IANA time-zone name the business profile evaluates its local clock in |
 | `cadence.hours` | `"09:00-18:00"` | Local working day as `HH:MM-HH:MM`, start before end |
 | `cadence.ramp_hours` | `2` | Hours of cosine-eased ramp before open and after close; `0` makes the transitions steps |
+| `trend_pct_per_month` | `0.0` | Compound monthly growth (negative declines) of elastic demand, anchored at the simulation start; `-50..100` |
+| `month_end_factor` | `1.0` | Multiplier on the last three UTC calendar days of each month; `0.1..5` |
+| `seasonality.profile` | `none` | Yearly shape: `none`, `retail` or `b2b` |
+| `seasonality.amplitude` | `1.0` | Scales the profile's deviation from `1.0`: an effective monthly value is `1 + amplitude × (raw − 1)`; `0..3` |
+| `seasonality.monthly` | unset | Optional twelve positive values, January through December, replacing the named profile |
 
 The multiplier is `weekday/weekend × business-hours/off-hours × (1 + noise)`, floored at `0.05` so
 a resource never collapses to nothing at the bottom of a weekend night. It is applied by changing
@@ -784,6 +795,46 @@ the **quantity** on the resource, never the rate, so CUR 2.0, FOCUS and ground t
 the same interval ledger and their quantities, costs and answer key agree by construction.
 Changing a rate at render time would have to be repeated identically by every renderer, and the
 three outputs would drift apart the moment one of them missed it.
+
+### Long-term variation: seasonality, trend and month-end
+
+The curve above is the short-term shape. Three long-term knobs layer a slow multiplier on top of
+it, constant within one UTC calendar day:
+
+- **Seasonality** evaluates a monthly profile or custom twelve-month list per UTC date. Each
+  effective month value `1 + amplitude × (raw − 1)` is treated as that month's level at its
+  midpoint (day 15); adjacent mid-month points are joined linearly by date, and December wraps to
+  January across the year boundary, so there is no step at a month boundary. `retail` peaks around
+  November and December, while `b2b` dips in the northern-hemisphere summer and at year end. A
+  non-null `monthly` list replaces the named profile.
+- **Trend** compounds `(1 + trend_pct_per_month / 100) ** (elapsed_days / 30)` from the run's
+  start UTC date, so the first day is the baseline and a negative percentage declines.
+- **Month-end** multiplies blocks on the last three UTC calendar days of each month by
+  `month_end_factor`.
+
+The total elastic multiplier is the short-term factor multiplied by seasonality × trend ×
+month-end. Per-resource-type damping applies to the short-term factor only, so autoscaled
+capacities follow a slow seasonal or trend change in full, and the combined factor keeps the
+same `0.05` floor. Storage attributes are excluded from all three: bucket bytes and retained logs
+still compound only through `storage_growth_pct_per_month`. Because the long-term factor changes
+at most once per UTC day and a demand block already changes at least daily, it adds no extra
+interval splits. A per-type override may set `trend_pct_per_month` or `month_end_factor`
+individually, but a `seasonality` override replaces the account's whole seasonality block.
+`manifest.json` records the three settings, with `seasonality.monthly` as the effective twelve
+values, only when at least one is moved from its default.
+
+```yaml
+demand:
+  seasonality:
+    profile: retail       # none, retail or b2b; monthly overrides it
+    amplitude: 1.0        # 0 flattens the year, 2 doubles the deviation from 1.0
+    monthly: null         # or 12 positive values, January through December
+  trend_pct_per_month: 5.0   # compound growth anchored at the simulation start
+  month_end_factor: 1.3      # last three UTC calendar days of each month
+```
+
+Omitting these knobs (or leaving them at their defaults) leaves output byte-identical to the
+shorter-term curve alone.
 
 ### What varies, and what stays flat
 
@@ -994,6 +1045,9 @@ the offending path:
   `0 <= rate < 100`
 - a `demand.business_hours_utc` window (on the block or an override) that does not satisfy
   `0 <= start < end <= 24`, or a knob outside its allowed range
+- a `demand.seasonality.profile` that is not `none`, `retail` or `b2b`; a
+  `demand.seasonality.monthly` list that is not exactly twelve positive values; or a
+  `trend_pct_per_month`, `month_end_factor` or seasonality `amplitude` outside its allowed range
 - a `demand.cadence.timezone` that is not a valid IANA name, malformed or reversed
   `demand.cadence.hours`, or `demand.cadence.ramp_hours` that would cross local midnight
 - `demand.cadence.profile: business` with `demand.enabled: false`

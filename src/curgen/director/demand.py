@@ -49,6 +49,7 @@ from curgen.demand import (
     damped,
     demand_block_start,
     demand_factor,
+    long_term_factor,
     storage_daily_growth,
     storage_noise_unit,
 )
@@ -346,6 +347,18 @@ class DemandDirectorMixin(DirectorCoreMixin):
             )
             if row.damped:
                 factor = damped(factor)
+            long_term = long_term_factor(
+                policy,
+                block_start,
+                self._demand_run_start,
+                resource_type=resource.resource_type,
+            )
+            if long_term != 1.0:
+                # Long-term variation multiplies the short-term factor after damping, so a
+                # slow change is followed in full even by an autoscaled attribute, and the
+                # combined factor keeps the same floor. Skipping the multiply at 1.0 keeps
+                # default runs bit-for-bit identical to before the feature existed.
+                factor = max(policy.min_factor, factor * long_term)
             new_value = self._clamp(resource, row, baseline * factor)
             origin_baseline = baseline
         states[row.name] = DemandState(

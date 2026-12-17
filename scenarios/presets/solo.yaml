@@ -97,3 +97,10 @@ scripted_events:
   # Day 12: the worker outgrows t3.small, so a t3.large replaces it
   - {hour: 288, action: launch_instances, account_id: '453207335095', count: 1, instance_type: t3.large, tags: {team: founders, env: prod, service: worker, CostCenter: CC-100}}
   - {hour: 290, action: terminate_instances, count: 1, selector: 'instance_type=t3.small,tag:service=worker,tag:env=prod'}
+
+# Slow demand change across a year: a b2b (enterprise-buyer) seasonal shape and 1%/month growth of
+# request-driven usage. A 30-day run barely shows it; run with --days 365 to see it.
+demand:
+  trend_pct_per_month: 1
+  seasonality:
+    profile: b2b

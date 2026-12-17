@@ -28,7 +28,7 @@ import logging
 import random
 from collections import defaultdict
 from collections.abc import Callable, Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -44,7 +44,7 @@ from curgen.commitments.models import (
     RIScope,
     SavingsPlanOfferingType,
 )
-from curgen.demand import DemandPolicy
+from curgen.demand import DemandPolicy, effective_monthly_values
 from curgen.director.targets import ACTION_TARGET_TYPES
 from curgen.focus_files import focus_parquet_files
 from curgen.models import (
@@ -157,6 +157,14 @@ class DirectorCoreMixin:
         # attribute) baseline state it captures. Resolved once here so every hour tick reads
         # the same frozen policy.
         self.demand_policy: DemandPolicy = scenario.demand.to_policy()
+        # The trend is anchored to the simulation's start UTC date, so day zero is the
+        # baseline. Normalize a naive scenario start the same way the observers do.
+        start_date = scenario.simulation.start_date
+        self._demand_run_start: datetime = (
+            start_date.replace(tzinfo=UTC)
+            if start_date.tzinfo is None
+            else start_date.astimezone(UTC)
+        )
         self._demand_state: dict[str, dict[str, DemandState]] = {}
 
         # Reserved Instances and Savings Plans the scenario holds, in purchase
@@ -574,6 +582,33 @@ class DirectorCoreMixin:
                 for path in focus_parquet_files(self.output_dir)
             ]
 
+        demand_block: dict[str, Any] = {
+            "enabled": self.demand_policy.enabled,
+            "cadence": {
+                "profile": self.demand_policy.cadence.profile,
+                "timezone": self.demand_policy.cadence.timezone,
+                "hours": self.demand_policy.cadence.hours,
+                "ramp_hours": self.demand_policy.cadence.ramp_hours,
+            },
+        }
+        # Only report the long-term knobs when a scenario moved one, so the manifest of a
+        # run at their defaults is unchanged. `monthly` is the effective twelve values.
+        seasonality = self.demand_policy.seasonality
+        if (
+            self.demand_policy.trend_pct_per_month != 0.0
+            or self.demand_policy.month_end_factor != 1.0
+            or seasonality.profile != "none"
+            or seasonality.amplitude != 1.0
+            or seasonality.monthly is not None
+        ):
+            demand_block["trend_pct_per_month"] = self.demand_policy.trend_pct_per_month
+            demand_block["month_end_factor"] = self.demand_policy.month_end_factor
+            demand_block["seasonality"] = {
+                "profile": seasonality.profile,
+                "amplitude": seasonality.amplitude,
+                "monthly": list(effective_monthly_values(seasonality)),
+            }
+
         manifest: dict[str, Any] = {
             "scenario_path": self.scenario_path,
             "seed": self.scenario.seed,
@@ -589,15 +624,7 @@ class DirectorCoreMixin:
             "output": output_block,
             # The effective demand settings after CLI overrides, including the cadence shape
             # and time zone the curve actually used.
-            "demand": {
-                "enabled": self.demand_policy.enabled,
-                "cadence": {
-                    "profile": self.demand_policy.cadence.profile,
-                    "timezone": self.demand_policy.cadence.timezone,
-                    "hours": self.demand_policy.cadence.hours,
-                    "ramp_hours": self.demand_policy.cadence.ramp_hours,
-                },
-            },
+            "demand": demand_block,
             "expected_cost_changes": expected_cost_changes,
             # Everything that silently changed or dropped behaviour in this run.
             # Empty lists mean the scenario ran exactly as written.

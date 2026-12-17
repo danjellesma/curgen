@@ -115,3 +115,10 @@ scripted_events:
   # Day 15: compute pool moves to larger nodes
   - {hour: 360, action: create_eks_nodegroups, account_id: '906422495758', count: 1, cluster_name: kelp-prod, nodegroup_name: compute-v2, instance_types: [c6i.8xlarge], desired_size: 4, min_size: 2, max_size: 10, disk_size: 200, tags: {team: platform, env: prod, service: nodes-compute-v2, CostCenter: CC-810}}
   - {hour: 372, action: delete_eks_nodegroups, count: 1, selector: 'resource_type=eks_nodegroup,tag:service=nodes-compute'}
+
+# Slow demand change across a year: a b2b (enterprise-buyer) seasonal shape and 2%/month growth of
+# request-driven usage. A 30-day run barely shows it; run with --days 365 to see it.
+demand:
+  trend_pct_per_month: 2
+  seasonality:
+    profile: b2b

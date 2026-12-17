@@ -35,6 +35,7 @@ from curgen.demand import (
     CadencePolicy,
     DemandOverride,
     DemandPolicy,
+    SeasonalityPolicy,
     parse_cadence_hours,
 )
 from curgen.discounts import DISCOUNTABLE_SERVICES, DiscountConfig
@@ -2125,6 +2126,62 @@ class CadenceConfig(BaseModel):
         )
 
 
+class SeasonalityConfig(BaseModel):
+    """Yearly seasonality of the demand curve: a named profile or twelve custom months.
+
+    Attributes:
+        profile: ``none`` (no seasonality), ``retail`` or ``b2b``.
+        amplitude: Scales the profile's deviation from ``1.0``, ``0 <= x <= 3``; the
+            effective monthly value is ``1 + amplitude * (raw - 1)``.
+        monthly: Optional twelve positive floats, January through December; overrides the
+            profile entirely.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    profile: Literal["none", "retail", "b2b"] = Field(
+        default="none",
+        description="Seasonality profile: 'none', 'retail' or 'b2b'",
+    )
+    amplitude: float = Field(
+        default=1.0,
+        ge=0,
+        le=3,
+        description="Scales each month's deviation from 1.0: effective = 1 + amplitude * (raw - 1)",
+    )
+    monthly: list[float] | None = Field(
+        default=None,
+        description="Twelve positive floats (January..December) overriding the named profile",
+    )
+
+    @field_validator("monthly")
+    @classmethod
+    def validate_monthly(cls, v: list[float] | None) -> list[float] | None:
+        """Reject a monthly list that is not twelve positive values."""
+        if v is None:
+            return None
+        if len(v) != 12:
+            raise ValueError(
+                "seasonality.monthly must contain exactly 12 values (January..December), "
+                f"got {len(v)}"
+            )
+        for index, value in enumerate(v):
+            if value <= 0:
+                raise ValueError(
+                    f"seasonality.monthly[{index}] (month {index + 1}) must be greater than 0, "
+                    f"got {value}"
+                )
+        return v
+
+    def to_policy(self) -> SeasonalityPolicy:
+        """Convert this block into the frozen policy dataclass the curve reads."""
+        return SeasonalityPolicy(
+            profile=self.profile,
+            amplitude=self.amplitude,
+            monthly=tuple(self.monthly) if self.monthly is not None else None,
+        )
+
+
 class DemandOverrideConfig(BaseModel):
     """Per-resource-type overrides of the ``demand:`` block.
 
@@ -2139,6 +2196,11 @@ class DemandOverrideConfig(BaseModel):
         storage_growth_pct_per_month: Monthly compound growth of storage, ``0 <= x <= 100``.
         cadence: Optional cadence profile for this resource type: ``"none"`` opts out of a
             ``"business"`` account cadence and falls back to the three-block curve.
+        trend_pct_per_month: Optional compound monthly growth of elastic demand,
+            ``-50 <= x <= 100``.
+        month_end_factor: Optional multiplier on the last three UTC calendar days of a month,
+            ``0.1 <= x <= 5``.
+        seasonality: Optional seasonality block that replaces the account's block for this type.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -2168,6 +2230,22 @@ class DemandOverrideConfig(BaseModel):
     cadence: Literal["none", "business"] | None = Field(
         default=None,
         description="Cadence profile for this resource type: 'none' uses the three-block curve",
+    )
+    trend_pct_per_month: float | None = Field(
+        default=None,
+        ge=-50,
+        le=100,
+        description="Compound monthly growth (negative for decline) of elastic demand",
+    )
+    month_end_factor: float | None = Field(
+        default=None,
+        ge=0.1,
+        le=5,
+        description="Multiplier on the last three UTC calendar days of each month",
+    )
+    seasonality: SeasonalityConfig | None = Field(
+        default=None,
+        description="Seasonality block for this resource type, replacing the account's",
     )
 
     @field_validator("business_hours_utc")
@@ -2199,6 +2277,11 @@ class DemandConfig(BaseModel):
         cadence: Shape and time zone of the working day. The default ``profile: none`` keeps
             the three-block UTC curve; ``profile: business`` enables the smooth, hourly,
             time-zone-aware working week.
+        trend_pct_per_month: Compound monthly growth (negative for decline) of elastic
+            demand, ``-50 <= x <= 100``; applied from the simulation start date.
+        month_end_factor: Multiplier on the last three UTC calendar days of each month,
+            ``0.1 <= x <= 5``.
+        seasonality: Yearly seasonality profile or custom twelve-month values.
         overrides: Per-resource-type overrides, keyed by the ``resource_type`` CURGen models
             (``lambda``, ``s3``, ...). Only the resource types the demand process can vary are
             accepted.
@@ -2230,6 +2313,22 @@ class DemandConfig(BaseModel):
         default_factory=CadenceConfig,
         description="Working-day shape and time zone used by the demand curve",
     )
+    trend_pct_per_month: float = Field(
+        default=0.0,
+        ge=-50,
+        le=100,
+        description="Compound monthly growth (negative for decline) of elastic demand",
+    )
+    month_end_factor: float = Field(
+        default=1.0,
+        ge=0.1,
+        le=5,
+        description="Multiplier on the last three UTC calendar days of each month",
+    )
+    seasonality: SeasonalityConfig = Field(
+        default_factory=SeasonalityConfig,
+        description="Yearly seasonality profile or custom twelve-month values",
+    )
     overrides: dict[str, DemandOverrideConfig] = Field(
         default_factory=dict,
         description="Per-resource-type overrides, keyed by resource type",
@@ -2258,6 +2357,9 @@ class DemandConfig(BaseModel):
             noise=self.noise,
             storage_growth_pct_per_month=self.storage_growth_pct_per_month,
             cadence=self.cadence.to_policy(),
+            trend_pct_per_month=self.trend_pct_per_month,
+            month_end_factor=self.month_end_factor,
+            seasonality=self.seasonality.to_policy(),
             overrides={
                 resource_type: DemandOverride(
                     weekend_factor=override.weekend_factor,
@@ -2266,6 +2368,13 @@ class DemandConfig(BaseModel):
                     noise=override.noise,
                     storage_growth_pct_per_month=override.storage_growth_pct_per_month,
                     cadence=override.cadence,
+                    trend_pct_per_month=override.trend_pct_per_month,
+                    month_end_factor=override.month_end_factor,
+                    seasonality=(
+                        override.seasonality.to_policy()
+                        if override.seasonality is not None
+                        else None
+                    ),
                 )
                 for resource_type, override in self.overrides.items()
             },

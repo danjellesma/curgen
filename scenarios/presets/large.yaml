@@ -501,3 +501,10 @@ output:
   cur:
     aggregation_enabled: true
     hourly_window_days: 7
+
+# Slow demand change across a year: a b2b (enterprise-buyer) seasonal shape and 1%/month growth of
+# request-driven usage. A 30-day run barely shows it; run with --days 365 to see it.
+demand:
+  trend_pct_per_month: 1
+  seasonality:
+    profile: b2b
