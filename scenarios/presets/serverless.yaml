@@ -1,8 +1,9 @@
 # Preset: serverless
 # Who: Lumenfold Apps (invented), about 15 people running an API-first product with no servers.
 # What: prod and staging accounts under one management account. No EC2 at all: API Gateway,
-# Lambda, DynamoDB, SQS, SNS, CloudFront and S3. API Gateway and Lambda traffic rise in working
-# hours and fall overnight; day 18 moves the public API from REST to the cheaper HTTP flavour.
+# Lambda, DynamoDB, SQS, SNS, CloudFront and S3. The built-in demand curve gives API Gateway
+# and Lambda their weekday business-hours rhythm, quieter at night and on weekends; day 18
+# moves the public API from REST to the cheaper HTTP flavour.
 
 scenario_name: "Serverless Workload Preset"
 version: "1.0"
@@ -21,8 +22,8 @@ simulation:
 baseline:
   resources:
     # Functions
-    - {service: lambda, account_id: '757662983744', count: 120, runtime: python3.12, memory_mb: 1024, invocations_per_hour: 5000, avg_duration_ms: 120, age_days: 150, tags: {team: api, env: prod, service: api-handlers, CostCenter: CC-710}}
-    - {service: lambda, account_id: '757662983744', count: 60, runtime: nodejs20.x, memory_mb: 2048, invocations_per_hour: 2000, avg_duration_ms: 200, age_days: 120, tags: {team: api, env: prod, service: stream-workers, CostCenter: CC-710}}
+    - {service: lambda, account_id: '757662983744', count: 120, runtime: python3.12, memory_mb: 1024, invocations_per_hour: 10000, avg_duration_ms: 150, age_days: 150, tags: {team: api, env: prod, service: api-handlers, CostCenter: CC-710}}
+    - {service: lambda, account_id: '757662983744', count: 60, runtime: nodejs20.x, memory_mb: 2048, invocations_per_hour: 3000, avg_duration_ms: 250, age_days: 120, tags: {team: api, env: prod, service: stream-workers, CostCenter: CC-710}}
     - {service: lambda, account_id: '757662983744', count: 30, runtime: python3.12, memory_mb: 3008, invocations_per_hour: 1000, avg_duration_ms: 400, age_days: 90, tags: {team: api, env: prod, service: media-resize, CostCenter: CC-710}}
     - {service: lambda, account_id: '306802378238', count: 60, runtime: python3.12, memory_mb: 512, invocations_per_hour: 500, avg_duration_ms: 100, age_days: 90, tags: {team: api, env: staging, service: api-handlers, CostCenter: CC-790}}
     # Tables
@@ -35,20 +36,6 @@ baseline:
     # Untagged leftovers from an old prototype
     - {service: lambda, account_id: '306802378238', count: 10, runtime: nodejs18.x, memory_mb: 1024, invocations_per_hour: 100, avg_duration_ms: 100, age_days: 400}
     - {service: dynamodb, account_id: '306802378238', count: 2, billing_mode: PROVISIONED, read_capacity_units: 200, write_capacity_units: 100, age_days: 400}
-
-# Weekly and business-hours rhythm.
-patterns:
-  # Public API and Lambda traffic rise through the working day
-  - name: api_business_hours
-    schedule: "weekdays 08:00-20:00"
-    actions_on_start:
-      - {action: update_api_gateways, count: 2, selector: 'tag:service=public-api', monthly_requests: 900000000}
-      - {action: invoke_functions, count: 120, selector: 'tag:service=api-handlers,tag:env=prod', invocations_per_hour: 20000, avg_duration_ms: 150}
-      - {action: invoke_functions, count: 60, selector: 'tag:service=stream-workers,tag:env=prod', invocations_per_hour: 6000, avg_duration_ms: 250}
-    actions_on_end:
-      - {action: update_api_gateways, count: 2, selector: 'tag:service=public-api', monthly_requests: 350000000}
-      - {action: invoke_functions, count: 120, selector: 'tag:service=api-handlers,tag:env=prod', invocations_per_hour: 5000, avg_duration_ms: 120}
-      - {action: invoke_functions, count: 60, selector: 'tag:service=stream-workers,tag:env=prod', invocations_per_hour: 2000, avg_duration_ms: 200}
 
 # Modest background churn. Lands in the first declared account.
 stochastic_events:
@@ -79,7 +66,7 @@ scripted_events:
   - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:service=exports', storage_gb: 8000}
   - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:service=artifacts', storage_gb: 1000}
   # Public REST API plus internal HTTP APIs
-  - {hour: 0, action: create_api_gateways, account_id: '757662983744', count: 2, api_type: REST, monthly_requests: 500000000, api_name: public-api, tags: {team: api, env: prod, service: public-api, CostCenter: CC-710}}
+  - {hour: 0, action: create_api_gateways, account_id: '757662983744', count: 2, api_type: REST, monthly_requests: 600000000, api_name: public-api, tags: {team: api, env: prod, service: public-api, CostCenter: CC-710}}
   - {hour: 0, action: create_api_gateways, account_id: '757662983744', count: 4, api_type: HTTP, monthly_requests: 100000000, api_name: internal-api, tags: {team: api, env: prod, service: internal-api, CostCenter: CC-710}}
   - {hour: 0, action: create_api_gateways, account_id: '306802378238', count: 2, api_type: HTTP, monthly_requests: 5000000, api_name: staging-api, tags: {team: api, env: staging, service: internal-api, CostCenter: CC-790}}
   # CDN

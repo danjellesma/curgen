@@ -2,8 +2,9 @@
 # Who: CogniVibe AI (invented), about 20 people running an AI-first SaaS product.
 # What: prod and dev accounts under one management account. Core foundation model inference via
 # Amazon Bedrock (Nova and Claude), paired with an API Gateway frontend, DynamoDB session cache,
-# S3 document storage, and ECS/Fargate services. Includes daily business-hours inference surges
-# and a mid-month model swap from Nova 2.0 Pro to Nova 2.0 Lite to optimize costs.
+# S3 document storage, and ECS/Fargate services. The built-in demand curve gives inference its
+# weekday business-hours rhythm, quieter at night and on weekends, and a mid-month model swap
+# moves from Nova 2.0 Pro to Nova 2.0 Lite to optimize costs.
 
 scenario_name: "AI Application Workload Preset"
 version: "1.0"
@@ -30,17 +31,6 @@ baseline:
     - {service: lambda, account_id: '595982294056', count: 20, runtime: python3.12, memory_mb: 1024, age_days: 90, tags: {team: ai-platform, env: prod, service: embedding-pipeline, CostCenter: CC-910}}
     - {service: lambda, account_id: '495932028895', count: 10, runtime: python3.12, memory_mb: 512, age_days: 60, tags: {team: ai-platform, env: dev, service: test-functions, CostCenter: CC-990}}
 
-# Business hours rhythm: token inference spikes during business hours on weekdays.
-patterns:
-  - name: business_hours_inference
-    schedule: "weekdays 08:00-20:00"
-    actions_on_start:
-      - {action: update_bedrock_endpoints, count: 1, selector: 'endpoint_name=prod-assistant-primary', hourly_input_tokens: 15000000, hourly_output_tokens: 3000000}
-      - {action: update_bedrock_endpoints, count: 1, selector: 'endpoint_name=prod-search-embed', hourly_input_tokens: 8000000, hourly_output_tokens: 1500000}
-    actions_on_end:
-      - {action: update_bedrock_endpoints, count: 1, selector: 'endpoint_name=prod-assistant-primary', hourly_input_tokens: 2000000, hourly_output_tokens: 400000}
-      - {action: update_bedrock_endpoints, count: 1, selector: 'endpoint_name=prod-search-embed', hourly_input_tokens: 1000000, hourly_output_tokens: 200000}
-
 # Hour-0 setups for services not in baseline, followed by scripted anomalies/changes.
 scripted_events:
   # S3 bucket sizing
@@ -52,8 +42,8 @@ scripted_events:
   - {hour: 0, action: create_api_gateways, account_id: '495932028895', count: 1, api_type: HTTP, monthly_requests: 2000000, api_name: ai-api-dev, tags: {team: ai-platform, env: dev, service: ai-gateway, CostCenter: CC-990}}
 
   # Core Bedrock inference endpoints (Prod)
-  - {hour: 0, action: create_bedrock_endpoints, account_id: '595982294056', count: 1, endpoint_name: prod-assistant-primary, provider: Amazon, model_id: "Nova 2.0 Pro", tier: standard, hourly_input_tokens: 2000000, hourly_output_tokens: 400000, tags: {team: ai-platform, env: prod, service: primary-chat, CostCenter: CC-910}}
-  - {hour: 0, action: create_bedrock_endpoints, account_id: '595982294056', count: 1, endpoint_name: prod-search-embed, provider: Amazon, model_id: "Nova 2.0 Lite", tier: standard, hourly_input_tokens: 1000000, hourly_output_tokens: 200000, tags: {team: ai-platform, env: prod, service: rag-search, CostCenter: CC-910}}
+  - {hour: 0, action: create_bedrock_endpoints, account_id: '595982294056', count: 1, endpoint_name: prod-assistant-primary, provider: Amazon, model_id: "Nova 2.0 Pro", tier: standard, hourly_input_tokens: 7500000, hourly_output_tokens: 1500000, tags: {team: ai-platform, env: prod, service: primary-chat, CostCenter: CC-910}}
+  - {hour: 0, action: create_bedrock_endpoints, account_id: '595982294056', count: 1, endpoint_name: prod-search-embed, provider: Amazon, model_id: "Nova 2.0 Lite", tier: standard, hourly_input_tokens: 4000000, hourly_output_tokens: 800000, tags: {team: ai-platform, env: prod, service: rag-search, CostCenter: CC-910}}
 
   # Bedrock inference endpoints (Dev)
   - {hour: 0, action: create_bedrock_endpoints, account_id: '495932028895', count: 1, endpoint_name: dev-eval-endpoint, provider: Anthropic, model_id: "Claude 3 Haiku", tier: standard, hourly_input_tokens: 300000, hourly_output_tokens: 60000, tags: {team: ai-platform, env: dev, service: eval-pipeline, CostCenter: CC-990}}

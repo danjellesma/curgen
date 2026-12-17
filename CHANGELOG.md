@@ -160,6 +160,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   diagnostic whose action is `inter_az_traffic`. Scenarios without the block are unchanged, and
   traffic no flow declares is still not inferred.
 
+### Presets follow the demand curve alone
+
+- **Usage no longer gets its business-hours rhythm twice.** The `serverless`, `ai-app` and
+  `kubernetes` presets moved Lambda, API Gateway, Bedrock and EKS node group usage with a
+  hand-written weekday schedule while the demand curve applied its own, which made the
+  day-to-night swing far deeper than intended. The schedules are gone and each resource declares
+  one steady level, chosen to keep 30-day spend within about 10% of before. Output of these
+  three presets changes; the `kubernetes` catalog figure is re-measured (#70).
+
 ### Realistic demand curve for non-EC2 usage
 
 - **Non-EC2 metered usage now varies by default.** A new top-level `demand:` block, on unless the

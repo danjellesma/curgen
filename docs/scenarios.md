@@ -909,9 +909,9 @@ A resource-type override can opt out of an account's business cadence with
 `overrides.<type>.cadence: none` (for batch jobs that run overnight, for example), falling back to
 the default three-block curve for that type only. The business cadence multiplies whatever
 baseline a scripted `update_*` or `invoke_functions` schedule sets, so a scenario that also
-hand-writes a business-hours rhythm — such as the `serverless` preset's `api_business_hours`
-pattern — will show both layered. When using `cadence: business`, drop the hand-written rhythm to
-avoid applying the cycle twice.
+hand-writes a business-hours rhythm on a demand-owned attribute would show both layered. Don't
+write such a schedule: the curve already applies the working week, and adding a schedule on top
+would apply the cycle twice.
 
 ### Overrides, opt-out and `patterns`
 
@@ -928,9 +928,15 @@ before this block existed.
 It composes with `patterns` and with scripted `update_*` events. A scripted value becomes the new
 baseline and the curve resumes from that level, so the two never compound on each other's result:
 the script wins for the hour it fires, and the next block moves from where it left the attribute.
-`patterns` compile into scripted events and behave the same way, which means a scenario that
-already encodes its own weekly rhythm will show both effects layered. That is worth saying
-plainly: if you want a clean signal from one, drop the other.
+`patterns` compile into scripted events and behave the same way.
+
+Don't put a business-hours schedule on an attribute the [demand reference](reference/demand.md)
+lists as demand-driven. The curve already applies the working week to it, so a hand-written
+schedule would apply the rhythm twice. To get a stronger swing, use `demand.overrides` instead of
+a schedule, for example a lower `off_hours_factor`. EC2 is different: `launch_instances` and
+`terminate_instances` patterns are instance on/off automation in UTC wall-clock time that the
+demand process never varies, so because the curve does not move EC2, those schedules may be
+offset from the demand hours.
 
 ## `support`
 

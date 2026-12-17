@@ -2,8 +2,9 @@
 # Who: Kelpstack Cloud (invented), about 25 people running everything on EKS.
 # What: prod and staging clusters under one management account, with managed node groups,
 # self-managed EC2 GPU and CI nodes, a small ECS-on-EC2 batch fleet, persistent EBS volumes,
-# load balancers and heavy NAT traffic. Node groups scale with working hours; day 15 migrates
-# the general pool to a new node group. Managed node groups bill as AmazonEC2 BoxUsage lines
+# load balancers and heavy NAT traffic. The general node pool follows the built-in demand
+# curve's weekday business-hours rhythm; day 15 migrates the compute pool to a new node group.
+# Managed node groups bill as AmazonEC2 BoxUsage lines
 # (EKS manages the nodes but AWS charges the instances), so they sit next to the self-managed
 # nodes in CUR. The ECS fleet exists to show split cost allocation for EC2-hosted tasks: its
 # instances carry the ecs-cluster tag, which is what ties them to the cluster.
@@ -55,16 +56,6 @@ baseline:
 output:
   split_cost_allocation: true
 
-# Weekly and business-hours rhythm.
-patterns:
-  # General pool follows the working day
-  - name: general_pool_hours
-    schedule: "weekdays 08:00-20:00"
-    actions_on_start:
-      - {action: scale_eks_nodegroups, count: 1, selector: 'resource_type=eks_nodegroup,tag:service=nodes-general,tag:env=prod', desired_size: 22}
-    actions_on_end:
-      - {action: scale_eks_nodegroups, count: 1, selector: 'resource_type=eks_nodegroup,tag:service=nodes-general,tag:env=prod', desired_size: 14}
-
 # Modest background churn. Lands in the first declared account.
 stochastic_events:
   ec2:
@@ -104,7 +95,7 @@ scripted_events:
   - {hour: 0, action: update_s3_bucket_storage, count: 2, selector: 'resource_type=s3,tag:service=registry', storage_gb: 8000}
   - {hour: 0, action: create_log_groups, account_id: '906422495758', count: 6, retention_days: 30, stored_bytes: 536870912000, ingested_bytes_per_month: 429496729600, tags: {team: platform, env: prod, service: observability, CostCenter: CC-810}}
   # Managed node pools
-  - {hour: 1, action: create_eks_nodegroups, account_id: '906422495758', count: 1, cluster_name: kelp-prod, nodegroup_name: general, instance_types: [m6i.2xlarge], desired_size: 14, min_size: 10, max_size: 30, disk_size: 200, tags: {team: platform, env: prod, service: nodes-general, CostCenter: CC-810}}
+  - {hour: 1, action: create_eks_nodegroups, account_id: '906422495758', count: 1, cluster_name: kelp-prod, nodegroup_name: general, instance_types: [m6i.2xlarge], desired_size: 18, min_size: 10, max_size: 30, disk_size: 200, tags: {team: platform, env: prod, service: nodes-general, CostCenter: CC-810}}
   - {hour: 1, action: create_eks_nodegroups, account_id: '906422495758', count: 1, cluster_name: kelp-prod, nodegroup_name: memory, instance_types: [r6i.2xlarge], desired_size: 8, min_size: 6, max_size: 16, disk_size: 200, tags: {team: platform, env: prod, service: nodes-memory, CostCenter: CC-810}}
   - {hour: 1, action: create_eks_nodegroups, account_id: '906422495758', count: 1, cluster_name: kelp-prod, nodegroup_name: compute, instance_types: [c6i.4xlarge], desired_size: 6, min_size: 4, max_size: 12, disk_size: 200, tags: {team: platform, env: prod, service: nodes-compute, CostCenter: CC-810}}
   - {hour: 1, action: create_eks_nodegroups, account_id: '843364045248', count: 1, cluster_name: kelp-staging, nodegroup_name: general, instance_types: [m6i.xlarge], desired_size: 6, min_size: 3, max_size: 10, disk_size: 100, tags: {team: platform, env: staging, service: nodes-general, CostCenter: CC-890}}
