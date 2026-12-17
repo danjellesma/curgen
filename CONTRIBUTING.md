@@ -64,7 +64,7 @@ once the `CI OK` check passes. The workflows are in `.github/workflows/`; `ci.ym
 header what runs and when. In short, every pull request that touches more than docs runs lint and
 typecheck, the full fast suite under a fixed and a random hash seed on each supported Python
 version, the tests against the oldest allowed dependency versions, and an install-and-run check of
-the built wheel on Linux, macOS and Windows. A docs-only change runs the strict docs build. The
+the built wheel on Linux and Windows. A docs-only change runs the strict docs build. The
 scale tests run weekly.
 
 `make ci` runs the same checks on your machine's Python and operating system. Run it before you

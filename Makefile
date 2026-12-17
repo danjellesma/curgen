@@ -93,7 +93,7 @@ package-check:
 
 # What .github/workflows/ci.yml runs on a pull request, but on this machine's operating system
 # and Python only: CI repeats the tests on Python 3.12, 3.13 and 3.14, and the wheel check on
-# Linux, macOS and Windows.
+# Linux and Windows.
 ci: lint typecheck
 	PYTHONHASHSEED=0 uv run pytest tests/ -m "not slow" $(PYTEST_PARALLEL) -q
 	PYTHONHASHSEED=random uv run pytest tests/ -m "not slow" $(PYTEST_PARALLEL) -q
