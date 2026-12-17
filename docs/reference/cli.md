@@ -22,6 +22,7 @@ Generated from the argparse parsers in `src/curgen/cli.py`, so this table cannot
 | `--days` | unset | Override the simulated duration, in days (1-365) |
 | `--start` | unset | Override the simulation start date |
 | `--output` | `./output` | Output directory (default: ./output) |
+| `--jobs`, `-j` | unset | Worker threads for rendering CUR 2.0 and FOCUS files. Output is identical for every value. Default: $CURGEN_JOBS if set, else the available CPUs, at most 4 |
 | `--fidelity` | unset, one of `full`, `aggregated` | CUR granularity: 'full' is hourly throughout; 'aggregated' rolls usage before the last output.cur.hourly_window_days days up to daily rows. Default: the scenario's output.cur.aggregation_enabled, which is off unless set |
 | `--dry-run` | off | Show configuration without running simulation |
 | `--seed` | unset | Override the random seed from the scenario file |

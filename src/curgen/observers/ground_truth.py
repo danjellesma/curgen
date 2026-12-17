@@ -368,10 +368,12 @@ class GroundTruthObserver(Observer):
         Args:
             record: The record to write as a JSON line.
         """
+        # ``json.dumps`` rather than ``json.dump``: only the one-shot form uses
+        # the C encoder, and the two produce the same text.
+        line = json.dumps(record, default=str) + "\n"
         with self._file_lock:
             if self.current_file is not None:
-                json.dump(record, self.current_file, default=str)
-                self.current_file.write("\n")
+                self.current_file.write(line)
 
     def _get_hourly_cost(self, resource: Resource) -> float:
         """Get the hourly cost for a resource.

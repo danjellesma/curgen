@@ -10,19 +10,24 @@ regular CI runs. Run with: uv run pytest tests/test_scale.py -v -m slow
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from curgen.parallel import JOBS_ENV_VAR, MAX_DEFAULT_JOBS
 from curgen.scenario import load_scenario
 
 # Path to scale test scenarios
 SCALE_SCENARIOS = Path(__file__).parent.parent / "scenarios" / "scale"
 
-#: Peak memory ceiling for the 10K scenario.
-MEMORY_CEILING_BYTES = 2 * 2**30
+#: Peak memory ceiling for the 10K scenario, rendered with :data:`MAX_DEFAULT_JOBS`
+#: worker threads. A serial render peaks near 1.4 GiB; each worker holds about one
+#: rendered chunk on top of that (see :mod:`curgen.parallel`), which puts the
+#: default near 2.2 GiB.
+MEMORY_CEILING_BYTES = int(2.5 * 2**30)
 
 #: Wall-clock budget for the 10K scenario.
 TIME_BUDGET_SECONDS = 300
@@ -105,6 +110,9 @@ def ten_k_run(tmp_path_factory: pytest.TempPathFactory) -> tuple[dict[str, float
     output_dir = tmp_path_factory.mktemp("scale_10k")
     completed = subprocess.run(
         [sys.executable, "-c", _CHILD_RUN, str(scenario_path), str(output_dir)],
+        # The most workers a default run picks, whatever this machine's CPU
+        # count, so the memory figure is the same everywhere.
+        env={**os.environ, JOBS_ENV_VAR: str(MAX_DEFAULT_JOBS)},
         capture_output=True,
         text=True,
         timeout=TIME_BUDGET_SECONDS * 2,
@@ -156,7 +164,7 @@ class TestScalePerformance:
         assert (output_dir / "manifest.json").exists()
 
     def test_10k_memory_stays_bounded(self, ten_k_run: tuple[dict[str, float], Path]) -> None:
-        """Peak RSS should stay under 2GB for the 10K resource simulation.
+        """Peak RSS should stay under 2.5 GiB for the 10K resource simulation.
 
         Peak RSS of the process that ran the simulation, which covers native
         Arrow and Polars allocations as well as the Python heap that
@@ -165,7 +173,7 @@ class TestScalePerformance:
         metrics, _ = ten_k_run
         peak_mb = metrics["peak_bytes"] / 2**20
         assert metrics["peak_bytes"] < MEMORY_CEILING_BYTES, (
-            f"Expected peak memory < 2048 MB, got {peak_mb:.0f} MB"
+            f"Expected peak memory < {MEMORY_CEILING_BYTES / 2**20:.0f} MB, got {peak_mb:.0f} MB"
         )
 
     def test_scenario_file_validation(self) -> None:

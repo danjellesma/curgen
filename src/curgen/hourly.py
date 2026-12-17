@@ -32,7 +32,6 @@ written to their own partitioned file.
 
 from __future__ import annotations
 
-from dataclasses import asdict
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
@@ -81,7 +80,11 @@ def anchored_intervals(usage: Sequence[Any], dtype: Mapping[str, Any]) -> pl.Dat
         One row per interval line item that bills at least one hour.
     """
     billable = [u for u in usage if u.start_time < u.end_time]
-    df = pl.DataFrame([asdict(u) for u in billable], schema=dtype)
+    # Column-wise from the attributes the schema names. ``dataclasses.asdict``
+    # deep-copies every field of every record, which cost more than the whole
+    # Polars expansion on a year-long ledger; the fields are flat scalars, so a
+    # plain attribute read builds the identical frame.
+    df = pl.DataFrame({name: [getattr(u, name) for u in billable] for name in dtype}, schema=dtype)
     return (
         df.with_columns(start_hour=hourly_expansion_anchor_expr())
         .filter(pl.col("start_hour") < pl.col("end_time"))

@@ -163,6 +163,7 @@ from curgen.marketplace import (
     resolve_marketplace_subscriptions,
 )
 from curgen.observers.base import Observer
+from curgen.parallel import ordered_map, resolve_jobs
 from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, ParquetTarget, write_batches_many
 from curgen.scenario import ACCOUNT_TYPE_STANDALONE, normalize_focus_versions, resolve_accounts
 from curgen.schemas import SUPPORTED_FOCUS_VERSIONS, focus_schema
@@ -1120,13 +1121,17 @@ def _iter_focus_tables(
     invoice_id: str,
     row_offset: int = 0,
     discount: DiscountPolicy | None = None,
+    jobs: int = 1,
 ) -> Iterator[pa.Table]:
     """Lazily build one pyarrow table per rendered chunk of hourly rows.
 
     ``chunks`` is normally :func:`curgen.hourly.rechunk` output, so every
     chunk but the last has exactly the render chunk size. A running row offset
     is threaded through the chunks so ``InvoiceDetailId`` is unique across the
-    whole billing period's file. Only one chunk is resident at a time.
+    whole billing period's file. With ``jobs > 1`` up to ``jobs`` chunks render
+    at once on worker threads (see :func:`curgen.parallel.ordered_map`); each
+    chunk's offset is fixed before it is handed off and results come back in
+    order, so the tables match a serial render.
 
     Args:
         chunks: Consecutive, individually sorted blocks of hourly rows.
@@ -1138,14 +1143,23 @@ def _iter_focus_tables(
         invoice_id: Deterministic invoice ID for this billing period.
         row_offset: Rows already emitted earlier in this period's file.
         discount: The scenario's resolved discount, or ``None``.
+        jobs: Worker threads rendering chunks; ``1`` renders on the calling
+            thread.
 
     Yields:
         One pyarrow table per chunk, in row order. Yields nothing when there
         are no chunks.
     """
-    offset = row_offset
-    for chunk in chunks:
-        yield _build_focus_table(
+
+    def offset_chunks() -> Iterator[tuple[pl.DataFrame, int]]:
+        offset = row_offset
+        for chunk in chunks:
+            yield chunk, offset
+            offset += chunk.height
+
+    def render(job: tuple[pl.DataFrame, int]) -> pa.Table:
+        chunk, offset = job
+        return _build_focus_table(
             chunk,
             tags_by_interval=tags_by_interval,
             accounts=accounts,
@@ -1155,7 +1169,8 @@ def _iter_focus_tables(
             row_offset=offset,
             discount=discount,
         )
-        offset += chunk.height
+
+    yield from ordered_map(render, offset_chunks(), jobs)
 
 
 def _project_focus_table(table: pa.Table, version: str) -> pa.Table:
@@ -2731,6 +2746,7 @@ class FocusObserver(Observer):
         commitment_pricing: CommitmentPricingProvider | None = None,
         versions: Sequence[str] | None = None,
         granularity: str | None = None,
+        jobs: int | None = None,
     ) -> None:
         """Initialize the FOCUS observer.
 
@@ -2754,12 +2770,16 @@ class FocusObserver(Observer):
                 a file is never written under an unsupported version.
             granularity: ``"hourly"`` or ``"daily"`` FOCUS rows. ``None`` (the
                 default) uses ``scenario.output.focus_granularity``.
+            jobs: Worker threads that render row chunks at finalize; ``None``
+                picks a default (see :func:`curgen.parallel.resolve_jobs`).
+                The output is identical for every value.
 
         Raises:
             ValueError: If ``versions`` is empty or names an unsupported
                 version, or if ``granularity`` is not a supported value.
         """
         super().__init__(output_dir, world_state)
+        self._jobs = resolve_jobs(jobs)
         self.pricing_loader = pricing_loader
         self.interval_ledger = interval_ledger
         self.commitment_ledger = commitment_ledger or CommitmentLedger()
@@ -2943,6 +2963,7 @@ class FocusObserver(Observer):
                         invoice_id=self.invoice_id(period[0]),
                         row_offset=0,
                         discount=self._discount,
+                        jobs=self._jobs,
                     )
                 self._write_period(
                     period, self._period_tables(period, tables, accumulator=accumulator)
@@ -3152,6 +3173,7 @@ class FocusObserver(Observer):
                     invoice_id=invoice_id,
                     row_offset=0,
                     discount=self._discount,
+                    jobs=self._jobs,
                 )
             )
             if chunk is not None:

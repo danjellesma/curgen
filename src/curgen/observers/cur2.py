@@ -149,6 +149,7 @@ from curgen.marketplace import (
     resolve_marketplace_subscriptions,
 )
 from curgen.observers.base import Observer
+from curgen.parallel import ordered_map, resolve_jobs
 from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, settings_for_compression, write_batches
 from curgen.scenario import resolve_payer_account_ids
 from curgen.schemas import cur2_schema
@@ -1951,16 +1952,23 @@ def _iter_cur2_tables(
     chunk_size: int = _RENDER_CHUNK_ROWS,
     marketplace_products: Mapping[str, tuple[str, str]] | None = None,
     discount: DiscountPolicy | None = None,
+    tag_arrays: tuple[pa.Array[Any], pa.Array[Any]] | None = None,
+    jobs: int = 1,
 ) -> Iterator[pa.Table]:
     """Lazily build one pyarrow table per chunk of hourly rows.
 
     Re-cuts the windows from :func:`_iter_hourly_windows` into chunks of
     exactly ``chunk_size`` rows (see :func:`_rechunk`) and threads a running
     row offset through so ``identity_line_item_id`` stays ``1..n`` across the
-    whole run. Only one window and one rendered chunk are resident at a time.
-    ``tags_by_interval`` is converted to two dense per-interval arrays once, up
-    front (``user_`` for ``resource_tags``, ``resourceTags/`` for ``tags``), and
-    reused by every chunk's gather.
+    whole run. ``tags_by_interval`` is converted to two dense per-interval
+    arrays (``user_`` for ``resource_tags``, ``resourceTags/`` for ``tags``)
+    reused by every chunk's gather; a caller rendering several periods passes
+    them in as ``tag_arrays`` so they are built once per run, not per period.
+
+    With ``jobs > 1`` up to ``jobs`` chunks render at once on worker threads
+    (see :func:`curgen.parallel.ordered_map`). Each chunk's row offset is fixed
+    before it is handed off and results come back in order, so the tables are
+    identical to a serial render. At most ``2 * jobs`` chunks are in flight.
 
     Args:
         windows: Consecutive, individually sorted blocks of hourly rows from
@@ -1980,16 +1988,29 @@ def _iter_cur2_tables(
             name)``; see :func:`_build_cur2_table`.
         discount: The scenario's resolved discount; see
             :func:`_build_cur2_table`.
+        tag_arrays: ``(user_ tags, resourceTags/ tags)`` already built from
+            ``tags_by_interval`` by :func:`_cur2_tag_arrays`, or ``None`` to
+            build them here.
+        jobs: Worker threads rendering chunks; ``1`` renders on the calling
+            thread.
 
     Yields:
         One pyarrow table per chunk, in row order. Yields nothing when there
         are no windows.
     """
-    tags_per_interval = _tags_per_interval_array(tags_by_interval, prefix="user_")
-    all_tags_per_interval = _tags_per_interval_array(tags_by_interval, prefix="resourceTags/")
-    offset = row_offset
-    for chunk in _rechunk(windows, chunk_size):
-        yield _build_cur2_table(
+    tags_per_interval, all_tags_per_interval = (
+        tag_arrays if tag_arrays is not None else _cur2_tag_arrays(tags_by_interval)
+    )
+
+    def offset_chunks() -> Iterator[tuple[pl.DataFrame, int]]:
+        offset = row_offset
+        for chunk in _rechunk(windows, chunk_size):
+            yield chunk, offset
+            offset += chunk.height
+
+    def render(job: tuple[pl.DataFrame, int]) -> pa.Table:
+        chunk, offset = job
+        return _build_cur2_table(
             chunk,
             tags_per_interval=tags_per_interval,
             all_tags_per_interval=all_tags_per_interval,
@@ -2001,7 +2022,27 @@ def _iter_cur2_tables(
             marketplace_products=marketplace_products,
             discount=discount,
         )
-        offset += chunk.height
+
+    yield from ordered_map(render, offset_chunks(), jobs)
+
+
+def _cur2_tag_arrays(
+    tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
+) -> tuple[pa.Array[Any], pa.Array[Any]]:
+    """Both dense per-interval tag arrays CUR 2.0 gathers from.
+
+    Args:
+        tags_by_interval: Filtered, sorted customer tags keyed by
+            ``interval_idx``.
+
+    Returns:
+        ``(user_-prefixed, resourceTags/-prefixed)`` arrays from
+        :func:`_tags_per_interval_array`.
+    """
+    return (
+        _tags_per_interval_array(tags_by_interval, prefix="user_"),
+        _tags_per_interval_array(tags_by_interval, prefix="resourceTags/"),
+    )
 
 
 def _record_base_costs(
@@ -3582,6 +3623,7 @@ class CUR2Observer(Observer):
         scenario: ScenarioConfig,
         commitment_ledger: CommitmentLedger | None = None,
         commitment_pricing: CommitmentPricingProvider | None = None,
+        jobs: int | None = None,
     ) -> None:
         """Initialize the CUR 2.0 observer.
 
@@ -3600,8 +3642,12 @@ class CUR2Observer(Observer):
                 When omitted, one is created lazily at finalize time, and only
                 if the commitment ledger is non-empty, so a commitment-free run
                 never touches the commitment pricing artifact.
+            jobs: Worker threads that render row chunks at finalize; ``None``
+                picks a default (see :func:`curgen.parallel.resolve_jobs`).
+                The output is identical for every value.
         """
         super().__init__(output_dir, world_state)
+        self._jobs = resolve_jobs(jobs)
         self.pricing_loader = pricing_loader
         self.interval_ledger = interval_ledger
         self.commitment_ledger = commitment_ledger or CommitmentLedger()
@@ -3832,6 +3878,10 @@ class CUR2Observer(Observer):
         needs_billing = support_costs is not None or not self._adjustments.is_empty
         if accumulator is not None:
             validate_refund_resources(self._adjustments, _billed_resources(anchored))
+        # Every interval's tags, rendered once for the whole run: the arrays
+        # cover every interval, so rebuilding them per period cost
+        # O(periods x intervals) and dominated long runs.
+        tag_arrays = _cur2_tag_arrays(tags_by_interval)
         for period in self._billing_periods:
             blocks = self._period_rows(
                 anchored, period, width, commitment_context=commitment_context
@@ -3860,6 +3910,8 @@ class CUR2Observer(Observer):
                 row_offset=rows_written,
                 marketplace_products=self._marketplace_products,
                 discount=self._discount,
+                tag_arrays=tag_arrays,
+                jobs=self._jobs,
             )
             if needs_billing:
                 tables = self._with_period_tail(

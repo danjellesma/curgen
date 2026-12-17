@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Faster year-long runs
+
+- **CUR 2.0 and FOCUS rows render on several threads.** Turning a chunk of hourly rows into an
+  Arrow table now runs on worker threads while the main thread keeps expanding the ledger and
+  writing Parquet. Results come back in order with their row offsets fixed up front, so the
+  files are byte-identical for every worker count. `curgen run --jobs N` (or `-j N`, or the
+  `CURGEN_JOBS` environment variable) sets the count; the default is the available CPUs, at
+  most 4, since each Parquet file is still encoded by one thread and more workers only add
+  memory (about one 65,536-row chunk each).
+- **Per-run work no longer repeats per billing period.** The CUR 2.0 tag arrays covered every
+  interval of the run but were rebuilt for each month, which made the write phase grow with
+  months times intervals. They are built once. Interval tabulation reads attributes directly
+  instead of deep-copying every record with `dataclasses.asdict`, and ground-truth records use
+  the C JSON encoder.
+- **Effect.** The `medium` preset over 365 days went from 9m07s to 5m11s on an 8-core machine
+  (write phase 5m55s to 2m26s) with identical output and unchanged peak memory. The 10K-resource
+  scale test's memory ceiling rises from 2 GiB to 2.5 GiB to cover four render workers.
+
 ### Business-hours cadence
 
 - **A smooth, time-zone-aware business cadence**

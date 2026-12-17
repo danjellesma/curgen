@@ -40,6 +40,7 @@ from curgen.marketplace import resolve_marketplace_subscriptions
 from curgen.observers.cur2 import CUR2Observer
 from curgen.observers.focus import FocusObserver
 from curgen.observers.ground_truth import GroundTruthObserver
+from curgen.parallel import JOBS_ENV_VAR, MAX_DEFAULT_JOBS, resolve_jobs
 from curgen.presets import PresetError, list_presets, resolve_preset
 from curgen.scenario import (
     ScenarioValidationError,
@@ -403,6 +404,7 @@ def run_simulation(
     start: str | None = None,
     label: str | None = None,
     cadence: str | None = None,
+    jobs: int | None = None,
 ) -> int:
     """Run a CURGen simulation.
 
@@ -450,6 +452,9 @@ def run_simulation(
         label: Display name for the header (e.g. the preset name).
         cadence: Optional ``"none"`` or ``"business"`` override for
             ``demand.cadence.profile``. ``"business"`` also enables demand.
+        jobs: Worker threads for rendering CUR 2.0 and FOCUS files. ``None``
+            (the default) uses :func:`curgen.parallel.resolve_jobs`'s default.
+            The output is identical for every value.
 
     Returns:
         Exit code (0 for success, non-zero for failure).
@@ -566,6 +571,7 @@ def run_simulation(
         interval_ledger=director.interval_ledger,
         scenario=scenario,
         commitment_ledger=director.commitment_ledger,
+        jobs=jobs,
     )
     director.add_observer(cur_observer)
 
@@ -578,6 +584,7 @@ def run_simulation(
                 interval_ledger=director.interval_ledger,
                 scenario=scenario,
                 commitment_ledger=director.commitment_ledger,
+                jobs=jobs,
             )
         )
 
@@ -815,6 +822,18 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         default="./output",
         help="Output directory (default: ./output)",
+    )
+    run_parser.add_argument(
+        "--jobs",
+        "-j",
+        type=int,
+        default=None,
+        metavar="N",
+        help=(
+            f"Worker threads for rendering CUR 2.0 and FOCUS files. Output is identical for "
+            f"every value. Default: ${JOBS_ENV_VAR} if set, else the available CPUs, at most "
+            f"{MAX_DEFAULT_JOBS}"
+        ),
     )
     run_parser.add_argument(
         "--fidelity",
@@ -1138,6 +1157,10 @@ def main(argv: list[str] | None = None) -> int:
             )
         if args.days is not None and not 1 <= args.days <= 365:
             parser.error(f"--days must be between 1 and 365, got {args.days}")
+        try:
+            jobs = resolve_jobs(args.jobs)
+        except ValueError as e:
+            parser.error(f"--jobs: {e}")
         if args.start is not None:
             try:
                 datetime.strptime(args.start, "%Y-%m-%d")
@@ -1170,6 +1193,7 @@ def main(argv: list[str] | None = None) -> int:
             start=args.start,
             label=label,
             cadence=args.cadence,
+            jobs=jobs,
         )
 
     if args.command == "new":
