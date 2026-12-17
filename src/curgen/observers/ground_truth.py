@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
@@ -105,6 +105,11 @@ from curgen.support import (
 )
 from curgen.world import WorldState
 from curgen.zones import resolve_availability_zone
+
+#: Reused encoder for JSONL records. ``json.dumps`` builds a fresh
+#: ``JSONEncoder`` on every call; the records are fresh acyclic dicts, so a
+#: shared encoder with ``check_circular=False`` emits the same bytes faster.
+_JSON_ENCODER = json.JSONEncoder(default=str, check_circular=False)
 
 #: AWS product codes whose usage is zonal; their hourly rows carry an
 #: Availability Zone. Mirrors the set CUR 2.0 uses, so ground truth's
@@ -226,6 +231,7 @@ class GroundTruthObserver(Observer):
         self.previous_hour_cost: float = 0.0
         self.changes_this_hour: int = 0
         self.current_file_date: str | None = None
+        self._current_file_day: date | None = None
         self.current_file: TextIO | None = None
         self._file_lock = threading.Lock()
         self._anomaly_definitions: Sequence[object] = []
@@ -251,6 +257,12 @@ class GroundTruthObserver(Observer):
         # changes one of its attributes again), so a run with demand disabled or
         # an EC2-only world never fills this map and costs nothing.
         self._demand_attribute_state: dict[str, dict[str, tuple[float, float]]] = {}
+        # resource_id -> hourly list cost priced at the demand baseline attributes.
+        # Baselines move only when a scripted event or storage re-base moves them, so
+        # re-pricing them on every demand change would repeat identical work. Each entry
+        # holds the baselines it was priced at, so a moved baseline is a cache miss; a
+        # scripted event drops the entry because it can change other priced attributes.
+        self._demand_baseline_cost: dict[str, tuple[Mapping[str, float], float]] = {}
         # resource_id -> current hourly list cost minus the cost priced at the
         # demand baseline attributes. Updated only when a demand change, scripted
         # state/attribute change or termination touches the resource; the hourly
@@ -345,9 +357,12 @@ class GroundTruthObserver(Observer):
         Args:
             timestamp: The timestamp determining which file to use.
         """
-        date_str = timestamp.strftime("%Y-%m-%d")
+        day = timestamp.date()
 
         with self._file_lock:
+            if self._current_file_day == day:
+                return
+            date_str = timestamp.strftime("%Y-%m-%d")
             if self.current_file_date != date_str:
                 # Close existing file if open
                 if self.current_file is not None:
@@ -357,6 +372,7 @@ class GroundTruthObserver(Observer):
                 output_path = self._get_output_path(timestamp)
                 self.current_file = output_path.open("a", encoding="utf-8")
                 self.current_file_date = date_str
+            self._current_file_day = day
 
     def _write_record(self, record: dict[str, object]) -> None:
         """Write a record to the current output file.
@@ -368,9 +384,9 @@ class GroundTruthObserver(Observer):
         Args:
             record: The record to write as a JSON line.
         """
-        # ``json.dumps`` rather than ``json.dump``: only the one-shot form uses
-        # the C encoder, and the two produce the same text.
-        line = json.dumps(record, default=str) + "\n"
+        # One-shot encode uses the C encoder, matching ``json.dumps``/``json.dump``
+        # byte for byte while reusing the module-level encoder instance.
+        line = _JSON_ENCODER.encode(record) + "\n"
         with self._file_lock:
             if self.current_file is not None:
                 self.current_file.write(line)
@@ -607,7 +623,9 @@ class GroundTruthObserver(Observer):
             )
         return 0.0
 
-    def _billed_cost_delta(self, resource: Resource) -> float:
+    def _billed_cost_delta(
+        self, resource: Resource, *, known_cost_now: float | None = None
+    ) -> float:
         """Return this resource's change in billed hourly cost, and record it.
 
         The delta is ``cost_now - cost_before``, where ``cost_now`` is the
@@ -642,12 +660,21 @@ class GroundTruthObserver(Observer):
             resource: The resource that changed, already mutated. The director
                 calls ``_notify_state_change`` after the world update, so
                 ``is_billable(resource=resource)`` reflects the new state.
+            known_cost_now: The resource's already-computed hourly billed cost (0.0
+                when non-billable), when the caller has priced it. A demand change
+                has just priced the resource for its ``demand`` payload, and the
+                shared interval-line-item path yields exactly the same cost as
+                :meth:`_get_hourly_cost` for every demand-variable service, so
+                re-pricing it here would repeat the work. ``None`` computes it.
 
         Returns:
             The change in hourly billed cost: positive when cost starts or
             rises, negative when it stops or falls.
         """
-        cost_now = self._get_hourly_cost(resource) if is_billable(resource=resource) else 0.0
+        if known_cost_now is None:
+            cost_now = self._get_hourly_cost(resource) if is_billable(resource=resource) else 0.0
+        else:
+            cost_now = known_cost_now
         cost_before = self._billed_cost.get(resource.id, 0.0)
         self._billed_cost[resource.id] = cost_now
         return cost_now - cost_before
@@ -669,6 +696,7 @@ class GroundTruthObserver(Observer):
                 self._get_hourly_cost(resource) if is_billable(resource=resource) else 0.0
             )
             self._demand_variation.pop(resource.id, None)
+            self._demand_baseline_cost.pop(resource.id, None)
 
     def _interval_hourly_cost(
         self,
@@ -724,23 +752,40 @@ class GroundTruthObserver(Observer):
         self,
         resource: Resource,
         baselines: Mapping[str, float],
+        *,
+        known_billable: bool = False,
     ) -> tuple[float, float]:
         """Return ``(baseline_hourly_cost, hourly_cost)`` for a resource.
 
         A non-billable resource contributes nothing to the checkpoint total at
-        either attribute set, so both costs are ``0.0``.
+        either attribute set, so both costs are ``0.0``. The baseline side is
+        cached per resource across demand changes until a scripted event
+        invalidates it; the current side prices the live resource directly.
 
         Args:
             resource: The live resource.
             baselines: Baseline values for every demand-owned attribute on it.
+            known_billable: Whether the caller has already established that the
+                resource is billable. The demand process only notifies for billable
+                resources whose metered attributes stayed billable, so its demand
+                hook can skip the repeated billability dispatch; other callers
+                (scripted event refreshes) leave this ``False``.
 
         Returns:
             The list cost at baseline attributes and at current attributes.
         """
-        if not is_billable(resource=resource):
+        if not known_billable and not is_billable(resource=resource):
             return 0.0, 0.0
-        baseline_cost = self._interval_hourly_cost(resource, baselines)
-        hourly_cost = self._interval_hourly_cost(resource)
+        cached = self._demand_baseline_cost.get(resource.id)
+        if cached is not None and cached[0] == baselines:
+            baseline_cost = cached[1]
+        else:
+            baseline_cost = self._interval_hourly_cost(resource, baselines)
+            self._demand_baseline_cost[resource.id] = (baselines, baseline_cost)
+        # Pricing the live resource directly yields the same list cost as the
+        # interval-line-item path (both call the same price_* method with the same
+        # arguments) without rebuilding a billing key and line-item list.
+        hourly_cost = self._get_hourly_cost(resource)
         return baseline_cost, hourly_cost
 
     def _refresh_demand_variation(self, resource: Resource) -> None:
@@ -765,6 +810,7 @@ class GroundTruthObserver(Observer):
         attributes = self._demand_attribute_state.get(resource.id)
         if attributes is None:
             return
+        self._demand_baseline_cost.pop(resource.id, None)
         for name, pair in attributes.items():
             current = float(getattr(resource, name))
             if current != pair[1]:
@@ -799,6 +845,7 @@ class GroundTruthObserver(Observer):
                 changed = True
         if not changed:
             return
+        self._demand_baseline_cost.pop(resource.id, None)
         baselines = {name: values[0] for name, values in attributes.items()}
         baseline_cost, hourly_cost = self._demand_hourly_costs(resource, baselines)
         self._demand_variation[resource.id] = hourly_cost - baseline_cost
@@ -1280,22 +1327,26 @@ class GroundTruthObserver(Observer):
                 re-pricing, or ``None`` for a caller that does not have them.
         """
         demand_payload: dict[str, object] | None = None
+        known_cost_now: float | None = None
         if detail is not None:
-            attributes = {
-                name: (float(baseline), float(value))
-                for name, (baseline, value) in detail.attributes.items()
-            }
-            self._demand_attribute_state[resource.id] = dict(attributes)
+            attributes: dict[str, tuple[float, float]] = {}
+            baselines: dict[str, float] = {}
+            payload_attributes: dict[str, dict[str, float]] = {}
+            for name, (baseline, value) in detail.attributes.items():
+                baseline_f = float(baseline)
+                value_f = float(value)
+                attributes[name] = (baseline_f, value_f)
+                baselines[name] = baseline_f
+                payload_attributes[name] = {"baseline": baseline_f, "value": value_f}
+            self._demand_attribute_state[resource.id] = attributes
             baseline_cost, hourly_cost = self._demand_hourly_costs(
-                resource, {name: pair[0] for name, pair in attributes.items()}
+                resource, baselines, known_billable=True
             )
             self._demand_variation[resource.id] = hourly_cost - baseline_cost
+            known_cost_now = hourly_cost
             demand_payload = {
                 "factor": float(detail.factor),
-                "attributes": {
-                    name: {"baseline": baseline, "value": value}
-                    for name, (baseline, value) in attributes.items()
-                },
+                "attributes": payload_attributes,
                 "baseline_hourly_cost": baseline_cost,
                 "hourly_cost": hourly_cost,
             }
@@ -1306,6 +1357,7 @@ class GroundTruthObserver(Observer):
             timestamp,
             cause="demand",
             demand=demand_payload,
+            known_cost_now=known_cost_now,
         )
 
     def _record_state_change(
@@ -1317,6 +1369,7 @@ class GroundTruthObserver(Observer):
         *,
         cause: str,
         demand: Mapping[str, object] | None = None,
+        known_cost_now: float | None = None,
     ) -> None:
         """Write one ``state_change`` record for ``resource``.
 
@@ -1330,10 +1383,12 @@ class GroundTruthObserver(Observer):
                 ``"demand"`` for a demand-driven re-pricing that left the state alone.
             demand: The ``demand`` object for a demand re-pricing, or ``None`` for other
                 causes.
+            known_cost_now: The resource's already-computed hourly billed cost, when the
+                caller has priced it; see :meth:`_billed_cost_delta`.
         """
         self._ensure_file_for_date(timestamp)
 
-        cost_delta = self._billed_cost_delta(resource)
+        cost_delta = self._billed_cost_delta(resource, known_cost_now=known_cost_now)
 
         record: dict[str, object] = {
             "timestamp": timestamp.isoformat(),
@@ -1929,3 +1984,4 @@ class GroundTruthObserver(Observer):
                 self.current_file.close()
                 self.current_file = None
                 self.current_file_date = None
+                self._current_file_day = None

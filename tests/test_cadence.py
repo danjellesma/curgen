@@ -15,10 +15,11 @@ import subprocess
 import sys
 from collections import defaultdict
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from statistics import fmean
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from pydantic import ValidationError
@@ -29,8 +30,11 @@ from curgen.demand import (
     DemandPolicy,
     demand_block_start,
     demand_factor,
+    demand_noise_draw,
+    long_term_factor,
 )
-from curgen.scenario import DemandConfig
+from curgen.director import FluxDirector
+from curgen.scenario import DemandConfig, ScenarioConfig
 from tests.test_demand import (
     SEED,
     _billable_interval_counts,
@@ -202,6 +206,229 @@ class TestBusinessShape:
 # ---------------------------------------------------------------------------
 # Configuration validation
 # ---------------------------------------------------------------------------
+
+
+def _business_director(
+    tmp_path: Path,
+    *,
+    start_date: str,
+    duration_hours: int,
+    timezone: str = "UTC",
+    hours: str = "09:00-18:00",
+    ramp_hours: float = 2.0,
+    noise: float = 0.12,
+    trend_pct_per_month: float = 0.0,
+    overrides: dict[str, Any] | None = None,
+) -> tuple[FluxDirector, ScenarioConfig]:
+    """Build a director whose scenario runs the business cadence from ``start_date``."""
+    demand: dict[str, Any] = {
+        "cadence": {
+            "profile": "business",
+            "timezone": timezone,
+            "hours": hours,
+            "ramp_hours": ramp_hours,
+        },
+        "noise": noise,
+    }
+    if trend_pct_per_month:
+        demand["trend_pct_per_month"] = trend_pct_per_month
+    if overrides:
+        demand["overrides"] = overrides
+    scenario = ScenarioConfig.model_validate(
+        {
+            "seed": SEED,
+            "company": "test-company",
+            "simulation": {
+                "start_date": start_date,
+                "duration_hours": duration_hours,
+                "accounts": [
+                    {"id": "123456789012", "name": "test-account", "regions": ["us-east-1"]}
+                ],
+            },
+            "scripted_events": [],
+            "demand": demand,
+        }
+    )
+    return FluxDirector(scenario=scenario, output_dir=tmp_path), scenario
+
+
+class TestElasticFastPath:
+    """The director's token fast path agrees with a public recompute every hour."""
+
+    def test_fast_path_matches_public_demand_factor_across_dst_and_local_dates(
+        self, tmp_path: Path
+    ) -> None:
+        """Every hour over several days matches a fresh ``demand_factor`` evaluation.
+
+        The window starts on 2024-03-08 in ``America/New_York`` so it crosses a
+        daylight-saving transition and several local-date changes; the trend and
+        seasonality knobs also move the long-term part of the token.
+        """
+        start = datetime(2024, 3, 8, tzinfo=UTC)
+        duration_hours = 120
+        director, scenario = _business_director(
+            tmp_path,
+            start_date=start.isoformat(),
+            duration_hours=duration_hours,
+            timezone="America/New_York",
+            hours="09:00-18:00",
+            ramp_hours=2.0,
+            noise=0.12,
+            trend_pct_per_month=5.0,
+        )
+        resource_id = director.create_function(
+            function_name="fn",
+            runtime="python3.12",
+            memory_mb=256,
+            timeout_seconds=30,
+            account_id="123456789012",
+            region="us-east-1",
+            invocations_per_hour=2000,
+        )
+        director.env.run(until=director.env.now + 1000)
+        resource = director.world.get_resource(resource_id)
+        assert resource is not None
+
+        policy = scenario.demand.to_policy()
+        run_start = start
+        local_zone = ZoneInfo("America/New_York")
+        seen_dates: set[date] = set()
+        for hour in range(duration_hours):
+            timestamp = start + timedelta(hours=hour)
+            director._apply_demand(timestamp)
+            block = demand_block_start(timestamp, policy, resource_type="lambda")
+            factor = demand_factor(policy, SEED, resource_id, block, resource_type="lambda")
+            long_term = long_term_factor(policy, block, run_start, resource_type="lambda")
+            if long_term != 1.0:
+                factor = max(policy.min_factor, factor * long_term)
+            expected = max(1, round(2000 * factor))
+            assert resource.invocations_per_hour == expected, timestamp
+            local_midpoint = (block + timedelta(minutes=30)).astimezone(local_zone)
+            seen_dates.add(local_midpoint.date())
+        # The window really did cross multiple local dates and the DST change.
+        assert len(seen_dates) >= 5
+
+    def test_flat_plateau_hours_do_no_noise_draws(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Once a plateau hour is priced, the rest draw no elastic noise."""
+        start = datetime(2024, 1, 3, tzinfo=UTC)  # a Wednesday
+        director, _ = _business_director(
+            tmp_path,
+            start_date=start.isoformat(),
+            duration_hours=24,
+            timezone="UTC",
+            hours="09:00-18:00",
+            ramp_hours=2.0,
+            noise=0.12,
+        )
+        resource_id = director.create_function(
+            function_name="fn",
+            runtime="python3.12",
+            memory_mb=256,
+            timeout_seconds=30,
+            account_id="123456789012",
+            region="us-east-1",
+            invocations_per_hour=2000,
+        )
+        director.env.run(until=director.env.now + 1000)
+        resource = director.world.get_resource(resource_id)
+        assert resource is not None
+
+        draws: list[tuple[str, date]] = []
+
+        def counting_draw(seed: int, rid: str, noise_date: date) -> float:
+            draws.append((rid, noise_date))
+            return demand_noise_draw(seed, rid, noise_date)
+
+        monkeypatch.setattr("curgen.director.demand.demand_noise_draw", counting_draw)
+
+        plateau = [start + timedelta(hours=hour) for hour in range(9, 18)]
+        director._apply_demand(plateau[0])
+        assert len(draws) == 1
+        price = resource.invocations_per_hour
+        draws.clear()
+        for timestamp in plateau[1:]:
+            director._apply_demand(timestamp)
+        assert draws == []
+        assert resource.invocations_per_hour == price
+
+    def test_eks_bounds_only_change_is_reclamped_the_next_hour(self, tmp_path: Path) -> None:
+        """A scripted min/max change without desired_size is honoured at the next tick."""
+        start = datetime(2024, 1, 3, tzinfo=UTC)
+        director, _ = _business_director(
+            tmp_path,
+            start_date=start.isoformat(),
+            duration_hours=24,
+            timezone="UTC",
+            hours="09:00-18:00",
+            ramp_hours=2.0,
+            noise=0.0,
+        )
+        resource_id = director.create_eks_nodegroup(
+            cluster_name="cluster",
+            nodegroup_name="nodegroup",
+            instance_types=["t3.medium"],
+            desired_size=10,
+            min_size=1,
+            max_size=20,
+            disk_size=20,
+            account_id="123456789012",
+            region="us-east-1",
+        )
+        director.env.run(until=director.env.now + 1000)
+        resource = director.world.get_resource(resource_id)
+        assert resource is not None
+
+        director._apply_demand(start + timedelta(hours=10))
+        assert resource.desired_size == 10
+        assert director.scale_eks_nodegroup(resource_id, min_size=15, max_size=20) is True
+        assert resource.desired_size == 10
+        director._apply_demand(start + timedelta(hours=11))
+        assert resource.desired_size == 15
+
+    def test_storage_change_on_a_flat_hour_reports_the_elastic_factor(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A log group's midnight byte growth is described with the traffic factor in force.
+
+        UTC midnight is 01:00 in Berlin, a flat night hour, so the elastic attribute takes
+        the fast path while the storage attribute grows.
+        """
+        start = datetime(2024, 1, 3, tzinfo=UTC)
+        director, scenario = _business_director(
+            tmp_path,
+            start_date=start.isoformat(),
+            duration_hours=48,
+            timezone="Europe/Berlin",
+        )
+        resource_id = director.create_log_group(
+            log_group_name="logs",
+            retention_days=30,
+            stored_bytes=100 * 1024**3,
+            ingested_bytes_per_month=50 * 1024**3,
+            account_id="123456789012",
+            region="us-east-1",
+        )
+        director.env.run(until=director.env.now + 1000)
+        factors: dict[datetime, float] = {}
+        monkeypatch.setattr(
+            director,
+            "_notify_demand_change",
+            lambda _resource, timestamp, detail: factors.update({timestamp: detail.factor}),
+        )
+        for hour in range(26):
+            director._apply_demand(start + timedelta(hours=hour))
+
+        midnight = start + timedelta(hours=24)
+        assert start + timedelta(hours=25) not in factors  # still flat, nothing moved
+        assert factors[midnight] == demand_factor(
+            scenario.demand.to_policy(),
+            SEED,
+            resource_id,
+            midnight,
+            resource_type="cloudwatchlogs",
+        )
 
 
 class TestCadenceConfigValidation:

@@ -943,13 +943,13 @@ class IntervalLedger:
         """
         current_key = extract_billing_key(resource)
         current_tags = customer_tags_key(resource.tags)
-        billable = is_billable(resource=resource, key=current_key)
 
         if resource.id in self._active_intervals:
             active = self._active_intervals[resource.id]
             if current_key == active.key and current_tags == active.tags:
                 return None
 
+            billable = is_billable(resource=resource, key=current_key)
             closed = active.close(timestamp)
             self._closed_intervals.append(closed)
             self._active_intervals[resource.id] = ActiveInterval(
@@ -964,19 +964,62 @@ class IntervalLedger:
                 availability_zone=resource.availability_zone,
             )
             return closed
-        else:
-            self._active_intervals[resource.id] = ActiveInterval(
-                resource_id=resource.id,
-                resource_type=resource.resource_type,
-                account_id=resource.account_id,
-                region=resource.region,
-                start_time=timestamp,
-                key=current_key,
-                is_billable=billable,
-                tags=current_tags,
-                availability_zone=resource.availability_zone,
-            )
+
+        billable = is_billable(resource=resource, key=current_key)
+        self._active_intervals[resource.id] = ActiveInterval(
+            resource_id=resource.id,
+            resource_type=resource.resource_type,
+            account_id=resource.account_id,
+            region=resource.region,
+            start_time=timestamp,
+            key=current_key,
+            is_billable=billable,
+            tags=current_tags,
+            availability_zone=resource.availability_zone,
+        )
+        return None
+
+    def record_demand_change(
+        self, resource: Resource, timestamp: datetime
+    ) -> BillingInterval | None:
+        """Split the active interval for a demand-driven re-pricing.
+
+        The demand process changes only a resource's metered attributes: its
+        customer tags and its billable state are unchanged, and its ledger
+        interval already reflects both. This mirrors :meth:`record_change`'s
+        active-interval path while reusing the active interval's tag tuple and
+        billability, so it skips a tag sort and a billability dispatch for every
+        demand-driven split. If no active interval exists yet it falls back to
+        :meth:`record_change`.
+
+        Args:
+            resource: The AWS resource whose metered attributes were repriced.
+            timestamp: The simulation timestamp of the demand change.
+
+        Returns:
+            The closed BillingInterval if the billing key changed, otherwise
+            None.
+        """
+        active = self._active_intervals.get(resource.id)
+        if active is None:
+            return self.record_change(resource, timestamp)
+        current_key = extract_billing_key(resource)
+        if current_key == active.key:
             return None
+        closed = active.close(timestamp)
+        self._closed_intervals.append(closed)
+        self._active_intervals[resource.id] = ActiveInterval(
+            resource_id=resource.id,
+            resource_type=resource.resource_type,
+            account_id=resource.account_id,
+            region=resource.region,
+            start_time=timestamp,
+            key=current_key,
+            is_billable=active.is_billable,
+            tags=active.tags,
+            availability_zone=resource.availability_zone,
+        )
+        return closed
 
     def close_interval(self, resource_id: str, timestamp: datetime) -> BillingInterval | None:
         """Close the active interval for resource_id at timestamp.

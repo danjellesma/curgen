@@ -310,6 +310,12 @@ def _as_utc(timestamp: datetime) -> datetime:
 
 
 @lru_cache(maxsize=32)
+def _cadence_zone(timezone: str) -> ZoneInfo:
+    """Return the ``ZoneInfo`` for ``timezone``, built once per name per process."""
+    return ZoneInfo(timezone)
+
+
+@lru_cache(maxsize=32)
 def parse_cadence_hours(hours: str) -> tuple[float, float]:
     """Parse a cadence ``"HH:MM-HH:MM"`` window into local hours since midnight.
 
@@ -401,6 +407,89 @@ def demand_block_start(
     return now.replace(hour=end_hour, minute=0, second=0, microsecond=0)
 
 
+def demand_shape(
+    policy: DemandPolicy,
+    block_start_utc: datetime,
+    *,
+    resource_type: str | None = None,
+) -> tuple[float, date]:
+    """Return the resource-independent part of the short-term multiplier for one block.
+
+    This is everything in :func:`demand_factor` that does not depend on the resource or its
+    noise draw: the day-of-week and working-hours shape as ``(day_factor * level)``, plus the
+    date that keys the per-resource noise draw (the block's UTC date under the three-block
+    curve, the evaluated local date under the ``business`` cadence). The director computes it
+    once per resource type per tick and reuses it for every resource of that type.
+
+    Args:
+        policy: The base policy, before ``resource_type``'s override is merged in.
+        block_start_utc: A demand block start, as returned by :func:`demand_block_start`.
+        resource_type: The resource's ``Resource.resource_type``, when the caller has one.
+
+    Returns:
+        ``(shape, noise_date)``. The short-term factor is
+        ``max(policy.min_factor, shape * noise_factor)`` for the matching noise draw.
+    """
+    resolved = policy.for_resource_type(resource_type) if resource_type is not None else policy
+    block = _as_utc(block_start_utc)
+    if resolved.cadence.profile == "business":
+        local = (block + timedelta(minutes=30)).astimezone(_cadence_zone(resolved.cadence.timezone))
+        local_date = local.date()
+        local_time = (
+            local.hour
+            + local.minute / 60.0
+            + local.second / 3600.0
+            + local.microsecond / 3_600_000_000.0
+        )
+        start, end = parse_cadence_hours(resolved.cadence.hours)
+        ramp = resolved.cadence.ramp_hours
+        off = resolved.off_hours_factor
+        if start <= local_time <= end:
+            level = 1.0
+        elif ramp > 0.0 and start - ramp <= local_time < start:
+            level = off + (1.0 - off) * _smoothstep((local_time - (start - ramp)) / ramp)
+        elif ramp > 0.0 and end < local_time <= end + ramp:
+            level = off + (1.0 - off) * _smoothstep(1.0 - (local_time - end) / ramp)
+        else:
+            level = off
+        day_factor = resolved.weekend_factor if local_date.weekday() >= 5 else 1.0
+        return day_factor * level, local_date
+    day = block.date()
+    day_factor = resolved.weekend_factor if day.weekday() >= 5 else 1.0
+    start_hour, end_hour = resolved.business_hours_utc
+    hours_factor = 1.0 if start_hour <= block.hour < end_hour else resolved.off_hours_factor
+    return day_factor * hours_factor, day
+
+
+def demand_noise_draw(seed: int, resource_id: str, noise_date: date) -> float:
+    """Return the per-resource, per-date hash draw used by the elastic curve.
+
+    Args:
+        seed: The scenario seed.
+        resource_id: The resource's id.
+        noise_date: The date returned by :func:`demand_shape` for the block.
+
+    Returns:
+        A stable float in ``[0, 1)``, uniformly distributed over 2**64 buckets.
+    """
+    return _unit_draw(_FACTOR_DOMAIN, seed, resource_id, noise_date.isoformat())
+
+
+def demand_factor_from_draw(policy: DemandPolicy, shape: float, draw: float) -> float:
+    """Combine a precomputed shape and noise draw into the short-term multiplier.
+
+    Args:
+        policy: The policy resolved for the resource type (no overlays left).
+        shape: The ``day_factor * level`` product from :func:`demand_shape`.
+        draw: The unit draw from :func:`demand_noise_draw`.
+
+    Returns:
+        The multiplier, floored at ``policy.min_factor``.
+    """
+    noise_factor = 1.0 + policy.noise * (2.0 * draw - 1.0)
+    return max(policy.min_factor, shape * noise_factor)
+
+
 def demand_factor(
     policy: DemandPolicy,
     seed: int,
@@ -432,66 +521,14 @@ def demand_factor(
     resolved = policy.for_resource_type(resource_type) if resource_type is not None else policy
     if not resolved.enabled:
         return 1.0
-    block = _as_utc(block_start_utc)
-    if resolved.cadence.profile == "business":
-        return _business_demand_factor(resolved, seed, resource_id, block)
-    day_factor = resolved.weekend_factor if block.date().weekday() >= 5 else 1.0
-    start_hour, end_hour = resolved.business_hours_utc
-    hours_factor = 1.0 if start_hour <= block.hour < end_hour else resolved.off_hours_factor
-    draw = _unit_draw(_FACTOR_DOMAIN, seed, resource_id, block.date().isoformat())
-    noise_factor = 1.0 + resolved.noise * (2.0 * draw - 1.0)
-    return max(resolved.min_factor, day_factor * hours_factor * noise_factor)
+    shape, noise_date = demand_shape(resolved, block_start_utc)
+    draw = demand_noise_draw(seed, resource_id, noise_date)
+    return demand_factor_from_draw(resolved, shape, draw)
 
 
 def _smoothstep(x: float) -> float:
     """Return the cosine ease ``(1 - cos(pi * x)) / 2`` for ``x`` in ``[0, 1]``."""
     return (1.0 - math.cos(math.pi * x)) / 2.0
-
-
-def _business_demand_factor(
-    policy: DemandPolicy,
-    seed: int,
-    resource_id: str,
-    block: datetime,
-) -> float:
-    """Return the multiplier for one UTC hour under the ``business`` cadence.
-
-    The hour is evaluated at its midpoint converted into the cadence time zone, so daylight
-    saving transitions follow the local wall clock and a local date can differ from the UTC
-    date. Weekend and noise are keyed by the evaluated local date.
-
-    Args:
-        policy: The policy resolved for ``resource_id``'s resource type (no overlays left).
-        seed: The scenario seed.
-        resource_id: The resource's id.
-        block: The start of the UTC hour block, aware UTC.
-
-    Returns:
-        The multiplier, floored at ``policy.min_factor``.
-    """
-    local = (block + timedelta(minutes=30)).astimezone(ZoneInfo(policy.cadence.timezone))
-    local_date = local.date()
-    local_time = (
-        local.hour
-        + local.minute / 60.0
-        + local.second / 3600.0
-        + local.microsecond / 3_600_000_000.0
-    )
-    start, end = parse_cadence_hours(policy.cadence.hours)
-    ramp = policy.cadence.ramp_hours
-    off = policy.off_hours_factor
-    if start <= local_time <= end:
-        level = 1.0
-    elif ramp > 0.0 and start - ramp <= local_time < start:
-        level = off + (1.0 - off) * _smoothstep((local_time - (start - ramp)) / ramp)
-    elif ramp > 0.0 and end < local_time <= end + ramp:
-        level = off + (1.0 - off) * _smoothstep(1.0 - (local_time - end) / ramp)
-    else:
-        level = off
-    day_factor = policy.weekend_factor if local_date.weekday() >= 5 else 1.0
-    draw = _unit_draw(_FACTOR_DOMAIN, seed, resource_id, local_date.isoformat())
-    noise_factor = 1.0 + policy.noise * (2.0 * draw - 1.0)
-    return max(policy.min_factor, day_factor * level * noise_factor)
 
 
 def effective_monthly_values(seasonality: SeasonalityPolicy) -> tuple[float, ...]:

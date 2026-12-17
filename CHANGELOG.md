@@ -26,6 +26,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the write phase dropped from 2m36s to 1m42s, and peak RSS rose from 6.7 GB to 8.9 GB because
   four months each hold a Parquet row group of buffered rows.
 
+### Faster business cadence
+
+- **`cadence.profile: business` costs much less, and no output changes.** The demand process
+  computes each service's curve once per hour instead of once per resource, skips resources on
+  flat stretches (daytime peak, night, weekend) where the multiplier cannot move, and draws each
+  resource's daily noise once. Ground truth and the interval ledger no longer price a
+  demand-driven change twice. With ground truth on, `--preset serverless --cadence business`
+  drops from 19.2 s to 12.2 s and `large_multi_service` from 8.7 s to 6.9 s; the default curve is
+  a little faster too. Output is byte-identical for both curves (#69).
+
 ### Demand re-basing
 
 - **A scripted update always becomes the new demand baseline.** The demand process recognised a
