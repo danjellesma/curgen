@@ -411,6 +411,10 @@ class ECSDirectorMixin(DirectorCoreMixin):
                 resource.pending_count = desired_count - resource.running_count
             else:
                 resource.running_count = min(resource.running_count, desired_count)
+            rebased = ["desired_count"]
+            if resource.running_count == desired_count:
+                rebased.append("running_count")
+            self._demand_rebase(resource, *rebased)
 
         self._record_billing_change(resource, current_time)
 

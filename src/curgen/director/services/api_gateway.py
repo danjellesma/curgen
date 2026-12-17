@@ -288,6 +288,7 @@ class APIGatewayDirectorMixin(DirectorCoreMixin):
         # Update configuration
         if monthly_requests is not None:
             resource.monthly_requests = monthly_requests
+            self._demand_rebase(resource, "monthly_requests")
         self._record_billing_change(resource, current_time)
 
         # Notify of state change

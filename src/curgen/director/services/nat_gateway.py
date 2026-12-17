@@ -296,6 +296,7 @@ class NATGatewayDirectorMixin(DirectorCoreMixin):
 
         if data_processed_gb is not None:
             resource.data_processed_gb = data_processed_gb
+            self._demand_rebase(resource, "data_processed_gb")
         self._record_billing_change(resource, current_time)
 
         # Same-state "transition" purely to notify the ground-truth observer

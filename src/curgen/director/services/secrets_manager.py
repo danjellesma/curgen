@@ -272,6 +272,7 @@ class SecretsManagerDirectorMixin(DirectorCoreMixin):
 
         if monthly_api_calls is not None:
             resource.monthly_api_calls = monthly_api_calls
+            self._demand_rebase(resource, "monthly_api_calls")
         self._record_billing_change(resource, current_time)
 
         self._notify_state_change(

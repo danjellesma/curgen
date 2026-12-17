@@ -327,10 +327,15 @@ class DynamoDBDirectorMixin(DirectorCoreMixin):
         # cost delta lands at the request rather than at completion. The update
         # window bills, and a checkpoint taken inside it must
         # agree with the deltas already emitted.
+        rebased: list[str] = []
         if rcu is not None:
             resource.read_capacity_units = rcu
+            rebased.append("read_capacity_units")
         if wcu is not None:
             resource.write_capacity_units = wcu
+            rebased.append("write_capacity_units")
+        if rebased:
+            self._demand_rebase(resource, *rebased)
 
         # Transition to UPDATING
         self.world.update_resource_state(resource.id, ResourceState.UPDATING, current_time)

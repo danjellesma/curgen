@@ -295,14 +295,21 @@ class BedrockDirectorMixin(DirectorCoreMixin):
             resource.model_id = model_id
         if tier is not None:
             resource.tier = tier
+        rebased: list[str] = []
         if hourly_input_tokens is not None:
             resource.hourly_input_tokens = hourly_input_tokens
+            rebased.append("hourly_input_tokens")
         if hourly_output_tokens is not None:
             resource.hourly_output_tokens = hourly_output_tokens
+            rebased.append("hourly_output_tokens")
         if hourly_cache_read_tokens is not None:
             resource.hourly_cache_read_tokens = hourly_cache_read_tokens
+            rebased.append("hourly_cache_read_tokens")
         if hourly_cache_write_tokens is not None:
             resource.hourly_cache_write_tokens = hourly_cache_write_tokens
+            rebased.append("hourly_cache_write_tokens")
+        if rebased:
+            self._demand_rebase(resource, *rebased)
 
         self._record_billing_change(resource, current_time)
 

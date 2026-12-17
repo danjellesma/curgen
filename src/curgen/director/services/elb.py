@@ -288,6 +288,7 @@ class ELBDirectorMixin(DirectorCoreMixin):
 
         if lcu_hours is not None:
             resource.lcu_hours = lcu_hours
+            self._demand_rebase(resource, "lcu_hours")
         self._record_billing_change(resource, current_time)
 
         # Same-state "transition" purely to notify the ground-truth observer
