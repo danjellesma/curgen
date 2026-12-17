@@ -344,7 +344,7 @@ class DirectorCoreMixin:
         """
         if self._suppress_notifications:
             return
-        self._interval_ledger.record_change(resource, timestamp)
+        self._interval_ledger.record_demand_change(resource, timestamp)
         for observer in self.observers:
             if _accepts_demand_detail(type(observer)):
                 observer.on_demand_change(resource, timestamp, detail)

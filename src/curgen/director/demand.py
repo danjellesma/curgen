@@ -40,7 +40,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import TYPE_CHECKING, Literal
 
 from curgen.billing_interval import is_billable
@@ -48,7 +48,9 @@ from curgen.demand import (
     DemandPolicy,
     damped,
     demand_block_start,
-    demand_factor,
+    demand_factor_from_draw,
+    demand_noise_draw,
+    demand_shape,
     long_term_factor,
     storage_daily_growth,
     storage_noise_unit,
@@ -153,6 +155,18 @@ class DemandState:
         rebase: Set by :meth:`DirectorCoreMixin._demand_rebase` when a scripted ``update_*``
             explicitly wrote this attribute, even if the value equals ``last_set``. The next
             recompute adopts the current value as the new baseline and clears the flag.
+        last_token: The elastic ``(shape, noise_date, long_term)`` token this attribute was
+            last recomputed with. Under the hourly ``business`` cadence the block moves every
+            hour while a flat stretch keeps this token unchanged, so comparing tokens is what
+            lets an already-correct attribute skip a recompute. ``None`` for storage attributes
+            and for state that has not been recomputed yet.
+        last_bounds: The ``(low, high)`` clamp window used the last time an elastic attribute
+            on an EKS node group was recomputed, or ``None`` for every other attribute. A
+            bounds-only scripted scale changes the clamp without changing the desired size, so
+            the window is part of what makes the cached value current.
+        last_factor: The elastic multiplier behind ``last_set``, or ``None`` for a storage
+            attribute. An attribute skipped on a flat stretch still reports it, so a change to
+            the same resource's storage attribute is described with the elastic factor in force.
     """
 
     baseline: float
@@ -160,11 +174,59 @@ class DemandState:
     last_set: float
     last_block: datetime | None
     rebase: bool = False
+    last_token: tuple[float, date, float] | None = None
+    last_bounds: tuple[float, float] | None = None
+    last_factor: float | None = None
+
+
+@dataclass(frozen=True)
+class _ElasticTick:
+    """Per-resource-type work for one hour tick that does not depend on the resource.
+
+    Attributes:
+        block_start: The start of the demand block for the resource type.
+        shape: The ``day_factor * level`` product from :func:`curgen.demand.demand_shape`.
+        noise_date: The local (business) or UTC date that keys the per-resource noise draw.
+        long_term: The seasonal x trend x month-end multiplier for the block.
+        token: ``(shape, noise_date, long_term)``; elastic attributes are current when they
+            were last computed with the same token (and their value and clamp bounds match).
+    """
+
+    block_start: datetime
+    shape: float
+    noise_date: date
+    long_term: float
+    token: tuple[float, date, float]
 
 
 #: How far the per-day storage jitter can pull the growth curve, as a fraction of the policy's
 #: elastic noise. Storage noise is small on purpose: bytes accumulate, they do not spike.
 _STORAGE_NOISE_WEIGHT = 0.25
+
+
+def _clamp_bounds(resource: Resource, row: DemandAttribute) -> tuple[float, float]:
+    """Return the ``(low, high)`` window an attribute's value must be clamped into.
+
+    Args:
+        resource: The resource being updated, for the bounds only EKS node groups carry.
+        row: The attribute's demand table row.
+
+    Returns:
+        The model's implied floor (``row.minimum``) unless an EKS node group narrows it with
+        its own ``[min_size, max_size]`` window, and the ceiling (unbounded except for EKS).
+
+    Note:
+        An EKS node group's ``desired_size`` must stay inside its own ``[min_size, max_size]``
+        window, otherwise the modelled capacity contradicts the autoscaling group it belongs
+        to. The floor is at least one node, matching ``desired_size``'s own ``ge=0`` plus the
+        reality that a group scaled to zero would stop serving traffic for the whole block.
+    """
+    low = row.minimum
+    high = math.inf
+    if isinstance(resource, EKSNodeGroupResource):
+        low = max(low, float(max(1, resource.min_size)))
+        high = float(max(1, resource.max_size))
+    return low, high
 
 
 class DemandDirectorMixin(DirectorCoreMixin):
@@ -175,6 +237,12 @@ class DemandDirectorMixin(DirectorCoreMixin):
     the hour's scripted events run -- and it draws nothing from ``world.random``: every
     multiplier is a stable hash of the scenario seed, the resource id and the UTC date.
     """
+
+    #: Per-resource ``(noise_date, unit_draw)`` cache, created on the first hour tick. The
+    #: elastic noise draw is keyed by resource and local (or UTC) date, so a resource draws
+    #: once a day instead of once per attribute per block. A class-level ``None`` keeps the
+    #: mixin from needing its own ``__init__``; each director assigns its own dict.
+    _demand_noise_cache: dict[str, tuple[date, float]] | None = None
 
     def _apply_demand(self, timestamp: datetime) -> None:
         """Apply the demand multiplier for the block containing ``timestamp``.
@@ -187,13 +255,16 @@ class DemandDirectorMixin(DirectorCoreMixin):
         ledger record and an observer notification.
 
         The idempotence is checked, not rediscovered: a resource this process already priced
-        for this block, whose attributes nothing else has touched since, is skipped by
-        :meth:`_is_up_to_date` before the billability check, the policy resolution, the hash
-        draw and the clamp are paid for. Be honest about the shape of the loop: it still walks
+        for this tick's elastic token (or storage date) and whose attributes nothing else has
+        touched since is skipped by :meth:`_is_up_to_date` before the billability check, the
+        noise draw and the clamp are paid for. Under the hourly ``business`` cadence the block
+        moves every hour while a flat stretch leaves the elastic token unchanged, so peak,
+        night and weekend hours still take the fast path; only ramps, a local-date change and
+        a clamp-window change recompute. Be honest about the shape of the loop: it still walks
         every resource in the world once per hour tick, so the scan is O(resources). What the
         check makes cheap is everything after the scan -- for an already-priced resource it
-        costs a dict lookup and a float compare per attribute, and the expensive work
-        (hashing, the billability check, the ledger record, the observer notification) is
+        costs a dict lookup and a comparison per attribute, and the expensive work (the noise
+        draw, the billability check, the ledger record, the observer notification) is
         O(changes). That constant factor is why a 10k-resource EC2-only world costs about
         0.6 ms per tick despite visiting all 10k.
 
@@ -202,8 +273,12 @@ class DemandDirectorMixin(DirectorCoreMixin):
         """
         if not self.demand_policy.enabled:
             return
+        noise_cache = self._demand_noise_cache
+        if noise_cache is None:
+            noise_cache = {}
+            self._demand_noise_cache = noise_cache
         resolved_policies: dict[str, DemandPolicy] = {}
-        block_starts: dict[str, datetime] = {}
+        elastic_ticks: dict[str, _ElasticTick] = {}
         for resource in self.world.resources.values():
             rows = DEMAND_ATTRIBUTES.get(resource.resource_type)
             if rows is None:
@@ -212,21 +287,33 @@ class DemandDirectorMixin(DirectorCoreMixin):
             if policy is None:
                 policy = self.demand_policy.for_resource_type(resource.resource_type)
                 resolved_policies[resource.resource_type] = policy
-            block_start = block_starts.get(resource.resource_type)
-            if block_start is None:
-                # Resolve the block per resource type: a per-type cadence override can switch a
-                # service between the hourly business profile and the three-block curve.
+            tick = elastic_ticks.get(resource.resource_type)
+            if tick is None:
+                # Resolve the block and the resource-independent curve per resource type: a
+                # per-type cadence override can switch a service between the hourly business
+                # profile and the three-block curve.
                 block_start = demand_block_start(timestamp, policy)
-                block_starts[resource.resource_type] = block_start
-            # The cheap check comes first: every attribute already priced for this block and
-            # untouched since means there is nothing to do for this resource. The loop is
-            # inlined rather than an ``all(...)`` generator on purpose -- it is the hot path,
-            # run for every varied resource on every hour tick.
+                shape, noise_date = demand_shape(policy, block_start)
+                long_term = long_term_factor(policy, block_start, self._demand_run_start)
+                tick = _ElasticTick(
+                    block_start=block_start,
+                    shape=shape,
+                    noise_date=noise_date,
+                    long_term=long_term,
+                    token=(shape, noise_date, long_term),
+                )
+                elastic_ticks[resource.resource_type] = tick
+            # The cheap check comes first: every attribute already priced for this tick's
+            # token and untouched since means there is nothing to do for this resource. The
+            # loop is inlined rather than an ``all(...)`` generator on purpose -- it is the hot
+            # path, run for every varied resource on every hour tick.
+            known_stale_row: DemandAttribute | None = None
             states = self._demand_state.get(resource.id)
             if states is not None:
                 stale = False
                 for row in rows:
-                    if not self._is_up_to_date(resource, row, states.get(row.name), block_start):
+                    if not self._is_up_to_date(resource, row, states.get(row.name), tick):
+                        known_stale_row = row
                         stale = True
                         break
                 if not stale:
@@ -239,7 +326,12 @@ class DemandDirectorMixin(DirectorCoreMixin):
             factors: dict[str, float] = {}
             for row in rows:
                 row_changed, applied_factor = self._apply_demand_attribute(
-                    resource, row, policy, block_start
+                    resource,
+                    row,
+                    policy,
+                    tick,
+                    noise_cache,
+                    check_state=states is not None and row is not known_stale_row,
                 )
                 if row_changed:
                     changed = True
@@ -257,11 +349,11 @@ class DemandDirectorMixin(DirectorCoreMixin):
         resource: Resource,
         row: DemandAttribute,
         state: DemandState | None,
-        block_start: datetime,
+        tick: _ElasticTick,
     ) -> bool:
-        """Whether an attribute already carries this block's value and needs no recompute.
+        """Whether an attribute already carries this tick's value and needs no recompute.
 
-        This is the demand process's fast path: a dict lookup and one float comparison per
+        This is the demand process's fast path: a dict lookup and a few comparisons per
         attribute, in place of a ``blake2b`` draw, a ``DemandState`` construction and a clamp.
         It answers the same question the recompute would, so skipping on ``True`` cannot change
         output.
@@ -270,33 +362,73 @@ class DemandDirectorMixin(DirectorCoreMixin):
             resource: The resource the attribute belongs to.
             row: The attribute's demand table row.
             state: The attribute's recorded state, or ``None`` if it was never recomputed.
-            block_start: The start of the current demand block.
+            tick: The per-resource-type values for the current hour tick.
 
         Returns:
-            ``True`` when this process computed the attribute for this block and nothing has
-            changed it since. Elastic attributes require the same block start; storage
-            attributes only the same UTC date, because bytes grow once a day. A value that
-            differs from ``state.last_set`` means a scripted ``update_*`` moved the attribute,
-            so it is *not* up to date and the next pass re-bases on the new value. A flagged
-            state is likewise stale even if its value still equals ``last_set``.
+            ``True`` when this process computed the attribute for this tick and nothing has
+            changed it since. Elastic attributes require the same elastic token (the flat
+            stretches under the hourly business cadence keep it unchanged while the block
+            moves), plus the same EKS clamp window once the block has moved; storage attributes
+            only the same UTC date, because bytes grow once a day. A value that differs from
+            ``state.last_set`` means a scripted ``update_*`` moved the attribute, so it is
+            *not* up to date and the next pass re-bases on the new value. A flagged state is
+            likewise stale even if its value still equals ``last_set``.
         """
         if state is None or state.last_block is None:
             return False
         if state.rebase:
             return False
         if row.kind == "storage":
-            if state.last_block.date() != block_start.date():
+            if state.last_block.date() != tick.block_start.date():
                 return False
-        elif state.last_block != block_start:
+            return float(getattr(resource, row.name)) == state.last_set
+        if state.last_block == tick.block_start:
+            # Inside one coarse block the token cannot move, so the original fast path
+            # (same block, untouched value) is still the cheapest exact answer. Keeping this
+            # branch preserves the three-block curve's mid-block behavior even when a scripted
+            # scale changes only EKS min/max bounds.
+            return float(getattr(resource, row.name)) == state.last_set
+        if state.last_token != tick.token:
             return False
-        return float(getattr(resource, row.name)) == state.last_set
+        if float(getattr(resource, row.name)) != state.last_set:
+            return False
+        return not (
+            isinstance(resource, EKSNodeGroupResource)
+            and state.last_bounds != _clamp_bounds(resource, row)
+        )
+
+    def _noise_draw(
+        self,
+        resource_id: str,
+        noise_date: date,
+        cache: dict[str, tuple[date, float]],
+    ) -> float:
+        """Return the cached elastic noise unit draw for one resource and date.
+
+        Args:
+            resource_id: The resource's id.
+            noise_date: The local (business) or UTC date the draw is keyed by.
+            cache: The director's per-resource ``(date, draw)`` cache.
+
+        Returns:
+            The resource's stable unit draw in ``[0, 1)`` for ``noise_date``.
+        """
+        entry = cache.get(resource_id)
+        if entry is not None and entry[0] == noise_date:
+            return entry[1]
+        draw = demand_noise_draw(self.scenario.seed, resource_id, noise_date)
+        cache[resource_id] = (noise_date, draw)
+        return draw
 
     def _apply_demand_attribute(
         self,
         resource: Resource,
         row: DemandAttribute,
         policy: DemandPolicy,
-        block_start: datetime,
+        tick: _ElasticTick,
+        noise_cache: dict[str, tuple[date, float]],
+        *,
+        check_state: bool = True,
     ) -> tuple[bool, float | None]:
         """Recompute one attribute of one resource.
 
@@ -304,18 +436,24 @@ class DemandDirectorMixin(DirectorCoreMixin):
             resource: The billable resource to update.
             row: The attribute's demand table row.
             policy: The policy already resolved for this resource type.
-            block_start: The start of the demand block, as :func:`demand_block_start` returns.
+            tick: The per-resource-type curve values for the hour tick.
+            noise_cache: The director's per-resource noise-draw cache.
+            check_state: Whether to repeat the up-to-date check. The caller has
+                already established that this row is stale when it scans a resource,
+                so the common single-row case skips the duplicate check.
 
         Returns:
             ``(changed, factor)``: whether the attribute's value actually changed, and the
             multiplier applied to its baseline. For a storage attribute ``factor`` is the
-            cumulative growth against the pre-growth baseline (``value / origin``). Skipped
-            attributes report ``None`` because no new multiplier was computed.
+            cumulative growth against the pre-growth baseline (``value / origin``). A skipped
+            elastic attribute reports the multiplier still in force, a skipped storage
+            attribute ``None``.
         """
+        block_start = tick.block_start
         states = self._demand_state.setdefault(resource.id, {})
         state = states.get(row.name)
-        if self._is_up_to_date(resource, row, state, block_start):
-            return False, None
+        if check_state and self._is_up_to_date(resource, row, state, tick):
+            return False, state.last_factor if state is not None else None
         current = float(getattr(resource, row.name))
         if row.kind == "storage":
             if (
@@ -349,21 +487,11 @@ class DemandDirectorMixin(DirectorCoreMixin):
                 if state is None or current != state.last_set or state.rebase
                 else state.baseline
             )
-            factor = demand_factor(
-                policy,
-                self.scenario.seed,
-                resource.id,
-                block_start,
-                resource_type=resource.resource_type,
-            )
+            draw = self._noise_draw(resource.id, tick.noise_date, noise_cache)
+            factor = demand_factor_from_draw(policy, tick.shape, draw)
             if row.damped:
                 factor = damped(factor)
-            long_term = long_term_factor(
-                policy,
-                block_start,
-                self._demand_run_start,
-                resource_type=resource.resource_type,
-            )
+            long_term = tick.long_term
             if long_term != 1.0:
                 # Long-term variation multiplies the short-term factor after damping, so a
                 # slow change is followed in full even by an autoscaled attribute, and the
@@ -377,6 +505,13 @@ class DemandDirectorMixin(DirectorCoreMixin):
             origin=origin_baseline,
             last_set=float(new_value),
             last_block=block_start,
+            last_token=None if row.kind == "storage" else tick.token,
+            last_bounds=(
+                _clamp_bounds(resource, row)
+                if row.kind == "elastic" and isinstance(resource, EKSNodeGroupResource)
+                else None
+            ),
+            last_factor=None if row.kind == "storage" else factor,
         )
         if float(new_value) == current:
             return False, factor
@@ -432,11 +567,7 @@ class DemandDirectorMixin(DirectorCoreMixin):
             ``desired_size``'s own ``ge=0`` plus the reality that a group scaled to zero would
             stop serving traffic for the whole block.
         """
-        low = row.minimum
-        high = math.inf
-        if isinstance(resource, EKSNodeGroupResource):
-            low = max(low, float(max(1, resource.min_size)))
-            high = float(max(1, resource.max_size))
+        low, high = _clamp_bounds(resource, row)
         if row.is_int:
             return int(min(max(round(value), low), high))
         return round(min(max(value, low), high), 3)
