@@ -2,20 +2,74 @@ name: Feature request
 description: Suggest new behaviour or coverage
 labels: ["enhancement"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Please write enough that someone else could build this without asking you questions:
+        the problem, the proposed behaviour, and how we will know it is done. Usage questions
+        and early ideas belong in [Discussions](https://github.com/danjellesma/curgen/discussions).
   - type: textarea
     id: problem
     attributes:
-      label: What problem does this solve?
-      description: Describe the FinOps tooling or test scenario that is hard to build today.
+      label: Problem
+      description: >-
+        What can't you build or test today? Name the FinOps analysis or tool, and what real AWS
+        bills contain that CURGen output does not. Point to the code, scenario or doc that shows
+        the gap if you can.
     validations:
       required: true
   - type: textarea
     id: proposal
     attributes:
-      label: Proposed behaviour
-      description: What curgen should do, and which command or scenario YAML would exercise it.
+      label: Proposal
+      description: >-
+        What CURGen should do: the scenario YAML or CLI flag that turns it on, and the CUR 2.0
+        and FOCUS rows it should produce (usage type, operation, product code, pricing). Say
+        whether the AWS naming is verified against a real export or the Price List API.
+      placeholder: |
+        ```yaml
+        # the scenario block or event you have in mind
+        ```
     validations:
       required: true
+  - type: textarea
+    id: ground-truth
+    attributes:
+      label: Ground truth
+      description: >-
+        Optional. What the answer key (`ground_truth/` or `manifest.json`) should record so a
+        consumer can check the new rows without re-deriving them from the scenario.
+    validations:
+      required: false
+  - type: dropdown
+    id: default-output
+    attributes:
+      label: Does this change default output?
+      description: Changes to default output are breaking for anyone who pins row counts, IDs or quantities.
+      options:
+        - No, it is opt-in and existing output stays byte-identical
+        - Yes, default output changes
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: >-
+        How we will know it is done, as a checklist: defaults, a teaching scenario that shows it,
+        the tests that pin it (rates, naming, reconciliation), and the docs that change.
+      value: |
+        - [ ]
+    validations:
+      required: true
+  - type: textarea
+    id: out-of-scope
+    attributes:
+      label: Out of scope
+      description: Optional. Related work this issue deliberately leaves for later.
+    validations:
+      required: false
   - type: dropdown
     id: area
     attributes:
@@ -25,9 +79,13 @@ body:
         - AWS service coverage
         - CUR 2.0 column
         - FOCUS column
+        - Ground truth
+        - Billing (discounts, credits, commitments, support)
+        - Demand and usage patterns
         - CLI / flags
         - Scenario schema / actions
         - Pricing data
+        - Performance
         - Documentation
         - Not sure
     validations:
@@ -43,11 +101,11 @@ body:
     id: alternatives
     attributes:
       label: Alternatives considered
-      description: Workarounds, or other tools that do this.
+      description: Optional. Workarounds, or other tools that do this.
     validations:
       required: false
   - type: markdown
     attributes:
       value: |
         New service or column support usually starts from a scenario YAML. Contributor guidance is
-        in CONTRIBUTING.md.
+        in [CONTRIBUTING.md](https://github.com/danjellesma/curgen/blob/main/CONTRIBUTING.md).
