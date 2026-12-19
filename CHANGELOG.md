@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Realistic tag projection and tag ground truth
+
+- **`tagging_policy` now works instead of being parsed and ignored.** A top-level
+  [`tagging_policy`](docs/scenarios.md#tagging_policy) block makes the tags shown in CUR 2.0
+  `resource_tags` / `tags`, FOCUS `Tags` and split-cost host tags a deterministic, messy projection
+  of each resource's canonical tags: untagged resources, dropped required keys, key spellings,
+  value cases, projection-only default tags, and required keys activated after a number of days.
+  Canonical tags are never mutated, so selectors and `modify_tags` still see them. Projections are
+  seeded from the scenario seed and resource ID, independent of `world.random` and iteration order.
+  Without the block, output is unchanged and golden fixtures are unaffected.
+- **Tag ground truth.** When ground truth is enabled and `tagging_policy` is declared, the run also
+  writes `ground_truth/tag_truth.json` (schema in
+  [Tag truth](docs/OUTPUT_FORMAT_SPEC.md#tag-truth-tag_truthjson)): the echoed policy and one
+  per-resource entry sorted by `resource_id` with `canonical_tags`, `true_allocation` (each
+  required key's canonical value or `null`), the `projected` details and `activation` timestamps.
+  The JSONL stream is unchanged, and `--no-ground-truth` writes no tag truth file. Invalid policies
+  (out-of-range shares, protected keys, colliding variants, an activation key that is not required,
+  a non-zero variant share with no variants, extra keys) are load errors.
+
 ## [0.6.0] - 2026-12-18
 
 This release covers the contract side of a real bill: EDP and private-pricing discounts,

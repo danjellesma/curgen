@@ -79,6 +79,7 @@ from curgen.scenario import (
 )
 from curgen.selector import select_resources
 from curgen.stochastic import StochasticEvent, StochasticPlanner
+from curgen.tagging import TaggingProjector, resolve_tagging_policy
 from curgen.world import WorldState
 from curgen.zones import validate_availability_zone
 
@@ -149,8 +150,12 @@ class DirectorCoreMixin:
         #: curgen.director.services.data_transfer), built lazily on the first hour tick.
         self._traffic_states: list[Any] = []
 
+        # Tagging realism projection (None when the scenario declares no policy). The
+        # ledger snapshots projected customer tags; resource.tags stays canonical.
+        self.tagging_projector: TaggingProjector | None = resolve_tagging_policy(scenario)
+
         # Interval ledger for tracking billing intervals
-        self._interval_ledger: IntervalLedger = IntervalLedger()
+        self._interval_ledger: IntervalLedger = IntervalLedger(tag_projector=self.tagging_projector)
 
         # The demand curve applied to metered attributes (see curgen.demand for the pure
         # curve and curgen.director.demand for the process), and the per-(resource,
@@ -1981,6 +1986,12 @@ class FluxDirector(
 
             # Update world state current time
             self.world.current_time = current_time
+
+            # Split active intervals at tagging activation boundaries before demand,
+            # events or observer snapshots run, so rows on either side differ in tags.
+            projector = self.tagging_projector
+            if projector is not None and projector.has_activation_days:
+                self._interval_ledger.refresh_tag_activation(self.world.resources, current_time)
 
             # Apply the demand curve first: a resource's metered attributes are repriced
             # before the hour's scripted events run (so a scripted event in the same hour

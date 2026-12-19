@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, get_args
+from typing import TYPE_CHECKING, Any, get_args
 
 from curgen.models import (
     APIGatewayResource,
@@ -69,6 +69,9 @@ from curgen.models import (
     SQSQueueResource,
     SQSQueueState,
 )
+
+if TYPE_CHECKING:
+    from curgen.tagging import TaggingProjector
 
 
 def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
@@ -860,7 +863,13 @@ class BillingInterval:
 
 @dataclass(frozen=True)
 class ActiveInterval:
-    """Represents an active (open) billing interval currently in progress."""
+    """Represents an active (open) billing interval currently in progress.
+
+    ``tag_snapshot`` holds the sorted full canonical ``resource.tags`` mapping at
+    the time the interval was opened when a tagging projector is configured, so
+    future splits at activation boundaries project from immutable canonical tags.
+    It is ``None`` when no projector is configured.
+    """
 
     resource_id: str
     resource_type: str
@@ -871,6 +880,7 @@ class ActiveInterval:
     is_billable: bool
     tags: tuple[tuple[str, str], ...] = ()
     availability_zone: str | None = None
+    tag_snapshot: tuple[tuple[str, str], ...] | None = None
 
     @property
     def end_time(self) -> None:
@@ -901,9 +911,10 @@ class ActiveInterval:
 class IntervalLedger:
     """Tracks active and closed billing intervals across resources in a simulation."""
 
-    def __init__(self) -> None:
+    def __init__(self, tag_projector: TaggingProjector | None = None) -> None:
         self._active_intervals: dict[str, ActiveInterval] = {}
         self._closed_intervals: list[BillingInterval] = []
+        self._tag_projector = tag_projector
 
     @property
     def closed_intervals(self) -> list[BillingInterval]:
@@ -914,6 +925,93 @@ class IntervalLedger:
     def active_intervals(self) -> dict[str, ActiveInterval]:
         """Return dictionary of currently active intervals keyed by resource_id."""
         return self._active_intervals
+
+    def _tags_at(self, resource: Resource, timestamp: datetime) -> tuple[tuple[str, str], ...]:
+        """Return the customer-tags key in force for ``resource`` at ``timestamp``.
+
+        With no tagging projector this is the existing canonical-tags path. With a
+        projector the tags shown in CUR/FOCUS are the projected view; the resource's
+        canonical tags are never modified.
+
+        Args:
+            resource: Resource whose tags to snapshot.
+            timestamp: Simulation timestamp used for activation gating.
+
+        Returns:
+            Sorted customer-tag pairs for the billing interval ledger.
+        """
+        if self._tag_projector is None:
+            return customer_tags_key(resource.tags)
+        return customer_tags_key(self._tag_projector.project_tags(resource, timestamp))
+
+    def _tag_snapshot_for(self, resource: Resource) -> tuple[tuple[str, str], ...] | None:
+        """Snapshot canonical resource tags for future activation splits.
+
+        Args:
+            resource: Resource whose tags to snapshot.
+
+        Returns:
+            Sorted full tag pairs when a projector is configured, else ``None``.
+        """
+        if self._tag_projector is None:
+            return None
+        return tuple(sorted(resource.tags.items()))
+
+    def _close_active(self, active: ActiveInterval, end_time: datetime) -> list[BillingInterval]:
+        """Close ``active`` at ``end_time``, splitting at activation boundaries.
+
+        With no tagging projector, no activation gates, no tag snapshot, or no
+        boundary strictly inside the span, this returns exactly
+        ``[active.close(end_time)]``. Otherwise every boundary partitions the span
+        into pieces with projected tags evaluated at each piece's start timestamp;
+        adjacent pieces whose projected customer tags are unchanged are merged.
+
+        Args:
+            active: Open interval being closed.
+            end_time: Timestamp the interval closes at.
+
+        Returns:
+            The closed pieces in ascending time order.
+        """
+        projector = self._tag_projector
+        if projector is None or not projector.has_activation_days or active.tag_snapshot is None:
+            return [active.close(end_time)]
+        boundaries = projector.activation_boundaries_between(active.start_time, end_time)
+        if not boundaries:
+            return [active.close(end_time)]
+
+        tag_map = dict(active.tag_snapshot)
+        raw: list[tuple[datetime, tuple[tuple[str, str], ...]]] = [(active.start_time, active.tags)]
+        for boundary in boundaries:
+            tags = customer_tags_key(
+                projector.project_tags_from_tags(active.resource_id, tag_map, boundary)
+            )
+            raw.append((boundary, tags))
+
+        merged: list[tuple[datetime, tuple[tuple[str, str], ...]]] = [raw[0]]
+        for start, tags in raw[1:]:
+            if tags == merged[-1][1]:
+                continue
+            merged.append((start, tags))
+
+        pieces: list[BillingInterval] = []
+        for index, (start, tags) in enumerate(merged):
+            piece_end = merged[index + 1][0] if index + 1 < len(merged) else end_time
+            pieces.append(
+                BillingInterval(
+                    resource_id=active.resource_id,
+                    resource_type=active.resource_type,
+                    account_id=active.account_id,
+                    region=active.region,
+                    start_time=start,
+                    end_time=piece_end,
+                    key=active.key,
+                    is_billable=active.is_billable,
+                    tags=tags,
+                    availability_zone=active.availability_zone,
+                )
+            )
+        return pieces
 
     def record_change(self, resource: Resource, timestamp: datetime) -> BillingInterval | None:
         """Record a resource state, configuration, or tag change at timestamp.
@@ -942,7 +1040,7 @@ class IntervalLedger:
             interval to close, otherwise None.
         """
         current_key = extract_billing_key(resource)
-        current_tags = customer_tags_key(resource.tags)
+        current_tags = self._tags_at(resource, timestamp)
 
         if resource.id in self._active_intervals:
             active = self._active_intervals[resource.id]
@@ -950,8 +1048,8 @@ class IntervalLedger:
                 return None
 
             billable = is_billable(resource=resource, key=current_key)
-            closed = active.close(timestamp)
-            self._closed_intervals.append(closed)
+            closed_pieces = self._close_active(active, timestamp)
+            self._closed_intervals.extend(closed_pieces)
             self._active_intervals[resource.id] = ActiveInterval(
                 resource_id=resource.id,
                 resource_type=resource.resource_type,
@@ -962,8 +1060,9 @@ class IntervalLedger:
                 is_billable=billable,
                 tags=current_tags,
                 availability_zone=resource.availability_zone,
+                tag_snapshot=self._tag_snapshot_for(resource),
             )
-            return closed
+            return closed_pieces[-1] if closed_pieces else None
 
         billable = is_billable(resource=resource, key=current_key)
         self._active_intervals[resource.id] = ActiveInterval(
@@ -976,6 +1075,7 @@ class IntervalLedger:
             is_billable=billable,
             tags=current_tags,
             availability_zone=resource.availability_zone,
+            tag_snapshot=self._tag_snapshot_for(resource),
         )
         return None
 
@@ -1006,8 +1106,14 @@ class IntervalLedger:
         current_key = extract_billing_key(resource)
         if current_key == active.key:
             return None
-        closed = active.close(timestamp)
-        self._closed_intervals.append(closed)
+        closed_pieces = self._close_active(active, timestamp)
+        self._closed_intervals.extend(closed_pieces)
+        if self._tag_projector is None:
+            new_tags = active.tags
+            new_snapshot = None
+        else:
+            new_tags = self._tags_at(resource, timestamp)
+            new_snapshot = self._tag_snapshot_for(resource)
         self._active_intervals[resource.id] = ActiveInterval(
             resource_id=resource.id,
             resource_type=resource.resource_type,
@@ -1016,10 +1122,62 @@ class IntervalLedger:
             start_time=timestamp,
             key=current_key,
             is_billable=active.is_billable,
-            tags=active.tags,
+            tags=new_tags,
             availability_zone=resource.availability_zone,
+            tag_snapshot=new_snapshot,
         )
-        return closed
+        return closed_pieces[-1] if closed_pieces else None
+
+    def refresh_tag_activation(
+        self, resources: Mapping[str, Resource], timestamp: datetime
+    ) -> list[BillingInterval]:
+        """Split active intervals when a tagging policy activates a key.
+
+        Activation is a projection of the clock, not a change to canonical resource
+        tags, so no observer notification is emitted. Intervals whose projected tags
+        differ at ``timestamp`` close at the latest activation boundary (or at
+        ``timestamp`` if no earlier boundary applies) and reopen with the new tags.
+
+        Args:
+            resources: Current resources keyed by resource ID.
+            timestamp: Simulation timestamp of the current hour tick.
+
+        Returns:
+            The intervals closed by activation splits.
+        """
+        projector = self._tag_projector
+        if projector is None or not projector.has_activation_days:
+            return []
+        closed_list: list[BillingInterval] = []
+        for resource_id in sorted(self._active_intervals):
+            active = self._active_intervals[resource_id]
+            resource = resources.get(resource_id)
+            if resource is None:
+                continue
+            current_tags = customer_tags_key(projector.project_tags(resource, timestamp))
+            if current_tags == active.tags:
+                continue
+            boundary = projector.latest_activation_boundary(timestamp)
+            split_time = (
+                boundary if boundary is not None and boundary > active.start_time else timestamp
+            )
+            if split_time > active.start_time:
+                closed_pieces = self._close_active(active, split_time)
+                self._closed_intervals.extend(closed_pieces)
+                closed_list.extend(closed_pieces)
+            self._active_intervals[resource_id] = ActiveInterval(
+                resource_id=active.resource_id,
+                resource_type=active.resource_type,
+                account_id=active.account_id,
+                region=active.region,
+                start_time=split_time,
+                key=active.key,
+                is_billable=active.is_billable,
+                tags=current_tags,
+                availability_zone=active.availability_zone,
+                tag_snapshot=self._tag_snapshot_for(resource),
+            )
+        return closed_list
 
     def close_interval(self, resource_id: str, timestamp: datetime) -> BillingInterval | None:
         """Close the active interval for resource_id at timestamp.
@@ -1034,9 +1192,9 @@ class IntervalLedger:
         if resource_id not in self._active_intervals:
             return None
         active = self._active_intervals.pop(resource_id)
-        closed = active.close(timestamp)
-        self._closed_intervals.append(closed)
-        return closed
+        closed_pieces = self._close_active(active, timestamp)
+        self._closed_intervals.extend(closed_pieces)
+        return closed_pieces[-1] if closed_pieces else None
 
     def close_all(self, end_time: datetime) -> list[BillingInterval]:
         """Close all currently active intervals at end_time.
@@ -1050,9 +1208,9 @@ class IntervalLedger:
         closed_list: list[BillingInterval] = []
         for resource_id in sorted(self._active_intervals.keys()):
             active = self._active_intervals.pop(resource_id)
-            closed = active.close(end_time)
-            self._closed_intervals.append(closed)
-            closed_list.append(closed)
+            closed_pieces = self._close_active(active, end_time)
+            self._closed_intervals.extend(closed_pieces)
+            closed_list.extend(closed_pieces)
         return closed_list
 
     def get_intervals(self, resource_id: str | None = None) -> list[BillingInterval]:

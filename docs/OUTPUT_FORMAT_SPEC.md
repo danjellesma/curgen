@@ -62,7 +62,8 @@ so successive runs accumulate side by side. Every path in this document, and the
 │   └── README.md
 ├── ground_truth/                      # unless --no-ground-truth
 │   ├── ground_truth_{YYYY-MM-DD}.jsonl
-│   └── anomalies.json                 # only when the scenario defines `anomalies`
+│   ├── anomalies.json                 # only when the scenario defines `anomalies`
+│   └── tag_truth.json                 # only when the scenario declares tagging_policy
 └── manifest.json                      # always written
 ```
 
@@ -808,6 +809,88 @@ All Marketplace records also carry `subscription_name`, `billing_entity`, `produ
 
 `tiers` lists every band of the plan's schedule, used or not, so `fee` is visible as its sum or the plan minimum, whichever is greater. `fee` is gross and `net_fee` applies the scenario discount; `credits_applied` and `fee_base` differ from `gross_base` only when the scenario sets `include_credits`. Hourly checkpoints exclude the support charge, so this record is the answer key for it.
 
+### Tag truth (`tag_truth.json`)
+
+When ground truth is enabled and the scenario declares a
+[`tagging_policy`](scenarios.md#tagging_policy), `GroundTruthObserver.finalize()` writes
+`ground_truth/tag_truth.json` alongside the JSONL stream. With `--no-ground-truth` or
+`output.ground_truth_enabled: false` no observer runs, so the file is not written. The JSONL
+stream (`ground_truth_*.jsonl`) is unchanged.
+
+**Path Pattern**
+```
+ground_truth/tag_truth.json
+```
+
+**File Format**
+- **Format:** JSON (UTF-8, two-space indent)
+- **Compression:** None
+
+The file is deterministic — the same scenario and seed produce an identical file. The top-level
+document is:
+
+```json
+{
+  "schema_version": 1,
+  "tagging_policy": { ... },
+  "resources": [ ... ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `schema_version` | Always `1` |
+| `tagging_policy` | Echo of the declared `tagging_policy` block |
+| `resources` | One entry per resource, sorted by `resource_id` |
+
+Each entry in `resources`:
+
+```json
+{
+  "resource_id": "i-0123456789abcdef0",
+  "resource_type": "ec2",
+  "account_id": "123456789012",
+  "canonical_tags": {"Environment": "production", "Name": "web-1"},
+  "true_allocation": {
+    "Application": null,
+    "CostCenter": "infrastructure",
+    "Environment": "production",
+    "Owner": "platform-team"
+  },
+  "projected": {
+    "untagged": false,
+    "dropped_keys": ["Owner"],
+    "key_spellings": {"Environment": "env"},
+    "value_cases": {"CostCenter": "INFRASTRUCTURE"}
+  },
+  "activation": {"Application": "2024-01-08T00:00:00"}
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `resource_id`, `resource_type`, `account_id` | The resource's identity |
+| `canonical_tags` | The resource's non-underscore canonical tags, including `Name` and `ecs-cluster` |
+| `true_allocation` | Required key mapped to its canonical value, or `null` when the resource never canonically had that key |
+| `projected.untagged` | Whether the `untagged_share` rule applied |
+| `projected.dropped_keys` | Sorted canonical non-protected keys absent due to the untagged rule or `missing_key_rate`; protected keys are never listed |
+| `projected.key_spellings` | Canonical key to shown key, only where a variant changed the spelling; absent means the canonical spelling |
+| `projected.value_cases` | Canonical key to shown value, only where the value's case changed; absent means unchanged |
+| `activation` | Every `activation_days` key mapped to its UTC-midnight ISO timestamp |
+
+`canonical_tags` is the resource's canonical tag map without internal underscore-prefixed keys;
+`Name` and `ecs-cluster` remain. `true_allocation` answers each required key from canonical tags
+only — it is `null` when the key was never canonically present, including keys supplied only by
+`default_tags`, so it always records what the resource truly had. `projected` explains the messy projection behind the bill's tags, and
+`activation` records each activation key's UTC-midnight boundary.
+
+The per-resource description and `projected` are a steady-state snapshot of the resource's final
+canonical tags, not a time series: the activation gate is ignored there, while output rows are
+time-gated and show the key only from its activation boundary onward. A script that modifies tags
+mid-run is reflected in the final `canonical_tags`. When the bill's tags differ from
+`true_allocation`, `projected` records whether the cause was an untagged resource, a dropped required
+key, a variant spelling or a case change.
+
 ### Service-Specific Fields
 
 State-change and tag-change records for non-EC2 resources carry **additional fields describing
@@ -935,7 +1018,7 @@ A valid CURGen output directory must have:
 
 - [ ] `manifest.json` exists and is valid JSON
 - [ ] `cur2/data/BILLING_PERIOD=YYYY-MM/curgen-cur2-00001.<codec>.parquet` exists and is valid Parquet for every calendar month the run overlaps, where `<codec>` is the run's `output.cur.compression` (default `zstd`), with a matching `cur2/metadata/BILLING_PERIOD=YYYY-MM/curgen-cur2-Manifest.json` (the only CUR output; always present)
-- [ ] `ground_truth/ground_truth_*.jsonl` exists (always present); `ground_truth/anomalies.json` if the scenario defines `anomalies`
+- [ ] `ground_truth/ground_truth_*.jsonl` exists (always present); `ground_truth/anomalies.json` if the scenario defines `anomalies`; `ground_truth/tag_truth.json` when the scenario declares `tagging_policy`
 - [ ] each CUR data file conforms to `schemas/cur2_columns.json` (131 columns, in pinned order)
 
 ---

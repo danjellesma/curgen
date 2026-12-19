@@ -103,6 +103,7 @@ from curgen.support import (
     compute_period_support,
     credit_total_for_period,
 )
+from curgen.tagging import TaggingProjector
 from curgen.world import WorldState
 from curgen.zones import resolve_availability_zone
 
@@ -178,6 +179,7 @@ class GroundTruthObserver(Observer):
         simulation: SimulationConfig | None = None,
         discount: DiscountPolicy | None = None,
         support: SupportPolicy | None = None,
+        tagging_policy: TaggingProjector | None = None,
     ) -> None:
         """Initialize the GroundTruthObserver.
 
@@ -219,6 +221,10 @@ class GroundTruthObserver(Observer):
                 the observer collects the period's gross AWS charges and writes
                 one ``support_charge`` record per billing period, the answer key
                 for the plan fee CUR 2.0 renders.
+            tagging_policy: The scenario's resolved tagging projector (see
+                :func:`curgen.tagging.resolve_tagging_policy`), or ``None``. When
+                set, finalize also writes ``ground_truth/tag_truth.json`` with each
+                resource's canonical tags and its projected-bill description.
 
         Raises:
             ValueError: If ``adjustments`` declares entries or ``support`` is
@@ -279,6 +285,9 @@ class GroundTruthObserver(Observer):
         #: accumulator is separate from the adjustment one, whose amounts are
         #: net of the discount.
         self._support = support
+        #: The scenario's resolved tagging projector, or ``None``. Controls only
+        #: ``ground_truth/tag_truth.json``; the JSONL event stream is unchanged.
+        self._tagging_policy = tagging_policy
         if (not adjustments.is_empty or support is not None) and simulation is None:
             raise ValueError(
                 "GroundTruthObserver needs the simulation configuration to bill credits, "
@@ -1774,6 +1783,20 @@ class GroundTruthObserver(Observer):
 
         anomalies_path.write_text(json.dumps(metadata, indent=2))
 
+    def write_tag_truth(self) -> None:
+        """Write the tagging ground truth to ``ground_truth/tag_truth.json``.
+
+        Records the scenario's policy echo and, per resource sorted by resource ID,
+        the canonical tags, required-tag allocation truth, projected-tag changes and
+        activation boundaries. Does nothing when no tagging policy was supplied.
+        """
+        if self._tagging_policy is None:
+            return
+        path = self.output_dir / "ground_truth" / "tag_truth.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        document = self._tagging_policy.tag_truth_document(self.world_state.get_all_resources())
+        path.write_text(json.dumps(document, indent=2))
+
     def _adjustment_record(self, record: AdjustmentRecord) -> dict[str, object]:
         """Build the JSONL record for one credit, refund or tax line item.
 
@@ -1975,6 +1998,9 @@ class GroundTruthObserver(Observer):
         """
         if self._anomaly_definitions:
             self.write_anomaly_metadata(self._anomaly_definitions)
+
+        if self._tagging_policy is not None:
+            self.write_tag_truth()
 
         if not self._adjustments.is_empty or self._support is not None:
             self._write_billing_records()

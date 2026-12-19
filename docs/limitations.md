@@ -95,6 +95,18 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   example `user_Environment`), and the combined `tags` column mirrors them with `resourceTags/`
   (for example `resourceTags/Environment`). Tag-based allocation queries should use those
   spellings. Underscore-prefixed simulator tags are omitted.
+- **Tags can be realistically messy on the bill, but canonical tags never change.** With a
+  scenario [`tagging_policy`](scenarios.md#tagging_policy), CUR 2.0 `resource_tags` / `tags`,
+  FOCUS `Tags` and split-cost host tags show a deterministic projection of each resource's
+  canonical tags; selectors and `modify_tags` still see canonical tags. Only the declared
+  mechanisms are modelled — untagged share, missing required-key rate, key variants, value case
+  variants, activation days and projection-only default tags. There is no random mid-life tag
+  churn beyond activation dates, no free-form tag value mutation, and no AWS tag-policy or
+  normalization engine; protected keys (underscore-prefixed internal keys, `ecs-cluster` and
+  `Name`) are never altered or dropped. `ground_truth/tag_truth.json` is a per-resource snapshot
+  of final canonical tags, not a time series: scripts that modify tags mid-run mean
+  `canonical_tags` reflects each resource's final tags, while `projected` describes the
+  steady-state projection and bill rows are time-gated by `activation`.
 - **SKUs, rate IDs and product families are synthetic.** `product_sku`, `product_instanceSKU`,
   `pricing_rate_code` and `pricing_rate_id` are stable hashes of the fields AWS documents, not
   AWS's own identifiers, and `product_product_family` is a CURGen display label.

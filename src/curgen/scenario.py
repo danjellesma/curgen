@@ -44,6 +44,7 @@ from curgen.parquet_writer import ParquetCompression
 from curgen.schemas import LATEST_FOCUS_VERSION, SUPPORTED_FOCUS_VERSIONS
 from curgen.selector import validate_selector_string
 from curgen.support import SupportConfig, resolve_support
+from curgen.tagging import TaggingPolicyConfig, resolve_tagging_policy
 
 logger = logging.getLogger(__name__)
 
@@ -2482,8 +2483,8 @@ class ScenarioConfig(BaseModel):
     anomalies: list[AnomalyDefinition] = Field(
         default_factory=list, description="Labeled cost anomalies for evaluation"
     )
-    tagging_policy: dict[str, Any] | None = Field(
-        default=None, description="Tagging policy configuration"
+    tagging_policy: TaggingPolicyConfig | None = Field(
+        default=None, description="Tag-based allocation realism policy"
     )
     output: OutputConfig = Field(
         default_factory=OutputConfig, description="Output format configuration"
@@ -2619,6 +2620,17 @@ class ScenarioConfig(BaseModel):
         message the run would otherwise fail with.
         """
         resolve_support(self)
+        return self
+
+    @model_validator(mode="after")
+    def validate_tagging_policy(self) -> ScenarioConfig:
+        """Reject a tagging policy that cannot be applied as declared.
+
+        Delegates to :func:`curgen.tagging.resolve_tagging_policy`, the same resolver
+        the director and ground truth use, so a bad protected key, variant collision
+        or activation gate fails at load time instead of mid-run.
+        """
+        resolve_tagging_policy(self)
         return self
 
     @model_validator(mode="after")

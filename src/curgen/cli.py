@@ -50,6 +50,7 @@ from curgen.scenario import (
 )
 from curgen.schemas import SUPPORTED_FOCUS_VERSIONS
 from curgen.support import resolve_support
+from curgen.tagging import resolve_tagging_policy
 from curgen.templates import (
     TemplateError,
     UnknownTemplateError,
@@ -600,6 +601,7 @@ def run_simulation(
             simulation=scenario.simulation,
             discount=resolve_discount(scenario),
             support=resolve_support(scenario),
+            tagging_policy=resolve_tagging_policy(scenario),
         )
         if scenario.anomalies:
             ground_truth_observer.set_anomaly_definitions(scenario.anomalies)

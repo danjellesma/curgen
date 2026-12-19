@@ -35,13 +35,13 @@ running them, changing a run from the command line, and the most common edits.
 | `discount` | no | An EDP or private-pricing discount off every service's public rate (see below) |
 | `demand` | no | A realistic demand curve on every non-EC2 service's metered usage (see below) |
 | `support` | no | An AWS Support plan fee billed monthly on AWS charges (see below) |
+| `tagging_policy` | no | Deterministic, messy projection of canonical resource tags, plus tag ground truth (see below) |
 | `traffic` | no | Declared inter-AZ data transfer flows (see below) |
 | `output` | no | Only `ground_truth_enabled` affects anything (see below) |
 | `scenario_name` | no | Used for the run directory name and the output banner |
 | `version` | no | Free-form |
 | `growth_curve` | no | **Parsed, validated, and never read.** Reserved. |
 | `tech_mix` | no | **Parsed and never read.** Reserved. |
-| `tagging_policy` | no | **Parsed and never read.** Reserved. |
 
 An **unknown top-level key is a hard load error** (`extra="forbid"`), so a typo like
 `base_line:` fails immediately. That is deliberate — but it does not extend to nested models,
@@ -986,6 +986,86 @@ a 5% EDP that nets the support line but not the fee base.
 
 ---
 
+## `tagging_policy`
+
+Real AWS estates rarely tag cleanly. `tagging_policy` makes the tags shown in CUR 2.0
+`resource_tags` / `tags`, FOCUS `Tags`, and split-cost host tags a deterministic, messy projection
+of each resource's canonical tags, without mutating the canonical tags themselves. Selectors and
+`modify_tags` still see canonical tags. The block is optional: with no `tagging_policy`, output is
+unchanged.
+
+```yaml
+tagging_policy:
+  required_tags: [Environment, CostCenter, Owner, Application]  # cost-allocation keys
+  default_tags: {ManagedBy: CURGen}                             # projection-only defaults
+  untagged_share: 0.10              # [0, 1], default 0: share of resources with no customer tags
+  missing_key_rate: 0.05            # [0, 1], default 0: chance a present required key is dropped
+  key_variants:
+    Environment: [env, Env]         # canonical key -> alternative spellings
+  key_variant_share: 0.20           # [0, 1], default 0: chance a variant spelling is shown
+  value_case_variant_share: 0.15    # [0, 1], default 0: chance a value changes case
+  activation_days:
+    Application: 7                  # >= 0: key appears from UTC midnight of start date + N days
+```
+
+| Key | Default | Effect |
+|---|---|---|
+| `required_tags` | `[]` | Cost-allocation keys ground truth records in `true_allocation` |
+| `default_tags` | `{}` | Projection-only defaults for keys a resource lacks |
+| `untagged_share` | `0.0` | Share in `[0, 1]` of resources whose projected customer tags are empty |
+| `missing_key_rate` | `0.0` | Per-resource, per-required-key chance in `[0, 1]` a present key is dropped |
+| `key_variants` | `{}` | Canonical key to alternative spellings |
+| `key_variant_share` | `0.0` | Share in `[0, 1]` of present keys shown under a variant spelling |
+| `value_case_variant_share` | `0.0` | Share in `[0, 1]` of present values shown in a different case |
+| `activation_days` | `{}` | Required key to non-negative days after simulation start when it appears |
+
+**Protected keys are never altered or dropped:** underscore-prefixed internal keys, `ecs-cluster`
+and `Name`. Validation rejects protected keys in any policy field.
+
+**Each resource's projection is deterministic**, seeded from the scenario seed, the `resource_id`
+and the decision, independent of `world.random` and of iteration order. Adding or removing other
+resources never changes this resource's projected tags.
+
+The mechanisms are applied as follows:
+
+- **`untagged_share`** — if drawn for a resource, all non-protected customer tags are removed
+  (protected keys stay), and `default_tags` are not filled.
+- **`missing_key_rate`** — applies only to required keys the resource canonically has; a dropped
+  key is not re-added by `default_tags`. Non-required canonical tags are never dropped by this
+  rate.
+- **`default_tags`** — filled in the projection only for keys the resource lacks (skipping keys
+  dropped above). Ground truth's `true_allocation` remains `null` for a key the resource never
+  canonically had, so default-filled tags are told apart from real ones.
+- **`key_variants` / `key_variant_share`** — for each present key that has variants, a
+  deterministic draw chooses whether a variant spelling is shown, and a variant is picked
+  deterministically. Variants cannot collide with any canonical key, each other or a protected
+  key; canonical keys in `key_variants` cannot be protected. A non-zero `key_variant_share` with
+  no `key_variants` is a load error.
+- **`value_case_variant_share`** — each present non-protected value has that chance of being
+  shown in a different case (lower, UPPER or Title, chosen deterministically among forms that
+  actually differ). Values with no case-changing form are left unchanged.
+- **`activation_days`** — keys must be in `required_tags` and values must be `>= 0`. A key is
+  absent from output rows strictly before the UTC-midnight boundary of (simulation start date + N
+  days) and present from that boundary onward, with the interval ledger split at the boundary so
+  rows before and after differ. Before activation a default for that key is also hidden. No RNG is
+  involved. Random mid-life tag churn beyond activation dates is out of scope.
+
+**Tag ground truth.** When ground truth is enabled and `tagging_policy` is declared,
+`GroundTruthObserver.finalize()` writes `ground_truth/tag_truth.json`: the echoed policy and one
+entry per resource (sorted by `resource_id`) with `canonical_tags`, `true_allocation` (each required
+key's canonical value or `null`), the `projected` details and `activation` timestamps. Compare a
+tool's allocation against `true_allocation` and use `projected` to understand why the bill's tags
+differed. The schema is in [Tag truth](OUTPUT_FORMAT_SPEC.md#tag-truth-tag_truthjson). The JSONL
+stream (`ground_truth_*.jsonl`) is unchanged, and `--no-ground-truth` (or
+`output.ground_truth_enabled: false`) means no observer runs, so no `tag_truth.json` is written.
+
+Validation rejects any of: an extra key in the block; a share or rate outside `[0, 1]`; a
+negative `activation_days`; an `activation_days` key that is not in `required_tags`; a protected
+key in any policy field; a variant colliding with a canonical key, another variant or a protected
+key; and a non-zero `key_variant_share` with an empty `key_variants`.
+
+---
+
 ## `output`
 
 ```yaml
@@ -1059,6 +1139,9 @@ the offending path:
 - `demand.cadence.profile: business` with `demand.enabled: false`
 - a `demand.overrides` key that is not a resource type the demand curve can vary
 - a `support.billing_account` that is not a declared account id
+- a `tagging_policy` with an extra key, a share or rate outside `[0, 1]`, a negative
+  `activation_days`, a protected key, a colliding key variant, an activation key not in
+  `required_tags`, or a non-zero `key_variant_share` with no `key_variants`
 - credits, refunds or tax in a run whose `start_date` is not on the hour
 
 Validate early and often with `--dry-run`, which loads and compiles the whole scenario without
