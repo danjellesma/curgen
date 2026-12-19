@@ -3,20 +3,27 @@
 Nothing here is scheduled. CURGen has one maintainer, so work is ordered by what makes the output
 more trustworthy and more useful rather than by a calendar.
 
-Recently finished:
+Recently finished, in 0.6.0:
 
-- **FOCUS at scale.** FOCUS output now streams into calendar-month partitions
-  (`focus/data/BILLING_PERIOD=...` plus a per-month manifest), the same windowed rendering CUR 2.0
-  uses, so peak memory stays flat as a run grows.
-- **Reserved Instances and Savings Plans.** EC2, RDS, ElastiCache, OpenSearch and Redshift RIs plus
-  Compute and EC2 Instance Savings Plans, with AWS's purchase precedence, payer sharing and
-  amortization in CUR 2.0 and FOCUS.
-- **Non-`Usage` line items.** Fee, `RIFee`, `DiscountedUsage`, `SavingsPlanNegation` and the Savings
-  Plan upfront/recurring fee rows are rendered.
-- **EC2 platform depth.** Operating system and tenancy attributes flow into pricing and CUR 2.0
-  billing codes.
-- **Python 3.12 support.** The minimum Python is now 3.12, down from 3.14. Python 3.11 stays
-  unsupported because the golden files encode 3.12's compensated `sum()`.
+- **The contract side of the bill.** Scenarios can declare
+  [EDP and private-pricing discounts](scenarios.md#discount), [credits](scenarios.md#credits),
+  [refunds](scenarios.md#refunds) and [tax](scenarios.md#tax),
+  [AWS Support plan fees](scenarios.md#support) and
+  [Marketplace subscriptions](scenarios.md#marketplace_subscriptions).
+- **More of what real bills charge for.** RDS and EKS extended support,
+  [inter-AZ data transfer](scenarios.md#inter-az-data-transfer) and opt-in CUR 2.0 split cost
+  allocation for EKS pods and ECS tasks.
+- **Realistic demand.** Non-EC2 usage follows a [demand curve](scenarios.md#demand) by default,
+  with an optional time-zone-aware business-hours cadence, yearly seasonality, a growth trend and
+  month-end peaks. Ground truth separates that normal variation from real changes.
+- **FOCUS 1.5**, now the default, with 1.4 still selectable, and opt-in daily FOCUS rows.
+- **Scenario templates** with `curgen new`, and a guide to running and customizing scenarios.
+- **Faster long runs.** Rendering runs on worker threads and billing periods are written
+  concurrently, so a year-long `medium` run takes about half the time it did.
+
+Earlier, in 0.5.0: Reserved Instances and Savings Plans end to end, the full set of commitment
+line items, FOCUS in monthly partitions, EC2 operating system and tenancy pricing, and Python 3.12
+support.
 
 Roughly in order:
 
@@ -29,7 +36,10 @@ Roughly in order:
    interface.
 4. **EC2 Spot.** Spot instances and their interruption behaviour.
 5. **Scenario sections that are parsed but not yet used.** `growth_curve`, `tech_mix` and
-   `tagging_policy`, which would enable seasonal and ramp-up scenarios.
+   `tagging_policy`. Seasonality and steady growth already come from the
+   [`demand`](scenarios.md#demand) block; `growth_curve` would add growth in the
+   number of resources (linear, exponential or a migration spike), and `tech_mix` would set the
+   service mix.
 
 If something on the [Limitations](limitations.md) page is blocking you, say so in an issue. Real
 needs help decide what comes next.
