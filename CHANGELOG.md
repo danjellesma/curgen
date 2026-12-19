@@ -6,6 +6,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-18
+
+This release covers the contract side of a real bill: EDP and private-pricing discounts,
+credits, refunds and tax, AWS Support plan fees, Marketplace subscriptions, RDS and EKS extended
+support, inter-AZ data transfer and split cost allocation. It also adds a demand model with a
+business-hours cadence, seasonality and trend, FOCUS 1.5, scenario templates, and multi-threaded
+rendering and writing. The details are in the sections below.
+
+### Breaking
+
+Default output changes in several ways. Re-check anything that pins row counts, IDs, file paths
+or quantities against a 0.5.0 run.
+
+- **`identity_line_item_id` restarts each month** as `<YYYY-MM>-<9-digit ordinal>` and is no
+  longer a run-wide integer (see [Concurrent billing periods](#concurrent-billing-periods)).
+- **Non-EC2 usage follows a demand curve by default.** Quantities vary by weekday, business hours
+  and daily noise, and storage grows month by month. `demand: {enabled: false}` gives you the old
+  flat quantities again (see [Realistic demand curve for non-EC2 usage](#realistic-demand-curve-for-non-ec2-usage)).
+- **FOCUS defaults to 1.5**, so the data file is `curgen-focus-v1_5.parquet`. Pass
+  `--focus-version 1.4` to keep the old file.
+- **FOCUS `ServiceName` follows the AWS product code.** EBS, NAT Gateway and EKS node group rows
+  now report Amazon Elastic Compute Cloud, and their `SkuId` and `SkuPriceId` change with it.
+- **EBS rows bill under `AmazonEC2`** in CUR 2.0, as in AWS.
+- **Zero-quantity component rows are gone.** They were about 30% of the rows in a typical preset.
+  Costs are unchanged.
+- **Other value changes:** zonal resources spread across the region's Availability Zones, and
+  CloudFront usage types and operations use the edge-geography spelling. Presets get realistic
+  account IDs, management accounts and a single usage rhythm, and default resource names change.
+- **Memory:** a year-long `medium` run peaks at about 8.9 GB RSS instead of 6.7 GB, because four
+  months are written at once. Lower `--jobs` to trade speed for memory.
+
 ### Concurrent billing periods
 
 - **CUR 2.0 writes several months at once.** Each calendar month's file is rendered and written
@@ -706,6 +737,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Teaching, attribution and scale scenarios.
 - Offline operation with bundled pricing data.
 
-[Unreleased]: https://github.com/danjellesma/curgen/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/danjellesma/curgen/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/danjellesma/curgen/releases/tag/v0.6.0
 [0.5.0]: https://github.com/danjellesma/curgen/releases/tag/v0.5.0
 [0.4.0]: https://github.com/danjellesma/curgen/releases/tag/v0.4.0
