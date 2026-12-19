@@ -1105,6 +1105,22 @@ output:
   are filled on those rows and stay null everywhere else. Costs, ground truth and FOCUS output are
   unchanged; `--split-cost-allocation` turns it on for a run and `--no-split-cost-allocation`
   forces it off.
+- **`cur.restated_bill`** (opt-in; `enabled` defaults to `false`) — replay each billing period as
+  dated restated versions in the create-new delivery layout, with late-arriving rows, empty invoice
+  IDs until the final version and a latest-pointer manifest. `--restated-bill` turns it on for a
+  run, `--no-restated-bill` forces it off, and the CLI flags override `enabled` only. The behavior
+  is in [OUTPUT_FORMAT_SPEC.md](OUTPUT_FORMAT_SPEC.md#restated-bill-opt-in).
+  - **`enabled`** (default `false`) — whether restated bill deliveries are written;
+    `--restated-bill` / `--no-restated-bill` override it.
+  - **`snapshot_interval_hours`** (default `24`, range 1–744) — hours between intra-period
+    snapshots, counted from `max(period_start, sim_start)`; snapshots are strictly after that start
+    and none are written before simulation start. YAML only.
+  - **`late_arrival_lag_hours`** (default `6`, range 0–8760) — hours a row lags its usage end
+    before it appears in a snapshot. YAML only.
+  - **`service_lag_hours`** (default `{}`) — map of `line_item_product_code` to a lag in hours
+    (0–8760), overriding `late_arrival_lag_hours` for that product code. YAML only.
+  - **`post_close_days`** (default `3`, range 0–14) — days after the period closes that the final
+    snapshot is taken. YAML only.
 
 Every `output:` key now takes effect.
 
@@ -1142,6 +1158,9 @@ the offending path:
 - a `tagging_policy` with an extra key, a share or rate outside `[0, 1]`, a negative
   `activation_days`, a protected key, a colliding key variant, an activation key not in
   `required_tags`, or a non-zero `key_variant_share` with no `key_variants`
+- a `restated_bill` setting out of range: `snapshot_interval_hours` outside 1–744, a
+  `late_arrival_lag_hours` or `service_lag_hours` value outside 0–8760, `post_close_days` outside
+  0–14, or an unknown key under `restated_bill`
 - credits, refunds or tax in a run whose `start_date` is not on the hour
 
 Validate early and often with `--dry-run`, which loads and compiles the whole scenario without

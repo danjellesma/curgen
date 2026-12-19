@@ -399,6 +399,7 @@ def run_simulation(
     focus_versions: Sequence[str] | None = None,
     focus_granularity: str | None = None,
     split_cost_allocation: bool | None = None,
+    restated_bill: bool | None = None,
     *,
     quiet: bool = False,
     days: int | None = None,
@@ -447,6 +448,11 @@ def run_simulation(
             ``output.split_cost_allocation``, which defaults to off. ``True``
             turns it on and ``False`` forces it off, whichever the scenario
             says; the rows carry zero cost, so invoice totals do not move.
+        restated_bill: Whether to write dated restatement executions of each
+            billing period in the AWS "create new" layout. ``None`` (the
+            default) keeps ``output.cur.restated_bill.enabled``, which defaults
+            to off; ``True`` enables it and ``False`` forces it off. The other
+            restatement settings come from ``output.cur.restated_bill``.
         quiet: Print nothing but errors and the final output path.
         days: Override the simulated duration, in days.
         start: Override ``simulation.start_date`` (``YYYY-MM-DD``).
@@ -513,6 +519,8 @@ def run_simulation(
 
     if split_cost_allocation is not None:
         scenario.output.split_cost_allocation = split_cost_allocation
+    if restated_bill is not None:
+        scenario.output.cur.restated_bill.enabled = restated_bill
 
     write_ground_truth = scenario.output.ground_truth_enabled
     base_output = Path(output_dir)
@@ -954,6 +962,17 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     run_parser.add_argument(
+        "--restated-bill",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "Write dated restatement executions of each billing period in the AWS "
+            "'create new' layout (--no-restated-bill forces it off). The other "
+            "settings live in output.cur.restated_bill. Default: the scenario's "
+            "output.cur.restated_bill.enabled, which is off unless set"
+        ),
+    )
+    run_parser.add_argument(
         "-v",
         "--verbose",
         action="count",
@@ -1190,6 +1209,7 @@ def main(argv: list[str] | None = None) -> int:
             focus_versions=args.focus_versions,
             focus_granularity=args.focus_granularity,
             split_cost_allocation=args.split_cost_allocation,
+            restated_bill=args.restated_bill,
             quiet=args.quiet,
             days=args.days,
             start=args.start,

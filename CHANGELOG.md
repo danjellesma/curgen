@@ -25,6 +25,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (out-of-range shares, protected keys, colliding variants, an activation key that is not required,
   a non-zero variant share with no variants, extra keys) are load errors.
 
+### Restated bill CUR 2.0 deliveries
+
+- **CUR 2.0 can replay an open billing period as a restated bill.** Opt in with
+  [`output.cur.restated_bill.enabled`](docs/scenarios.md#output) (default `false`) or
+  `curgen run --restated-bill` (`--no-restated-bill` forces it off; the CLI flags override
+  `enabled` only). The scenario-only knobs are `snapshot_interval_hours` (default 24, 1–744),
+  `late_arrival_lag_hours` (default 6, 0–8760), `service_lag_hours` (default `{}`, mapping
+  `line_item_product_code` to a lag in hours, 0–8760, that overrides the base lag) and
+  `post_close_days` (default 3, 0–14). Each billing period is written as dated executions in AWS
+  Data Exports' create-new delivery layout:
+  `cur2/data/BILLING_PERIOD=YYYY-MM/<YYYYMMDDTHHMMSSZ>-<execution_id>/curgen-cur2-00001.<codec>.parquet`
+  with a matching manifest adding `executionId`, `snapshotTime`, `final` and `invoiced`; the
+  `execution_id` is a deterministic short hash of the seed, billing period and snapshot index.
+  Snapshot times come from the simulated calendar — the schedule starts at
+  `max(period_start, sim_start)` and snapshots are taken every `snapshot_interval_hours` strictly
+  after that start (nothing before simulation start, and the start instant itself is not emitted),
+  plus a close snapshot at the period end and a final snapshot `post_close_days` after close — with
+  colliding times deduplicated. Usage rows appear once
+  `line_item_usage_end_date + lag(product_code) <= snapshot time` (daily-aggregated rows use their
+  daily end), period-tail rows (credits, refunds, tax and the support plan fee with its discount
+  row) appear only from the close snapshot onward, and non-final snapshots carry a null
+  `bill_invoice_id`. The top-level per-period manifest becomes a latest pointer to the final
+  execution; `cur2_parquet_files` decides per billing period, using a restated period's latest
+  pointer only (raising `incomplete restated-bill output; latest manifest missing` if it is absent
+  and never globbing the snapshot execution folders) while default-layout periods read as before,
+  so `curgen query` and the `cur2` view see only the latest (final) version; there is no bare data
+  file at the old path when enabled.
+- **`manifest.json` records the effective restated-bill config** under
+  `output.cur.restated_bill` (`enabled`, `snapshot_interval_hours`, `late_arrival_lag_hours`,
+  `service_lag_hours` with sorted keys, `post_close_days`) only when the option is enabled; the key
+  is absent when disabled, so the default manifest is byte-identical.
+- **Default output is unchanged.** With the option off, every new branch is gated and output is
+  byte-identical. The final snapshot equals the default output row-for-row (same
+  `identity_line_item_id` values), `--jobs 1` and `--jobs N` produce byte-identical output, and it
+  works with `--fidelity aggregated`. FOCUS output keeps writing once and ground truth is
+  unchanged.
+
 ## [0.6.0] - 2026-12-18
 
 This release covers the contract side of a real bill: EDP and private-pricing discounts,

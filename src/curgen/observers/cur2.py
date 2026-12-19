@@ -78,6 +78,15 @@ Output follows the AWS CUR 2.0 export layout: one data file per calendar
 month under ``cur2/data/BILLING_PERIOD=YYYY-MM/`` and a manifest per month
 under ``cur2/metadata/BILLING_PERIOD=YYYY-MM/``, written by
 :meth:`CUR2Observer._write_period`.
+
+With ``output.cur.restated_bill.enabled`` (``--restated-bill``), each billing
+period is instead written as dated restatement executions in AWS's "create new"
+layout: the final, invoiced snapshot is streamed through the same write path
+into its own execution folder under ``cur2/data/BILLING_PERIOD=YYYY-MM/``, and
+:mod:`curgen.restated_bill` writes filtered non-final snapshots and per-period
+manifests, with the top-level manifest pointing at the final execution. The
+feature is off by default, so a run that does not enable it writes exactly the
+files and bytes it did before.
 """
 
 from __future__ import annotations
@@ -153,6 +162,11 @@ from curgen.marketplace import (
 from curgen.observers.base import Observer
 from curgen.parallel import ordered_map, resolve_jobs
 from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, settings_for_compression, write_batches
+from curgen.restated_bill import (
+    snapshot_data_path,
+    snapshot_schedule,
+    write_restated_versions,
+)
 from curgen.scenario import resolve_payer_account_ids
 from curgen.schemas import cur2_schema
 from curgen.split_cost import (
@@ -182,7 +196,7 @@ if TYPE_CHECKING:
     from curgen.models import Resource, ResourceState
     from curgen.parquet_writer import ParquetCompression
     from curgen.pricing import PricingLoader
-    from curgen.scenario import ScenarioConfig
+    from curgen.scenario import RestatedBillConfig, ScenarioConfig
     from curgen.world import WorldState
 
 _CUR2_OUTPUT_DIRNAME = CUR2_DIRNAME
@@ -3716,6 +3730,12 @@ class CUR2Observer(Observer):
         #: Whether CUR 2.0 output carries split cost allocation rows
         #: (``output.split_cost_allocation``, off by default).
         self._split_cost_allocation = scenario.output.split_cost_allocation
+        #: Opt-in restated-bill settings (``output.cur.restated_bill``), or
+        #: ``None`` when disabled -- the default one-file-per-month path.
+        restated_bill = cur_config.restated_bill
+        self._restated_bill: RestatedBillConfig | None = (
+            restated_bill if restated_bill.enabled else None
+        )
         #: Per-run split cost state, built at finalize and only when the flag is
         #: on, so a default run does no split cost work at all.
         self._split_context: _SplitContext | None = None
@@ -3982,7 +4002,9 @@ class CUR2Observer(Observer):
         :meth:`finalize`). The output is byte-identical to a serial run. When the scenario has adjustments or a support plan,
         charges are folded into local accumulators for this period and folded
         into the run-wide ones in the period's tail (see
-        :meth:`_with_period_tail`).
+        :meth:`_with_period_tail`). The tail wrapper records where tail rows
+        begin so opt-in restated-bill snapshots can include them only from the
+        close snapshot onward; with restated bills off the holder is unused.
 
         Args:
             period: The billing period's ``(start, exclusive end)``.
@@ -4043,6 +4065,9 @@ class CUR2Observer(Observer):
                 tag_arrays=tag_arrays,
                 jobs=chunk_jobs,
             )
+            # Populated by _with_period_tail while the writer streams the
+            # period; stays None when no tail wrapper runs (no tail rows).
+            tail_start: list[int | None] = [None]
             if local_accumulator is not None or local_support_costs is not None:
                 tables = self._with_period_tail(
                     tables,
@@ -4054,8 +4079,9 @@ class CUR2Observer(Observer):
                     local_support_costs=local_support_costs,
                     wait_for=wait_for,
                     signal=signal,
+                    tail_state=tail_start,
                 )
-            self._write_period(period, tables)
+            self._write_period(period, tables, tail_start_state=tail_start)
         finally:
             if signal is not None:
                 signal.set()
@@ -4106,6 +4132,7 @@ class CUR2Observer(Observer):
         local_support_costs: BaseCostAccumulator | None = None,
         wait_for: threading.Event | None = None,
         signal: threading.Event | None = None,
+        tail_state: list[int | None] | None = None,
     ) -> Iterator[pa.Table]:
         """Yield a period's rendered tables, then its adjustment and support rows.
 
@@ -4145,6 +4172,9 @@ class CUR2Observer(Observer):
                 period or the sequential path.
             signal: This period's tail-complete event, set after the tail
                 tables have been handed to the caller (or on error/close).
+            tail_state: Optional one-element holder set to the first tail-row
+                position once the usage tables have streamed (used by the
+                restated-bill snapshots to place the period's tail rows).
 
         Yields:
             The period's tables, then one adjustment table when the period has
@@ -4157,6 +4187,8 @@ class CUR2Observer(Observer):
                 written += table.num_rows
                 yield table
             next_row = row_offset + written
+            if tail_state is not None:
+                tail_state[0] = next_row
             if wait_for is not None:
                 wait_for.wait()
             # Shared tail state is only touched after the predecessor signaled,
@@ -4868,8 +4900,14 @@ class CUR2Observer(Observer):
             rate = pl.when(commitment_rate.is_not_null()).then(commitment_rate).otherwise(rate)
         return frame.with_columns(discount_rate=rate)
 
-    def _write_period(self, period: tuple[datetime, datetime], tables: Iterable[pa.Table]) -> int:
-        """Write one billing period's data file and manifest.
+    def _write_period(
+        self,
+        period: tuple[datetime, datetime],
+        tables: Iterable[pa.Table],
+        *,
+        tail_start_state: list[int | None] | None = None,
+    ) -> int:
+        """Write one billing period's data file(s) and manifest(s).
 
         Routes through :func:`curgen.parquet_writer.write_batches` so MAP
         columns keep their logical type (Polars sink_parquet would demote
@@ -4877,32 +4915,82 @@ class CUR2Observer(Observer):
         ``output.cur.compression`` apply. ``tables`` is consumed lazily, so at
         most one chunk's worth of rendered rows is resident at a time.
 
+        When ``output.cur.restated_bill.enabled`` is off (the default), writes
+        the single monthly data file and manifest exactly as before. When it is
+        on, the streamed table is written directly into the final snapshot's
+        execution folder, then :func:`curgen.restated_bill.write_restated_versions`
+        writes the filtered non-final snapshots and manifests (including the
+        top-level latest-pointer manifest) around that final execution.
+
         Args:
             period: The billing period's ``(start, exclusive end)``.
             tables: Tables with the full pinned CUR 2.0 schema, in row order.
                 May be empty, in which case a schema-only file is written.
+            tail_start_state: Optional one-element holder carrying the first
+                tail-row position once ``tables`` has been fully consumed.
 
         Returns:
             The number of rows written.
         """
         cur2_dir = self.output_dir / _CUR2_OUTPUT_DIRNAME
-        partition = billing_period_partition(period[0])
-        data_path = cur2_dir / "data" / partition / _data_filename(self._write_settings.compression)
-        schema = cur2_schema()
-        write_batches(tables, data_path, schema=schema, settings=self._write_settings, mkdir=True)
-        row_count = pq.ParquetFile(data_path).metadata.num_rows
+        restated_bill = self._restated_bill
+        if restated_bill is None:
+            partition = billing_period_partition(period[0])
+            data_path = (
+                cur2_dir / "data" / partition / _data_filename(self._write_settings.compression)
+            )
+            schema = cur2_schema()
+            write_batches(
+                tables, data_path, schema=schema, settings=self._write_settings, mkdir=True
+            )
+            row_count = pq.ParquetFile(data_path).metadata.num_rows
 
-        manifest = {
-            "exportName": _EXPORT_NAME,
-            "billingPeriod": {
-                "start": period[0].strftime(_ISO_FORMAT),
-                "end": period[1].strftime(_ISO_FORMAT),
-            },
-            "dataFiles": [data_path.relative_to(cur2_dir).as_posix()],
-            "rowCount": row_count,
-            "columns": [{"name": field.name, "type": str(field.type)} for field in schema],
-        }
-        manifest_path = cur2_dir / "metadata" / partition / _MANIFEST_FILENAME
-        manifest_path.parent.mkdir(parents=True, exist_ok=True)
-        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+            manifest = {
+                "exportName": _EXPORT_NAME,
+                "billingPeriod": {
+                    "start": period[0].strftime(_ISO_FORMAT),
+                    "end": period[1].strftime(_ISO_FORMAT),
+                },
+                "dataFiles": [data_path.relative_to(cur2_dir).as_posix()],
+                "rowCount": row_count,
+                "columns": [{"name": field.name, "type": str(field.type)} for field in schema],
+            }
+            manifest_path = cur2_dir / "metadata" / partition / _MANIFEST_FILENAME
+            manifest_path.parent.mkdir(parents=True, exist_ok=True)
+            manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+            return row_count
+
+        schedule = snapshot_schedule(
+            period,
+            sim_start=self._sim_start,
+            sim_end=self._sim_end,
+            seed=self._seed,
+            interval_hours=restated_bill.snapshot_interval_hours,
+            post_close_days=restated_bill.post_close_days,
+        )
+        final = schedule[-1]
+        if not final.final:
+            raise ValueError("restated bill schedule did not end with a final snapshot")
+        filename = _data_filename(self._write_settings.compression)
+        final_path = snapshot_data_path(cur2_dir, period[0], final, filename)
+        schema = cur2_schema()
+        write_batches(tables, final_path, schema=schema, settings=self._write_settings, mkdir=True)
+        row_count = pq.ParquetFile(final_path).metadata.num_rows
+        # Only read after write_batches has fully consumed the tables iterable:
+        # _with_period_tail sets the holder while streaming the period's tail.
+        tail_start = tail_start_state[0] if tail_start_state is not None else None
+        write_restated_versions(
+            cur2_dir=cur2_dir,
+            period=period,
+            sim_end=self._sim_end,
+            seed=self._seed,
+            final_data_path=final_path,
+            final_row_count=row_count,
+            schema=schema,
+            tail_start_row=tail_start,
+            schedule=schedule,
+            late_arrival_lag_hours=restated_bill.late_arrival_lag_hours,
+            service_lag_hours=restated_bill.service_lag_hours,
+            settings=self._write_settings,
+        )
         return row_count

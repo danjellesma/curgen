@@ -615,6 +615,15 @@ class DirectorCoreMixin:
                 path.relative_to(self.output_dir).as_posix()
                 for path in focus_parquet_files(self.output_dir)
             ]
+        if output_config.cur.restated_bill.enabled:
+            restated_bill = output_config.cur.restated_bill
+            output_block["cur"]["restated_bill"] = {
+                "enabled": True,
+                "snapshot_interval_hours": restated_bill.snapshot_interval_hours,
+                "late_arrival_lag_hours": restated_bill.late_arrival_lag_hours,
+                "service_lag_hours": dict(sorted(restated_bill.service_lag_hours.items())),
+                "post_close_days": restated_bill.post_close_days,
+            }
 
         demand_block: dict[str, Any] = {
             "enabled": self.demand_policy.enabled,

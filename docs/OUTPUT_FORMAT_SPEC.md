@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.21
+**Version:** 3.22
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.22 | 2026-12-19 | CUR 2.0 can replay an open billing period as a restated bill, opt-in via `output.cur.restated_bill.enabled` / `--restated-bill` (off by default). Each period is written as dated executions in AWS Data Exports' create-new delivery layout — `cur2/data/BILLING_PERIOD=YYYY-MM/<YYYYMMDDTHHMMSSZ>-<execution_id>/curgen-cur2-00001.<codec>.parquet` plus a matching manifest that adds `executionId`, `snapshotTime`, `final` and `invoiced`. Snapshots follow a deterministic calendar schedule starting strictly after `max(period_start, sim_start)` (nothing is written before simulation start, and the schedule start instant itself is not emitted), plus a close snapshot and a final snapshot after `post_close_days`; a usage row is visible once `line_item_usage_end_date + lag(product_code) <= snapshotTime` (a flat `late_arrival_lag_hours` of 0–8760 hours, with per-product-code `service_lag_hours` overrides also bounded 0–8760), period-tail rows (credits, refunds, tax and support) appear only from the close snapshot onward, and non-final snapshots carry a null `bill_invoice_id`. The top-level manifest is a latest pointer to the final execution; `cur2_parquet_files` decides per billing period — default-layout periods read as before, while a restated period uses only its latest pointer and raises a clear error instead of globbing snapshots if it is missing — so `curgen query` sees only the final version, which is row-for-row identical to default output. `manifest.json` gains `output.cur.restated_bill` only when enabled; default-off output is byte-identical, and FOCUS output and ground truth are unchanged. |
 | 3.21 | 2026-12-16 | Ground truth distinguishes normal demand variation from real cost changes. A `state_change` record with `cause: "demand"` now carries a `demand` object (the applied multiplier, each metered attribute's baseline and value, and the resource's hourly list cost at baseline versus current attributes). Every `hourly_checkpoint` gains `demand_variation_cost`, the sum across billable resources of the current-minus-baseline list cost, so `total_expected_cost - demand_variation_cost` is the baseline-demand bill. It is `0.0` when demand is disabled or nothing varies. Existing fields and record order are unchanged. |
 | 3.20 | 2026-12-13 | AWS Support plan fees are simulated, opt-in via a scenario `support:` block. CUR 2.0 emits one `Usage` line per billing period (`AWSSupportDeveloper` / `AWSSupportBusiness` / `AWSSupportEnterprise`, usage type `Dollar`), computed from the period's gross AWS charges with the plan minimum; a declared EDP or private-rate discount nets the support line without changing the fee base. Ground truth adds the `support_charge` record type. FOCUS output is unchanged and does not include support. A run without a `support:` block is byte-identical. |
 | 3.19 | 2026-12-13 | CUR 2.0 can emit split cost allocation data, opt-in via `output.split_cost_allocation` / `--split-cost-allocation` (off by default). An EKS node-group hour and an ECS-on-EC2 host hour each gain one zero-cost `AmazonEKS` / `AmazonECS` row per synthesized pod or task per vCPU and GB hour, filling the eleven `split_line_item_*` columns; the host rows themselves keep them null. The split is apportioned from each host hour's amortized (effective) cost, so commitment coverage is carried through, and its `net_` pair is apportioned from the net effective cost, so a declared EDP or private-pricing discount lowers the net split without moving the gross one; `Credit`, `Refund` and `Tax` rows never enter a host's cost basis. Invoice totals are unchanged and FOCUS output is unchanged; with the flag off the run writes the same rows and Parquet bytes as before (the eleven columns were already present as typed nulls, and only their `in_scope` metadata flips to `true`). `manifest.json` records the switch, which `--split-cost-allocation` / `--no-split-cost-allocation` override. |
@@ -68,6 +69,8 @@ so successive runs accumulate side by side. Every path in this document, and the
 ```
 
 CUR 2.0 is always registered. Ground truth is registered by default and is skipped when `--no-ground-truth` is passed or the scenario sets `output.ground_truth_enabled: false`; this removes the per-hour full re-pricing of every resource (~27% of runtime) and does not change CUR output, which is rendered from the interval ledger rather than from ground truth. CloudTrail and Inventory outputs were removed in spec 3.1 (recoverable from git tag `pre-cloudtrail-inventory-removal`). There is no separate "standard" vs. "scale" output mode and no CSV CUR format — CUR 2.0 Parquet is the only CUR format CURGen emits, at any scale.
+
+The `cur2/` tree above is the default layout. With `output.cur.restated_bill.enabled` (or `--restated-bill`), `cur2/` switches to the create-new execution-folder layout under [Restated bill (opt-in)](#restated-bill-opt-in): there is no bare data file at the path above, and the top-level per-period manifest becomes a latest pointer to the final execution.
 
 ---
 
@@ -187,6 +190,46 @@ What is deliberately not modelled:
 - **vCPU and memory are weighted 9:1**, roughly as AWS's own split cost data weights the two dimensions, and memory is estimated from the instance type name.
 - **A host hour with no workload emits no rows, and is not attributed.** Before a service's first task starts, the host bills but nothing is placed on it, so that hour's cost stays entirely on the host's own line item and a day's split total can fall short of the host's day total by those hours. Every hour that does have rows reconciles exactly.
 - **Split rows stay hourly.** They do not follow `--fidelity aggregated`: a pre-cutoff day still renders its split rows per hour while the host's own rows are one daily row, so under that fidelity reconcile the split columns against the host's rows at the **day** level (the day's hourly split rows total its daily host row), not hour by hour.
+
+### Restated bill (opt-in)
+
+Off by default. Turn it on with `--restated-bill` or with `output.cur.restated_bill.enabled: true` in the scenario (`--no-restated-bill` forces it off; the CLI flags override only `enabled`). It replays each billing period as several dated versions ("executions") the way AWS rewrites an open bill, in Data Exports' **create new** delivery layout, so a pipeline can be exercised against a period that changes repeatedly before and briefly after it closes.
+
+The other settings are scenario-only (no CLI flags):
+
+| Setting | Default | Range / meaning |
+|---|---|---|
+| `snapshot_interval_hours` | `24` | `1`–`744`; hours between snapshots from the clamped schedule start `max(period_start, sim_start)` |
+| `late_arrival_lag_hours` | `6` | `0`–`8760`; hours a row lags behind its usage end before it becomes visible |
+| `service_lag_hours` | `{}` | map of `line_item_product_code` to a lag in hours (`0`–`8760`), overriding `late_arrival_lag_hours` for that product code |
+| `post_close_days` | `3` | `0`–`14`; days after the period closes that the final snapshot is taken |
+
+**Schedule.** Snapshot times are derived purely from the simulated calendar, never the wall clock. For each billing period, the schedule starts at `max(period_start, sim_start)`, so no snapshot is written before simulation start. Intra-period snapshots are taken at `clamped_start + k × snapshot_interval_hours`, where `clamped_start = max(period_start, sim_start)`, for `k = 1, 2, ...` while strictly before the period's end; the first snapshot is therefore strictly after the schedule start, and the start instant itself is not emitted. Then a close snapshot is taken at the period's end, then a final snapshot at `period_end + post_close_days`. `period_end` is the end of the calendar month, or simulation end for the last partial period; the close and final snapshots are unchanged. The times are sorted and deduplicated, so a collision (such as `post_close_days: 0` with a snapshot at the close) yields one final snapshot.
+
+**Visibility.** A usage row appears in a non-final snapshot at time `T` when `line_item_usage_end_date + lag(product_code) <= T`, where `lag(product_code)` is the matching `service_lag_hours` entry or `late_arrival_lag_hours`. Daily-aggregated rows under `--fidelity aggregated` follow the same rule using their daily end. Period-tail rows — `Credit`, `Refund`, `Tax`, and the AWS Support plan-fee row with its discount row — appear only from the close snapshot onward. Non-final snapshots carry `bill_invoice_id = null`; the final snapshot sets invoice IDs exactly as default output does. The final snapshot is exactly the normal output, row-for-row (the same `identity_line_item_id` values).
+
+**Layout.** When enabled, each snapshot's data and manifest live in their own execution folder, and the top-level manifest is a latest pointer:
+
+```
+cur2/data/BILLING_PERIOD=YYYY-MM/<YYYYMMDDTHHMMSSZ>-<execution_id>/curgen-cur2-00001.<codec>.parquet
+cur2/metadata/BILLING_PERIOD=YYYY-MM/<YYYYMMDDTHHMMSSZ>-<execution_id>/curgen-cur2-Manifest.json
+cur2/metadata/BILLING_PERIOD=YYYY-MM/curgen-cur2-Manifest.json   # latest pointer
+```
+
+The execution folder name is the snapshot time in UTC (`YYYYMMDDTHHMMSSZ`) and an `execution_id`, a deterministic short hash of the scenario seed, the billing period and the snapshot index. Each execution manifest carries the default manifest keys plus:
+
+| Field | Meaning |
+|---|---|
+| `executionId` | The snapshot's deterministic execution ID |
+| `snapshotTime` | The snapshot time, ISO 8601 UTC |
+| `final` | Whether this is the final snapshot |
+| `invoiced` | Whether the snapshot carries invoice IDs (`false` on non-final snapshots, `true` on the final one) |
+
+The final version also lives in its own execution folder. The top-level `cur2/metadata/BILLING_PERIOD=YYYY-MM/curgen-cur2-Manifest.json` is a latest pointer whose `dataFiles` point at the final execution's files and which mirrors the final snapshot manifest, including its `executionId`. There is no bare data file at the default path when enabled. Each snapshot's data is written before its manifest, and the latest pointer is written last.
+
+**Reading.** `cur2_parquet_files` (used by `curgen query` and `read_cur2_table`) decides per billing period. If a period's `cur2/data/BILLING_PERIOD=.../` holds execution folders (the restated layout), the reader uses only the files listed in that period's latest pointer `cur2/metadata/BILLING_PERIOD=.../curgen-cur2-Manifest.json` and never falls back to globbing over the snapshot execution folders; if that latest pointer is missing it raises a clear error naming the period and saying `incomplete restated-bill output; latest manifest missing`. Periods in the default layout keep the previous behavior: the reader uses that period's manifest `dataFiles` when its manifest exists, or globs that period's Parquet files when no manifest exists, so older default-layout runs read exactly as before. `curgen query` and the `cur2` view therefore see only the latest (final) version of a restated period.
+
+**Determinism and scope.** The final snapshot equals the default output row-for-row, and `--jobs 1` and `--jobs N` produce byte-identical output. With the option off, every new branch is gated on `enabled`, so output is byte-identical to a run before the feature and the existing paths, layout and manifest bytes are unchanged. FOCUS output keeps writing once and is unaffected, and ground truth is unchanged.
 
 ### AWS Marketplace line items
 
@@ -972,6 +1015,12 @@ Generated by `FluxDirector._generate_manifest()` (`src/curgen/director/core.py`)
 | `output.cur.aggregation_enabled` | boolean | Whether CUR 2.0 rolled usage older than `hourly_window_days` up to daily rows (`--fidelity`) |
 | `output.cur.hourly_window_days` | integer | Days of hourly detail kept before aggregation |
 | `output.cur.compression` | string | Parquet codec used for the CUR 2.0 data files |
+| `output.cur.restated_bill` | object | Present **only when** the restated bill option is enabled; absent when disabled, so the default manifest bytes are unchanged. Subfields below |
+| `output.cur.restated_bill.enabled` | boolean | Always `true` when the object is present (`output.cur.restated_bill.enabled` or `--restated-bill`) |
+| `output.cur.restated_bill.snapshot_interval_hours` | integer | Effective hours between snapshots (default `24`) |
+| `output.cur.restated_bill.late_arrival_lag_hours` | integer | Effective base late-arrival lag in hours (default `6`) |
+| `output.cur.restated_bill.service_lag_hours` | object | Per-product-code lag overrides in hours, keys sorted; `{}` by default |
+| `output.cur.restated_bill.post_close_days` | integer | Effective days after period close for the final snapshot (default `3`) |
 | `output.focus_enabled` | boolean | Whether the run wrote FOCUS output |
 | `output.focus_versions` | array | FOCUS spec versions written, in canonical order (`1.4` before `1.5`); empty when FOCUS is off, even though the scenario config may still name `["1.5"]` |
 | `output.focus_granularity` | string or null | Effective FOCUS row granularity, `hourly` or `daily`; `null` when FOCUS is off, even though the scenario config still carries its default |
@@ -981,10 +1030,14 @@ Generated by `FluxDirector._generate_manifest()` (`src/curgen/director/core.py`)
 | `diagnostics` | object | `zero_match_events` (scripted events whose selector matched nothing), `refused_actions` (one `{hour, action, selector, resource_id, resource_type, state}` per selected resource the action declined to change) and `pricing_fallbacks` (`[service, region, key]` lookups that fell back to a default price). Any is non-empty when the run silently degraded; `curgen run --strict` exits `3` if any is |
 
 `output` records the **effective** values — what the run actually used after CLI overrides such as
-`--no-ground-truth`, `--fidelity`, `--focus`, `--focus-granularity` and `--split-cost-allocation` — not the scenario file's
-raw settings. It is additive: no existing field was renamed or removed, so consumers that ignore it
-are unaffected. Use `focus_versions`, `focus_granularity` and `focus_files` instead of globbing
-`focus/data/BILLING_PERIOD=*/*.parquet` to discover FOCUS output.
+`--no-ground-truth`, `--fidelity`, `--focus`, `--focus-granularity`, `--split-cost-allocation` and
+`--restated-bill` — not the scenario file's raw settings. `--restated-bill` / `--no-restated-bill`
+override only `output.cur.restated_bill.enabled`; the other restated-bill knobs
+(`snapshot_interval_hours`, `late_arrival_lag_hours`, `service_lag_hours`, `post_close_days`) are
+scenario-only. The `output.cur.restated_bill` object is omitted entirely when the option is off,
+so the default manifest stays byte-identical. It is additive: no existing field was renamed or
+removed, so consumers that ignore it are unaffected. Use `focus_versions`, `focus_granularity` and
+`focus_files` instead of globbing `focus/data/BILLING_PERIOD=*/*.parquet` to discover FOCUS output.
 
 The manifest carries no per-event cost. It is not exactly computable per event — see [Limitations](limitations.md#correctness-and-reproducibility) — so per-transition deltas live only in `ground_truth/*.jsonl` (§2), which `expected_delta_source` points to.
 
@@ -1017,7 +1070,7 @@ The default zstd codec cuts CUR 2.0 Parquet size by roughly 90% versus an equiva
 A valid CURGen output directory must have:
 
 - [ ] `manifest.json` exists and is valid JSON
-- [ ] `cur2/data/BILLING_PERIOD=YYYY-MM/curgen-cur2-00001.<codec>.parquet` exists and is valid Parquet for every calendar month the run overlaps, where `<codec>` is the run's `output.cur.compression` (default `zstd`), with a matching `cur2/metadata/BILLING_PERIOD=YYYY-MM/curgen-cur2-Manifest.json` (the only CUR output; always present)
+- [ ] `cur2/` has the default layout — `cur2/data/BILLING_PERIOD=YYYY-MM/curgen-cur2-00001.<codec>.parquet` exists and is valid Parquet for every calendar month the run overlaps, where `<codec>` is the run's `output.cur.compression` (default `zstd`), with a matching `cur2/metadata/BILLING_PERIOD=YYYY-MM/curgen-cur2-Manifest.json` (the only CUR output; always present) — or, when the restated bill is enabled, the alternate create-new layout: there is **no** bare data file at the default path above, each execution folder `cur2/data/BILLING_PERIOD=YYYY-MM/<YYYYMMDDTHHMMSSZ>-<execution_id>/` holds its valid `curgen-cur2-00001.<codec>.parquet` with a matching manifest under `cur2/metadata/BILLING_PERIOD=YYYY-MM/<YYYYMMDDTHHMMSSZ>-<execution_id>/curgen-cur2-Manifest.json`, and the latest pointer at the old manifest path `cur2/metadata/BILLING_PERIOD=YYYY-MM/curgen-cur2-Manifest.json` points at the final execution's files
 - [ ] `ground_truth/ground_truth_*.jsonl` exists (always present); `ground_truth/anomalies.json` if the scenario defines `anomalies`; `ground_truth/tag_truth.json` when the scenario declares `tagging_policy`
 - [ ] each CUR data file conforms to `schemas/cur2_columns.json` (131 columns, in pinned order)
 

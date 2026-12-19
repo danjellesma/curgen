@@ -799,6 +799,55 @@ class TechMix(BaseModel):
     rds: float = Field(default=0.0, ge=0, le=1, description="RDS ratio")
 
 
+class RestatedBillConfig(BaseModel):
+    """Configuration for opt-in restated-bill CUR 2.0 output.
+
+    A restated bill writes dated restatement executions of each billing period
+    in the AWS "create new" export layout, instead of one final data file per
+    month under ``cur2/data/BILLING_PERIOD=YYYY-MM/``. Off by default, so a run
+    that does not enable it writes exactly the files and bytes it did before.
+
+    Attributes:
+        enabled: Whether to write restated snapshots for each billing period.
+            Off by default; ``--restated-bill`` / ``--no-restated-bill`` on
+            ``curgen run`` overrides it.
+        snapshot_interval_hours: Spacing between intra-period snapshots, in
+            hours counted from ``max(period_start, sim_start)`` (1-744). The
+            snapshot at that boundary itself is omitted, so no snapshot is
+            emitted before the simulation starts. Each snapshot includes only
+            usage rows visible by that time.
+        late_arrival_lag_hours: Hours after a usage row's end before it appears
+            in a snapshot, the default for every product code (0-8760).
+        service_lag_hours: Per-product-code overrides of
+            ``late_arrival_lag_hours``, keyed by ``line_item_product_code``.
+            Every value must be between 0 and 8760 inclusive.
+        post_close_days: Days after the billing period closes before the final,
+            invoiced snapshot is written (0-14). Tail rows such as credits,
+            refunds, tax and support fees appear from the close snapshot
+            onward.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(default=False)
+    snapshot_interval_hours: int = Field(default=24, ge=1, le=744)
+    late_arrival_lag_hours: int = Field(default=6, ge=0, le=8760)
+    service_lag_hours: dict[str, int] = Field(default_factory=dict)
+    post_close_days: int = Field(default=3, ge=0, le=14)
+
+    @field_validator("service_lag_hours")
+    @classmethod
+    def validate_service_lag_hours(cls, v: dict[str, int]) -> dict[str, int]:
+        """Reject ``service_lag_hours`` values outside the 0-8760 hour bound."""
+        for product_code, lag in v.items():
+            if not 0 <= lag <= 8760:
+                raise ValueError(
+                    "service_lag_hours values must be between 0 and 8760 (inclusive); "
+                    f"got {lag} for {product_code!r}"
+                )
+        return v
+
+
 class CUROutputConfig(BaseModel):
     """Configuration for CUR output.
 
@@ -810,6 +859,9 @@ class CUROutputConfig(BaseModel):
             ``--fidelity`` overrides it.
         hourly_window_days: Days of hourly detail to keep before the
             simulation end when aggregating (1-30).
+        restated_bill: Opt-in restated-bill output settings (see
+            :class:`RestatedBillConfig`). Off by default; it does not change
+            the default one-file-per-month layout unless enabled.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -817,6 +869,7 @@ class CUROutputConfig(BaseModel):
     compression: ParquetCompression = Field(default="zstd")
     aggregation_enabled: bool = Field(default=False)
     hourly_window_days: int = Field(default=7, ge=1, le=30)
+    restated_bill: RestatedBillConfig = Field(default_factory=RestatedBillConfig)
 
 
 def normalize_focus_versions(versions: Sequence[str]) -> list[str]:
