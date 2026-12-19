@@ -68,10 +68,12 @@ lists templates you can copy and edit into your own scenario.
 
 EC2, RDS, ElastiCache, OpenSearch and Redshift Reserved Instances and Compute/EC2-Instance Savings Plans
 are modelled, as are hourly and monthly AWS Marketplace subscriptions, scenario-level EDP/private
-discounts, and credits, refunds and tax (declared per scenario, not generated); convertible RI
-exchanges, capacity reservations and EC2 Spot are not. Prices are a dated snapshot, not live. FOCUS
-output is opt-in and defaults to v1.5 (69 columns; v1.4 with 65 is still selectable with
-`--focus-version 1.4`). It leaves null the
+discounts, credits, refunds and tax, AWS Support plan fees, RDS and EKS extended support, inter-AZ
+data transfer and opt-in split cost allocation for EKS and ECS. These are declared per scenario,
+not generated. Non-EC2 usage follows a weekly and business-hours demand curve by default.
+Convertible RI exchanges, capacity reservations, EC2 Spot and inter-region data transfer are not
+modelled. Prices are a dated snapshot, not live. FOCUS output is opt-in and defaults to v1.5
+(69 columns; v1.4 with 65 is still selectable with `--focus-version 1.4`). It leaves null the
 columns for features its FOCUS renderer does not model (split cost allocation, capacity
 reservations, contracts, corrections); see its
 [known gaps](https://github.com/danjellesma/curgen/blob/main/docs/OUTPUT_FORMAT_SPEC.md#known-gaps).
