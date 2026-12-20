@@ -25,6 +25,11 @@ CREATE TABLE cur AS
 SELECT * FROM read_parquet('<run_dir>/cur2/data/*/*.parquet');
 ```
 
+## CURViz
+
+To browse a run rather than query it, [CURViz](https://github.com/danjellesma/curviz) opens the
+`cur2/` data in a local cost explorer: `uvx curviz <run_dir>`.
+
 ## Polars
 
 ```python
