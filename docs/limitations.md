@@ -51,6 +51,17 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   never enter a host's cost basis. FOCUS output never carries split allocation: its `Allocated*`
   columns stay null.
 
+- **Restated bill delivery is a deterministic calendar replay.** With
+  `output.cur.restated_bill` (or `--restated-bill`) CUR 2.0 writes dated executions of each billing
+  period in the create-new delivery layout, but it is not driven by real AWS delivery events: the
+  snapshot cadence is a fixed `snapshot_interval_hours` schedule clamped to simulation start (so
+  nothing is delivered before usage exists) rather than variable AWS execution timing, late arrival
+  is a flat per-product-code hour lag with no per-row randomness, period-tail
+  rows (credits, refunds, tax and the support plan fee with its discount row) appear only at the
+  close snapshot, and the final snapshot is always the normal full output. It is opt-in, FOCUS
+  output and ground truth are unchanged, and default-off output is unchanged; when enabled there
+  is no bare data file at the default `cur2/data/BILLING_PERIOD=.../` path, only the execution
+  folders and the top-level latest-pointer manifest.
 - **AWS Marketplace subscriptions are flat fees.** A scenario can declare hourly or monthly
   Marketplace subscriptions, billed under `bill_billing_entity = "AWS Marketplace"` with the
   seller as legal entity and never covered by a commitment. Each one is a single fixed fee:
@@ -95,6 +106,18 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   example `user_Environment`), and the combined `tags` column mirrors them with `resourceTags/`
   (for example `resourceTags/Environment`). Tag-based allocation queries should use those
   spellings. Underscore-prefixed simulator tags are omitted.
+- **Tags can be realistically messy on the bill, but canonical tags never change.** With a
+  scenario [`tagging_policy`](scenarios.md#tagging_policy), CUR 2.0 `resource_tags` / `tags`,
+  FOCUS `Tags` and split-cost host tags show a deterministic projection of each resource's
+  canonical tags; selectors and `modify_tags` still see canonical tags. Only the declared
+  mechanisms are modelled — untagged share, missing required-key rate, key variants, value case
+  variants, activation days and projection-only default tags. There is no random mid-life tag
+  churn beyond activation dates, no free-form tag value mutation, and no AWS tag-policy or
+  normalization engine; protected keys (underscore-prefixed internal keys, `ecs-cluster` and
+  `Name`) are never altered or dropped. `ground_truth/tag_truth.json` is a per-resource snapshot
+  of final canonical tags, not a time series: scripts that modify tags mid-run mean
+  `canonical_tags` reflects each resource's final tags, while `projected` describes the
+  steady-state projection and bill rows are time-gated by `activation`.
 - **SKUs, rate IDs and product families are synthetic.** `product_sku`, `product_instanceSKU`,
   `pricing_rate_code` and `pricing_rate_id` are stable hashes of the fields AWS documents, not
   AWS's own identifiers, and `product_product_family` is a CURGen display label.

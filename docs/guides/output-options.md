@@ -58,6 +58,59 @@ derived from the scenario seed and the host's resource ID, and ECS tasks from ea
 running count, CPU and memory. See [Limitations](../limitations.md#cost-model) for what that
 implies and what is deliberately not modelled.
 
+## Restated bill
+
+AWS rewrites an open billing period many times before it closes, and can keep updating it for a
+while afterwards. Late usage rows arrive, period-level credits, refunds, tax and support fees only
+show up at the close, and `bill_invoice_id` stays empty until the final version — so a pipeline
+that assumes one immutable file per month breaks when the same partition changes. CUR 2.0 can
+replay that lifecycle as an opt-in **restated bill**:
+
+```bash
+curgen run --preset startup --restated-bill
+```
+
+In a scenario, set `output.cur.restated_bill.enabled: true` (off by default);
+`--no-restated-bill` forces it off. The CLI flags override only `enabled`; the remaining knobs are
+scenario-only:
+
+- `snapshot_interval_hours` (default `24`, range 1–744)
+- `late_arrival_lag_hours` (default `6`, range 0–8760)
+- `service_lag_hours` (default `{}`, mapping `line_item_product_code` to a lag in hours, 0–8760,
+  that overrides `late_arrival_lag_hours` for that product code)
+- `post_close_days` (default `3`, range 0–14)
+
+Each billing period is written as several dated versions ("executions") in AWS Data Exports'
+create-new delivery layout. Snapshot times come from the simulated calendar: the schedule starts
+at `max(period_start, sim_start)`, with intra-period snapshots every `snapshot_interval_hours`
+strictly after that start (so nothing is written before simulation start and the start instant
+itself is not emitted), a close snapshot at the period end, and a final snapshot `post_close_days`
+after close (colliding times are deduplicated). A usage row appears in a
+non-final snapshot once `line_item_usage_end_date + lag(product_code) <= snapshot time`, with
+daily-aggregated rows using their daily end; period-tail rows (credits, refunds, tax and the
+support plan fee with its discount row) appear only from the close snapshot onward. Non-final
+snapshots have `bill_invoice_id = null`; the final snapshot is the complete normal output, invoice
+IDs and all.
+
+The data and manifest of each execution live in their own folder,
+`cur2/data/BILLING_PERIOD=YYYY-MM/<YYYYMMDDTHHMMSSZ>-<execution_id>/curgen-cur2-00001.<codec>.parquet`
+and the matching `cur2/metadata/BILLING_PERIOD=YYYY-MM/<YYYYMMDDTHHMMSSZ>-<execution_id>/curgen-cur2-Manifest.json`;
+each manifest adds `executionId`, `snapshotTime`, `final` and `invoiced`. The top-level manifest at
+the old path stays a **latest pointer** to the final execution, and there is no bare data file at
+the old path. `cur2_parquet_files` decides per billing period: a restated period uses only the
+files listed in its latest pointer `cur2/metadata/BILLING_PERIOD=.../curgen-cur2-Manifest.json`
+(never globbing the snapshot execution folders), and raises a clear error naming the period and
+saying `incomplete restated-bill output; latest manifest missing` if that pointer is absent;
+default-layout periods keep reading via their manifest or a per-period glob as before. `curgen
+query` and other readers therefore see only the latest (final) version.
+
+The final version equals today's normal output row for row, default-off output is byte-identical,
+and FOCUS and ground truth are unchanged. It composes with `--fidelity aggregated` (daily rows use
+their daily end) and `--jobs`, where `--jobs 1` and `--jobs N` produce byte-identical output.
+
+See [Restated bill (opt-in)](../OUTPUT_FORMAT_SPEC.md#restated-bill-opt-in) in the output spec for
+the schedule, visibility rule, manifest fields and exact path patterns.
+
 ## FOCUS
 
 [FOCUS](https://focus.finops.org/) is a vendor-neutral billing format. CURGen can write v1.4 and

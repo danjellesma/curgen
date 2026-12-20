@@ -209,6 +209,18 @@ bill while invoice totals stay put. The pod and task inventory is synthesized, n
 [Split cost allocation](OUTPUT_FORMAT_SPEC.md#split-cost-allocation-opt-in) for what is and is not
 modelled.
 
+### Tagging policy
+A scenario-level [`tagging_policy`](scenarios.md#tagging_policy) block that makes the tags on the
+bill a deterministic, messy projection of each resource's **canonical tags** — the tags selectors
+and `modify_tags` actually see — without mutating those canonical tags. **Protected keys**
+(underscore-prefixed internal keys, `ecs-cluster` and `Name`) are never altered or dropped. The
+policy can remove customer tags from a share of resources or drop required keys, show **key
+variants** and **value case variants**, fill **default tags** in the projection only, and hold a
+key back until its **activation** date. **Required tags** are the cost-allocation keys recorded in
+`true_allocation`, which is `null` for a key a resource never canonically had. Ground truth also
+writes `ground_truth/tag_truth.json` with each resource's canonical tags, allocation truth and
+projection details; see [Tag truth](OUTPUT_FORMAT_SPEC.md#tag-truth-tag_truthjson).
+
 ---
 
 ## Scenario authoring — the inputs

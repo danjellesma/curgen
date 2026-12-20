@@ -35,8 +35,8 @@ Roughly in order:
    code. Until then, the CLI and the [output format](OUTPUT_FORMAT_SPEC.md) are the supported
    interface.
 4. **EC2 Spot.** Spot instances and their interruption behaviour.
-5. **Scenario sections that are parsed but not yet used.** `growth_curve`, `tech_mix` and
-   `tagging_policy`. Seasonality and steady growth already come from the
+5. **Scenario sections that are parsed but not yet used.** `growth_curve` and `tech_mix`.
+   Seasonality and steady growth already come from the
    [`demand`](scenarios.md#demand) block; `growth_curve` would add growth in the
    number of resources (linear, exponential or a migration spike), and `tech_mix` would set the
    service mix.
