@@ -15,13 +15,17 @@ script is the gate between that directory and the repository. It:
 4. checks provenance: every service is accounted for as exported or preserved;
 5. scans the raw file for content that must not be published (local paths, internal
    file names, and every pattern in ``--denylist``);
-6. refuses an artifact that drops a service or region the current one has;
+6. refuses an artifact that drops a service, region or single price the current one has, or
+   moves a price by more than 10%, unless the change is listed in ``provenance.omitted`` or
+   accepted with ``--allow-removed`` / ``--allow-price-change``;
 7. runs the bundled scenarios against the current and the candidate artifact and
    prints pricing fallbacks per service, failing if an exported service still falls
    back on a key it does not list as omitted;
-8. only then copies the artifact into ``pricing/`` (unless ``--check-only``).
+8. only then copies the artifact into ``pricing/`` (unless ``--check-only``) and records it in
+   ``pricing/pricing.lock.json``.
 
-The manifest is never copied: it belongs to the exporter's side of the handoff.
+The manifest is never copied, but an import needs one: its exporter commit and data snapshot go
+into the lock file.
 
 Usage:
     uv run python scripts/import_pricing.py HANDOFF_DIR_OR_FILE
@@ -47,12 +51,14 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import jsonschema
+
+import pricing_audit
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_PATH = REPO_ROOT / "pricing" / "aws_pricing.schema.json"
@@ -87,6 +93,7 @@ class Report:
 
     errors: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    accepted: dict[str, list[str]] = field(default_factory=dict)
 
     def error(self, message: str) -> None:
         self.errors.append(message)
@@ -163,8 +170,7 @@ def check_manifest(artifact_path: Path, data: dict[str, Any], report: Report) ->
     """Verify the artifact against ``manifest.json`` next to it, if there is one."""
     manifest_path = artifact_path.with_name(MANIFEST_NAME)
     if not manifest_path.is_file():
-        report.note("no manifest.json next to the artifact; sha256 not checked")
-        return
+        return  # reported by pricing_audit.origin_errors
     manifest = json.loads(manifest_path.read_text())
     digest = hashlib.sha256(artifact_path.read_bytes()).hexdigest()
     if manifest.get("sha256") != digest:
@@ -422,6 +428,8 @@ def validate(
     denylist: Path | None = DEFAULT_DENYLIST,
     run_scenarios: bool = True,
     current_path: Path | None = TARGET_PATH,
+    allow_removed: Sequence[str] = (),
+    allow_price_change: Sequence[str] = (),
 ) -> Report:
     """Run every check on ``artifact_path`` and return the report."""
     report = Report()
@@ -451,6 +459,16 @@ def validate(
     )
     if current_path is not None and current_path.resolve() != artifact_path.resolve():
         check_no_shrink(data, current, report)
+        if current is not None:
+            verdict = pricing_audit.check_changes(
+                pricing_audit.compare_pricing(current, data),
+                omitted=data.get("provenance", {}).get("omitted", []),
+                allow_removed=allow_removed,
+                allow_price_change=allow_price_change,
+            )
+            report.errors += verdict.errors
+            report.notes += verdict.notes
+            report.accepted = verdict.accepted
     if run_scenarios and not report.errors:
         check_fallbacks(artifact_path, data, report)
     return report
@@ -471,6 +489,20 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_DENYLIST,
         help="file of regexes (one per line) that must not appear in the artifact",
     )
+    parser.add_argument(
+        "--allow-removed",
+        action="append",
+        default=[],
+        metavar="GLOB",
+        help="accept the removal of matching prices (repeatable; recorded in the lock file)",
+    )
+    parser.add_argument(
+        "--allow-price-change",
+        action="append",
+        default=[],
+        metavar="GLOB",
+        help="accept large moves of matching prices (repeatable; recorded in the lock file)",
+    )
     args = parser.parse_args(argv)
 
     artifact = locate_artifact(args.src)
@@ -478,7 +510,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: no artifact at {artifact}", file=sys.stderr)
         return 2
 
-    report = validate(artifact, denylist=args.denylist, run_scenarios=not args.skip_scenarios)
+    report = validate(
+        artifact,
+        denylist=args.denylist,
+        run_scenarios=not args.skip_scenarios,
+        allow_removed=args.allow_removed,
+        allow_price_change=args.allow_price_change,
+    )
+    manifest_path = artifact.with_name(MANIFEST_NAME)
+    for problem in pricing_audit.origin_errors(manifest_path):
+        (report.note if args.check_only else report.error)(problem)
     for note in report.notes:
         print(f"note: {note}")
     for err in report.errors:
@@ -492,8 +533,15 @@ def main(argv: list[str] | None = None) -> int:
         print("\nOK: artifact passes every check (--check-only, nothing copied).")
         return 0
     shutil.copyfile(artifact, TARGET_PATH)
+    pricing_audit.write_lock(
+        "aws_pricing",
+        [TARGET_PATH],
+        json.loads(TARGET_PATH.read_text()),
+        manifest_path,
+        report.accepted,
+    )
     print(
-        f"\nIMPORTED into {TARGET_PATH.relative_to(REPO_ROOT)}. Next: uv run python scripts/gen_docs.py, "
+        f"\nIMPORTED into {TARGET_PATH} and recorded in {pricing_audit.LOCK_NAME}. Next: uv run python scripts/gen_docs.py, "
         "regenerate golden fixtures the prices move, make all."
     )
     return 0

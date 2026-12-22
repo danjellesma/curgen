@@ -243,9 +243,12 @@ A service touches these places, in order:
 
 1. **`models.py`** — a `<Svc>Resource` pydantic model plus its state enum.
 2. **`pricing.py`** — `price_<svc>()` on `PricingLoader` returning decomposed `LineItem`s
-   (not a single blended float), plus its keys in `pricing/aws_pricing.schema.json` and entries
-   under `services` in `pricing/aws_pricing.json`. `tests/test_pricing_schema.py` fails if the
-   loader reads a key the schema does not declare, or the schema declares one nothing reads.
+   (not a single blended float), plus its keys in `pricing/aws_pricing.schema.json`.
+   `tests/test_pricing_schema.py` fails if the loader reads a key the schema does not declare, or
+   the schema declares one nothing reads. The prices themselves come from the exporter: once the
+   schema has the keys, open an issue asking for them, and they arrive in the next
+   [delivery](#pricing-data). Don't add them to `pricing/aws_pricing.json` by hand; the lock file
+   check fails if you do.
 3. **`director/services/<svc>.py`** — `create_*` / `delete_*` / `modify_*` methods plus
    `_transition_*` SimPy callbacks on a new `<Svc>DirectorMixin(DirectorCoreMixin)`; mirror an
    existing service. Then add the mixin to `FluxDirector`'s base classes and add a dispatch
@@ -284,13 +287,26 @@ uv run python scripts/gen_docs.py
 ```
 
 `scripts/import_pricing.py` refuses the artifact, leaving `pricing/` untouched, if:
+- it has no manifest, or the manifest doesn't name a committed exporter version and a data
+  snapshot;
 - its sha256 doesn't match the manifest;
 - it fails the schema (types, key names, price bounds);
 - a region block is missing a required key that `provenance.omitted` doesn't list;
 - its provenance doesn't account for every service;
 - it contains local paths, internal file names, or a pattern from `.private-denylist`;
 - it drops a service or region the current file has;
+- it drops any single price that `provenance.omitted` doesn't list, or moves one by more than 10%;
 - an exported service still falls back to a default price in the bundled scenarios.
+
+Real AWS changes trip the price check too: AWS retires instance types and cuts prices. Look each
+one up, then accept it with the pattern the error prints, for example
+`uv run python scripts/import_pricing.py SRC --allow-removed 'ec2.*.m1.small.hourly_price'`
+(`--allow-price-change` for a move). `make import-commitments-pricing` applies the same rules to
+the commitments pair.
+
+A successful import writes `pricing/pricing.lock.json`: file hashes, exporter commit, data
+snapshot, AWS offer dates and the changes you accepted. `tests/test_pricing_audit.py` fails if a
+pricing file no longer matches it.
 
 It prints the per-service fallback counts before and after. New prices move golden output, so
 regenerate the fixtures in their own commit and say so in the pull request. An exporter can run

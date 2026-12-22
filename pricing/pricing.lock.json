@@ -1,0 +1,59 @@
+{
+  "aws_commitments": {
+    "accepted_changes": {},
+    "data_snapshot": null,
+    "exporter_commit": null,
+    "files": {
+      "aws_commitments.parquet": "ce9d60689128fc8b16277e97bd2da007cf89ef7f37df1f747e36d5cd07843226",
+      "aws_commitments_provenance.json": "8f1fa29ea8901880f9d2bfdefbebcf0dcf9f2c84ecedce378e19370db06e3b09"
+    },
+    "generator_version": "0.1.0",
+    "last_updated": "2026-12-11",
+    "note": "Imported before this file existed, so its exporter commit and data snapshot were not recorded.",
+    "offers": {
+      "AWSComputeSavingsPlan": "2026-12-11",
+      "AmazonEC2": "2026-12-11",
+      "AmazonES": "2026-12-10",
+      "AmazonElastiCache": "2026-12-10",
+      "AmazonRDS": "2026-12-10",
+      "AmazonRedshift": "2026-12-10"
+    },
+    "schema_version": "1.0.0"
+  },
+  "aws_pricing": {
+    "accepted_changes": {},
+    "data_snapshot": null,
+    "exporter_commit": null,
+    "files": {
+      "aws_pricing.json": "99eb536a5020dd3623672626da32df0ba3f07496ba616c614c473c108cdd497c"
+    },
+    "generator_version": "0.4.0",
+    "last_updated": "2026-12-15",
+    "note": "Imported before this file existed, so its exporter commit and data snapshot were not recorded. The data_transfer and global blocks and rds.*.extended_support were then added by hand (pull requests 65 and 67); they were checked against the AWS offers on 2026-12-22.",
+    "offers": {
+      "AWSDataTransfer": "2026-12-10",
+      "AWSELB": "2026-12-10",
+      "AWSLambda": "2026-12-10",
+      "AWSQueueService": "2026-12-10",
+      "AWSSecretsManager": "2026-12-10",
+      "AmazonApiGateway": "2026-12-10",
+      "AmazonBedrock": "2026-12-04",
+      "AmazonBedrockFoundationModels": "2026-12-08",
+      "AmazonBedrockService": "2026-12-10",
+      "AmazonCloudFront": "2026-10-19",
+      "AmazonCloudWatch": "2026-12-10",
+      "AmazonDynamoDB": "2026-12-10",
+      "AmazonEC2": "2026-12-11",
+      "AmazonECS": "2026-12-10",
+      "AmazonEKS": "2026-12-11",
+      "AmazonES": "2026-12-10",
+      "AmazonElastiCache": "2026-12-10",
+      "AmazonRDS": "2026-12-11",
+      "AmazonRedshift": "2026-12-10",
+      "AmazonS3": "2026-12-10",
+      "AmazonSNS": "2026-12-10",
+      "awskms": "2026-12-10"
+    },
+    "schema_version": "2.5.0"
+  }
+}
