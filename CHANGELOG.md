@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Auditable pricing imports
+
+- **`pricing/pricing.lock.json` records where each bundled price file came from:** its hash, the
+  exporter commit, the data snapshot, the AWS offer dates and every accepted price change. CI
+  fails if a pricing file no longer matches it, so prices can't be edited by hand.
+- **The import gates check every price.** A price that disappears, or moves by more than 10%, now
+  stops an import until it is accepted with `--allow-removed` or `--allow-price-change`. Before,
+  only a missing service or region did. An import also needs a manifest that names a committed
+  exporter version and a data snapshot. No bundled price changed.
+
 ### Realistic tag projection and tag ground truth
 
 - **`tagging_policy` now works instead of being parsed and ignored.** A top-level

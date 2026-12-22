@@ -90,8 +90,22 @@ make all
 ```
 
 The import gate checks the schema, completeness against `provenance.omitted`, provenance
-shape, forbidden content, no-shrink against the current artifact, and scenario fallbacks
-(current → candidate). An exported service that still falls back on a key it does not list
-as omitted fails the import. Do not edit `aws_pricing.json` afterwards: the next import
-would overwrite the edit, and the gate's no-shrink and fallback checks would no longer
-describe the committed file.
+shape, forbidden content, every removed or sharply changed price against the current artifact,
+and scenario fallbacks (current → candidate). A price that disappears, or moves by more than
+10%, stops the import until you accept it with `--allow-removed` or `--allow-price-change`. An exported service that still falls back on a key it does not list
+as omitted fails the import.
+
+## Where each file came from
+
+[`pricing.lock.json`](pricing.lock.json) is written by the import scripts and nothing else. For
+`aws_pricing.json` and the commitments pair it records:
+
+- the SHA-256 of each file;
+- the exporter commit and the CloudCostDB data snapshot it was built from;
+- the publication date of every AWS offer used;
+- every removed price or large price move the maintainer accepted.
+
+Check the files against it with `uv run python scripts/pricing_audit.py`; CI does the same. An
+edit by hand fails that check, so a new price always goes schema first, then exporter, then
+import. An entry with a `note` and no commit was imported before the lock file existed; its next
+import fills them in.

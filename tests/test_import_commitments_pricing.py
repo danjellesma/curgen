@@ -15,6 +15,7 @@ import importlib.util
 import json
 import re
 import sys
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
@@ -314,6 +315,7 @@ def _write_handoff(
             "schema_version": "1.0.0",
             "exported_at": "2026-12-06T22:00:00Z",
             "exporter_commit": "0123456789abcdef0123456789abcdef01234567",
+            "data_snapshot": "2026-12-06T2200Z",
             "files": {
                 import_commitments.PARQUET_NAME: {
                     "sha256": hashlib.sha256(parquet_path.read_bytes()).hexdigest(),
@@ -494,6 +496,26 @@ class TestValidHandoff:
             == (handoff / import_commitments.PROVENANCE_NAME).read_bytes()
         )
         assert not (isolate_target / import_commitments.MANIFEST_NAME).exists()
+
+    def test_import_records_the_delivery_in_the_lock_file(
+        self, handoff: Path, isolate_target: Path
+    ) -> None:
+        assert import_commitments.main([str(handoff), "--denylist", "/nonexistent"]) == 0
+        lock = json.loads((isolate_target / "pricing.lock.json").read_text())
+        entry = lock["aws_commitments"]
+        assert entry["exporter_commit"] == "0123456789abcdef0123456789abcdef01234567"
+        assert entry["data_snapshot"] == "2026-12-06T2200Z"
+        for name, digest in entry["files"].items():
+            assert digest == hashlib.sha256((isolate_target / name).read_bytes()).hexdigest()
+
+    def test_import_without_a_manifest_is_refused(
+        self, tmp_path: Path, isolate_target: Path
+    ) -> None:
+        handoff = _write_handoff(tmp_path / "bare", manifest=False)
+        argv = [str(handoff), "--denylist", "/nonexistent"]
+        assert import_commitments.main([*argv, "--check-only"]) == 0
+        assert import_commitments.main(argv) == 1
+        assert not isolate_target.exists()
 
     def test_missing_handoff_file_is_a_usage_error(self, tmp_path: Path) -> None:
         assert import_commitments.main([str(tmp_path / "absent")]) == 2
@@ -771,6 +793,39 @@ class TestNoShrink:
             current_provenance=current / import_commitments.PROVENANCE_NAME,
         )
         _rejected(errors, "regions dropped: ['eu-west-1']")
+
+    def _compare(self, tmp_path: Path, rows: list[dict[str, Any]], **allow: list[str]) -> Any:
+        current = self._current(tmp_path)
+        candidate = _write_handoff(tmp_path / "candidate", rows)
+        return import_commitments.validate(
+            candidate / import_commitments.PARQUET_NAME,
+            denylist=None,
+            current_parquet=current / import_commitments.PARQUET_NAME,
+            current_provenance=current / import_commitments.PROVENANCE_NAME,
+            **allow,
+        )
+
+    def test_removed_rate_needs_sign_off(self, tmp_path: Path) -> None:
+        # A row with NULL key columns, in a region and slice that keep other rows.
+        rows = _base_rows()
+        slices = Counter((row["service"], row["commitment_family"], row["region"]) for row in rows)
+        victim = next(
+            row
+            for row in rows
+            if slices[(row["service"], row["commitment_family"], row["region"])] > 1
+        )
+        rows.remove(victim)
+        _rejected(self._compare(tmp_path, rows).errors, "1 price(s) removed")
+        accepted = self._compare(tmp_path, rows, allow_removed=[f"*.{victim['service']}.*"])
+        assert accepted.errors == []
+        assert accepted.accepted == {"removed": [f"*.{victim['service']}.*"]}
+
+    def test_large_savings_plan_move_needs_sign_off(self, tmp_path: Path) -> None:
+        rows = _base_rows()
+        victim = next(row for row in rows if row["commitment_family"] == "savings_plan")
+        victim["effective_rate"] *= 2
+        _rejected(self._compare(tmp_path, rows).errors, "1 price(s) moved by more than 10%")
+        assert self._compare(tmp_path, rows, allow_price_change=["savings_plan.*"]).errors == []
 
     def test_growing_handoff_passes(self, tmp_path: Path) -> None:
         current = self._current(tmp_path)

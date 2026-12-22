@@ -22,11 +22,13 @@ script is the gate between that directory and the repository. It:
 7. scans the provenance text and every string column of the Parquet table for content that must
    not be published (local paths, internal file names, and every pattern in ``--denylist``);
 8. refuses a handoff that drops an ``exported_slices`` entry or a region inside a slice the
-   current artifact has;
+   current artifact has, and any single rate that disappears or moves by more than 10% unless it
+   is accepted with ``--allow-removed`` / ``--allow-price-change``;
 9. only then copies the Parquet table and the provenance into ``pricing/`` atomically
-   (unless ``--check-only``).
+   (unless ``--check-only``) and records them in ``pricing/pricing.lock.json``.
 
-The manifest is never copied: it belongs to the exporter's side of the handoff.
+The manifest is never copied, but an import needs one: its exporter commit and data snapshot go
+into the lock file.
 
 Usage:
     uv run python scripts/import_commitments_pricing.py HANDOFF_DIR
@@ -48,13 +50,17 @@ import re
 import shutil
 import sys
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import jsonschema
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
+
+import pricing_audit
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_PATH = REPO_ROOT / "pricing" / "aws_commitments.schema.json"
@@ -108,6 +114,7 @@ class Report:
 
     errors: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    accepted: dict[str, list[str]] = field(default_factory=dict)
 
     def error(self, message: str) -> None:
         self.errors.append(message)
@@ -406,8 +413,7 @@ def check_manifest(
     """Verify the Parquet file and provenance against ``manifest.json``, when present."""
     manifest_path = parquet_path.with_name(MANIFEST_NAME)
     if not manifest_path.is_file():
-        report.note("no manifest.json next to the artifact; manifest fields were not checked")
-        return
+        return  # reported by pricing_audit.origin_errors
     try:
         manifest: Any = json.loads(manifest_path.read_text())
     except json.JSONDecodeError as exc:
@@ -552,6 +558,44 @@ def check_no_shrink(
             report.error(f"{slice_name}: regions dropped: {missing}")
 
 
+def compare_rates(
+    current: pa.Table, candidate: pa.Table, keys: list[tuple[str, str | None]]
+) -> pricing_audit.Changes:
+    """Compare ``effective_rate`` row by row on the natural primary key."""
+    names = [name for name, _fill in keys]
+
+    def keyed(table: pa.Table, rate: str) -> pa.Table:
+        # A join never matches NULL keys, so show them as "-" (as the printed paths do).
+        columns: list[Any] = [pc.fill_null(table.column(name), pa.scalar("-")) for name in names]
+        return pa.table([*columns, table.column("effective_rate")], names=[*names, rate])
+
+    old, new = keyed(current, "old"), keyed(candidate, "new")
+
+    def paths(table: pa.Table) -> list[pricing_audit.PricePath]:
+        return list(zip(*(table.column(name).to_pylist() for name in names), strict=True))
+
+    joined = old.join(new, keys=names, join_type="inner")
+    moved: Any = joined.filter(pc.not_equal(joined.column("old"), joined.column("new")))
+    return pricing_audit.Changes(
+        added=new.num_rows - joined.num_rows,
+        removed=sorted(paths(old.join(new, keys=names, join_type="left anti"))),
+        moved=sorted(
+            zip(
+                paths(moved),
+                moved.column("old").to_pylist(),
+                moved.column("new").to_pylist(),
+                strict=True,
+            )
+        ),
+    )
+
+
+def group_offering(path: pricing_audit.PricePath) -> pricing_audit.PricePath:
+    """Collapse region, term and payment option: they usually come and go together."""
+    family, service, _region, offering, _term, _option, *rest = path
+    return (family, service, "*", offering, "*", "*", *rest)
+
+
 def _slice_regions(table: pa.Table, service: str, family: str) -> set[str]:
     """The regions a ``<service>.<commitment_family>`` slice covers in ``table``."""
     needed = ("service", "commitment_family", "region")
@@ -581,6 +625,8 @@ def validate(
     denylist: Path | None = DEFAULT_DENYLIST,
     current_parquet: Path | None = None,
     current_provenance: Path | None = None,
+    allow_removed: Sequence[str] = (),
+    allow_price_change: Sequence[str] = (),
 ) -> Report:
     """Run every check on the handoff next to ``parquet_path`` and return the report."""
     report = Report()
@@ -631,6 +677,18 @@ def validate(
 
     if current_parquet.resolve() != parquet_path.resolve():
         check_no_shrink(provenance, table, current_parquet, current_provenance, report)
+        if table is not None and schema_conforms(table, schema) and current_parquet.is_file():
+            current_table = pq.read_table(current_parquet)
+            if schema_conforms(current_table, schema):
+                verdict = pricing_audit.check_changes(
+                    compare_rates(current_table, table, key_columns(schema)),
+                    group=group_offering,
+                    allow_removed=allow_removed,
+                    allow_price_change=allow_price_change,
+                )
+                report.errors += verdict.errors
+                report.notes += verdict.notes
+                report.accepted = verdict.accepted
     return report
 
 
@@ -661,6 +719,20 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_DENYLIST,
         help="file of regexes (one per line) that must not appear in the artifact",
     )
+    parser.add_argument(
+        "--allow-removed",
+        action="append",
+        default=[],
+        metavar="GLOB",
+        help="accept the removal of matching prices (repeatable; recorded in the lock file)",
+    )
+    parser.add_argument(
+        "--allow-price-change",
+        action="append",
+        default=[],
+        metavar="GLOB",
+        help="accept large moves of matching prices (repeatable; recorded in the lock file)",
+    )
     args = parser.parse_args(argv)
 
     parquet_path = locate_artifact(args.src)
@@ -674,7 +746,15 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    report = validate(parquet_path, denylist=args.denylist)
+    report = validate(
+        parquet_path,
+        denylist=args.denylist,
+        allow_removed=args.allow_removed,
+        allow_price_change=args.allow_price_change,
+    )
+    manifest_path = parquet_path.with_name(MANIFEST_NAME)
+    for problem in pricing_audit.origin_errors(manifest_path):
+        (report.note if args.check_only else report.error)(problem)
     for note in report.notes:
         print(f"note: {note}")
     for err in report.errors:
@@ -690,6 +770,13 @@ def main(argv: list[str] | None = None) -> int:
 
     copy_atomically(parquet_path, PARQUET_PATH)
     copy_atomically(parquet_path.with_name(PROVENANCE_NAME), PROVENANCE_PATH)
+    pricing_audit.write_lock(
+        "aws_commitments",
+        [PARQUET_PATH, PROVENANCE_PATH],
+        json.loads(PROVENANCE_PATH.read_text()),
+        manifest_path,
+        report.accepted,
+    )
     print(
         f"\nIMPORTED {PARQUET_NAME} into {PARQUET_PATH.parent}, with "
         f"{PROVENANCE_NAME} beside it. Next: make all."

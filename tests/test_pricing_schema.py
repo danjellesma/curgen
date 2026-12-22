@@ -311,10 +311,10 @@ def test_import_accepts_complete_strict_artifact(tmp_path: Path) -> None:
 
 
 def _premium_artifact() -> dict[str, Any]:
-    """A schema-2.4.0 artifact: the strict one plus a per-type Windows premium."""
+    """A schema-2.4.0 artifact: the strict one with its per-type Windows premiums."""
     data = _strict_artifact()
     data["version"] = "2.4.0"
-    data["platform_premiums"] = {"ec2": {"Windows": {"Shared": {"m5.large": 0.092}}}}
+    assert "m5.large" in data["platform_premiums"]["ec2"]["Windows"]["Shared"]
     derived = data["provenance"]["derived"]
     if "platform_premiums.ec2.*.*.*" not in derived:
         derived.append("platform_premiums.ec2.*.*.*")
@@ -417,6 +417,31 @@ def test_import_rejects_dropped_region(tmp_path: Path) -> None:
     )
 
 
+def test_import_rejects_a_removed_price_until_it_is_accepted(tmp_path: Path) -> None:
+    """The gap that let two Oracle prices vanish: the service and region both survive."""
+    data = _strict_artifact()
+    for region in ("eu-west-1", "eu-west-2"):
+        del data["services"]["rds"][region]["mysql"]["db.r5.large"]
+    errors = _validate(tmp_path, data, json_schema=False)
+    assert len(errors) == 1
+    assert "2 price(s) removed" in errors[0]
+    assert "'rds.*.mysql.db.r5.large.hourly_price' (2)" in errors[0]
+    data["provenance"]["omitted"].append("rds.*.mysql.db.r5.large.*")
+    assert _validate(tmp_path, data, json_schema=False) == []
+
+
+def test_import_rejects_a_large_price_move(tmp_path: Path) -> None:
+    data = _strict_artifact()
+    data["services"]["ec2"]["us-east-1"]["m5.large"]["hourly_price"] *= 2
+    data["services"]["ec2"]["us-east-1"]["m5.xlarge"]["hourly_price"] *= 1.05
+    data["data_transfer"]["regional_per_gb"] *= 3
+    errors = _validate(tmp_path, data, json_schema=False)
+    assert len(errors) == 1
+    assert "2 price(s) moved by more than 10%" in errors[0]
+    assert "'ec2.*.m5.large.hourly_price'" in errors[0]
+    assert "'data_transfer.regional_per_gb'" in errors[0]
+
+
 def test_import_rejects_out_of_bounds_price(tmp_path: Path) -> None:
     data = _strict_artifact()
     data["services"]["natgateway"]["us-east-1"]["hourly_price"] = 0
@@ -466,7 +491,8 @@ def test_import_rejects_exported_service_that_still_falls_back(
         region["postgres"].pop("db.r5.xlarge", None)
     path = tmp_path / "aws_pricing.json"
     path.write_text(json.dumps(data, sort_keys=True, indent=2) + "\n")
-    report = import_pricing.validate(path, denylist=None, run_scenarios=True)
+    accept = ["rds.*.postgres.db.r5.xlarge.*"]
+    report = import_pricing.validate(path, denylist=None, run_scenarios=True, allow_removed=accept)
     assert report.errors == [
         "exported service falls back: rds us-east-1 postgres.db.r5.xlarge.hourly_price "
         "(not in provenance.omitted)"
