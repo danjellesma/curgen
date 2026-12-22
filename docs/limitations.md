@@ -160,9 +160,9 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   `extended_support_tier`); otherwise the instance or cluster keeps billing at the standard rate.
   Only the mysql and postgres engines offer RDS Extended Support; the model rejects the flag on
   any other engine.
-- **Commitment rates come from a separate dated pricing artifact (`pricing/aws_commitments.parquet`),
-  with optional per-scenario `discount_rate` / `effective_rate` overrides.** The bundled Parquet
-  table carries public AWS list rates for EC2, RDS, ElastiCache, OpenSearch and Redshift RIs plus
+- **Commitment rates come from a separate dated pricing artifact (`pricing/commitments/`),
+  with optional per-scenario `discount_rate` / `effective_rate` overrides.** The bundled
+  files carry public AWS list rates for EC2, RDS, ElastiCache, OpenSearch and Redshift RIs plus
   EC2, ECS Fargate and Lambda Savings Plans, loaded lazily only when a scenario declares
   commitments and refreshed through `make import-commitments-pricing`.
 

@@ -43,7 +43,7 @@ class TestWheelShipsBundledData:
         include = _force_include(pyproject)
         for source in (
             "pricing/aws_pricing.json",
-            "pricing/aws_commitments.parquet",
+            "pricing/commitments",
             "pricing/aws_commitments_provenance.json",
             "pricing/aws_commitments.schema.json",
             "schemas/cur2_columns.json",
@@ -77,19 +77,19 @@ class TestWheelShipsBundledData:
 
 
 class TestCommitmentPricingPaths:
-    """The commitments table, provenance, and schema ship together in the wheel."""
+    """The commitment rates, provenance, and schema ship together in the wheel."""
 
     def test_commitment_artifacts_are_declared_and_packaged(
         self, pyproject: dict[str, object]
     ) -> None:
-        """Parquet table, provenance sidecar, and schema all exist and are force-included."""
+        """Rate files, provenance sidecar, and schema all exist and are force-included."""
         include = _force_include(pyproject)
         for path, source in (
-            (data.COMMITMENTS_PRICING_PARQUET, "pricing/aws_commitments.parquet"),
+            (data.COMMITMENTS_RATES_DIR, "pricing/commitments"),
             (data.COMMITMENTS_PROVENANCE_JSON, "pricing/aws_commitments_provenance.json"),
             (data.COMMITMENTS_SCHEMA_JSON, "pricing/aws_commitments.schema.json"),
         ):
-            assert path.is_file(), f"{source} is missing on disk."
+            assert path.exists(), f"{source} is missing on disk."
             expected_dest = f"curgen/_data/{source}"
             assert include.get(source) == expected_dest, (
                 f"{source} must land at {expected_dest!r}, not {include.get(source)!r}."

@@ -3,10 +3,10 @@
 CURGen ships the following kinds of non-Python data:
 
 - ``pricing/aws_pricing.json`` — the price snapshot the billing engine reads
-- ``pricing/aws_commitments.parquet`` + ``pricing/aws_commitments_provenance.json`` — the
+- ``pricing/commitments/*.csv`` + ``pricing/aws_commitments_provenance.json`` — the
   Reserved Instance and Savings Plan rates, loaded only when a scenario declares commitments
-- ``pricing/aws_commitments.schema.json`` — the contract both commitment files are validated
-  against, and the declaration of the Parquet table's columns
+- ``pricing/aws_commitments.schema.json`` — the contract a commitment pricing delivery is
+  validated against, and the declaration of its rate columns
 - ``schemas/*.json`` — the pinned CUR 2.0 and FOCUS column definitions
 - ``scenarios/`` — the example scenarios the README and the tests use
 
@@ -58,13 +58,13 @@ def data_root() -> Path:
 #: The price snapshot. Overridable per-instance via ``PricingLoader(pricing_file=...)``.
 PRICING_JSON: Path = data_root() / "pricing" / "aws_pricing.json"
 
-#: Reserved Instance and Savings Plan list rates. Loaded lazily, only by commitment scenarios.
-COMMITMENTS_PRICING_PARQUET: Path = data_root() / "pricing" / "aws_commitments.parquet"
+#: Directory of Reserved Instance and Savings Plan list rates. Loaded lazily, only by commitment scenarios.
+COMMITMENTS_RATES_DIR: Path = data_root() / "pricing" / "commitments"
 
-#: Human-readable provenance for the commitments table, committed beside it.
+#: Human-readable provenance for the commitment rates.
 COMMITMENTS_PROVENANCE_JSON: Path = data_root() / "pricing" / "aws_commitments_provenance.json"
 
-#: Contract for the commitments table and its provenance; the import gate validates against it.
+#: Contract for the commitment rates and their provenance; the import gate validates against it.
 COMMITMENTS_SCHEMA_JSON: Path = data_root() / "pricing" / "aws_commitments.schema.json"
 
 #: Pinned column definitions for the CUR 2.0 and FOCUS renderers.
@@ -103,11 +103,11 @@ def missing_data() -> list[Path]:
     """
     expected = (
         PRICING_JSON,
-        COMMITMENTS_PRICING_PARQUET,
+        COMMITMENTS_RATES_DIR,
         COMMITMENTS_PROVENANCE_JSON,
         COMMITMENTS_SCHEMA_JSON,
         CUR2_COLUMNS_JSON,
         FOCUS_V1_4_COLUMNS_JSON,
         FOCUS_V1_5_COLUMNS_JSON,
     )
-    return [path for path in expected if not path.is_file()]
+    return [path for path in expected if not path.exists()]

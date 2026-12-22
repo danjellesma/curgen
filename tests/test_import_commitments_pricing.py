@@ -379,9 +379,7 @@ def isolate_target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     ``pricing/`` directory, and later no-shrink checks would compare against it.
     """
     target = tmp_path / "repo" / "pricing"
-    monkeypatch.setattr(
-        import_commitments, "PARQUET_PATH", target / import_commitments.PARQUET_NAME
-    )
+    monkeypatch.setattr(import_commitments, "RATES_DIR", target / "commitments")
     monkeypatch.setattr(
         import_commitments, "PROVENANCE_PATH", target / import_commitments.PROVENANCE_NAME
     )
@@ -392,14 +390,14 @@ def _errors(
     root: Path,
     *,
     denylist: Path | None = None,
-    current_parquet: Path | None = None,
+    current_rates: Path | None = None,
     current_provenance: Path | None = None,
 ) -> list[str]:
     """Validate a handoff and return its errors."""
     report = import_commitments.validate(
         root / import_commitments.PARQUET_NAME,
         denylist=denylist,
-        current_parquet=current_parquet,
+        current_rates=current_rates,
         current_provenance=current_provenance,
     )
     return report.errors
@@ -481,21 +479,45 @@ class TestValidHandoff:
         assert import_commitments.main(argv) == 0
         assert not isolate_target.exists()
 
-    def test_import_copies_parquet_and_provenance_but_not_manifest(
+    def test_import_writes_rates_and_provenance_but_not_manifest(
         self, handoff: Path, isolate_target: Path
     ) -> None:
         assert import_commitments.main([str(handoff), "--denylist", "/nonexistent"]) == 0
-        imported_parquet = isolate_target / import_commitments.PARQUET_NAME
         imported_provenance = isolate_target / import_commitments.PROVENANCE_NAME
-        assert (
-            imported_parquet.read_bytes()
-            == (handoff / import_commitments.PARQUET_NAME).read_bytes()
+        imported = import_commitments.read_current(
+            isolate_target / "commitments", import_commitments.load_schema()
         )
+        assert imported.equals(pq.read_table(handoff / import_commitments.PARQUET_NAME))
         assert (
             imported_provenance.read_bytes()
             == (handoff / import_commitments.PROVENANCE_NAME).read_bytes()
         )
-        assert not (isolate_target / import_commitments.MANIFEST_NAME).exists()
+        assert {path.name for path in isolate_target.iterdir()} == {
+            "commitments",
+            import_commitments.PROVENANCE_NAME,
+            "pricing.lock.json",
+        }
+
+    def test_import_removes_files_the_delivery_no_longer_has(
+        self, handoff: Path, tmp_path: Path
+    ) -> None:
+        target = tmp_path / "rates"
+        target.mkdir()
+        (target / "gone.savings_plan.csv").write_text("region\n")
+        written = import_commitments.import_rates(handoff / import_commitments.PARQUET_NAME, target)
+        assert sorted(target.iterdir()) == written
+
+    def test_import_refuses_a_rate_the_files_cannot_reproduce(
+        self, tmp_path: Path, isolate_target: Path
+    ) -> None:
+        """Inside the gate's tolerance, but not what the two fees add up to."""
+        rows = _base_rows()
+        victim = next(row for row in rows if row["commitment_family"] == "reserved_instance")
+        victim["effective_rate"] += 5e-7
+        handoff = _write_handoff(tmp_path / "drift", rows)
+        assert _errors(handoff) == []
+        assert import_commitments.main([str(handoff), "--denylist", "/nonexistent"]) == 1
+        assert list(isolate_target.iterdir()) == []
 
     def test_import_records_the_delivery_in_the_lock_file(
         self, handoff: Path, isolate_target: Path
@@ -770,7 +792,11 @@ class TestNoShrink:
     """A refreshed handoff may grow, but never drop a slice or a region within one."""
 
     def _current(self, tmp_path: Path) -> Path:
-        return _write_handoff(tmp_path / "current")
+        current = _write_handoff(tmp_path / "current")
+        import_commitments.import_rates(
+            current / import_commitments.PARQUET_NAME, current / "commitments"
+        )
+        return current
 
     def test_dropped_slice_is_rejected(self, tmp_path: Path) -> None:
         current = self._current(tmp_path)
@@ -778,7 +804,7 @@ class TestNoShrink:
         candidate = _write_handoff(tmp_path / "candidate", rows)
         errors = _errors(
             candidate,
-            current_parquet=current / import_commitments.PARQUET_NAME,
+            current_rates=current / "commitments",
             current_provenance=current / import_commitments.PROVENANCE_NAME,
         )
         _rejected(errors, "exported_slices dropped")
@@ -789,7 +815,7 @@ class TestNoShrink:
         candidate = _write_handoff(tmp_path / "candidate", rows)
         errors = _errors(
             candidate,
-            current_parquet=current / import_commitments.PARQUET_NAME,
+            current_rates=current / "commitments",
             current_provenance=current / import_commitments.PROVENANCE_NAME,
         )
         _rejected(errors, "regions dropped: ['eu-west-1']")
@@ -800,7 +826,7 @@ class TestNoShrink:
         return import_commitments.validate(
             candidate / import_commitments.PARQUET_NAME,
             denylist=None,
-            current_parquet=current / import_commitments.PARQUET_NAME,
+            current_rates=current / "commitments",
             current_provenance=current / import_commitments.PROVENANCE_NAME,
             **allow,
         )
@@ -833,7 +859,7 @@ class TestNoShrink:
         candidate = _write_handoff(tmp_path / "candidate", rows)
         errors = _errors(
             candidate,
-            current_parquet=current / import_commitments.PARQUET_NAME,
+            current_rates=current / "commitments",
             current_provenance=current / import_commitments.PROVENANCE_NAME,
         )
         assert errors == []

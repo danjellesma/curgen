@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Smaller commitment price refreshes
+
+- **Reserved Instance and Savings Plan rates are now CSV files in `pricing/commitments/`** instead of
+  `pricing/aws_commitments.parquet`. Git stores only the lines a refresh changes, not the whole
+  file again, and a pull request shows them. No rate changed.
+- `CommitmentPricingProvider` takes `rates_dir` instead of `parquet_path`, and `curgen.data` has
+  `COMMITMENTS_RATES_DIR` instead of `COMMITMENTS_PRICING_PARQUET`.
+
 ### Auditable pricing imports
 
 - **`pricing/pricing.lock.json` records where each bundled price file came from:** its hash, the

@@ -67,7 +67,7 @@ RATES: dict[tuple[str, str, str], Decimal] = {
 }
 
 #: A path that never exists, so the exploding provider cannot read an artifact.
-_MISSING_PARQUET = Path("/nonexistent/aws_commitments.parquet")
+_MISSING_RATES = Path("/nonexistent/commitments")
 
 
 class _FixedRateProvider(CommitmentPricingProvider):
@@ -106,7 +106,7 @@ class _ExplodingProvider(CommitmentPricingProvider):
     """Pricing provider that fails if any rate lookup happens."""
 
     def __init__(self) -> None:
-        super().__init__(parquet_path=_MISSING_PARQUET)
+        super().__init__(rates_dir=_MISSING_RATES)
 
     def get_ri_rates(
         self,

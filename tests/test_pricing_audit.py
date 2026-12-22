@@ -31,11 +31,11 @@ def test_committed_pricing_files_match_the_lock_file() -> None:
 def pricing_dir(tmp_path: Path) -> Path:
     for name in (
         "aws_pricing.json",
-        "aws_commitments.parquet",
         "aws_commitments_provenance.json",
         pricing_audit.LOCK_NAME,
     ):
         shutil.copyfile(pricing_audit.PRICING_DIR / name, tmp_path / name)
+    shutil.copytree(pricing_audit.PRICING_DIR / "commitments", tmp_path / "commitments")
     return tmp_path
 
 
@@ -45,6 +45,15 @@ def test_hand_edit_breaks_the_lock(pricing_dir: Path) -> None:
     errors = pricing_audit.verify_lock(pricing_dir)
     assert len(errors) == 1
     assert "aws_pricing.json is not the file that was imported" in errors[0]
+
+
+def test_rate_files_are_locked_too(pricing_dir: Path) -> None:
+    (pricing_dir / "commitments" / "extra.savings_plan.csv").write_text("region\n")
+    path = pricing_dir / "commitments" / "ecs.savings_plan.csv"
+    path.write_text(path.read_text() + "\n")
+    errors = " ".join(pricing_audit.verify_lock(pricing_dir))
+    assert "commitments/ecs.savings_plan.csv is not the file that was imported" in errors
+    assert "commitments/extra.savings_plan.csv is not the file that was imported" in errors
 
 
 def test_lock_metadata_must_match_the_files(pricing_dir: Path) -> None:

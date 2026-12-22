@@ -4,20 +4,20 @@ Covers: lazy, filesystem-free provider construction; Reserved Instance rates
 for every payment option from an injected table; EC2 Instance, Compute
 (Fargate and Lambda) Savings Plan lookups; scenario rate overrides; missing-key
 fallback recording and dedupe; Savings Plan plan-level fee splits; and the
-Parquet round trip against a ``tmp_path`` artifact.
+rate file round trip through ``tmp_path``.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pyarrow as pa
-import pyarrow.parquet as pq
 import pytest
 
-import curgen.commitments.pricing as commitments_pricing
 from curgen.commitments import (
     CommitmentPricingProvider,
     CommitmentTerm,
@@ -27,6 +27,7 @@ from curgen.commitments import (
     SavingsPlanOfferingType,
     get_sp_commitment_split,
     payment_option_split,
+    rate_files,
 )
 
 ANCHOR = datetime(2026, 1, 1, tzinfo=UTC)
@@ -183,49 +184,49 @@ def _make_sp(**overrides: object) -> SavingsPlanCommitment:
     return SavingsPlanCommitment(**values)
 
 
+@pytest.fixture
+def reads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None]]:
+    """The ``(file name, region)`` of every rate file read during the test."""
+    calls: list[tuple[str, str | None]] = []
+    original = rate_files.read_rates
+
+    def _read(path: Path, region: str | None = None) -> Iterator[dict[str, Any]]:
+        calls.append((path.name, region))
+        return original(path, region)
+
+    monkeypatch.setattr(rate_files, "read_rates", _read)
+    return calls
+
+
+def _write_rates(directory: Path, rows: list[dict[str, object]]) -> Path:
+    directory.mkdir()
+    rate_files.write_rates(rows, directory)
+    return directory
+
+
 def test_construction_never_reads_and_missing_path_skips_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, reads: list[tuple[str, str | None]]
 ) -> None:
-    calls: list[object] = []
-
-    def _explode(path: object, *_args: object, **_kwargs: object) -> pa.Table:
-        calls.append(path)
-        raise AssertionError(f"unexpected Parquet read of {path}")
-
-    monkeypatch.setattr(commitments_pricing.pq, "read_table", _explode)
-
-    provider = CommitmentPricingProvider(parquet_path=tmp_path / "missing.parquet")
+    provider = CommitmentPricingProvider(rates_dir=tmp_path / "missing")
     assert provider.fallbacks == []
 
     rates = provider.get_ri_rates(_make_ri(), od_rate=Decimal("0.2"))
 
-    assert calls == []
+    assert reads == []
     assert rates.effective_rate == Decimal("0.2")
     assert provider.fallback_count == 1
 
 
-def test_parquet_is_read_once_on_first_lookup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_rate_file_is_read_once_on_first_lookup(
+    tmp_path: Path, reads: list[tuple[str, str | None]]
 ) -> None:
-    table = _commitments_table([_ec2_ri_row(PaymentOption.NO_UPFRONT, upfront=0.0, recurring=0.15)])
-    path = tmp_path / "aws_commitments.parquet"
-    path.write_bytes(b"placeholder")
-    calls: list[object] = []
+    rows = [_ec2_ri_row(PaymentOption.NO_UPFRONT, upfront=0.0, recurring=0.15)]
+    provider = CommitmentPricingProvider(rates_dir=_write_rates(tmp_path / "rates", rows))
+    assert reads == []
 
-    def _read(path: object, *_args: object, **_kwargs: object) -> pa.Table:
-        calls.append(path)
-        return table
-
-    monkeypatch.setattr(commitments_pricing.pq, "read_table", _read)
-
-    provider = CommitmentPricingProvider(parquet_path=path)
-    assert calls == []
-
-    provider.get_ri_rates(_make_ri(), od_rate=Decimal("0.192"))
-    assert len(calls) == 1
-
-    provider.get_ri_rates(_make_ri(), od_rate=Decimal("0.192"))
-    assert len(calls) == 1
+    for _ in range(2):
+        provider.get_ri_rates(_make_ri(), od_rate=Decimal("0.192"))
+        assert reads == [("ec2.reserved_instance.csv", "us-east-1")]
 
 
 @pytest.mark.parametrize(
@@ -433,7 +434,7 @@ def test_compute_lambda_rows_resolve_per_usage_component() -> None:
 
 
 def test_ri_discount_rate_override(tmp_path: Path) -> None:
-    provider = CommitmentPricingProvider(parquet_path=tmp_path / "missing.parquet")
+    provider = CommitmentPricingProvider(rates_dir=tmp_path / "missing")
     ri = _make_ri(
         discount_rate=Decimal("0.3"),
         payment_option=PaymentOption.ALL_UPFRONT,
@@ -449,7 +450,7 @@ def test_ri_discount_rate_override(tmp_path: Path) -> None:
 
 
 def test_ri_effective_rate_override(tmp_path: Path) -> None:
-    provider = CommitmentPricingProvider(parquet_path=tmp_path / "missing.parquet")
+    provider = CommitmentPricingProvider(rates_dir=tmp_path / "missing")
     ri = _make_ri(effective_rate=Decimal("0.05"))
 
     rates = provider.get_ri_rates(ri, od_rate=Decimal("0.20"))
@@ -462,7 +463,7 @@ def test_ri_effective_rate_override(tmp_path: Path) -> None:
 
 
 def test_sp_effective_rate_override(tmp_path: Path) -> None:
-    provider = CommitmentPricingProvider(parquet_path=tmp_path / "missing.parquet")
+    provider = CommitmentPricingProvider(rates_dir=tmp_path / "missing")
     sp = _make_sp(effective_rate=Decimal("0.05"))
 
     rates = provider.get_sp_rate(
@@ -485,7 +486,7 @@ def test_sp_effective_rate_override(tmp_path: Path) -> None:
 
 
 def test_sp_discount_rate_override(tmp_path: Path) -> None:
-    provider = CommitmentPricingProvider(parquet_path=tmp_path / "missing.parquet")
+    provider = CommitmentPricingProvider(rates_dir=tmp_path / "missing")
     sp = _make_sp(discount_rate=Decimal("0.3"))
 
     rates = provider.get_sp_rate(
@@ -612,12 +613,9 @@ def test_payment_option_split_all_upfront_is_exact() -> None:
     assert total == Decimal("876")
 
 
-def test_parquet_round_trip_matches_injected_table(tmp_path: Path) -> None:
+def test_rate_file_round_trip_matches_injected_table(tmp_path: Path) -> None:
     rows = [_ec2_ri_row(PaymentOption.NO_UPFRONT, upfront=0.0, recurring=0.15)]
-    path = tmp_path / "aws_commitments.parquet"
-    pq.write_table(_commitments_table(rows), path, compression="zstd")
-
-    provider = CommitmentPricingProvider(parquet_path=path)
+    provider = CommitmentPricingProvider(rates_dir=_write_rates(tmp_path / "rates", rows))
     ri = _make_ri()
     od_rate = Decimal("0.192")
 
@@ -669,18 +667,11 @@ def test_ec2_compute_sp_uses_instance_type_os_and_tenancy() -> None:
     assert provider.fallbacks == []
 
 
-def test_overrides_skip_parquet_disk_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    path = tmp_path / "aws_commitments.parquet"
-    path.write_bytes(b"placeholder")
-    calls: list[object] = []
-
-    def _read(file_path: object, *_args: object, **_kwargs: object) -> pa.Table:
-        calls.append(file_path)
-        raise AssertionError("overrides must not read Parquet from disk")
-
-    monkeypatch.setattr(commitments_pricing.pq, "read_table", _read)
-
-    provider = CommitmentPricingProvider(parquet_path=path)
+def test_overrides_never_read_rate_files(
+    tmp_path: Path, reads: list[tuple[str, str | None]]
+) -> None:
+    rows = [_ec2_ri_row(PaymentOption.NO_UPFRONT, upfront=0.0, recurring=0.15)]
+    provider = CommitmentPricingProvider(rates_dir=_write_rates(tmp_path / "rates", rows))
     ri_rates = provider.get_ri_rates(
         _make_ri(discount_rate=Decimal("0.25")), od_rate=Decimal("0.20")
     )
@@ -693,6 +684,6 @@ def test_overrides_skip_parquet_disk_read(tmp_path: Path, monkeypatch: pytest.Mo
         instance_type="m5.large",
     )
 
-    assert calls == []
+    assert reads == []
     assert ri_rates.effective_rate == Decimal("0.15")
     assert sp_rates.effective_rate == Decimal("0.14")

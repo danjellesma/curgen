@@ -24,7 +24,8 @@ script is the gate between that directory and the repository. It:
 8. refuses a handoff that drops an ``exported_slices`` entry or a region inside a slice the
    current artifact has, and any single rate that disappears or moves by more than 10% unless it
    is accepted with ``--allow-removed`` / ``--allow-price-change``;
-9. only then copies the Parquet table and the provenance into ``pricing/`` atomically
+9. only then writes the rates to ``pricing/commitments/*.csv``, reads them back to prove that no
+   value changed, and copies the provenance into ``pricing/``
    (unless ``--check-only``) and records them in ``pricing/pricing.lock.json``.
 
 The manifest is never copied, but an import needs one: its exporter commit and data snapshot go
@@ -35,7 +36,8 @@ Usage:
     uv run python scripts/import_commitments_pricing.py HANDOFF_DIR --check-only
     make import-commitments-pricing SRC=HANDOFF_DIR
 
-After a successful import, run ``make all`` and commit both files together.
+After a successful import, run ``make all`` and commit the changed files in
+``pricing/`` together.
 
 Requires network access: no. Requires AWS credentials: no.
 """
@@ -61,10 +63,11 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 import pricing_audit
+from curgen.commitments import rate_files
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_PATH = REPO_ROOT / "pricing" / "aws_commitments.schema.json"
-PARQUET_PATH = REPO_ROOT / "pricing" / "aws_commitments.parquet"
+RATES_DIR = REPO_ROOT / "pricing" / "commitments"
 PROVENANCE_PATH = REPO_ROOT / "pricing" / "aws_commitments_provenance.json"
 DEFAULT_DENYLIST = REPO_ROOT / ".private-denylist"
 PARQUET_NAME = "aws_commitments.parquet"
@@ -78,10 +81,6 @@ BUILTIN_FORBIDDEN = (
     r"\b[\w-]+\.csv\b",
 )
 
-#: Term hours used to amortize a Reserved Instance's upfront fee.
-TERM_HOURS = {"1yr": 8760, "3yr": 26280}
-
-RI_FAMILY = "reserved_instance"
 SP_FAMILY = "savings_plan"
 
 #: Allowed amortization drift, wide enough for the exporter's 10-decimal rounding.
@@ -183,6 +182,17 @@ def row_keys(table: pa.Table, keys: list[tuple[str, str | None]]) -> list[tuple[
         tuple(fill if value is None else value for value, fill in zip(row, fills, strict=True))
         for row in zip(*values, strict=True)
     ]
+
+
+def read_current(directory: Path, schema: dict[str, Any]) -> pa.Table:
+    """Read committed rate files back as the table a delivery carries, in key order."""
+    rows = [row for path in sorted(directory.glob("*.csv")) for row in rate_files.read_rates(path)]
+    table = pa.Table.from_pylist(rows, schema=arrow_schema(schema))
+    keys = [name for name, _fill in key_columns(schema)]
+    columns: list[Any] = [pc.fill_null(table.column(name), pa.scalar("")) for name in keys]
+    filled = pa.table(columns, names=keys)
+    order = pc.sort_indices(filled, sort_keys=[(name, "ascending") for name in keys])
+    return table.take(order)
 
 
 # --------------------------------------------------------------------------- checks
@@ -320,7 +330,7 @@ def check_ri_invariants(table: pa.Table, report: Report) -> None:
         "effective_rate": [],
     }
     for row in table.select(columns).to_pylist():
-        if row["commitment_family"] != RI_FAMILY:
+        if row["commitment_family"] != rate_files.RI_FAMILY:
             continue
         context = {
             key: row.get(key) for key in _ROW_CONTEXT if key in row and row.get(key) is not None
@@ -328,7 +338,7 @@ def check_ri_invariants(table: pa.Table, report: Report) -> None:
         upfront = row["upfront_fee"]
         recurring = row["recurring_hourly_rate"]
         effective = row["effective_rate"]
-        term_hours = TERM_HOURS.get(row["lease_contract_length"])
+        term_hours = rate_files.TERM_HOURS.get(row["lease_contract_length"])
         if upfront is None or recurring is None or effective is None:
             violations["null"].append(str(context))
             continue
@@ -523,7 +533,7 @@ def check_forbidden_parquet(table: pa.Table, patterns: list[str], report: Report
 def check_no_shrink(
     provenance: dict[str, Any],
     table: pa.Table | None,
-    current_parquet: Path | None,
+    current_table: pa.Table | None,
     current_provenance: Path | None,
     report: Report,
 ) -> None:
@@ -542,12 +552,7 @@ def check_no_shrink(
     dropped = sorted(current_slices - new_slices)
     if dropped:
         report.error(f"exported_slices dropped: {dropped}")
-    if table is None or current_parquet is None or not current_parquet.is_file():
-        return
-    try:
-        current_table = pq.read_table(current_parquet)
-    except (OSError, pa.ArrowException) as exc:
-        report.note(f"could not read the current {PARQUET_NAME}: {exc}; region check skipped")
+    if table is None or current_table is None:
         return
     for slice_name in sorted(current_slices & new_slices):
         service, _, family = str(slice_name).partition(".")
@@ -623,15 +628,15 @@ def validate(
     parquet_path: Path,
     *,
     denylist: Path | None = DEFAULT_DENYLIST,
-    current_parquet: Path | None = None,
+    current_rates: Path | None = None,
     current_provenance: Path | None = None,
     allow_removed: Sequence[str] = (),
     allow_price_change: Sequence[str] = (),
 ) -> Report:
     """Run every check on the handoff next to ``parquet_path`` and return the report."""
     report = Report()
-    if current_parquet is None:
-        current_parquet = PARQUET_PATH
+    if current_rates is None:
+        current_rates = RATES_DIR
     if current_provenance is None:
         current_provenance = PROVENANCE_PATH
     provenance_path = parquet_path.with_name(PROVENANCE_NAME)
@@ -675,21 +680,41 @@ def validate(
     if table is not None:
         check_forbidden_parquet(table, patterns, report)
 
-    if current_parquet.resolve() != parquet_path.resolve():
-        check_no_shrink(provenance, table, current_parquet, current_provenance, report)
-        if table is not None and schema_conforms(table, schema) and current_parquet.is_file():
-            current_table = pq.read_table(current_parquet)
-            if schema_conforms(current_table, schema):
-                verdict = pricing_audit.check_changes(
-                    compare_rates(current_table, table, key_columns(schema)),
-                    group=group_offering,
-                    allow_removed=allow_removed,
-                    allow_price_change=allow_price_change,
-                )
-                report.errors += verdict.errors
-                report.notes += verdict.notes
-                report.accepted = verdict.accepted
+    current_table = read_current(current_rates, schema) if current_rates.is_dir() else None
+    check_no_shrink(provenance, table, current_table, current_provenance, report)
+    if table is not None and current_table is not None and schema_conforms(table, schema):
+        verdict = pricing_audit.check_changes(
+            compare_rates(current_table, table, key_columns(schema)),
+            group=group_offering,
+            allow_removed=allow_removed,
+            allow_price_change=allow_price_change,
+        )
+        report.errors += verdict.errors
+        report.notes += verdict.notes
+        report.accepted = verdict.accepted
     return report
+
+
+def import_rates(parquet_path: Path, target: Path) -> list[Path]:
+    """Replace the rate files in ``target`` with the rates of a validated delivery.
+
+    Raises:
+        ValueError: The files would not read back as exactly the delivered table.
+    """
+    table = pq.read_table(parquet_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=f".{target.name}.") as temp:
+        written = rate_files.write_rates(table.to_pylist(), Path(temp))
+        if not read_current(Path(temp), load_schema()).equals(table):
+            raise ValueError(f"the rate files would not reproduce {parquet_path.name} exactly")
+        target.mkdir(exist_ok=True)
+        names = {path.name for path in written}
+        for path in written:
+            os.replace(path, target / path.name)
+    for stale in target.glob("*.csv"):
+        if stale.name not in names:
+            stale.unlink()
+    return [target / name for name in sorted(names)]
 
 
 def copy_atomically(source: Path, target: Path) -> None:
@@ -768,17 +793,21 @@ def main(argv: list[str] | None = None) -> int:
         print("\nOK: handoff passes every check (--check-only, nothing copied).")
         return 0
 
-    copy_atomically(parquet_path, PARQUET_PATH)
+    try:
+        rate_paths = import_rates(parquet_path, RATES_DIR)
+    except ValueError as exc:
+        print(f"error: {exc}\n\nREJECTED: pricing/ left unchanged.", file=sys.stderr)
+        return 1
     copy_atomically(parquet_path.with_name(PROVENANCE_NAME), PROVENANCE_PATH)
     pricing_audit.write_lock(
         "aws_commitments",
-        [PARQUET_PATH, PROVENANCE_PATH],
+        [PROVENANCE_PATH, *rate_paths],
         json.loads(PROVENANCE_PATH.read_text()),
         manifest_path,
         report.accepted,
     )
     print(
-        f"\nIMPORTED {PARQUET_NAME} into {PARQUET_PATH.parent}, with "
+        f"\nIMPORTED {PARQUET_NAME} into {RATES_DIR} ({len(rate_paths)} files), with "
         f"{PROVENANCE_NAME} beside it. Next: make all."
     )
     return 0
