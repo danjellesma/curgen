@@ -131,7 +131,8 @@ import-pricing:
 	uv run python scripts/import_pricing.py "$(SRC)"
 
 # The commitments handoff is aws_commitments.parquet + aws_commitments_provenance.json,
-# with an optional private manifest.json. Only the first two are copied into pricing/.
+# with an optional private manifest.json. Its rates are stored as
+# pricing/commitments/*.csv, and only the provenance is copied as it is.
 import-commitments-pricing:
 	@test -n "$(SRC)" || (echo "usage: make import-commitments-pricing SRC=<handoff dir> (or set CURGEN_COMMITMENTS_HANDOFF)" && exit 2)
 	uv run python scripts/import_commitments_pricing.py "$(SRC)"

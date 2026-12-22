@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/danjellesma/curgen/pricing/aws_commitments.schema.json",
   "title": "AWS Reserved Instance and Savings Plan pricing artifact",
-  "description": "Contract for pricing/aws_commitments.parquet and pricing/aws_commitments_provenance.json, the commitment pricing pair CURGen loads only when a scenario declares Reserved Instances or Savings Plans. The Parquet table carries public AWS list rates; the JSON document beside it records where those rates came from and summarizes them. Both are produced outside this repository from the public AWS Price List offer files and are only replaced through the repository's import gate, which validates them against this file. This document is the JSON Schema for the provenance file; the companion parquet_columns and natural_primary_key keywords declare the table's exact Arrow schema and ordering key. Public AWS vocabulary only: no internal project names, internal file names, or local paths.",
+  "description": "Contract for a commitment pricing delivery: aws_commitments.parquet and aws_commitments_provenance.json. The import gate checks the pair, then stores the rates as pricing/commitments/*.csv, which CURGen loads only when a scenario declares Reserved Instances or Savings Plans. The Parquet table carries public AWS list rates; the JSON document beside it records where those rates came from and summarizes them. Both are produced outside this repository from the public AWS Price List offer files and are only replaced through the repository's import gate, which validates them against this file. This document is the JSON Schema for the provenance file; the companion parquet_columns and natural_primary_key keywords declare the table's exact Arrow schema and ordering key. Public AWS vocabulary only: no internal project names, internal file names, or local paths.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -27,12 +27,12 @@
     },
     "parquet_file": {
       "const": "aws_commitments.parquet",
-      "description": "File name of the Parquet table this provenance describes."
+      "description": "File name of the delivered Parquet table this provenance describes. The table itself is not kept in this repository."
     },
     "parquet_sha256": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$",
-      "description": "Lowercase SHA-256 of the Parquet file's bytes."
+      "description": "Lowercase SHA-256 of the delivered Parquet file's bytes, to match these rates to the delivery they came from."
     },
     "row_count": {
       "type": "integer",

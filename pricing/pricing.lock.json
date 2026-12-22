@@ -4,12 +4,19 @@
     "data_snapshot": null,
     "exporter_commit": null,
     "files": {
-      "aws_commitments.parquet": "ce9d60689128fc8b16277e97bd2da007cf89ef7f37df1f747e36d5cd07843226",
-      "aws_commitments_provenance.json": "8f1fa29ea8901880f9d2bfdefbebcf0dcf9f2c84ecedce378e19370db06e3b09"
+      "aws_commitments_provenance.json": "8f1fa29ea8901880f9d2bfdefbebcf0dcf9f2c84ecedce378e19370db06e3b09",
+      "commitments/ec2.reserved_instance.csv": "9dabb771d62e73bc3ca00e9d1f72f251f073057b0a5767869b173692fe3418c6",
+      "commitments/ec2.savings_plan.csv": "d65db2d6ef7aefa8acfc884381025ee2cb74a493217e49dd6af91dc9e8eb598d",
+      "commitments/ecs.savings_plan.csv": "2b184ed0c146fce7447a08ba87b5da2f75531f23c8551a0c735346768fe0b799",
+      "commitments/elasticache.reserved_instance.csv": "929168b6681c63ba362b0f01d9aedb853577f402cac38b993ab0fb532ea63e8a",
+      "commitments/lambda.savings_plan.csv": "a01838c3888f4e2135f138b06b29ee6b7d226c97182e3810ae2338e7e152b7c7",
+      "commitments/opensearch.reserved_instance.csv": "7f1171e8de4978c18638b206b0d5fd326e9a7ba1949a1b7b3992d708921c6220",
+      "commitments/rds.reserved_instance.csv": "dec1369b73a5140928e7265d394d5dd2b613d555b0c6981f6ad4b07263d2160d",
+      "commitments/redshift.reserved_instance.csv": "057983d14af1fc6721143dd63a6d59b773ed96101403205f7bb24e000ffc98c4"
     },
     "generator_version": "0.1.0",
     "last_updated": "2026-12-11",
-    "note": "Imported before this file existed, so its exporter commit and data snapshot were not recorded.",
+    "note": "Imported before this file existed, so its exporter commit and data snapshot were not recorded. The CSV files were then converted from the imported Parquet table (parquet_sha256 in the provenance) without changing a rate.",
     "offers": {
       "AWSComputeSavingsPlan": "2026-12-11",
       "AmazonEC2": "2026-12-11",

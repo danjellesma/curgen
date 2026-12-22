@@ -2,9 +2,9 @@
 
 This module turns a :class:`~curgen.commitments.models.ReservedInstanceCommitment`
 or :class:`~curgen.commitments.models.SavingsPlanCommitment` into per-unit
-hourly rates. Published AWS list rates come from the commitment pricing
-artifact (``pricing/aws_commitments.parquet``), which is read lazily on the
-first lookup so that scenarios without commitments never touch it.
+hourly rates. Published AWS list rates come from the commitment rate files
+(``pricing/commitments/``), which are read lazily on the first lookup so that
+scenarios without commitments never touch them.
 
 A commitment may instead carry a scenario override -- an explicit
 ``effective_rate`` or a ``discount_rate`` against on-demand -- and every
@@ -16,14 +16,15 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
-import pyarrow.parquet as pq
 
+from curgen.commitments import rate_files
 from curgen.commitments.models import (
     CommitmentTerm,
     PaymentOption,
@@ -31,7 +32,7 @@ from curgen.commitments.models import (
     SavingsPlanCommitment,
 )
 from curgen.commitments.normalization import unit_normalization_factor
-from curgen.data import COMMITMENTS_PRICING_PARQUET
+from curgen.data import COMMITMENTS_RATES_DIR
 
 logger = logging.getLogger(__name__)
 
@@ -59,9 +60,6 @@ _VALUE_FIELDS: tuple[str, ...] = (
     "normalization_factor",
 )
 
-#: Columns read from the Parquet artifact (instance_family and pricing_unit are unused at lookup).
-_READ_COLUMNS: list[str] = [*_PRIMARY_KEY_FIELDS, *_VALUE_FIELDS]
-
 #: Key components in fallback log order; service and region are reported separately.
 _FALLBACK_KEY_INDICES: tuple[int, ...] = (0, 3, 4, 5, 6, 7, 8, 9, 10, 11)
 
@@ -72,14 +70,14 @@ _HUNDRED = Decimal("100")
 
 
 def _as_string(value: Any) -> str:
-    """Render a Parquet cell as a lookup key component, mapping NULL to ``""``."""
+    """Render a rate-row value as a lookup key component, mapping NULL to ``""``."""
     if value is None:
         return ""
     return str(value)
 
 
 def _as_decimal(value: Any) -> Decimal:
-    """Convert a Parquet numeric cell to Decimal without binary float noise."""
+    """Convert a rate-row number to Decimal without binary float noise."""
     return Decimal(str(value))
 
 
@@ -178,9 +176,9 @@ def get_sp_commitment_split(sp: SavingsPlanCommitment) -> SavingsPlanCommitmentS
 class CommitmentPricingProvider:
     """Look up per-unit rates for Reserved Instances and Savings Plans.
 
-    The Parquet artifact is indexed by its natural primary key on the first
-    lookup and cached for the lifetime of the provider. Constructing a
-    provider never touches the filesystem.
+    Rates are indexed by their natural primary key on the first lookup and
+    cached for the lifetime of the provider. Constructing a provider never
+    touches the filesystem.
 
     Attributes:
         fallbacks: Distinct ``(service, region, key)`` misses, in first-seen order.
@@ -190,18 +188,18 @@ class CommitmentPricingProvider:
     def __init__(
         self,
         *,
-        parquet_path: Path | None = None,
+        rates_dir: Path | None = None,
         table: pa.Table | None = None,
     ) -> None:
         """Initialize the provider without reading any pricing data.
 
         Args:
-            parquet_path: Path to the commitment Parquet artifact. Defaults to
-                the bundled ``pricing/aws_commitments.parquet`` at lookup time.
-            table: An already-loaded Parquet table, for tests and callers that
+            rates_dir: Directory of commitment rate files. Defaults to the bundled
+                ``pricing/commitments/`` at lookup time.
+            table: An already-loaded rate table, for tests and callers that
                 already hold the data.
         """
-        self._parquet_path = parquet_path
+        self._rates_dir = rates_dir
         self._table = table
         self._index: dict[tuple[str, ...], tuple[Any, Any, Any, Any]] = {}
         self._loaded = False
@@ -214,9 +212,8 @@ class CommitmentPricingProvider:
     def _ensure_slice_loaded(self, family: str, service: str, region: str) -> None:
         """Lazily load only the ``(family, service, region)`` slice needed.
 
-        The Parquet table is sorted by ``(commitment_family, service, region, ...)``,
-        so predicate pushdown skips non-matching row groups and reads only a few
-        thousand rows per slice instead of materializing the full ~1M-row artifact.
+        One file holds one family of one service, and only the region's column is converted,
+        so a slice costs a few thousand rows instead of the full ~1M.
         """
         slice_key = (family, service, region)
         if self._table is not None:
@@ -224,7 +221,7 @@ class CommitmentPricingProvider:
                 return
             with self._load_lock:
                 if not self._loaded:
-                    self._index_table_into(self._table, self._index)
+                    self._index_rows(self._table.to_pylist())
                     self._loaded = True
             return
 
@@ -233,44 +230,18 @@ class CommitmentPricingProvider:
         with self._load_lock:
             if slice_key in self._loaded_slices:
                 return
-            path = self._parquet_path or COMMITMENTS_PRICING_PARQUET
+            directory = self._rates_dir or COMMITMENTS_RATES_DIR
+            path = directory / rate_files.file_name(service, family)
             if path.is_file():
-                table = pq.read_table(
-                    path,
-                    columns=_READ_COLUMNS,
-                    filters=[
-                        ("commitment_family", "=", family),
-                        ("service", "=", service),
-                        ("region", "=", region),
-                    ],
-                )
-                self._index_table_into(table, self._index)
+                self._index_rows(rate_files.read_rates(path, region))
             self._loaded_slices.add(slice_key)
 
-    @staticmethod
-    def _index_table_into(
-        table: pa.Table, index: dict[tuple[str, ...], tuple[Any, Any, Any, Any]]
-    ) -> None:
-        """Index ``table`` column-wise under its natural primary key, NULL rendered as ``""``."""
-        if table.num_rows == 0:
-            return
-        names = set(table.schema.names)
-        key_cols = [
-            table.column(field).to_pylist() if field in names else [None] * table.num_rows
-            for field in _PRIMARY_KEY_FIELDS
-        ]
-        val_cols = [
-            table.column(field).to_pylist() if field in names else [None] * table.num_rows
-            for field in _VALUE_FIELDS
-        ]
-        for row_idx in range(table.num_rows):
-            key = tuple(_as_string(col[row_idx]) for col in key_cols)
-            index[key] = (
-                val_cols[0][row_idx],
-                val_cols[1][row_idx],
-                val_cols[2][row_idx],
-                val_cols[3][row_idx],
-            )
+    def _index_rows(self, rows: Iterable[dict[str, Any]]) -> None:
+        """Index ``rows`` under their natural primary key, NULL rendered as ``""``."""
+        for row in rows:
+            key = tuple(_as_string(row.get(name)) for name in _PRIMARY_KEY_FIELDS)
+            effective, upfront, recurring, factor = (row.get(name) for name in _VALUE_FIELDS)
+            self._index[key] = (effective, upfront, recurring, factor)
 
     @property
     def fallbacks(self) -> list[tuple[str, str, str]]:

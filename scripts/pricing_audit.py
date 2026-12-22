@@ -231,12 +231,15 @@ def write_lock(
     manifest_path: Path,
     accepted: dict[str, list[str]],
 ) -> Path:
-    """Record an imported artifact in the lock file beside ``files``, keeping other entries."""
+    """Record an imported artifact in the lock file, keeping other entries.
+
+    The lock file sits beside ``files[0]``, and names every file relative to itself.
+    """
     lock_path = files[0].with_name(LOCK_NAME)
     lock = json.loads(lock_path.read_text()) if lock_path.is_file() else {}
     manifest = json.loads(manifest_path.read_text())
     lock[name] = {
-        "files": {path.name: sha256(path) for path in files},
+        "files": {path.relative_to(lock_path.parent).as_posix(): sha256(path) for path in files},
         "exporter_commit": manifest["exporter_commit"],
         "data_snapshot": manifest["data_snapshot"],
         **describe(document),
@@ -246,11 +249,11 @@ def write_lock(
     return lock_path
 
 
-#: Artifact name -> (files the lock must cover, the one that carries the provenance).
+#: Artifact name -> (globs of the files the lock must cover, the one with the provenance).
 ARTIFACTS = {
     "aws_pricing": (("aws_pricing.json",), "aws_pricing.json"),
     "aws_commitments": (
-        ("aws_commitments.parquet", "aws_commitments_provenance.json"),
+        ("commitments/*", "aws_commitments_provenance.json"),
         "aws_commitments_provenance.json",
     ),
 }
@@ -263,10 +266,15 @@ def verify_lock(pricing_dir: Path = PRICING_DIR) -> list[str]:
     if set(lock) != set(ARTIFACTS):
         errors.append(f"{LOCK_NAME} covers {sorted(lock)}, expected {sorted(ARTIFACTS)}")
     for name in sorted(set(lock) & set(ARTIFACTS)):
-        files, described_by = ARTIFACTS[name]
+        patterns, described_by = ARTIFACTS[name]
+        files = sorted(
+            path.relative_to(pricing_dir).as_posix()
+            for pattern in patterns
+            for path in pricing_dir.glob(pattern)
+        )
         entry = lock[name]
         if set(entry["files"]) != set(files):
-            errors.append(f"{name}: files are {sorted(entry['files'])}, expected {sorted(files)}")
+            errors.append(f"{name}: files are {sorted(entry['files'])}, expected {files}")
         for filename in files:
             if entry["files"].get(filename) != sha256(pricing_dir / filename):
                 errors.append(

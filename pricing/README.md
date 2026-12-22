@@ -73,6 +73,19 @@ Australia), are recorded in `provenance.curation_notes`.
 CURGen's CloudFront line items carry the same geography as a `line_item_usage_type` prefix
 (`US-DataTransfer-Out-Bytes`, `EU-Requests-Tier2-HTTPS`), so a row's prefix and its rate agree.
 
+## Reserved Instance and Savings Plan rates
+
+`commitments/` holds one CSV per service and commitment family, with one line per offering and one
+column per region. An empty cell means AWS does not sell it there. A Savings Plan cell is the
+published rate. A Reserved Instance cell is `upfront fee+hourly fee`: `438+0.05` is $438 upfront and
+$0.05 an hour. Its effective rate is not stored, because it is the hourly fee plus the upfront fee
+spread over the term (8,760 hours for one year, 26,280 for three).
+
+The files are text so that a refresh adds only its changed lines to git, and a pull request shows
+them. They arrive as one Parquet table, which `make import-commitments-pricing` checks, converts and
+reads back to confirm that every rate survived. The table is not committed;
+`aws_commitments_provenance.json` keeps its SHA-256.
+
 ## Refreshing the snapshot
 
 A new delivery is validated and imported, never copied over the file by hand:
@@ -98,7 +111,7 @@ as omitted fails the import.
 ## Where each file came from
 
 [`pricing.lock.json`](pricing.lock.json) is written by the import scripts and nothing else. For
-`aws_pricing.json` and the commitments pair it records:
+`aws_pricing.json` and the commitment rates it records:
 
 - the SHA-256 of each file;
 - the exporter commit and the CloudCostDB data snapshot it was built from;

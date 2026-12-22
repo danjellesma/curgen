@@ -55,7 +55,7 @@ ZERO = Decimal("0")
 #: A path that never exists, so a provider falls back without touching the real
 #: pricing artifact. Every RI built below either carries a rate override or
 #: reads an injected table.
-_MISSING_PARQUET = Path("/nonexistent/aws_commitments.parquet")
+_MISSING_RATES = Path("/nonexistent/commitments")
 
 #: The artifact's exact 18 columns, in schema order.
 _ARTIFACT_COLUMNS: tuple[str, ...] = (
@@ -86,7 +86,7 @@ _FLOAT_COLUMNS = frozenset(
 
 def _provider() -> CommitmentPricingProvider:
     """Build a provider that never reads the bundled pricing artifact."""
-    return CommitmentPricingProvider(parquet_path=_MISSING_PARQUET)
+    return CommitmentPricingProvider(rates_dir=_MISSING_RATES)
 
 
 def _artifact_table(rows: list[dict[str, object]]) -> pa.Table:

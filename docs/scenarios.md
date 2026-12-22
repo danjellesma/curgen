@@ -560,10 +560,10 @@ Two kinds:
 Precedence is AWS's: zonal RI, then regional RI, then EC2 Instance SP, then Compute SP, with
 whatever remains billed as on-demand `Usage`.
 
-**Set `discount_rate` explicitly today.** `pricing/aws_commitments.parquet` is not imported yet,
-so a commitment without an override has no published rate to find and falls back to on-demand
-(recorded as a commitment-pricing fallback, which `--strict` rejects). Every shipped commitment
-sets `discount_rate` (a fraction off on-demand) or `effective_rate` (an absolute hourly rate).
+A commitment is priced at the AWS list rate in `pricing/commitments/`. To use another rate, set
+`discount_rate` (a fraction off on-demand) or `effective_rate` (an absolute hourly rate). A
+commitment with no override and no published rate falls back to on-demand, recorded as a
+commitment-pricing fallback, which `--strict` rejects.
 
 A commitment listed here is a baseline commitment: an absent `start_hour` means it predates the
 simulation, and a negative hour also starts it before hour 0. To buy one mid-run, script
