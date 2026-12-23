@@ -3,7 +3,17 @@
 Nothing here is scheduled. CURGen has one maintainer, so work is ordered by what makes the output
 more trustworthy and more useful rather than by a calendar.
 
-Recently finished, in 0.6.0:
+Recently finished, in 0.7.0:
+
+- **Messy tags with an answer key.** A [`tagging_policy`](scenarios.md#tagging_policy) leaves
+  resources untagged, drops or misspells keys and activates them late, while
+  `ground_truth/tag_truth.json` records the true allocation.
+- **Restated bills.** CUR 2.0 can [replay an open billing period](scenarios.md#output) as the
+  series of deliveries AWS would send.
+- **Audited pricing.** Every bundled price file records where it came from, and an import stops on
+  any large or missing price.
+
+Earlier, in 0.6.0:
 
 - **The contract side of the bill.** Scenarios can declare
   [EDP and private-pricing discounts](scenarios.md#discount), [credits](scenarios.md#credits),
