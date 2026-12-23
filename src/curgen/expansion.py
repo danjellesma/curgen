@@ -16,7 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 import polars as pl
 
@@ -248,15 +248,61 @@ class _IntervalCURMetadata:
     target_attribute: str = "usage"
 
 
+def _no_price(*_args: Any, **_kwargs: Any) -> float:
+    """Stand-in pricing method returning zero when only descriptive metadata is needed."""
+    return 0.0
+
+
+def _no_line_items(*_args: Any, **_kwargs: Any) -> list[LineItem]:
+    """Stand-in ``price_*`` method returning no line items."""
+    return []
+
+
+class _NoPricingLoader:
+    """Pricing loader stand-in for callers that only need CUR descriptive metadata.
+
+    ``get_interval_cur_metadata`` resolves descriptive fields (product code, instance type,
+    volume type, ...) from the interval key alone, and separately prices the interval for its
+    callers that read ``base_rate``/``base_cost``. Renderers that only read the descriptors used
+    to pay for the pricing lookup on every interval even though they priced the same interval
+    again through :func:`get_interval_line_items`. Passing ``include_pricing=False`` swaps this
+    stand-in in so every ``get_*`` returns 0.0 and every ``price_*`` returns ``[]``.
+    """
+
+    __slots__ = ()
+
+    def __getattr__(self, name: str) -> Any:
+        return _no_line_items if name.startswith("price_") else _no_price
+
+
+_NO_PRICING_LOADER: PricingLoader = cast(PricingLoader, _NoPricingLoader())
+
+
 def get_interval_cur_metadata(
     interval: BillingInterval,
     pricing_loader: PricingLoader,
+    *,
+    include_pricing: bool = True,
 ) -> _IntervalCURMetadata:
     """Extract the 12 fixed CUR attributes and base pricing for an interval.
 
     Matches the mapping originally implemented by the retired CUR 1.0
     `CURObserver._write_*_cur_row`.
+
+    Args:
+        interval: The closed billing interval to resolve.
+        pricing_loader: Loader for AWS pricing data.
+        include_pricing: Whether to resolve ``base_rate``/``base_cost`` (and the varying
+            rate helpers). Callers that only read descriptive metadata pass ``False`` and
+            avoid a pricing lookup they would repeat through
+            :func:`get_interval_line_items`.
+
+    Returns:
+        The interval's descriptive metadata, with pricing fields zeroed when
+        ``include_pricing`` is false.
     """
+    if not include_pricing:
+        pricing_loader = _NO_PRICING_LOADER
     key = interval.key
     svc = interval.resource_type.lower().replace("-", "_")
 

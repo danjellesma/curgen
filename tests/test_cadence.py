@@ -423,6 +423,135 @@ class TestElasticFastPath:
             resource_type="cloudwatchlogs",
         )
 
+    def test_scripted_change_on_a_flat_plateau_rebases_and_reprices(self, tmp_path: Path) -> None:
+        """A scripted write on a plateau is not skipped as an already-priced hour."""
+        start = datetime(2024, 1, 3, tzinfo=UTC)  # Wednesday
+        director, scenario = _business_director(
+            tmp_path,
+            start_date=start.isoformat(),
+            duration_hours=24,
+            timezone="UTC",
+            hours="09:00-18:00",
+            ramp_hours=2.0,
+            noise=0.12,
+        )
+        resource_id = director.create_function(
+            function_name="fn",
+            runtime="python3.12",
+            memory_mb=256,
+            timeout_seconds=30,
+            account_id="123456789012",
+            region="us-east-1",
+            invocations_per_hour=2000,
+        )
+        director.env.run(until=director.env.now + 1000)
+        resource = director.world.get_resource(resource_id)
+        assert resource is not None
+
+        first_hour = start + timedelta(hours=9)
+        second_hour = start + timedelta(hours=10)
+        director._apply_demand(first_hour)
+        # Both hours are on the plateau: same shape, same local date, same token.
+        assert director.invoke_function(resource_id, count=5000) is True
+        assert resource.invocations_per_hour == 5000  # type: ignore[attr-defined]
+        director._apply_demand(second_hour)
+
+        factor = demand_factor(
+            scenario.demand.to_policy(), SEED, resource_id, second_hour, resource_type="lambda"
+        )
+        assert factor != 1.0
+        assert resource.invocations_per_hour == max(1, round(5000 * factor))  # type: ignore[attr-defined]
+
+    def test_noise_cache_is_reused_across_ramps_and_resets_on_local_date(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """One noise draw per resource per local day, including across a DST change."""
+        start = datetime(2024, 3, 9, tzinfo=UTC)  # the night before US spring-forward
+        zone = ZoneInfo("America/New_York")
+        duration_hours = 72
+        director, _ = _business_director(
+            tmp_path,
+            start_date=start.isoformat(),
+            duration_hours=duration_hours,
+            timezone="America/New_York",
+            hours="09:00-18:00",
+            ramp_hours=2.0,
+            noise=0.12,
+        )
+        resource_id = director.create_function(
+            function_name="fn",
+            runtime="python3.12",
+            memory_mb=256,
+            timeout_seconds=30,
+            account_id="123456789012",
+            region="us-east-1",
+            invocations_per_hour=2000,
+        )
+        director.env.run(until=director.env.now + 1000)
+
+        draws: list[tuple[str, date]] = []
+
+        def counting_draw(seed: int, rid: str, noise_date: date) -> float:
+            draws.append((rid, noise_date))
+            return demand_noise_draw(seed, rid, noise_date)
+
+        monkeypatch.setattr("curgen.director.demand.demand_noise_draw", counting_draw)
+        for hour in range(duration_hours):
+            director._apply_demand(start + timedelta(hours=hour))
+
+        expected_dates = {
+            (start + timedelta(hours=hour, minutes=30)).astimezone(zone).date()
+            for hour in range(duration_hours)
+        }
+        drawn_dates = [noise_date for _, noise_date in draws]
+        assert set(drawn_dates) == expected_dates
+        assert len(drawn_dates) == len(set(drawn_dates))
+        assert all(rid == resource_id for rid, _ in draws)
+
+        date_changes = {
+            hour % 24
+            for hour in range(1, duration_hours)
+            if (start + timedelta(hours=hour, minutes=30)).astimezone(zone).date()
+            != (start + timedelta(hours=hour - 1, minutes=30)).astimezone(zone).date()
+        }
+        # Local midnight is 05:00 UTC before the change and 04:00 UTC after it.
+        assert date_changes == {4, 5}
+
+    def test_caches_drop_resources_that_left_the_world(self, tmp_path: Path) -> None:
+        """The noise and state caches are bounded and pruned when resources disappear."""
+        start = datetime(2024, 1, 3, tzinfo=UTC)
+        director, _ = _business_director(
+            tmp_path,
+            start_date=start.isoformat(),
+            duration_hours=24,
+            timezone="UTC",
+        )
+        resource_id = director.create_function(
+            function_name="fn",
+            runtime="python3.12",
+            memory_mb=256,
+            timeout_seconds=30,
+            account_id="123456789012",
+            region="us-east-1",
+            invocations_per_hour=2000,
+        )
+        director.env.run(until=director.env.now + 1000)
+        director._apply_demand(start)
+
+        cache = director._demand_noise_cache
+        assert cache is not None
+        assert resource_id in cache
+        cache["ghost-resource"] = (date(2024, 1, 3), 0.5)
+        director._demand_state["ghost-resource"] = {}
+        director._demand_cache_limit = 1
+
+        director._apply_demand(start)
+
+        assert "ghost-resource" not in cache
+        assert "ghost-resource" not in director._demand_state
+        assert resource_id in cache
+        assert len(cache) == 1
+
 
 class TestCadenceConfigValidation:
     """Reject a cadence that could not be evaluated or would cross local midnight."""

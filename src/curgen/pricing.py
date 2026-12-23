@@ -409,6 +409,12 @@ class PricingLoader:
             self._price_ec2_spot_uncached
         )
         self._price_lambda_cache = functools.lru_cache(maxsize=None)(self._price_lambda_uncached)
+        self._lambda_hourly_price_cache = functools.lru_cache(maxsize=16384)(
+            self._lambda_hourly_price_uncached
+        )
+        self._lambda_coefficients_cache = functools.lru_cache(maxsize=1024)(
+            self._lambda_cost_coefficients
+        )
         self._price_dynamodb_cache = functools.lru_cache(maxsize=None)(
             self._price_dynamodb_uncached
         )
@@ -1069,6 +1075,85 @@ class PricingLoader:
                 estimated_invocations_per_hour=estimated_invocations_per_hour,
                 avg_duration_ms=avg_duration_ms,
             )
+        )
+
+    def _lambda_cost_coefficients(
+        self,
+        memory_mb: int,
+        region: str,
+        avg_duration_ms: int,
+    ) -> tuple[Decimal, Decimal, float, float]:
+        """Return Lambda's two Decimal rates and the float factors of GB-seconds/hour.
+
+        Resolved through the same lookups and defaults :meth:`_price_lambda_uncached`
+        uses, so a caller can price a new invocation rate without rebuilding two
+        ``LineItem`` objects per demand change.
+        """
+        request_price = float(
+            self._lookup(
+                "lambda", region, "pricing", "request_price_per_request", default=0.0000002
+            )
+        )
+        duration_price = float(
+            self._lookup(
+                "lambda",
+                region,
+                "pricing",
+                "duration_price_per_gb_second",
+                default=0.0000166667,
+            )
+        )
+        return (
+            Decimal(str(request_price)),
+            Decimal(str(duration_price)),
+            memory_mb / 1024.0,
+            avg_duration_ms / 1000.0,
+        )
+
+    def _lambda_hourly_price_uncached(
+        self,
+        memory_mb: int,
+        region: str,
+        estimated_invocations_per_hour: int,
+        avg_duration_ms: int,
+    ) -> float:
+        """Compute Lambda's hourly price directly; bit-identical to ``get_lambda_hourly_price``.
+
+        Matches :meth:`_price_lambda_uncached`'s sequential float multiply for
+        ``gb_seconds_per_hour`` and :func:`_sum_line_items`'s Decimal addition order,
+        including the same ``Decimal(str(...))`` conversions. Falls back to the
+        line-item path on any pricing lookup/conversion error so fallback recording
+        matches too.
+        """
+        try:
+            request_rate, duration_rate, memory_gb, duration_seconds = (
+                self._lambda_coefficients_cache(memory_mb, region, avg_duration_ms)
+            )
+            gb_seconds_per_hour = memory_gb * duration_seconds * estimated_invocations_per_hour
+            total = (
+                Decimal("0")
+                + Decimal(str(estimated_invocations_per_hour)) * request_rate
+                + Decimal(str(gb_seconds_per_hour)) * duration_rate
+            )
+            return float(total)
+        except (KeyError, TypeError, ValueError, ArithmeticError):
+            return self.get_lambda_hourly_price(
+                memory_mb=memory_mb,
+                region=region,
+                estimated_invocations_per_hour=estimated_invocations_per_hour,
+                avg_duration_ms=avg_duration_ms,
+            )
+
+    def get_lambda_hourly_price_cached(
+        self,
+        memory_mb: int,
+        region: str,
+        estimated_invocations_per_hour: int,
+        avg_duration_ms: int,
+    ) -> float:
+        """Memoized :meth:`get_lambda_hourly_price` for repeated demand changes."""
+        return self._lambda_hourly_price_cache(
+            memory_mb, region, estimated_invocations_per_hour, avg_duration_ms
         )
 
     def _get_lambda_base_hourly_rate(self, memory_mb: int, region: str) -> float:

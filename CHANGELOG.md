@@ -73,6 +73,9 @@ including some shipped presets; prices and schemas are unchanged.
   without `new_instance_type`, updates that set nothing, and skipped commitment actions), and `curgen run --strict` exits
   `3` when either is non-empty. Without `--strict` those runs still exit `0` and bills are
   unchanged.
+- **Runs with demand variation are faster, most of all with `--cadence business`.** The `serverless`
+  preset takes 9.6 s instead of 12.5 s with the business cadence, and 7.0 s instead of 8.1 s without
+  it. Output is byte-identical. (#69)
 
 ## [0.8.0] - 2026-12-22
 

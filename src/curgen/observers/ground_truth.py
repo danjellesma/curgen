@@ -124,6 +124,12 @@ from curgen.zones import resolve_availability_zone
 #: shared encoder with ``check_circular=False`` emits the same bytes faster.
 _JSON_ENCODER = json.JSONEncoder(default=str, check_circular=False)
 
+#: Character count at which buffered JSONL lines are written in one call. A
+#: demand-varied run writes tens of thousands of small records; batching them by
+#: about a megabyte keeps peak memory flat while removing the per-record write
+#: call. The joined text is byte-for-byte what the per-line writes produced.
+_WRITE_BUFFER_CHARS = 1 << 20
+
 #: AWS product codes whose usage is zonal; their hourly rows carry an
 #: Availability Zone. Mirrors the set CUR 2.0 uses, so ground truth's
 #: commitment allocation sees exactly the rows the bill does.
@@ -272,6 +278,8 @@ class GroundTruthObserver(Observer):
         self._current_file_day: date | None = None
         self.current_file: TextIO | None = None
         self._file_lock = threading.Lock()
+        self._write_buffer: list[str] = []
+        self._write_buffer_chars = 0
         self._anomaly_definitions: Sequence[object] = []
         self._resource_origin: Mapping[str, int | None] | None = None
         self._anomaly_event_stats: Mapping[int, Mapping[str, int]] | None = None
@@ -415,6 +423,7 @@ class GroundTruthObserver(Observer):
             date_str = timestamp.strftime("%Y-%m-%d")
             if self.current_file_date != date_str:
                 # Close existing file if open
+                self._flush_records_locked()
                 if self.current_file is not None:
                     self.current_file.close()
 
@@ -424,12 +433,23 @@ class GroundTruthObserver(Observer):
                 self.current_file_date = date_str
             self._current_file_day = day
 
+    def _flush_records_locked(self) -> None:
+        """Write buffered JSONL lines to the open file.
+
+        Caller must hold :attr:`_file_lock`.
+        """
+        if self._write_buffer:
+            if self.current_file is not None:
+                self.current_file.write("".join(self._write_buffer))
+            self._write_buffer.clear()
+            self._write_buffer_chars = 0
+
     def _write_record(self, record: dict[str, object]) -> None:
         """Write a record to the current output file.
 
         Thread-safe: writes are serialized by a lock.
-        Records are buffered by Python's file buffering; the file is
-        flushed automatically on close (via date rollover or finalize).
+        Records are batched into memory until a chunk is full, the day rolls
+        over or the observer finalizes, then written as one string.
 
         Args:
             record: The record to write as a JSON line.
@@ -439,13 +459,19 @@ class GroundTruthObserver(Observer):
         line = _JSON_ENCODER.encode(record) + "\n"
         with self._file_lock:
             if self.current_file is not None:
-                self.current_file.write(line)
+                self._write_buffer.append(line)
+                self._write_buffer_chars += len(line)
+                if self._write_buffer_chars >= _WRITE_BUFFER_CHARS:
+                    self._flush_records_locked()
 
-    def _get_hourly_cost(self, resource: Resource) -> float:
+    def _get_hourly_cost(self, resource: Resource, *, use_lambda_cache: bool = False) -> float:
         """Get the hourly cost for a resource.
 
         Args:
             resource: The resource to get the cost for.
+            use_lambda_cache: Whether to use the memoized exact Lambda price path.
+                Demand re-pricing repeats the same function shapes many times while
+                hourly checkpoints re-price every resource; only the former opts in.
 
         Returns:
             The hourly cost in USD. Returns 0.0 for unsupported resource types.
@@ -503,6 +529,13 @@ class GroundTruthObserver(Observer):
                 )
             )
         if isinstance(resource, LambdaResource):
+            if use_lambda_cache:
+                return self.pricing_loader.get_lambda_hourly_price_cached(
+                    memory_mb=resource.memory_mb,
+                    region=resource.region,
+                    estimated_invocations_per_hour=resource.invocations_per_hour,
+                    avg_duration_ms=resource.avg_duration_ms,
+                )
             return sum_line_items(
                 self.pricing_loader.price_lambda(
                     memory_mb=resource.memory_mb,
@@ -855,7 +888,7 @@ class GroundTruthObserver(Observer):
         # Pricing the live resource directly yields the same list cost as the
         # interval-line-item path (both call the same price_* method with the same
         # arguments) without rebuilding a billing key and line-item list.
-        hourly_cost = self._get_hourly_cost(resource)
+        hourly_cost = self._get_hourly_cost(resource, use_lambda_cache=True)
         return baseline_cost, hourly_cost
 
     def _refresh_demand_variation(self, resource: Resource) -> None:
@@ -1060,7 +1093,7 @@ class GroundTruthObserver(Observer):
                 is_billable=True,
                 availability_zone=resource.availability_zone,
             )
-            meta = get_interval_cur_metadata(interval, self.pricing_loader)
+            meta = get_interval_cur_metadata(interval, self.pricing_loader, include_pricing=False)
             region = interval.region
             availability_zone = (
                 resolve_availability_zone(resource.id, region, resource.availability_zone)
@@ -2329,6 +2362,7 @@ class GroundTruthObserver(Observer):
         self.write_contract_truth()
 
         with self._file_lock:
+            self._flush_records_locked()
             if self.current_file is not None:
                 self.current_file.close()
                 self.current_file = None

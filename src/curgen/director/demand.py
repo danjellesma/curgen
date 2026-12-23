@@ -133,7 +133,7 @@ DEMAND_ATTRIBUTES: dict[str, tuple[DemandAttribute, ...]] = {
 }
 
 
-@dataclass
+@dataclass(slots=True)
 class DemandState:
     """The demand process's memory for one (resource, attribute) pair.
 
@@ -203,6 +203,10 @@ class _ElasticTick:
 #: elastic noise. Storage noise is small on purpose: bytes accumulate, they do not spike.
 _STORAGE_NOISE_WEIGHT = 0.25
 
+#: Smallest entry count the demand cache prune waits for, so a tiny world is not scanned on
+#: every hour tick while a large one still bounds its caches to twice its live resource count.
+_MIN_DEMAND_CACHE_LIMIT = 1024
+
 
 def _clamp_bounds(resource: Resource, row: DemandAttribute) -> tuple[float, float]:
     """Return the ``(low, high)`` window an attribute's value must be clamped into.
@@ -244,6 +248,12 @@ class DemandDirectorMixin(DirectorCoreMixin):
     #: mixin from needing its own ``__init__``; each director assigns its own dict.
     _demand_noise_cache: dict[str, tuple[date, float]] | None = None
 
+    #: Entry count that triggers a prune of the noise and demand-state caches, sized from the
+    #: live world and reset after each prune. Pruning drops entries for resources that no
+    #: longer exist, so a long run with stochastic churn cannot grow either cache with the run
+    #: length. Zero on the first tick.
+    _demand_cache_limit: int = 0
+
     def _apply_demand(self, timestamp: datetime) -> None:
         """Apply the demand multiplier for the block containing ``timestamp``.
 
@@ -277,9 +287,22 @@ class DemandDirectorMixin(DirectorCoreMixin):
         if noise_cache is None:
             noise_cache = {}
             self._demand_noise_cache = noise_cache
+        resources = self.world.resources
+        if len(noise_cache) >= self._demand_cache_limit:
+            # Drop state and noise entries for resources that have left the world, and size
+            # the next prune threshold from the live world so both maps stay bounded over a
+            # long run with resource churn.
+            live_ids = resources.keys()
+            for resource_id in list(noise_cache):
+                if resource_id not in live_ids:
+                    del noise_cache[resource_id]
+            for resource_id in list(self._demand_state):
+                if resource_id not in live_ids:
+                    del self._demand_state[resource_id]
+            self._demand_cache_limit = max(_MIN_DEMAND_CACHE_LIMIT, len(resources) * 2)
         resolved_policies: dict[str, DemandPolicy] = {}
         elastic_ticks: dict[str, _ElasticTick] = {}
-        for resource in self.world.resources.values():
+        for resource in resources.values():
             rows = DEMAND_ATTRIBUTES.get(resource.resource_type)
             if rows is None:
                 continue
@@ -324,6 +347,10 @@ class DemandDirectorMixin(DirectorCoreMixin):
                 continue
             changed = False
             factors: dict[str, float] = {}
+            had_states = states is not None
+            if states is None:
+                states = {}
+                self._demand_state[resource.id] = states
             for row in rows:
                 row_changed, applied_factor = self._apply_demand_attribute(
                     resource,
@@ -331,7 +358,8 @@ class DemandDirectorMixin(DirectorCoreMixin):
                     policy,
                     tick,
                     noise_cache,
-                    check_state=states is not None and row is not known_stale_row,
+                    states,
+                    check_state=had_states and row is not known_stale_row,
                 )
                 if row_changed:
                     changed = True
@@ -341,7 +369,23 @@ class DemandDirectorMixin(DirectorCoreMixin):
                     elif row.kind not in factors:
                         factors[row.kind] = applied_factor
             if changed:
-                detail = self._demand_change_detail(resource, rows, factors)
+                if len(rows) == 1:
+                    row = rows[0]
+                    row_state = states[row.name]
+                    factor_value = factors.get("elastic")
+                    if factor_value is None:
+                        factor_value = factors.get("storage", 1.0)
+                    detail = DemandChangeDetail(
+                        factor=float(factor_value),
+                        attributes={
+                            row.name: (
+                                row_state.origin,
+                                float(getattr(resource, row.name)),
+                            )
+                        },
+                    )
+                else:
+                    detail = self._demand_change_detail(resource, rows, factors)
                 self._notify_demand_change(resource, timestamp, detail)
 
     @staticmethod
@@ -427,6 +471,7 @@ class DemandDirectorMixin(DirectorCoreMixin):
         policy: DemandPolicy,
         tick: _ElasticTick,
         noise_cache: dict[str, tuple[date, float]],
+        states: dict[str, DemandState],
         *,
         check_state: bool = True,
     ) -> tuple[bool, float | None]:
@@ -438,6 +483,7 @@ class DemandDirectorMixin(DirectorCoreMixin):
             policy: The policy already resolved for this resource type.
             tick: The per-resource-type curve values for the hour tick.
             noise_cache: The director's per-resource noise-draw cache.
+            states: The resource's per-attribute demand state mapping.
             check_state: Whether to repeat the up-to-date check. The caller has
                 already established that this row is stale when it scans a resource,
                 so the common single-row case skips the duplicate check.
@@ -450,7 +496,6 @@ class DemandDirectorMixin(DirectorCoreMixin):
             attribute ``None``.
         """
         block_start = tick.block_start
-        states = self._demand_state.setdefault(resource.id, {})
         state = states.get(row.name)
         if check_state and self._is_up_to_date(resource, row, state, tick):
             return False, state.last_factor if state is not None else None
@@ -502,20 +547,36 @@ class DemandDirectorMixin(DirectorCoreMixin):
             # applies to a running fleet and must not start a scaled-down one again.
             new_value = self._clamp(resource, row, baseline * factor) if baseline else 0
             origin_baseline = baseline
-        states[row.name] = DemandState(
-            baseline=baseline,
-            origin=origin_baseline,
-            last_set=float(new_value),
-            last_block=block_start,
-            last_token=None if row.kind == "storage" else tick.token,
-            last_bounds=(
-                _clamp_bounds(resource, row)
-                if row.kind == "elastic" and isinstance(resource, EKSNodeGroupResource)
-                else None
-            ),
-            last_factor=None if row.kind == "storage" else factor,
+        new_value_float = float(new_value)
+        last_token = None if row.kind == "storage" else tick.token
+        last_bounds = (
+            _clamp_bounds(resource, row)
+            if row.kind == "elastic" and isinstance(resource, EKSNodeGroupResource)
+            else None
         )
-        if float(new_value) == current:
+        last_factor = None if row.kind == "storage" else factor
+        if state is None:
+            states[row.name] = DemandState(
+                baseline=baseline,
+                origin=origin_baseline,
+                last_set=new_value_float,
+                last_block=block_start,
+                last_token=last_token,
+                last_bounds=last_bounds,
+                last_factor=last_factor,
+            )
+        else:
+            # Reuse the state object across recomputes so a ramp hour does not allocate one
+            # per attribute; every field the next pass reads is overwritten here.
+            state.baseline = baseline
+            state.origin = origin_baseline
+            state.last_set = new_value_float
+            state.last_block = block_start
+            state.last_token = last_token
+            state.last_bounds = last_bounds
+            state.last_factor = last_factor
+            state.rebase = False
+        if new_value_float == current:
             return False, factor
         setattr(resource, row.name, new_value)
         return True, factor
@@ -569,7 +630,11 @@ class DemandDirectorMixin(DirectorCoreMixin):
             ``desired_size``'s own ``ge=0`` plus the reality that a group scaled to zero would
             stop serving traffic for the whole block.
         """
-        low, high = _clamp_bounds(resource, row)
+        low = row.minimum
+        high = math.inf
+        if isinstance(resource, EKSNodeGroupResource):
+            low = max(low, float(max(1, resource.min_size)))
+            high = float(max(1, resource.max_size))
         if row.is_int:
             return int(min(max(round(value), low), high))
         return round(min(max(value, low), high), 3)

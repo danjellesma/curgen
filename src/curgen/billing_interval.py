@@ -996,16 +996,16 @@ class ActiveInterval:
     def close(self, end_time: datetime) -> BillingInterval:
         """Close this interval at end_time and return the closed BillingInterval."""
         return BillingInterval(
-            resource_id=self.resource_id,
-            resource_type=self.resource_type,
-            account_id=self.account_id,
-            region=self.region,
-            start_time=self.start_time,
-            end_time=end_time,
-            key=self.key,
-            is_billable=self.is_billable,
-            tags=self.tags,
-            availability_zone=self.availability_zone,
+            self.resource_id,
+            self.resource_type,
+            self.account_id,
+            self.region,
+            self.start_time,
+            end_time,
+            self.key,
+            self.is_billable,
+            self.tags,
+            self.availability_zone,
         )
 
 
@@ -1207,27 +1207,34 @@ class IntervalLedger:
         current_key = extract_billing_key(resource)
         if current_key == active.key:
             return None
-        closed_pieces = self._close_active(active, timestamp)
-        self._closed_intervals.extend(closed_pieces)
+        closed: BillingInterval | None
         if self._tag_projector is None:
+            # The common untagged-split path closes one interval and keeps the
+            # active tags, so it skips the activation-boundary helper and list.
+            closed_interval = active.close(timestamp)
+            self._closed_intervals.append(closed_interval)
+            closed = closed_interval
             new_tags = active.tags
             new_snapshot = None
         else:
+            closed_pieces = self._close_active(active, timestamp)
+            self._closed_intervals.extend(closed_pieces)
+            closed = closed_pieces[-1] if closed_pieces else None
             new_tags = self._tags_at(resource, timestamp)
             new_snapshot = self._tag_snapshot_for(resource)
         self._active_intervals[resource.id] = ActiveInterval(
-            resource_id=resource.id,
-            resource_type=resource.resource_type,
-            account_id=resource.account_id,
-            region=resource.region,
-            start_time=timestamp,
-            key=current_key,
-            is_billable=active.is_billable,
-            tags=new_tags,
-            availability_zone=resource.availability_zone,
-            tag_snapshot=new_snapshot,
+            resource.id,
+            resource.resource_type,
+            resource.account_id,
+            resource.region,
+            timestamp,
+            current_key,
+            active.is_billable,
+            new_tags,
+            resource.availability_zone,
+            new_snapshot,
         )
-        return closed_pieces[-1] if closed_pieces else None
+        return closed
 
     def refresh_tag_activation(
         self, resources: Mapping[str, Resource], timestamp: datetime
