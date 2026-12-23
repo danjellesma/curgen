@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Contract ground truth
+
+- **`ground_truth/contract_truth.json` records a run's contract facts and period totals.** Written
+  when ground truth is enabled and the run has a discount, credits, refunds, tax, support,
+  Marketplace subscriptions or any commitment. It echoes the resolved objects (with each
+  commitment's scope and provider-priced upfront and recurring fees), and gives one entry per CUR
+  billing period with `billed_by_line_item_type`, the invoice total `billed_invoice` from the final
+  CUR 2.0 files, and period-level Savings Plan and Reserved Instance commitment, used, utilization
+  and coverage figures computed as ratios of period sums. Inapplicable values are `null` or `[]`.
+  The JSONL stream, CUR, FOCUS and `manifest.json` are unchanged. See
+  [Contract truth](docs/OUTPUT_FORMAT_SPEC.md#contract-truth-contract_truthjson).
+
 ## [0.7.0] - 2026-12-22
 
 This release makes bills messier in the ways real ones are: tags can be missing, misspelled or

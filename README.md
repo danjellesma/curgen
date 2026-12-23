@@ -99,7 +99,7 @@ lists templates you can copy and edit into your own scenario.
 | Output | What it is |
 |---|---|
 | `cur2/` | CUR 2.0 Parquet in the AWS export layout, one file per calendar month |
-| `ground_truth/` | The answer key: every cost change, plus labelled anomalies when the scenario defines them |
+| `ground_truth/` | The answer key: every cost change, plus labelled anomalies and the contract terms and invoice totals when the scenario has them |
 | `manifest.json` | Run metadata and diagnostics |
 | `focus/` | FOCUS v1.4 or v1.5 Parquet in monthly partitions (default v1.5) — only with `--focus` |
 
