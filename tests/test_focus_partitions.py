@@ -17,6 +17,7 @@ the January/February boundary.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -150,87 +151,42 @@ class TestPartitionedLayout:
 class TestManifest:
     """Each partition carries a manifest describing itself."""
 
-    def test_manifest_describes_its_partition(self, month_crossing_run: Path) -> None:
-        focus_dir = month_crossing_run / "focus"
-        manifests = sorted((focus_dir / "metadata").glob(f"*/{manifest_filename('1.5')}"))
-        assert len(manifests) == 2
-
-        for month, start, end in (
+    @pytest.mark.parametrize("version", ["1.4", "1.5"])
+    @pytest.mark.parametrize(
+        ("month", "start", "end"),
+        [
             ("2024-01", "2024-01-01T00:00:00Z", "2024-02-01T00:00:00Z"),
             ("2024-02", "2024-02-01T00:00:00Z", "2024-03-01T00:00:00Z"),
-        ):
-            manifest = json.loads(
-                (
-                    focus_dir / "metadata" / f"BILLING_PERIOD={month}" / manifest_filename("1.5")
-                ).read_text()
-            )
-            assert manifest["exportName"] == "curgen-focus"
-            assert manifest["billingPeriod"] == {"start": start, "end": end}
-            (data_file,) = manifest["dataFiles"]
-            assert data_file == f"data/BILLING_PERIOD={month}/{focus_filename('1.5')}"
-            assert (focus_dir / data_file).is_file()
-            assert manifest["rowCount"] == pq.ParquetFile(focus_dir / data_file).metadata.num_rows
-            assert [column["name"] for column in manifest["columns"]] == focus_schema("1.5").names
-            assert all(column["type"] for column in manifest["columns"])
-
-    def test_each_version_manifest_describes_its_own_schema(self, both_versions_run: Path) -> None:
-        """Per-version manifests name their own file, row count and columns."""
+        ],
+    )
+    def test_manifest_describes_its_partition(
+        self, both_versions_run: Path, version: str, month: str, start: str, end: str
+    ) -> None:
         focus_dir = both_versions_run / "focus"
-        for version in ("1.4", "1.5"):
-            for month in ("2024-01", "2024-02"):
-                manifest = json.loads(
-                    (
-                        focus_dir
-                        / "metadata"
-                        / f"BILLING_PERIOD={month}"
-                        / manifest_filename(version)
-                    ).read_text()
-                )
-                (data_file,) = manifest["dataFiles"]
-                assert data_file == f"data/BILLING_PERIOD={month}/{focus_filename(version)}"
-                assert (
-                    manifest["rowCount"] == pq.ParquetFile(focus_dir / data_file).metadata.num_rows
-                )
-                assert [column["name"] for column in manifest["columns"]] == (
-                    focus_schema(version).names
-                )
-
-    def test_one_readme_names_both_versions(self, both_versions_run: Path) -> None:
-        readmes = list((both_versions_run / "focus").rglob("README.md"))
-        assert len(readmes) == 1
-        content = readmes[0].read_text(encoding="utf-8")
-        assert "v1.4 and v1.5" in content
+        metadata_dir = focus_dir / "metadata" / f"BILLING_PERIOD={month}"
+        manifest = json.loads((metadata_dir / manifest_filename(version)).read_text())
+        assert manifest["exportName"] == "curgen-focus"
+        assert manifest["billingPeriod"] == {"start": start, "end": end}
+        (data_file,) = manifest["dataFiles"]
+        assert data_file == f"data/BILLING_PERIOD={month}/{focus_filename(version)}"
+        assert manifest["rowCount"] == pq.ParquetFile(focus_dir / data_file).metadata.num_rows
+        assert [column["name"] for column in manifest["columns"]] == focus_schema(version).names
+        assert all(column["type"] for column in manifest["columns"])
 
 
 class TestInvoiceIdentity:
     """InvoiceId changes per month; InvoiceDetailId is unique within one invoice."""
 
-    def test_invoice_id_is_per_month(self, month_crossing_run: Path) -> None:
-        jan_file, feb_file = focus_parquet_files(month_crossing_run)
-        jan = pq.read_table(jan_file, partitioning=None)
-        feb = pq.read_table(feb_file, partitioning=None)
-        assert set(jan.column("InvoiceId").to_pylist()) == {"curgen-42-202401"}
-        assert set(feb.column("InvoiceId").to_pylist()) == {"curgen-42-202402"}
-
-    def test_invoice_detail_ids_are_unique_within_each_invoice(
-        self, month_crossing_run: Path
-    ) -> None:
-        table = read_focus_table(month_crossing_run)
-        by_invoice: dict[str, list[str]] = {}
-        for invoice_id, detail_id in zip(
-            table.column("InvoiceId").to_pylist(),
-            table.column("InvoiceDetailId").to_pylist(),
-            strict=True,
+    def test_detail_ids_number_each_months_rows_from_one(self, month_crossing_run: Path) -> None:
+        for path, month in zip(
+            focus_parquet_files(month_crossing_run), ("202401", "202402"), strict=True
         ):
-            assert detail_id.startswith(f"{invoice_id}-"), (invoice_id, detail_id)
-            by_invoice.setdefault(invoice_id, []).append(detail_id)
-
-        assert set(by_invoice) == {"curgen-42-202401", "curgen-42-202402"}
-        for invoice_id, detail_ids in by_invoice.items():
-            assert len(detail_ids) == len(set(detail_ids)), invoice_id
-        # Ordinals start at 1 in each partition, so the two invoices reuse
-        # numbers -- uniqueness is only required within an invoice.
-        assert by_invoice["curgen-42-202401"][0] == "curgen-42-202401-00000001"
+            table = pq.read_table(path, partitioning=None)
+            invoice = f"curgen-42-{month}"
+            assert set(table.column("InvoiceId").to_pylist()) == {invoice}
+            assert table.column("InvoiceDetailId").to_pylist() == [
+                f"{invoice}-{ordinal:08d}" for ordinal in range(1, table.num_rows + 1)
+            ]
 
 
 class TestReconciliation:
@@ -244,13 +200,6 @@ class TestReconciliation:
         assert float(sum(row["BilledCost"] for row in focus)) == pytest.approx(
             sum(row["line_item_unblended_cost"] for row in cur), rel=1e-9
         )
-
-    def test_partition_row_counts_sum_to_the_whole(self, month_crossing_run: Path) -> None:
-        total = sum(
-            pq.ParquetFile(path).metadata.num_rows
-            for path in focus_parquet_files(month_crossing_run)
-        )
-        assert total == read_focus_table(month_crossing_run).num_rows
 
 
 class TestQueryView:
@@ -271,4 +220,6 @@ class TestQueryView:
             cwd=PROJECT_ROOT,
         )
         assert result.returncode == 0, result.stderr
-        assert str(read_focus_table(month_crossing_run).num_rows) in result.stdout
+        # DuckDB draws a box around one value; the type name is the only other digit run.
+        counts = re.findall(r"\b\d+\b", result.stdout)
+        assert counts == [str(read_focus_table(month_crossing_run).num_rows)]

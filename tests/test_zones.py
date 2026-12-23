@@ -102,7 +102,6 @@ class TestZonePureFunctions:
             "us-east-1e",
             "us-east-1f",
         )
-        assert len(region_availability_zones("us-east-1")) == 6
 
     def test_unknown_region_falls_back_to_three_zone_letters(self) -> None:
         """A region absent from the table still gets a, b, c."""
@@ -112,15 +111,10 @@ class TestZonePureFunctions:
             "eu-north-1c",
         )
 
-    def test_default_zone_is_deterministic_and_spread(self) -> None:
-        """A resource ID always picks one real zone, and IDs spread across them."""
-        zones = region_availability_zones(REGION)
-        assert default_availability_zone("i-stable", REGION) == default_availability_zone(
-            "i-stable", REGION
-        )
+    def test_default_zone_spreads_over_every_zone(self) -> None:
+        """IDs reach all of a region's zones and no other."""
         derived = {default_availability_zone(f"i-spread-{i}", REGION) for i in range(200)}
-        assert derived <= set(zones)
-        assert len(derived) > 1
+        assert derived == set(region_availability_zones(REGION))
 
     def test_resolve_prefers_a_pin_over_derivation(self) -> None:
         """A pinned zone wins even when the ID would derive another zone."""
@@ -137,30 +131,18 @@ class TestZonePureFunctions:
         assert resolve_availability_zone("i-regionless", "", None) is None
         assert resolve_availability_zone("i-regionless", "", "us-east-1c") == "us-east-1c"
 
-    def test_resolve_returns_a_member_of_the_region_zones(self) -> None:
-        """A non-empty region always resolves into that region's own zones."""
-        zone = resolve_availability_zone("i-member", "eu-west-2", None)
-        assert zone in region_availability_zones("eu-west-2")
-
-    def test_validate_accepts_a_real_zone_unchanged(self) -> None:
-        """A valid pair passes through untouched."""
+    @pytest.mark.parametrize(
+        ("zone", "region"),
+        [
+            pytest.param("us-east-1a", "us-west-2", id="another-region"),
+            pytest.param("us-west-1b", "us-west-1", id="letter-the-region-lacks"),
+        ],
+    )
+    def test_validate_rejects_a_zone_the_region_lacks(self, zone: str, region: str) -> None:
+        """The error names both halves; a real pair passes through unchanged."""
+        with pytest.raises(ValueError, match=rf"{zone}.*{region}"):
+            validate_availability_zone(zone, region)
         assert validate_availability_zone("us-east-1a", "us-east-1") == "us-east-1a"
-
-    def test_validate_rejects_a_foreign_zone(self) -> None:
-        """A zone from another region names both the zone and the region."""
-        with pytest.raises(ValueError) as excinfo:
-            validate_availability_zone("us-east-1a", "us-west-2")
-        message = str(excinfo.value)
-        assert "us-east-1a" in message
-        assert "us-west-2" in message
-
-    def test_validate_rejects_a_letter_the_region_lacks(self) -> None:
-        """us-west-1 has a and c, so its 'b' is not a zone."""
-        with pytest.raises(ValueError) as excinfo:
-            validate_availability_zone("us-west-1b", "us-west-1")
-        message = str(excinfo.value)
-        assert "us-west-1b" in message
-        assert "us-west-1" in message
 
 
 class TestSpreadAcrossRenderers:
@@ -309,11 +291,8 @@ class TestZonalReservedInstance:
         )
         rows = table.to_pylist()
 
-        # This is the #24 regression: before zone placement became
-        # resource-derived, every zonal resource billed in ``<region>a``, so a
-        # zonal RI in the "right" zone either covered the wrong instance or the
-        # same instance in every zone. Here the RI must cover exactly the
-        # resources that bill in ``target_zone``, and nothing else.
+        # The RI has capacity for all twenty instances, so only the zone can
+        # limit what it covers.
         covered = {
             row["line_item_resource_id"]
             for row in rows

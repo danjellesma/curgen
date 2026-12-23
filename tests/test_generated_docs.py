@@ -2,13 +2,8 @@
 
 The reference docs are derived from machine-readable sources (the argparse
 parsers, the action vocabulary, the selector vocabulary, the pricing JSON and the
-pinned schemas). That is the point: hand-written copies of those facts drifted
-badly enough that the README's action and selector tables had already fallen
-behind the code before this existed.
-
-The cost of generating is that the output must be regenerated when a source
-changes, or it becomes a new lie. This module closes that loop, so drift fails a
-test rather than reaching a reader.
+pinned schemas), so they must be regenerated when a source changes. This module
+makes drift fail a test rather than reach a reader.
 
 If this test fails, do **not** edit the file under ``docs/reference/``. Run::
 
@@ -20,12 +15,17 @@ and commit the result.
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import pytest
+
+from curgen.cli import build_parser
+from curgen.scenario import VALID_ACTIONS
+from curgen.selector import VALID_SELECTOR_KEYS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 OUTPUT_DIR = REPO_ROOT / "docs" / "reference"
@@ -44,39 +44,18 @@ class TestGeneratedDocs:
     """Every generated document must match what the generator currently produces."""
 
     @pytest.mark.parametrize("name", sorted(gen_docs.GENERATORS))
-    def test_reference_doc_is_up_to_date(self, name: str) -> None:
-        """Regenerating must be a no-op on the committed file."""
-        path = OUTPUT_DIR / name
-        assert path.exists(), (
-            f"{path.relative_to(REPO_ROOT)} is missing. Run: uv run python scripts/gen_docs.py"
-        )
-        committed = path.read_text()
+    def test_reference_doc_is_up_to_date(
+        self, name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Generated into a temporary directory, so a stale file is reported, not repaired."""
+        monkeypatch.setattr(gen_docs, "OUTPUT_DIR", tmp_path)
         gen_docs.GENERATORS[name]()
-        regenerated = path.read_text()
-        assert committed == regenerated, (
-            f"{path.relative_to(REPO_ROOT)} is stale -- it no longer matches "
-            f"{gen_docs.GENERATORS[name].__name__}(). Run: "
-            f"uv run python scripts/gen_docs.py, then commit the result."
+        generated = (tmp_path / name).read_text()
+        assert generated.startswith(gen_docs.BANNER)
+        assert (OUTPUT_DIR / name).read_text() == generated, (
+            f"docs/reference/{name} is stale. Run: uv run python scripts/gen_docs.py, "
+            "then commit the result."
         )
-
-    @pytest.mark.parametrize("name", sorted(gen_docs.GENERATORS))
-    def test_reference_doc_is_marked_generated(self, name: str) -> None:
-        """A generated file must say so, so nobody hand-edits it."""
-        path = OUTPUT_DIR / name
-        assert path.exists(), f"{path.relative_to(REPO_ROOT)} is missing"
-        assert path.read_text().startswith(gen_docs.BANNER), (
-            f"{path.relative_to(REPO_ROOT)} lost its 'GENERATED FILE' banner"
-        )
-
-    def test_check_mode_agrees_with_files(self) -> None:
-        """`gen_docs.py --check` is what CI calls; it must agree with this module."""
-        assert gen_docs.main.__doc__ is not None
-        # Re-run the check through the module's own code path by rebuilding all
-        # documents and confirming nothing changed.
-        before = {p.name: p.read_text() for p in OUTPUT_DIR.glob("*.md")}
-        gen_docs.generate()
-        after = {p.name: p.read_text() for p in OUTPUT_DIR.glob("*.md")}
-        assert before == after
 
     def test_no_orphan_generated_files(self) -> None:
         """Every file in docs/reference/ must be produced by the generator."""
@@ -91,26 +70,16 @@ class TestGeneratedDocs:
 class TestGeneratedDocAccuracy:
     """Spot-checks that the generator is deriving, not inventing."""
 
-    def test_every_action_is_documented(self) -> None:
-        """Each validated action appears exactly once in actions.md."""
-        from curgen.scenario import VALID_ACTIONS
-
-        body = (OUTPUT_DIR / "actions.md").read_text()
-        missing = sorted(a for a in VALID_ACTIONS if f"`{a}`" not in body)
-        assert not missing, f"actions.md is missing actions: {missing}"
-
-    def test_every_selector_key_is_documented(self) -> None:
-        """Each valid selector key appears exactly once in selectors.md."""
-        from curgen.selector import VALID_SELECTOR_KEYS
-
-        body = (OUTPUT_DIR / "selectors.md").read_text()
-        missing = sorted(k for k in VALID_SELECTOR_KEYS if f"`{k}`" not in body)
-        assert not missing, f"selectors.md is missing selector keys: {missing}"
+    @pytest.mark.parametrize(
+        ("name", "vocabulary"),
+        [("actions.md", VALID_ACTIONS), ("selectors.md", VALID_SELECTOR_KEYS)],
+    )
+    def test_every_name_is_documented(self, name: str, vocabulary: frozenset[str]) -> None:
+        body = (OUTPUT_DIR / name).read_text()
+        assert [word for word in sorted(vocabulary) if f"`{word}`" not in body] == []
 
     def test_every_cli_flag_is_documented(self) -> None:
-        """Every real flag appears in cli.md -- the table README used to get wrong."""
-        from curgen.cli import build_parser
-
+        """Every flag of every subcommand appears in cli.md."""
         parser = build_parser()
         action = next(a for a in parser._actions if isinstance(getattr(a, "choices", None), dict))
         choices: dict[str, Any] = action.choices
@@ -132,8 +101,6 @@ class TestGeneratedDocAccuracy:
         `tests/test_pricing_region_coverage.py` pins the exported region set in
         code; this asserts the generated document tells the same story.
         """
-        import json
-
         data = json.loads(gen_docs.PRICING_PATH.read_text())
         sets = [set(regions) for regions in data["services"].values()]
         total = len(sets)

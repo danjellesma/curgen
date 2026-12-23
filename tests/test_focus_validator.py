@@ -11,10 +11,8 @@ pins DuckDB and Polars below the versions CURGen uses, so it runs through an
 isolated ``uvx`` environment instead. ``scripts/run_focus_validator.py`` is
 the entry point inside that environment.
 
-Phase 1 fixed every Phase 0 validator failure, so the only failures the gate
-tolerates are ``KNOWN_VALIDATOR_QUIRKS`` -- four 1.4 rules that are validator
-bugs, not output problems (see the constant below). Both tests enforce that:
-one allows only the quirks, the other asserts that no Phase 0 failure remains.
+The only failures the gate tolerates are ``KNOWN_VALIDATOR_QUIRKS`` -- four 1.4
+rules that are validator bugs, not output problems (see the constant below).
 """
 
 from __future__ import annotations
@@ -49,10 +47,8 @@ VALIDATOR_SPEC = "focus-validator==2.2.1"
 # Rules the validator's 1.4 rule set reports against CURGen's output that are not
 # actionable. The first two demand PublisherName / ProviderName, which are not in
 # the published 65-column FOCUS v1.4 Cost and Usage list. The last two are the
-# rule set's inverted SkuPriceId conditions; they no longer fire on the current
-# fixture (Phase 1 populates SkuPriceId and both pricing-currency unit prices) but
-# remain listed as known 1.4 rule bugs in case a future fixture trips them. Every
-# other rule must pass.
+# rule set's inverted SkuPriceId conditions; the current fixture does not trip
+# them, but another could. Every other rule must pass.
 KNOWN_VALIDATOR_QUIRKS: frozenset[str] = frozenset(
     {
         "CAU-CostAndUsage-D-021-M",
@@ -159,13 +155,12 @@ def validator_run(focus_path: Path, tmp_path_factory: pytest.TempPathFactory) ->
 
     if RESULTS_HEADER not in completed.stdout:
         tail = _tail(output)
-        download_failed = any(marker in output for marker in DOWNLOAD_FAILURE_MARKERS)
-        if download_failed or completed.returncode != 0:
+        if any(marker in output for marker in DOWNLOAD_FAILURE_MARKERS):
             pytest.skip(
                 "focus-validator could not load the FOCUS 1.4 rule set "
                 f"(network unavailable? rc={completed.returncode}). Output tail:\n{tail}"
             )
-        pytest.fail(f"focus-validator produced no results section:\n{tail}")
+        pytest.fail(f"focus-validator produced no results (rc={completed.returncode}):\n{tail}")
 
     failing = frozenset(match.group(1) for match in FAILING_RULE.finditer(completed.stdout))
     passed = len(PASSING_RULE.findall(completed.stdout))
@@ -183,15 +178,5 @@ def test_only_known_failures(validator_run: ValidatorRun) -> None:
     assert not unexpected, _failure_message(
         "focus-validator reported failures outside the known validator quirks:",
         unexpected,
-        validator_run.output,
-    )
-
-
-def test_only_known_validator_quirks_remain(validator_run: ValidatorRun) -> None:
-    """Phase 1 fixed every Phase 0 failure; only validator rule bugs remain."""
-    unresolved = validator_run.failing - KNOWN_VALIDATOR_QUIRKS
-    assert not unresolved, _failure_message(
-        "FOCUS output still fails rules that are not known validator quirks:",
-        unresolved,
         validator_run.output,
     )

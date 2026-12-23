@@ -297,17 +297,11 @@ class TestDailyRows:
             ]
 
     def test_same_frame_rolls_up_identically_every_time(self) -> None:
-        """Guards the demand-curve determinism bug in the daily rollup.
+        """The rollup must not depend on the order Polars reduces a group in.
 
-        ``_daily_rows`` used to sum ``quantity * hours`` and the two cost
-        products as f64. f64 addition is not associative, so once the hourly
-        addends differed -- which a demand curve makes them do -- Polars'
-        reduction order showed through in the last bit, and two same-seed
-        aggregated runs wrote different Parquet bytes
-        (``TestAggregatedMatchesFull::test_aggregated_output_is_deterministic``
-        catches the full-run symptom). Rolling up one identical frame three
-        times must give identical rows, not merely the same row order; compare
-        exact tuples so a last-bit difference cannot hide inside a tolerance.
+        f64 addition is not associative, so summing unequal hourly addends as
+        floats varies in the last bit between runs. Rows are compared exactly so
+        that such a difference cannot hide inside a tolerance.
         """
         frame = _irregular_interval_frame()
         end = T0.replace(tzinfo=UTC) + timedelta(days=11)
@@ -566,7 +560,8 @@ class TestAggregatedCommitments:
     """Commitment allocation is identical at both fidelities; only rendering differs."""
 
     @pytest.fixture(scope="class")
-    def runs(self, tmp_path_factory: pytest.TempPathFactory) -> tuple[list[dict], list[dict]]:
+    @classmethod
+    def runs(cls, tmp_path_factory: pytest.TempPathFactory) -> tuple[list[dict], list[dict]]:
         """Run the scenario once per fidelity, shared by every test in the class."""
         base = tmp_path_factory.mktemp("aggregated-commitments")
         full = _run_config(base / "full", _aggregation_scenario(), aggregated=False, window_days=1)

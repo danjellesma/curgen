@@ -129,3 +129,28 @@ def test_removed_prices_are_grouped_across_regions() -> None:
     )
     assert verdict.errors == []
     assert verdict.accepted == {"removed": ["ec2.*.m5.*"]}
+
+
+@pytest.mark.parametrize(
+    ("price", "accepted"),
+    [
+        pytest.param(0.109, True, id="small-rise"),
+        pytest.param(0.091, True, id="small-fall"),
+        pytest.param(0.12, False, id="large-rise"),
+        pytest.param(0.08, False, id="large-fall"),
+    ],
+)
+def test_only_moves_beyond_the_limit_need_sign_off(price: float, accepted: bool) -> None:
+    candidate = json.loads(json.dumps(CURRENT))
+    candidate["services"]["ec2"]["us-east-1"]["m5.large"]["hourly_price"] = price
+    changes = pricing_audit.compare_pricing(CURRENT, candidate)
+    assert (pricing_audit.check_changes(changes).errors == []) is accepted
+    signed_off = pricing_audit.check_changes(changes, allow_price_change=["ec2.us-east-1.*"])
+    assert signed_off.errors == []
+
+
+def test_a_price_that_was_zero_needs_sign_off() -> None:
+    """Its relative move is undefined, so it cannot be waved through as small."""
+    old, new = ({"global": {"eks": {"fee": fee}}} for fee in (0, 0.0001))
+    (error,) = pricing_audit.check_changes(pricing_audit.compare_pricing(old, new)).errors
+    assert "'global.eks.fee' (1, for example 0 -> 0.0001)" in error

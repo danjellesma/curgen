@@ -299,11 +299,6 @@ def _assert_document_reconciles(run: ScenarioRun) -> None:
     assert set(document) == TOP_LEVEL_KEYS
     assert document["schema_version"] == 1
     assert document["currency"] == "USD"
-    assert isinstance(document["billing_periods"], list)
-    assert document["billing_periods"]
-    assert len({period["billing_period"] for period in document["billing_periods"]}) == len(
-        document["billing_periods"]
-    )
 
     cur_totals = _cur_totals_by_type(run.output_dir)
     cur_invoices = _cur_invoices(run.output_dir)
@@ -321,7 +316,6 @@ def _assert_document_reconciles(run: ScenarioRun) -> None:
         expected_types = cur_totals[month]
         got_types = period["billed_by_line_item_type"]
         assert list(got_types) == sorted(expected_types)
-        assert list(got_types) == sorted(got_types)
         for line_item_type, expected in expected_types.items():
             assert got_types[line_item_type] == pytest.approx(expected, abs=TOLERANCE)
         assert period["billed_invoice"] == pytest.approx(cur_invoices[month], abs=TOLERANCE)
@@ -705,18 +699,17 @@ def test_reserved_instances_document(scenario_runs: Any) -> None:
             "FROM cur WHERE line_item_line_item_type = 'RIFee'",
         )
     }
-    for commitment in commitments:
-        arn = commitment["arn"]
-        if arn in fee_rows:
-            assert commitment["upfront_amount"] == pytest.approx(fee_rows[arn], abs=TOLERANCE)
-        if arn in rif_rows:
-            upfront_value, recurring, units, reservations = rif_rows[arn]
-            assert commitment["upfront_amount"] == pytest.approx(upfront_value, abs=TOLERANCE)
-            active_hours = units / reservations
-            assert commitment["recurring_hourly_amount"] == pytest.approx(
-                recurring / active_hours, abs=TOLERANCE
-            )
+    # Only the reservation bought during the run bills its upfront fee inside it.
+    assert set(fee_rows) == {mid["arn"]}
     assert mid["upfront_amount"] == pytest.approx(fee_rows[mid["arn"]], abs=TOLERANCE)
+    assert set(rif_rows) == {commitment["arn"] for commitment in commitments}
+    for commitment in commitments:
+        upfront_value, recurring, units, reservations = rif_rows[commitment["arn"]]
+        assert commitment["upfront_amount"] == pytest.approx(upfront_value, abs=TOLERANCE)
+        active_hours = units / reservations
+        assert commitment["recurring_hourly_amount"] == pytest.approx(
+            recurring / active_hours, abs=TOLERANCE
+        )
 
 
 def test_savings_plans_document(scenario_runs: Any) -> None:

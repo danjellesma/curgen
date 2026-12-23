@@ -1,11 +1,9 @@
-"""Ground truth commitment events and hourly checkpoints (WP-12).
+"""Ground truth commitment events and hourly checkpoints.
 
-Ground truth is CURGen's answer key: it explains *why* a cost series moves, not
-only *what* it moved to. Before commitments, the answer key was one record per
-hour. With Reserved Instances and Savings Plans it also has to explain the
-purchase and expiry events that start and end the savings, and its hourly
-totals must be the commitment-aware totals a FinOps consumer reads -- on-demand,
-amortized and billed -- rather than a second, parallel notion of cost.
+Ground truth records *why* a cost series moves, not only *what* it moved to. With
+Reserved Instances and Savings Plans it has to record the purchase and expiry events
+that start and end the savings, and its hourly totals must be the commitment-aware
+totals a FinOps consumer reads: on-demand, amortized and billed.
 
 The tests here assert three things a consumer relies on:
 
@@ -47,7 +45,7 @@ REGION = "us-east-1"
 START = "2024-01-01T00:00:00"
 T0 = datetime(2024, 1, 1, tzinfo=UTC)
 
-#: The keys the uncommitted answer key writes, including the additive
+#: The keys an uncommitted run writes, including the additive
 #: ``demand_variation_cost``.
 ORIGINAL_CHECKPOINT_KEYS = {
     "timestamp",
@@ -375,8 +373,6 @@ class TestCommitmentLifecycleEvents:
         assert ri["term"] == "1yr"
         assert ri["payment_option"] == "Partial Upfront"
         assert ri["cause"] == "scripted_event"
-        assert isinstance(ri["start_time"], str) and ri["start_time"]
-        assert isinstance(ri["end_time"], str) and ri["end_time"]
         assert _timestamp(ri["start_time"]) == T0 + timedelta(hours=2)
         assert _timestamp(ri["end_time"]) > _timestamp(ri["start_time"])
         assert ri["service"] == "ec2"

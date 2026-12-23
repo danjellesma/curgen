@@ -1,4 +1,4 @@
-"""CUR 2.0 rendering of the scenario's ``discount`` block (issue #18).
+"""CUR 2.0 rendering of the scenario's ``discount`` block.
 
 A FinOps tool reconciles gross to net by adding the discount line items back to
 the after-discount amount, so a bill has to satisfy two things at once: every
@@ -72,6 +72,31 @@ def _scenario(
     return ScenarioConfig.model_validate(data)
 
 
+def _commitments(*, sp_hourly: str = "0.1") -> list[dict[str, Any]]:
+    """One Reserved Instance and one Compute Savings Plan, priced without the rate files."""
+    return [
+        {
+            "type": "reserved_instance",
+            "region": REGION,
+            "instance_type": "m5.large",
+            "count": 1,
+            "payment_option": "Partial Upfront",
+            "term": "1yr",
+            "discount_rate": Decimal("0.25"),
+            "name": "ri",
+        },
+        {
+            "type": "savings_plan",
+            "offering_type": "ComputeSavingsPlans",
+            "hourly_commitment": Decimal(sp_hourly),
+            "payment_option": "No Upfront",
+            "term": "1yr",
+            "discount_rate": Decimal("0.1"),
+            "name": "sp",
+        },
+    ]
+
+
 def _run(tmp_path: Path, scenario: ScenarioConfig, name: str = "run") -> pa.Table:
     """Run the scenario with a CUR 2.0 observer and read the emitted rows back."""
     out = tmp_path / name
@@ -88,6 +113,18 @@ def _run(tmp_path: Path, scenario: ScenarioConfig, name: str = "run") -> pa.Tabl
     )
     director.run()
     return read_cur2_table(out)
+
+
+@pytest.fixture(scope="module")
+def plain(tmp_path_factory: pytest.TempPathFactory) -> pa.Table:
+    """The default scenario without a discount."""
+    return _run(tmp_path_factory.mktemp("plain"), _scenario())
+
+
+@pytest.fixture(scope="module")
+def ten_percent(tmp_path_factory: pytest.TempPathFactory) -> pa.Table:
+    """The default scenario with a flat 10% EDP."""
+    return _run(tmp_path_factory.mktemp("ten-percent"), _scenario(discount={"percent": 10}))
 
 
 def _totals(table: pa.Table) -> tuple[float, float]:
@@ -185,11 +222,9 @@ def _assert_reconciles(discounted: pa.Table, plain: pa.Table, rate: float | None
 class TestDiscountedUsageRows:
     """A single-rate EDP over on-demand usage."""
 
-    def test_net_columns_are_the_gross_columns_less_the_rate(self, tmp_path: Path) -> None:
+    def test_net_columns_are_the_gross_columns_less_the_rate(self, ten_percent: pa.Table) -> None:
         """Each ``*_net_*`` column is ``gross * (1 - percent/100)``."""
-        table = _run(tmp_path, _scenario(discount={"percent": 10}))
-
-        charges = _charges(table)
+        charges = _charges(ten_percent)
         assert charges
         for row in charges:
             assert row["line_item_net_unblended_cost"] == pytest.approx(
@@ -198,21 +233,20 @@ class TestDiscountedUsageRows:
             gross_rate = float(row["line_item_unblended_rate"])
             assert row["line_item_net_unblended_rate"] == f"{gross_rate * 0.9:.10f}"
 
-    def test_each_discounted_charge_gets_one_discount_line_item(self, tmp_path: Path) -> None:
+    def test_each_discounted_charge_gets_one_discount_line_item(
+        self, ten_percent: pa.Table
+    ) -> None:
         """There is one ``EdpDiscount`` row per charge, immediately after it."""
-        table = _run(tmp_path, _scenario(discount={"percent": 10}))
-
-        types = table.column("line_item_line_item_type").to_pylist()
+        types = ten_percent.column("line_item_line_item_type").to_pylist()
         assert types.count("EdpDiscount") == types.count("Usage")
         for index, line_item_type in enumerate(types):
             if line_item_type == "EdpDiscount":
                 assert index > 0
                 assert types[index - 1] == "Usage"
 
-    def test_discount_line_item_shape(self, tmp_path: Path) -> None:
+    def test_discount_line_item_shape(self, ten_percent: pa.Table) -> None:
         """The discount row mirrors its charge's identity and bills only the discount."""
-        table = _run(tmp_path, _scenario(discount={"percent": 10}))
-        rows = table.to_pylist()
+        rows = ten_percent.to_pylist()
 
         for index, row in enumerate(rows):
             if row["line_item_line_item_type"] != "EdpDiscount":
@@ -277,29 +311,24 @@ class TestDiscountedUsageRows:
             ):
                 assert row[column] is None, column
 
-    def test_charges_carry_the_discount_amount_and_map(self, tmp_path: Path) -> None:
+    def test_charges_carry_the_discount_amount_and_map(self, ten_percent: pa.Table) -> None:
         """A discounted charge records its saving in both discount columns."""
-        table = _run(tmp_path, _scenario(discount={"percent": 10}))
-
-        for row in _charges(table):
+        for row in _charges(ten_percent):
             expected = -row["line_item_unblended_cost"] * 0.1
             assert row["discount_total_discount"] == pytest.approx(expected)
             assert dict(row["discount"]) == pytest.approx({"edp_discount": expected})
 
-    def test_identity_line_item_ids_stay_unique(self, tmp_path: Path) -> None:
+    def test_identity_line_item_ids_stay_unique(self, ten_percent: pa.Table) -> None:
         """Discount rows get their own ``identity_line_item_id``."""
-        table = _run(tmp_path, _scenario(discount={"percent": 10}))
-
-        ids = table.column("identity_line_item_id").to_pylist()
+        ids = ten_percent.column("identity_line_item_id").to_pylist()
         assert len(set(ids)) == len(ids)
         assert ids == [f"2024-01-{index:09d}" for index in range(1, len(ids) + 1)]
 
-    def test_gross_to_net_reconciliation_adds_up(self, tmp_path: Path) -> None:
+    def test_gross_to_net_reconciliation_adds_up(
+        self, plain: pa.Table, ten_percent: pa.Table
+    ) -> None:
         """Net equals gross, and both are 90% of the same run without a discount."""
-        plain = _run(tmp_path, _scenario(), name="plain")
-        discounted = _run(tmp_path, _scenario(discount={"percent": 10}), name="discounted")
-
-        _assert_reconciles(discounted, plain, 0.10)
+        _assert_reconciles(ten_percent, plain, 0.10)
 
 
 class TestDiscountRates:
@@ -410,31 +439,10 @@ class TestCommitments:
 
     def test_commitment_run_keeps_the_reconciliation(self, tmp_path: Path) -> None:
         """Fees and amortized effective costs are discounted; covered pairs carry no discount row."""
-        commitments = [
-            {
-                "type": "reserved_instance",
-                "region": REGION,
-                "instance_type": "m5.large",
-                "count": 1,
-                "payment_option": "Partial Upfront",
-                "term": "1yr",
-                "discount_rate": Decimal("0.25"),
-                "name": "ri",
-            },
-            {
-                "type": "savings_plan",
-                "offering_type": "ComputeSavingsPlans",
-                "hourly_commitment": Decimal("0.1"),
-                "payment_option": "No Upfront",
-                "term": "1yr",
-                "discount_rate": Decimal("0.1"),
-                "name": "sp",
-            },
-        ]
-        plain = _run(tmp_path, _scenario(commitments=commitments), name="plain")
+        plain = _run(tmp_path, _scenario(commitments=_commitments()), name="plain")
         discounted = _run(
             tmp_path,
-            _scenario(commitments=commitments, discount={"percent": 10}),
+            _scenario(commitments=_commitments(), discount={"percent": 10}),
             name="discounted",
         )
 
@@ -480,31 +488,10 @@ class TestCommitments:
 
     def test_amortized_view_is_discounted_fee_by_fee(self, tmp_path: Path) -> None:
         """The net amortized total is the gross one less the discount, as the commitment SQL reads it."""
-        commitments = [
-            {
-                "type": "reserved_instance",
-                "region": REGION,
-                "instance_type": "m5.large",
-                "count": 1,
-                "payment_option": "Partial Upfront",
-                "term": "1yr",
-                "discount_rate": Decimal("0.25"),
-                "name": "ri",
-            },
-            {
-                "type": "savings_plan",
-                "offering_type": "ComputeSavingsPlans",
-                "hourly_commitment": Decimal("0.1"),
-                "payment_option": "No Upfront",
-                "term": "1yr",
-                "discount_rate": Decimal("0.1"),
-                "name": "sp",
-            },
-        ]
-        plain = _run(tmp_path, _scenario(commitments=commitments), name="plain").to_pylist()
+        plain = _run(tmp_path, _scenario(commitments=_commitments()), name="plain").to_pylist()
         discounted = _run(
             tmp_path,
-            _scenario(commitments=commitments, discount={"percent": 10}),
+            _scenario(commitments=_commitments(), discount={"percent": 10}),
             name="discounted",
         ).to_pylist()
 
@@ -524,27 +511,7 @@ class TestCommitments:
         default -- and the covered hours' amortized effective cost, which *is*
         that fee, must be discounted at 6% too, not at the covered usage's 10%.
         """
-        commitments = [
-            {
-                "type": "reserved_instance",
-                "region": REGION,
-                "instance_type": "m5.large",
-                "count": 1,
-                "payment_option": "Partial Upfront",
-                "term": "1yr",
-                "discount_rate": Decimal("0.25"),
-                "name": "ri",
-            },
-            {
-                "type": "savings_plan",
-                "offering_type": "ComputeSavingsPlans",
-                "hourly_commitment": Decimal("0.05"),
-                "payment_option": "No Upfront",
-                "term": "1yr",
-                "discount_rate": Decimal("0.1"),
-                "name": "sp",
-            },
-        ]
+        commitments = _commitments(sp_hourly="0.05")
         table = _run(
             tmp_path,
             _scenario(
@@ -666,27 +633,20 @@ class TestDailyAggregation:
 class TestNoDiscount:
     """A scenario without a ``discount`` block is untouched."""
 
-    def test_absent_discount_leaves_output_undiscounted(self, tmp_path: Path) -> None:
+    def test_absent_discount_leaves_output_undiscounted(self, plain: pa.Table) -> None:
         """Discount columns stay null, net equals gross, and no discount rows appear."""
-        table = _run(tmp_path, _scenario(hours=6))
-
-        assert table.num_rows > 0
-        assert table.column("discount").null_count == table.num_rows
-        assert table.column("discount_total_discount").null_count == table.num_rows
-        assert not _rows(table, "EdpDiscount")
-        assert not _rows(table, "PrivateRateDiscount")
-        assert table.column("line_item_net_unblended_cost").equals(
-            table.column("line_item_unblended_cost")
+        assert plain.num_rows > 0
+        assert plain.column("discount").null_count == plain.num_rows
+        assert plain.column("discount_total_discount").null_count == plain.num_rows
+        assert not _rows(plain, "EdpDiscount")
+        assert not _rows(plain, "PrivateRateDiscount")
+        assert plain.column("line_item_net_unblended_cost").equals(
+            plain.column("line_item_unblended_cost")
         )
-        assert table.column("line_item_net_unblended_rate").equals(
-            table.column("line_item_unblended_rate")
+        assert plain.column("line_item_net_unblended_rate").equals(
+            plain.column("line_item_unblended_rate")
         )
-        assert _totals(table)[0] == _totals(table)[1]
 
-    def test_a_zero_rate_is_no_discount_at_all(self, tmp_path: Path) -> None:
+    def test_a_zero_rate_is_no_discount_at_all(self, tmp_path: Path, plain: pa.Table) -> None:
         """``percent: 0`` with no overrides produces exactly the undiscounted bill."""
-        plain = _run(tmp_path, _scenario(), name="plain")
-        zero = _run(tmp_path, _scenario(discount={"percent": 0}), name="zero")
-
-        assert zero.num_rows == plain.num_rows
-        assert zero.equals(plain)
+        assert _run(tmp_path, _scenario(discount={"percent": 0})).equals(plain)

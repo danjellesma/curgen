@@ -1,46 +1,12 @@
-"""End-to-end property tests over small, Hypothesis-generated scenarios.
+"""CUR 2.0 and ground truth agree on small generated scenarios.
 
-Builds small-but-valid ``ScenarioConfig`` objects directly in Python (one
-account, an EC2 launch plus a short tail of stop/start/terminate scripted
-events, generated seed/instance count/duration), runs a real
-``FluxDirector`` with ``CUR2Observer`` + ``GroundTruthObserver`` wired the
-way ``tests/test_golden.py``'s module docstring documents (constructing
-``FluxDirector`` directly rather than through the CLI, which nests output
-under a timestamped run dir -- see CONTRIBUTING.md's "Output lives under a
-per-run subdirectory"), and checks cross-stream invariants against the real
-Parquet + ground-truth JSONL output.
+Each example launches EC2 instances and then stops, starts or terminates them at random
+hours. The director ignores an action whose precondition does not hold (starting an instance
+that was never stopped), so the generated events need not form a valid lifecycle.
 
-Every scripted action here (stop/start/terminate) is safe to fire in any
-order and at any point in the resource's lifecycle: director.py's
-stop_instance/start_instance/terminate_instance methods each check the
-resource's current state and return False (logging a warning) rather than
-raising when the precondition isn't met, and select_resources() returns
-"up to count" matches rather than erroring when fewer are available. So
-generated event sequences don't need to model valid EC2 state-machine
-transitions themselves -- an event that turns out to be a no-op (e.g.
-start_instances before anything was ever stopped) is a legitimate, safely
-handled input, not a malformed one.
-
-Ground-truth reconciliation reuses tests/conftest.py's
-``reconstruct_ground_truth_hourly_totals`` and ``_load_ground_truth_records``
-rather than re-deriving them. On this branch,
-tests/test_cross_observer_consistency.py's ``TestCURCostMatchesGroundTruth``
-already reads ``record.get("total_expected_cost", 0.0)`` -- the field
-observers/ground_truth.py's ``on_hour_boundary`` actually writes (see
-ground_truth.py:502) -- and its own inline comment already documents the
-same-hour mapping used below, so that test is not vacuous here (confirmed by
-running it: it populates ``gt_checkpoints`` and passes for real). This
-module still builds its own reconciliation on conftest.py's helpers rather
-than importing that test's inline logic, and the mapping is independently
-re-verified below rather than taken on either test's word.
-
-An ``hourly_checkpoint`` at timestamp T reports the resource fleet's hourly
-cost rate *going forward from* T, which lines up exactly with the CUR row(s)
-whose ``usage_start == T`` (verified by hand: launching a t3.micro at hour 0
-produces a checkpoint at T=00:00 with ``total_expected_cost=0.0`` -- the
-instance is still PENDING, mid-launch-delay -- and the first CUR row appears
-at usage_start=01:00 for $0.0104, matching the checkpoint recorded at
-T=01:00, not the one at T=00:00).
+An ``hourly_checkpoint`` at time T is the cost of the hour starting at T, which is what the
+CUR rows with ``usage_start == T`` bill. A launch at hour 0 therefore has a checkpoint of
+zero at 00:00, while the instance is pending, and its first CUR row at 01:00.
 """
 
 from __future__ import annotations
@@ -145,23 +111,15 @@ def _run_scenario(
 
 
 def _naive(dt: datetime) -> datetime:
-    """line_item_usage_start_date is written tz-aware UTC (see cur2.py's
-    pl.Datetime("us", "UTC") schema); scenario.simulation.start_date and
-    ground-truth timestamps are naive UTC wall-clock. Strip tzinfo so the
-    two are directly comparable (see conftest.py's duckdb_conn fixture,
-    which does the equivalent normalization for the same reason).
-    """
+    """CUR timestamps are aware UTC and ground truth's are naive UTC; make them comparable."""
     return dt.replace(tzinfo=None) if dt.tzinfo is not None else dt
 
 
 @given(scenario=_ec2_scenario(max_duration_hours=48))
 @settings(max_examples=20, deadline=None)
 def test_simulation_invariants_hold(scenario: ScenarioConfig) -> None:
-    """A single generated scenario's CUR/ground-truth output obeys the
-    documented cross-stream invariants: every CUR row's usage window is
-    within the simulation, every CUR resource id is attested in ground
-    truth, no CUR usage is billed at/after a resource's termination, and
-    per-hour CUR totals reconcile with ground truth within 1%.
+    """Usage stays inside the run, belongs to a known resource, stops at termination, and
+    costs what ground truth says, hour by hour.
     """
     with tempfile.TemporaryDirectory() as tmp:
         rows, gt_records = _run_scenario(scenario, Path(tmp))
@@ -169,8 +127,6 @@ def test_simulation_invariants_hold(scenario: ScenarioConfig) -> None:
     sim_start = scenario.simulation.start_date
     sim_end = sim_start + timedelta(hours=scenario.simulation.duration_hours)
 
-    # -- usage_start within the simulation window, and resource-id
-    # -- referential integrity against ground truth.
     cur_resource_ids: set[str] = set()
     cur_cost_by_hour_start: dict[datetime, float] = defaultdict(float)
     for row in rows:
@@ -188,7 +144,6 @@ def test_simulation_invariants_hold(scenario: ScenarioConfig) -> None:
     missing = cur_resource_ids - gt_resource_ids
     assert not missing, f"CUR resource id(s) with no ground-truth state_change record: {missing}"
 
-    # -- no CUR usage billed at/after a resource's termination timestamp.
     terminated_at: dict[str, datetime] = {}
     for rec in gt_records:
         if rec.get("event_type") == "state_change" and rec.get("new_state") == "terminated":
@@ -203,30 +158,18 @@ def test_simulation_invariants_hold(scenario: ScenarioConfig) -> None:
                 f"{usage_start} >= termination time {terminated_at[rid]}"
             )
 
-    # -- per-hour CUR totals reconcile with ground truth within 1% relative.
-    # -- An hourly_checkpoint at T covers the CUR hour with usage_start == T
-    # -- (see module docstring for how that mapping was verified; tolerance
-    # -- carried over from test_cross_observer_consistency).
-    gt_hourly_totals = reconstruct_ground_truth_hourly_totals(gt_records)
-    for checkpoint_ts, gt_cost in gt_hourly_totals.items():
-        cur_cost = cur_cost_by_hour_start.get(checkpoint_ts, 0.0)
-        if gt_cost > 0:
-            assert abs(cur_cost - gt_cost) / gt_cost <= 0.01, (
-                f"hour starting {checkpoint_ts}: CUR total={cur_cost:.6f}, "
-                f"GT expected={gt_cost:.6f}"
-            )
-        else:
-            assert cur_cost == pytest.approx(0.0, abs=1e-6)
+    hourly = reconstruct_ground_truth_hourly_totals(gt_records)
+    assert len(hourly) == scenario.simulation.duration_hours
+    assert set(cur_cost_by_hour_start) <= set(hourly)
+    for hour, expected in hourly.items():
+        assert cur_cost_by_hour_start.get(hour, 0.0) == pytest.approx(expected, abs=1e-9), hour
 
 
 @pytest.mark.slow
 @given(scenario=_ec2_scenario(max_duration_hours=24))
 @settings(max_examples=6, deadline=None)
 def test_same_seed_produces_identical_output(scenario: ScenarioConfig) -> None:
-    """Running the same scenario (same seed) twice produces byte-identical
-    CUR Parquet and ground-truth JSONL -- CURGen's core determinism
-    guarantee (CONTRIBUTING.md's Determinism section).
-    """
+    """The same scenario and seed give the same rows and records."""
     with tempfile.TemporaryDirectory() as tmp_a, tempfile.TemporaryDirectory() as tmp_b:
         rows_a, gt_a = _run_scenario(scenario, Path(tmp_a))
         rows_b, gt_b = _run_scenario(scenario, Path(tmp_b))

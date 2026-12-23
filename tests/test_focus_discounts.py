@@ -1,4 +1,4 @@
-"""FOCUS rendering of a scenario-level EDP or private-pricing discount (issue #18).
+"""FOCUS rendering of a scenario-level EDP or private-pricing discount.
 
 A FinOps tool needs a bill where the net cost differs from the public on-demand cost, so it can
 reconcile gross to net and tell list, discounted and committed spend apart. FOCUS represents a
@@ -153,6 +153,19 @@ def _run(
     return out
 
 
+@pytest.fixture(scope="module")
+def plain(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Two on-demand instances without a discount."""
+    return _run(tmp_path_factory.mktemp("focus"), _scenario(events=[_LAUNCH]), "plain")
+
+
+@pytest.fixture(scope="module")
+def ten_percent(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The same run with a flat 10% discount."""
+    scenario = _scenario(events=[_LAUNCH], discount={"percent": 10})
+    return _run(tmp_path_factory.mktemp("focus"), scenario, "ten-percent")
+
+
 def _connect() -> duckdb.DuckDBPyConnection:
     """A UTC DuckDB connection."""
     con = duckdb.connect()
@@ -248,9 +261,9 @@ class TestSingleRate:
     """A flat percentage moves each usage row to the reduced price."""
 
     @pytest.mark.parametrize("fraction", [0.1, 0.25], ids=["ten", "twenty-five"])
-    def test_totals_and_row_split(self, tmp_path: Path, fraction: float) -> None:
+    def test_totals_and_row_split(self, tmp_path: Path, plain: Path, fraction: float) -> None:
         discount = {"percent": fraction * 100}
-        baseline = _run(tmp_path, _scenario(events=[_LAUNCH]), "baseline")
+        baseline = plain
         discounted = _run(tmp_path, _scenario(events=[_LAUNCH], discount=discount), "discounted")
 
         _assert_scaled(discounted, baseline, fraction)
@@ -291,46 +304,31 @@ class TestSingleRate:
                 float(contracted_unit_price), float(gross_list_unit_price) * (1 - fraction)
             )
 
-    def test_no_credit_rows_are_emitted(self, tmp_path: Path) -> None:
-        plain = _run(tmp_path, _scenario(events=[_LAUNCH]), "plain")
-        discounted = _run(
-            tmp_path, _scenario(events=[_LAUNCH], discount={"percent": 10}), "discounted"
-        )
-        categories = _query(discounted, "SELECT DISTINCT ChargeCategory FROM read_parquet('{f}')")
-        assert {row[0] for row in categories} == {"Usage"}
+    def test_rows_keep_their_count_category_and_identity(
+        self, plain: Path, ten_percent: Path
+    ) -> None:
+        """The discount only reprices: no ``Credit`` row, and nothing else on a row moves."""
+        categories = _query(ten_percent, "SELECT DISTINCT ChargeCategory FROM read_parquet('{f}')")
+        assert categories == [("Usage",)]
 
-        # One row per billed unit of usage, exactly as without a discount.
-        plain_rows, plain_ids = _query(
-            plain, "SELECT count(*), count(DISTINCT InvoiceDetailId) FROM read_parquet('{f}')"
-        )[0]
-        rows, ids = _query(
-            discounted, "SELECT count(*), count(DISTINCT InvoiceDetailId) FROM read_parquet('{f}')"
-        )[0]
-        assert plain_rows > 0
-        assert rows == ids == plain_rows == plain_ids
+        count = "SELECT count(*), count(DISTINCT InvoiceDetailId) FROM read_parquet('{f}')"
+        ((rows, ids),) = _query(ten_percent, count)
+        assert rows == ids > 0
+        assert _query(plain, count) == [(rows, ids)]
 
-    def test_charge_description_and_identity_are_unchanged(self, tmp_path: Path) -> None:
-        plain = _run(tmp_path, _scenario(events=[_LAUNCH]), "plain")
-        discounted = _run(
-            tmp_path, _scenario(events=[_LAUNCH], discount={"percent": 10}), "discounted"
-        )
-        pairs = _query_runs(
-            discounted,
+        ((unchanged,),) = _query_runs(
+            ten_percent,
             plain,
             """
-            SELECT d.ResourceId = b.ResourceId, d.ChargeDescription = b.ChargeDescription,
-                   d.ServiceName = b.ServiceName, d.SubAccountId = b.SubAccountId,
-                   d.ChargePeriodStart = b.ChargePeriodStart,
-                   d.InvoiceDetailId = b.InvoiceDetailId,
-                   d.Tags IS NOT DISTINCT FROM b.Tags
+            SELECT count(*)
             FROM read_parquet('{f}') d
             JOIN read_parquet('{s}') b
-              ON d.InvoiceDetailId = b.InvoiceDetailId
+              USING (InvoiceDetailId, ResourceId, ChargeDescription, ServiceName,
+                     SubAccountId, ChargePeriodStart)
+            WHERE d.Tags IS NOT DISTINCT FROM b.Tags
             """,
         )
-        assert pairs
-        for row in pairs:
-            assert all(row)
+        assert unchanged == rows
 
 
 # ---------------------------------------------------------------------------
@@ -725,37 +723,23 @@ class TestNoDiscount:
             assert row["EffectiveCost"] == row["BilledCost"]
             assert row["ContractedCost"] == row["BilledCost"]
 
-    def test_discounted_readme_describes_the_reduced_prices(self, tmp_path: Path) -> None:
-        discounted = _run(
-            tmp_path, _scenario(events=[_LAUNCH], discount={"percent": 10}), "discounted"
-        )
-        readme = (discounted / "focus" / "README.md").read_text(encoding="utf-8")
-        assert "A discounted charge bills the reduced amount" in readme
-        assert "no `Credit` row is emitted" in readme
-        assert "negotiated discounts" not in readme
-        assert "out of scope" in readme
+    def test_discounted_readme_describes_the_reduced_prices(self, ten_percent: Path) -> None:
+        readme = (ten_percent / "focus" / "README.md").read_text(encoding="utf-8")
+        assert readme == _FOCUS_DISCOUNT_README.format(versions="v1.5")
 
 
 class TestDeterminism:
     """Declaring a discount never introduces randomness or row-order drift."""
 
-    def test_two_runs_are_identical(self, tmp_path: Path) -> None:
-        scenario = _scenario(events=[_LAUNCH], discount={"percent": 10})
-        first = _run(tmp_path, scenario, "first")
-        second = _run(tmp_path, scenario, "second")
-        assert read_focus_table(first).equals(read_focus_table(second))
+    def test_two_runs_are_identical(self, tmp_path: Path, ten_percent: Path) -> None:
+        again = _run(tmp_path, _scenario(events=[_LAUNCH], discount={"percent": 10}), "again")
+        assert read_focus_table(again).equals(read_focus_table(ten_percent))
 
     def test_rendering_in_tiny_chunks_changes_nothing(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ten_percent: Path
     ) -> None:
         """Row numbering must survive a discount even at a one-row chunk size."""
-        scenario = _scenario(events=[_LAUNCH], discount={"percent": 10})
-        whole = _run(tmp_path, scenario, "whole")
         monkeypatch.setattr("curgen.observers.focus._RENDER_CHUNK_ROWS", 1)
-        chunked = _run(tmp_path, scenario, "chunked")
+        chunked = _run(tmp_path, _scenario(events=[_LAUNCH], discount={"percent": 10}), "chunked")
 
-        assert read_focus_table(chunked).equals(read_focus_table(whole))
-        total, distinct = _query(
-            chunked, "SELECT count(*), count(DISTINCT InvoiceDetailId) FROM read_parquet('{f}')"
-        )[0]
-        assert total == distinct
+        assert read_focus_table(chunked).equals(read_focus_table(ten_percent))

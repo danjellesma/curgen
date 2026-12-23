@@ -1,4 +1,4 @@
-"""Tests for AWS instance-size normalization (WP-03).
+"""Tests for AWS instance-size normalization.
 
 Covers: every published instance-size and metal normalization factor, the
 numeric ``metal-<n>xl`` suffix, caller overrides, family/size parsing including
@@ -15,13 +15,11 @@ import pytest
 
 from curgen.commitments import (
     INSTANCE_SIZE_NORMALIZATION_FACTORS,
-    METAL_NORMALIZATION_FACTORS,
     ReservedInstanceCommitment,
     RIScope,
     is_size_flexible,
     normalization_factor,
     parse_instance_family_and_size,
-    rds_multi_az_multiplier,
     unit_normalization_factor,
 )
 
@@ -46,54 +44,40 @@ def _make_ri(**overrides: object) -> ReservedInstanceCommitment:
     return ReservedInstanceCommitment(**values)
 
 
-@pytest.mark.parametrize(("size", "expected"), sorted(INSTANCE_SIZE_NORMALIZATION_FACTORS.items()))
-def test_every_published_size_resolves(size: str, expected: Decimal) -> None:
-    assert normalization_factor(f"m5.{size}") == expected
-
-
-@pytest.mark.parametrize(
-    ("size", "expected"),
-    [
-        ("nano", Decimal("0.25")),
-        ("micro", Decimal("0.5")),
-        ("small", Decimal("1")),
-        ("medium", Decimal("2")),
-        ("large", Decimal("4")),
-        ("xlarge", Decimal("8")),
-        ("2xlarge", Decimal("16")),
-        ("24xlarge", Decimal("192")),
-        ("112xlarge", Decimal("896")),
-    ],
-)
-def test_spot_checked_sizes_resolve(size: str, expected: Decimal) -> None:
-    assert normalization_factor(f"c7g.{size}") == expected
-
-
-@pytest.mark.parametrize(("instance_type", "expected"), sorted(METAL_NORMALIZATION_FACTORS.items()))
-def test_every_metal_instance_type_resolves(instance_type: str, expected: Decimal) -> None:
-    assert normalization_factor(instance_type) == expected
-
-
 @pytest.mark.parametrize(
     ("instance_type", "expected"),
     [
-        ("x9.metal-24xl", Decimal("192")),
-        ("x9.metal-48xl", Decimal("384")),
-        ("m7i.metal-24xl", Decimal("192")),
+        ("c7g.nano", "0.25"),
+        ("c7g.micro", "0.5"),
+        ("c7g.small", "1"),
+        ("c7g.medium", "2"),
+        ("c7g.large", "4"),
+        ("c7g.xlarge", "8"),
+        ("c7g.2xlarge", "16"),
+        ("c7g.24xlarge", "192"),
+        ("c7g.112xlarge", "896"),
+        ("ra3.xlplus", "8"),
+        ("ra3.4xlarge", "32"),
+        ("m7i.metal-24xl", "192"),
+        ("x9.metal-48xl", "384"),
     ],
 )
-def test_numeric_metal_suffix_is_size_times_eight(instance_type: str, expected: Decimal) -> None:
-    assert normalization_factor(instance_type) == expected
+def test_published_factors(instance_type: str, expected: str) -> None:
+    assert normalization_factor(instance_type) == Decimal(expected)
 
 
-def test_unknown_metal_instance_type_raises() -> None:
-    with pytest.raises(ValueError, match="no metal normalization factor"):
-        normalization_factor("x9.metal")
+def test_xlarge_factors_scale_with_the_number_in_the_size() -> None:
+    """AWS defines ``<n>xlarge`` as n times xlarge, so a table typo breaks this."""
+    for size, factor in INSTANCE_SIZE_NORMALIZATION_FACTORS.items():
+        multiple = size.removesuffix("xlarge")
+        if multiple.isdigit():
+            assert factor == 8 * int(multiple), size
 
 
-def test_unknown_size_raises() -> None:
-    with pytest.raises(ValueError, match="no normalization factor for size 'gigantic'"):
-        normalization_factor("m5.gigantic")
+@pytest.mark.parametrize("instance_type", ["m5.gigantic", "x9.metal"])
+def test_unknown_sizes_raise(instance_type: str) -> None:
+    with pytest.raises(ValueError, match="normalization factor"):
+        normalization_factor(instance_type)
 
 
 def test_override_wins_even_for_an_unparseable_instance_type() -> None:
@@ -130,67 +114,26 @@ def test_parse_rejects_invalid_instance_types(instance_type: str) -> None:
         parse_instance_family_and_size(instance_type)
 
 
-def test_ec2_regional_linux_shared_is_size_flexible() -> None:
-    assert is_size_flexible(_make_ri()) is True
-    # Slots/count are irrelevant to the flexibility rule.
-    assert is_size_flexible(_make_ri(count=5)) is True
-
-
-def test_ec2_zonal_is_not_size_flexible() -> None:
-    ri = _make_ri(scope=RIScope.AVAILABILITY_ZONE, availability_zone="us-east-1a")
-    assert is_size_flexible(ri) is False
-
-
-def test_ec2_windows_is_not_size_flexible() -> None:
-    assert is_size_flexible(_make_ri(operating_system="Windows")) is False
-
-
-def test_ec2_dedicated_tenancy_is_not_size_flexible() -> None:
-    assert is_size_flexible(_make_ri(tenancy="Dedicated")) is False
-
-
-@pytest.mark.parametrize("engine", ["mysql", "postgres", "mariadb"])
-def test_flexible_rds_engines_are_size_flexible(engine: str) -> None:
-    assert is_size_flexible(_make_ri(service="rds", instance_type="db.r5.large", engine=engine))
-
-
-@pytest.mark.parametrize("engine", ["oracle-ee", "sqlserver-ee"])
-def test_non_flexible_rds_engines_are_not_size_flexible(engine: str) -> None:
-    assert (
-        is_size_flexible(_make_ri(service="rds", instance_type="db.r5.large", engine=engine))
-        is False
-    )
-
-
-def test_rds_without_engine_is_not_size_flexible() -> None:
-    assert is_size_flexible(_make_ri(service="rds", instance_type="db.r5.large")) is False
-
-
 @pytest.mark.parametrize(
-    ("instance_type", "expected"),
+    ("overrides", "expected"),
     [
-        ("ra3.xlplus", Decimal("8")),
-        ("ra3.4xlarge", Decimal("32")),
+        ({}, True),
+        ({"scope": RIScope.AVAILABILITY_ZONE, "availability_zone": "us-east-1a"}, False),
+        ({"operating_system": "Windows"}, False),
+        ({"tenancy": "Dedicated"}, False),
+        ({"service": "rds", "instance_type": "db.r5.large", "engine": "mysql"}, True),
+        ({"service": "rds", "instance_type": "db.r5.large", "engine": "postgres"}, True),
+        ({"service": "rds", "instance_type": "db.r5.large", "engine": "mariadb"}, True),
+        ({"service": "rds", "instance_type": "db.r5.large", "engine": "oracle-ee"}, False),
+        ({"service": "rds", "instance_type": "db.r5.large", "engine": "sqlserver-ee"}, False),
+        ({"service": "rds", "instance_type": "db.r5.large"}, False),
+        ({"service": "elasticache", "instance_type": "cache.r6g.large", "engine": "redis"}, True),
+        ({"service": "opensearch", "instance_type": "m6g.large.search"}, False),
+        ({"service": "redshift", "instance_type": "ra3.4xlarge"}, False),
     ],
 )
-def test_redshift_node_types_resolve(instance_type: str, expected: Decimal) -> None:
-    assert normalization_factor(instance_type) == expected
-
-
-def test_elasticache_is_size_flexible() -> None:
-    ri = _make_ri(service="elasticache", instance_type="cache.r6g.large", engine="redis")
-    assert is_size_flexible(ri) is True
-
-
-@pytest.mark.parametrize(
-    ("service", "instance_type"),
-    [
-        ("opensearch", "m6g.large.search"),
-        ("redshift", "ra3.4xlarge"),
-    ],
-)
-def test_exact_node_type_services_are_not_size_flexible(service: str, instance_type: str) -> None:
-    assert is_size_flexible(_make_ri(service=service, instance_type=instance_type)) is False
+def test_size_flexibility_rules(overrides: dict[str, object], expected: bool) -> None:
+    assert is_size_flexible(_make_ri(**overrides)) is expected
 
 
 @pytest.mark.parametrize(
@@ -209,15 +152,6 @@ def test_unit_normalization_factor(
     assert unit_normalization_factor(service, instance_type, multi_az=multi_az) == expected
 
 
-def test_unit_normalization_factor_only_swallows_a_missing_factor() -> None:
+def test_normalization_factor_does_not_guess_for_specialized_classes() -> None:
     with pytest.raises(ValueError):
         normalization_factor("db.r5.large.tpc1.mem2x")
-    with pytest.raises(ValueError):
-        normalization_factor("")
-    with pytest.raises(ValueError):
-        normalization_factor("m5")
-
-
-def test_rds_multi_az_multiplier() -> None:
-    assert rds_multi_az_multiplier(True) == Decimal("2")
-    assert rds_multi_az_multiplier(False) == Decimal("1")

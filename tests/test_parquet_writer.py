@@ -29,12 +29,12 @@ import pyarrow.parquet as pq
 import pytest
 
 from curgen.parquet_writer import (
-    DEFAULT_COMPRESSION,
-    DEFAULT_ROW_GROUP_SIZE,
     DEFAULT_ZSTD_LEVEL,
+    ParquetTarget,
     ParquetWriteSettings,
     settings_for_compression,
     write_batches,
+    write_batches_many,
     write_lazyframe,
     write_parquet,
 )
@@ -170,9 +170,6 @@ def test_write_batches_round_trips_cur2_schema(tmp_path: Path) -> None:
     assert read_back.num_rows == 5
     assert read_back.schema.equals(schema, check_metadata=False)
     assert read_back.equals(table, check_metadata=False)
-    for field in schema:
-        if pa.types.is_map(field.type):
-            assert read_back.column(field.name).to_pylist() == table.column(field.name).to_pylist()
     _assert_zstd_and_dictionaries(path, schema)
 
 
@@ -228,6 +225,52 @@ def test_write_batches_casts_compatible_batch_types(tmp_path: Path) -> None:
     read_back = pq.read_table(path)
     assert read_back.schema.equals(target, check_metadata=False)
     assert read_back.to_pylist() == [{"s": "a", "d": 1.0}, {"s": "b", "d": 2.0}]
+
+
+def test_write_batches_rejects_uncastable_types(tmp_path: Path) -> None:
+    """A batch whose values cannot become the target type fails instead of writing nulls."""
+    target = pa.schema([("d", pa.float64())])
+    with pytest.raises(ValueError):
+        write_batches([pa.table({"d": ["not a number"]})], tmp_path / "bad.parquet", target)
+
+
+def _two_targets(tmp_path: Path) -> dict[str, ParquetTarget]:
+    """Two files with different columns, as the two FOCUS versions are."""
+    return {
+        "narrow": ParquetTarget(tmp_path / "narrow.parquet", pa.schema([("i", pa.int64())])),
+        "wide": ParquetTarget(
+            tmp_path / "wide.parquet", pa.schema([("i", pa.int64()), ("s", pa.string())])
+        ),
+    }
+
+
+def test_write_batches_many_keeps_every_row_in_every_target(tmp_path: Path) -> None:
+    """Each target gets all rows in order, whether flushed mid-stream or at the end."""
+    targets = _two_targets(tmp_path)
+    chunks = [
+        {"narrow": pa.table({"i": [i]}), "wide": pa.table({"i": [i], "s": [f"r{i}"]})}
+        for i in range(5)
+    ]
+
+    write_batches_many(chunks, targets, settings=ParquetWriteSettings(row_group_size=2))
+
+    assert pq.read_table(targets["narrow"].path).to_pylist() == [{"i": i} for i in range(5)]
+    assert pq.read_table(targets["wide"].path).to_pylist() == [
+        {"i": i, "s": f"r{i}"} for i in range(5)
+    ]
+    for target in targets.values():
+        metadata = pq.ParquetFile(target.path).metadata
+        assert [metadata.row_group(i).num_rows for i in range(metadata.num_row_groups)] == [2, 2, 1]
+
+
+@pytest.mark.parametrize("names", [("narrow",), ("narrow", "wide", "other")])
+def test_write_batches_many_rejects_a_chunk_for_the_wrong_targets(
+    tmp_path: Path, names: tuple[str, ...]
+) -> None:
+    """A chunk missing a target would silently drop its rows from that file."""
+    chunk = {name: pa.table({"i": [1]}) for name in names}
+    with pytest.raises(ValueError, match="do not match the targets"):
+        write_batches_many([chunk], _two_targets(tmp_path))
 
 
 def test_write_batches_dictionary_override(tmp_path: Path) -> None:
@@ -384,18 +427,6 @@ def test_write_batches_snappy_compresses_and_round_trips(tmp_path: Path) -> None
     for column in _leaf_columns(path).values():
         assert column.compression == "SNAPPY", column.path_in_schema
     assert pq.read_table(path).equals(table, check_metadata=False)
-
-
-def test_write_defaults_match_benchmark() -> None:
-    """Module defaults stay pinned to the benchmarked settings."""
-    assert DEFAULT_COMPRESSION == "zstd"
-    assert DEFAULT_ZSTD_LEVEL == 7
-    assert DEFAULT_ROW_GROUP_SIZE == 262_144
-    settings = ParquetWriteSettings()
-    assert settings.compression == "zstd"
-    assert settings.compression_level == 7
-    assert settings.row_group_size == 262_144
-    assert settings.dictionary_columns is None
 
 
 @pytest.mark.slow

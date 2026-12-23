@@ -7,49 +7,17 @@ routes to the same fact, which makes their agreement checkable:
 
     baseline_total + sum(cost_delta for events up to hour H) == total_expected_cost(H)
 
-``baseline_total`` is recoverable from the output without any new plumbing --
-the director primes ``previous_hour_cost`` with the baseline cost, so the hour-0
-checkpoint's ``cost_delta_from_previous_hour`` is ``total(0) - baseline_total``.
+``baseline_total`` is recoverable from the output: the director primes
+``previous_hour_cost`` with the baseline cost, so the hour-0 checkpoint's
+``cost_delta_from_previous_hour`` is ``total(0) - baseline_total``.
 
-The invariant holds *through the last checkpoint*. Events inside the final hour
-land after it, which is correct rather than a violation: the run ends before
-another boundary arrives, so no later total exists to disagree with. Their cost
-is reconciled independently against the final bill by
-``tests/test_duckdb_reconciliation.py``.
+It catches a priced mutation that never notifies observers, and a delta computed
+from base state instead of ``is_billable()``. Comparing checkpoints with CUR 2.0
+catches neither, because both derive from the same ledger.
 
-This is the guard for a bug class that shipped undetected for a long time.
-``_calculate_cost_delta`` used to decide billability from the base
-``ResourceState`` alone, via a hardcoded ``{RUNNING, ACTIVE}``. That set is
-actually correct about base states -- every service's billable base state is
-one of those two -- so the bug was invisible from base-state reasoning alone.
-What it missed was the sub-state dimension 18 of 20 services also require:
-
-- ``modify_volume`` re-prices without changing billability, so five events in
-  ``ec2_ebs_lifecycle`` recorded a flat ``0.0`` where cost genuinely rose.
-- ``scale_eks_nodegroup`` / ``update_opensearch_domain`` /
-  ``modify_elasticache_cluster`` passed a synthetic ``UPDATING`` state the
-  resource never took, emitting a spurious ``-cost`` that the completing
-  transition never cancelled. A scale cycle permanently lost that cost.
-- ECS services flipped billability (``running_count`` 0 -> desired) with no
-  notification at all, so 25 services in ``production_realistic_full`` billed
-  with no delta recorded anywhere. That single gap was 100% of the residual.
-
-Measured worst-case residual per scenario, before and after the fix:
-
-    scenario                          before      after
-    ec2_ebs_lifecycle                2.972603   0.000000
-    full_lifecycle_test              2.672329   0.000000
-    production_realistic_full       17.068527   0.000000
-    cost_change_detection            0.000000   0.000000
-    mid_size_saas / saas_startup     0.000000   0.000000
-
-The three EC2-only scenarios reconciled even while the bug was live, which is
-exactly why it survived: the existing suite reconciled checkpoints against CUR
-2.0 (both derived from the same ledger, so they agreed) and never reconciled
-the event stream against the checkpoints.
-
-Every non-``slow`` shipped scenario is asserted exact. Scale scenarios are
-marked ``slow`` and run in ``make test``.
+The invariant holds through the last checkpoint. Events inside the final hour
+land after it, and ``tests/test_duckdb_reconciliation.py`` reconciles their cost
+against the bill.
 """
 
 from __future__ import annotations
@@ -68,31 +36,21 @@ from curgen.scenario import load_scenario
 
 SCENARIOS_DIR = Path(__file__).parent.parent / "scenarios"
 
-#: Non-scale scenarios. Every one is asserted to reconcile exactly.
-#: ``large_multi_service`` is included rather than filed under ``scale/``
-#: because it is the only scenario exercising ECS, EKS nodegroup scaling and
-#: OpenSearch updates together -- the transitions whose deltas were wrong.
+#: Every teaching and archetype scenario, found on disk so a new one is covered
+#: without being listed. ``large_multi_service`` is the only scale scenario here:
+#: it alone exercises ECS, EKS node group scaling and OpenSearch updates together.
 SCENARIOS = [
-    "archetypes/mid_size_saas.yaml",
-    "archetypes/saas_startup.yaml",
+    *sorted(
+        path.relative_to(SCENARIOS_DIR).as_posix()
+        for folder in ("archetypes", "teaching")
+        for path in (SCENARIOS_DIR / folder).glob("*.yaml")
+    ),
     "production_realistic_full.yaml",
-    "teaching/attribution_shift.yaml",
-    "teaching/baseline_example.yaml",
-    "teaching/billing_adjustments.yaml",
-    "teaching/consolidated_billing.yaml",
-    "teaching/cost_change_detection.yaml",
-    "teaching/cost_spike_scenarios.yaml",
-    "teaching/ec2_ebs_lifecycle.yaml",
-    "teaching/full_lifecycle_test.yaml",
-    "teaching/multi_account_simple.yaml",
-    "teaching/multi_region.yaml",
-    "teaching/short_lived_resources.yaml",
-    "teaching/simple_lifecycle.yaml",
-    "teaching/spot_instances.yaml",
-    "teaching/stochastic_ec2.yaml",
-    "teaching/stochastic_simple.yaml",
     "scale/large_multi_service.yaml",
 ]
+
+#: Fixed fleets with no events, so nothing ever changes.
+EVENTLESS_SCENARIOS = {"teaching/support_plans.yaml"}
 
 #: Absolute tolerance. Costs are float sums over thousands of hourly rates, so
 #: exact equality is not available; this is ~1e-9 relative on a $200 total and
@@ -196,9 +154,7 @@ def _reconciliation_errors(records: list[dict[str, Any]]) -> list[str]:
 def test_scenario_answer_key_is_sound(scenario_relpath: str, tmp_path: Path) -> None:
     """One run per scenario, three checks on it.
 
-    These were three tests that each re-ran all 17 scenarios. They are one test
-    so each scenario is simulated once (a third of the cost) on every worker
-    layout, and they fail with the same messages.
+    They share one test so that each scenario is simulated once on any worker layout.
     """
     run = _run_scenario(scenario_relpath, tmp_path)
 
@@ -207,7 +163,9 @@ def test_scenario_answer_key_is_sound(scenario_relpath: str, tmp_path: Path) -> 
     # records would pass check 2 while being useless as an answer key.
     shapes = {r.get("event_type") for r in run.records}
     assert "hourly_checkpoint" in shapes, f"{scenario_relpath}: no checkpoints written"
-    assert "state_change" in shapes, f"{scenario_relpath}: no cost_delta records written"
+    assert ("state_change" in shapes) == (scenario_relpath not in EVENTLESS_SCENARIOS), (
+        f"{scenario_relpath}: wrote {shapes}"
+    )
 
     # 2. Per-event deltas integrate to the checkpoint totals:
     # baseline + sum(cost_delta) == total_expected_cost at every hour.
@@ -226,10 +184,8 @@ def test_scenario_answer_key_is_sound(scenario_relpath: str, tmp_path: Path) -> 
     # 3. Every scripted event does what it says. A refused action or a
     # zero-match event means part of the scenario silently did nothing, so the
     # answer key describes a run that did not happen.
-    # Before selectors were scoped to the action's resource type,
-    # large_multi_service alone had 341 refused targets. Pricing fallbacks are
-    # deliberately not asserted: they are a known, tracked gap, not a
-    # scenario authoring error.
+    # Pricing fallbacks are deliberately not asserted: they are a known, tracked
+    # gap, not a scenario authoring error.
     assert run.zero_match_events == [], scenario_relpath
     assert run.refused_actions == [], (
         f"{scenario_relpath}: {len(run.refused_actions)} refused actions, first: "

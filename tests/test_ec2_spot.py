@@ -47,17 +47,20 @@ from curgen.scenario import (
     ScriptedEvent,
     load_scenario,
 )
-from curgen.selector import select_resources
 from curgen.spot import SpotConfig
 from curgen.support import resolve_support
-from curgen.world import WorldState
 
 from .test_ground_truth_reconciliation import _reconciliation_errors
 
 ACCOUNT = "123456789012"
 REGION = "us-east-1"
 START = datetime(2024, 1, 1, tzinfo=UTC)
-M5_RATE = Decimal("0.096")
+_SPOT_M5: dict[str, Any] = {
+    "service": "ec2",
+    "count": 1,
+    "instance_type": "m5.large",
+    "purchase_option": "spot",
+}
 
 
 def _base_raw(
@@ -240,16 +243,7 @@ class TestSpotValidation:
 
     def test_spot_baseline_without_spot_block_is_a_load_error(self) -> None:
         with pytest.raises(ValidationError, match="top-level spot block"):
-            _scenario(
-                baseline=[
-                    {
-                        "service": "ec2",
-                        "count": 1,
-                        "instance_type": "m5.large",
-                        "purchase_option": "spot",
-                    }
-                ]
-            )
+            _scenario(baseline=[_SPOT_M5])
 
     def test_spot_pattern_without_spot_block_is_a_load_error(self) -> None:
         with pytest.raises(ValidationError, match="top-level spot block"):
@@ -270,38 +264,27 @@ class TestSpotValidation:
                 ]
             )
 
-    def test_discount_percent_is_required_and_bounded(self) -> None:
-        with pytest.raises(ValidationError):
-            SpotConfig.model_validate({})
-        with pytest.raises(ValidationError):
-            SpotConfig(discount_percent=0)
-        with pytest.raises(ValidationError):
-            SpotConfig(discount_percent=100)
-        assert SpotConfig(discount_percent=65).discount_percent == 65
-
-    def test_instance_type_overrides_are_bounded(self) -> None:
-        with pytest.raises(ValidationError):
-            SpotConfig(discount_percent=60, instance_types={"m5.large": 0})
-        with pytest.raises(ValidationError):
-            SpotConfig(discount_percent=60, instance_types={"m5.large": 100})
-        with pytest.raises(ValidationError):
-            SpotConfig(discount_percent=60, instance_types={" ": 50})
-        config = SpotConfig(discount_percent=60, instance_types={"m5.large": 70})
-        assert config.discount_fraction("m5.large") == Decimal("0.7")
-        assert config.discount_fraction("m5.xlarge") == Decimal("0.6")
-
-    def test_price_variation_percent_is_bounded(self) -> None:
-        with pytest.raises(ValidationError):
-            SpotConfig(discount_percent=60, price_variation_percent=-1)
-        with pytest.raises(ValidationError):
-            SpotConfig(discount_percent=60, price_variation_percent=50.1)
-        assert (
-            SpotConfig(discount_percent=60, price_variation_percent=50).price_variation_percent
-            == 50
-        )
+    @pytest.mark.parametrize(
+        ("overrides", "field"),
+        [
+            ({"discount_percent": None}, "discount_percent"),
+            ({"discount_percent": 0}, "discount_percent"),
+            ({"discount_percent": 100}, "discount_percent"),
+            ({"instance_types": {"m5.large": 0}}, "instance_types"),
+            ({"instance_types": {"m5.large": 100}}, "instance_types"),
+            ({"instance_types": {" ": 50}}, "instance_types"),
+            ({"price_variation_percent": -1}, "price_variation_percent"),
+            ({"price_variation_percent": 50.1}, "price_variation_percent"),
+        ],
+    )
+    def test_spot_block_bounds(self, overrides: dict[str, Any], field: str) -> None:
+        """A discount of 0 or 100 percent is not a Spot price, for all types or for one."""
+        SpotConfig.model_validate({"discount_percent": 60, "price_variation_percent": 50})
+        with pytest.raises(ValidationError, match=field):
+            SpotConfig.model_validate({"discount_percent": 60, **overrides})
 
     def test_unknown_spot_key_is_an_error(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="unknown_key"):
             ScenarioConfig.model_validate(
                 _base_raw(spot={"discount_percent": 65, "unknown_key": 1})
             )
@@ -343,7 +326,7 @@ class TestSpotValidation:
             )
 
     def test_invalid_purchase_option_is_rejected(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="purchase_option"):
             ScriptedEvent(hour=0, action="launch_instances", purchase_option="reserved")
 
     def test_pattern_action_carries_purchase_option_to_the_event(self) -> None:
@@ -431,31 +414,8 @@ class TestSpotRate:
             availability_zone="us-east-1a",
         )[0]
         assert item.rate == Decimal("0.0288000000")
-
-    def test_spot_usage_type_carries_region_prefix(self, tmp_path: Path) -> None:
-        loader = _platform_loader(tmp_path)
-        config = SpotConfig(discount_percent=65)
-        multiplier = config.price_multiplier(42, "eu-west-1", "m5.large", date(2024, 1, 1))
-        item = loader.price_ec2(
-            region="eu-west-1",
-            instance_type="m5.large",
-            purchase_option="spot",
-            spot_price_multiplier=multiplier,
-            availability_zone="eu-west-1b",
-        )[0]
-        assert item.usage_type == "EU-SpotUsage:m5.large"
-        assert item.operation == "RunInstances:SV002"
-        assert item.on_demand_rate == Decimal("0.1")
-        assert item.rate == Decimal("0.0350000000")
-
-    def test_on_demand_price_is_unchanged(self, tmp_path: Path) -> None:
-        loader = _platform_loader(tmp_path)
-        on_demand = loader.price_ec2(region=REGION, instance_type="m5.large")[0]
-        assert on_demand.rate == Decimal("0.096")
-        assert on_demand.usage_type == "BoxUsage:m5.large"
-        assert on_demand.operation == "RunInstances"
-        assert on_demand.public_on_demand_rate is None
-        assert "spot" not in on_demand.product_attributes
+        # Types without an override keep the block's own discount.
+        assert config.price_multiplier(42, REGION, "m5.xlarge", date(2024, 1, 1)) == Decimal("0.35")
 
     def test_spot_multiplier_is_always_below_on_demand(self) -> None:
         config = SpotConfig(discount_percent=1, price_variation_percent=50)
@@ -466,7 +426,7 @@ class TestSpotRate:
             factor = config.daily_factor(42, REGION, "m5.large", day)
             assert Decimal("0.5") <= factor <= Decimal("1.5"), (day, factor)
 
-    def test_wrong_multiplier_or_missing_multiplier_is_rejected(self) -> None:
+    def test_missing_multiplier_is_rejected(self) -> None:
         loader = PricingLoader()
         with pytest.raises(ValueError, match="spot_price_multiplier"):
             loader.price_ec2(region=REGION, instance_type="m5.large", purchase_option="spot")
@@ -585,69 +545,33 @@ class TestDailyVariation:
         assert first != config.daily_factor(42, REGION, "m5.xlarge", day)
         assert first != config.daily_factor(42, REGION, "m5.large", day + timedelta(days=1))
 
-    def test_zero_variation_is_flat(self) -> None:
-        config = SpotConfig(discount_percent=65)
-        day = date(2024, 1, 15)
-        assert config.daily_factor(42, REGION, "m5.large", day) == Decimal(1)
-        assert config.price_multiplier(42, REGION, "m5.large", day) == Decimal("0.3500000000")
-
-    def test_apply_spot_prices_does_not_touch_world_random_or_other_resources(
-        self, tmp_path: Path
-    ) -> None:
-        scenario = _scenario(spot={"discount_percent": 65, "price_variation_percent": 10})
-        director = FluxDirector(scenario=scenario, output_dir=tmp_path)
-        spot = EC2Resource(
-            id="i-spot",
-            account_id=ACCOUNT,
-            region=REGION,
-            state=ResourceState.RUNNING,
-            created_at=START,
-            instance_type="m5.large",
-            purchase_option="spot",
-            spot_price_multiplier=Decimal("0.35"),
-            spot_price_day="2024-01-01",
-            launch_time=START,
-        )
-        on_demand = EC2Resource(
-            id="i-on-demand",
-            account_id=ACCOUNT,
-            region=REGION,
-            state=ResourceState.RUNNING,
-            created_at=START,
-            instance_type="m5.large",
-            launch_time=START,
-        )
-        director.world.add_resource(spot)
-        director.world.add_resource(on_demand)
-        before_state = director.world.random.getstate()
-        next_day = datetime(2024, 1, 2, tzinfo=UTC)
-        director._apply_spot_prices(next_day)  # noqa: SLF001 - direct unit exercise
-        assert director.world.random.getstate() == before_state
-        config = scenario.spot
-        assert config is not None
-        expected = config.price_multiplier(42, REGION, "m5.large", date(2024, 1, 2))
-        assert spot.spot_price_multiplier == expected
-        assert spot.spot_price_day == "2024-01-02"
-        assert on_demand.spot_price_multiplier is None
-        assert on_demand.purchase_option == "on_demand"
+    def test_daily_variation_does_not_disturb_other_random_choices(self, tmp_path: Path) -> None:
+        """Turning variation on must not change which resources a seed produces."""
+        events = [{"hour": 30, "action": "launch_instances", "count": 2}]
+        ids = []
+        for variation in (0, 10):
+            scenario = _scenario(
+                spot={"discount_percent": 65, "price_variation_percent": variation},
+                baseline=[_SPOT_M5],
+                events=events,
+                duration_hours=36,
+            )
+            director = FluxDirector(scenario=scenario, output_dir=tmp_path / str(variation))
+            director.run()
+            ids.append([resource.id for resource in director.world.get_all_resources()])
+        assert len(ids[0]) == 3
+        assert ids[0] == ids[1]
 
     def test_daily_rate_splits_interval_and_records_spot_price(self, tmp_path: Path) -> None:
         config = SpotConfig(discount_percent=65, price_variation_percent=10)
         scenario = _scenario(
             spot=config.model_dump(),
-            baseline=[
-                {
-                    "service": "ec2",
-                    "count": 1,
-                    "instance_type": "m5.large",
-                    "purchase_option": "spot",
-                }
-            ],
+            baseline=[_SPOT_M5],
             duration_hours=72,
         )
         output = _run(tmp_path, scenario)
         rows = _spot_rows(_cur_rows(output))
-        assert rows
+        assert len(rows) == 72
         by_day: dict[date, set[float]] = {}
         for row in rows:
             day = row["line_item_usage_start_date"].replace(tzinfo=UTC).date()
@@ -683,19 +607,12 @@ class TestDailyVariation:
     def test_no_variation_produces_no_daily_repricing(self, tmp_path: Path) -> None:
         scenario = _scenario(
             spot={"discount_percent": 65},
-            baseline=[
-                {
-                    "service": "ec2",
-                    "count": 1,
-                    "instance_type": "m5.large",
-                    "purchase_option": "spot",
-                }
-            ],
+            baseline=[_SPOT_M5],
             duration_hours=48,
         )
         output = _run(tmp_path, scenario)
         rows = _spot_rows(_cur_rows(output))
-        assert rows
+        assert len(rows) == 48
         assert {row["line_item_unblended_rate"] for row in rows} == {"0.0336000000"}
         assert not [r for r in _gt_records(output) if r.get("cause") == "spot_price"]
 
@@ -753,7 +670,6 @@ class TestInterruption:
         assert director_refusals[0]["resource_id"] in on_demand_ids
 
         interrupted = [r for r in records if r.get("interrupted") is True]
-        assert interrupted
         assert {r["resource_id"] for r in interrupted} == spot_resource_ids
         for record in interrupted:
             assert record["purchase_option"] == "spot"
@@ -762,27 +678,30 @@ class TestInterruption:
             for r in records
             if r.get("event_type") == "state_change" and r.get("resource_id") in spot_resource_ids
         ]
-        assert spot_records
+        assert [r["new_state"] for r in spot_records] == [
+            "pending",
+            "running",
+            "stopping",
+            "terminated",
+        ]
         assert all(r.get("purchase_option") == "spot" for r in spot_records)
         on_demand_records = [
             r
             for r in records
             if r.get("event_type") == "state_change" and r.get("resource_id") in on_demand_ids
         ]
-        assert on_demand_records
+        assert [r["new_state"] for r in on_demand_records] == ["pending", "running"]
         assert all("purchase_option" not in r and "interrupted" not in r for r in on_demand_records)
 
         # No partial-hour billing: the interruption at hour 6 closes the
         # interval at 06:00, so no spot row starts at or after that boundary
         # and the cost delta removes one whole hourly rate.
-        boundary = START + timedelta(hours=6)
         spot_hours = [
             row["line_item_usage_start_date"].replace(tzinfo=UTC)
             for row in _spot_rows(rows)
             if row["line_item_resource_id"] in spot_resource_ids
         ]
-        assert spot_hours
-        assert all(hour < boundary for hour in spot_hours)
+        assert sorted(spot_hours) == [START + timedelta(hours=hour) for hour in range(1, 6)]
         stop_record = next(r for r in spot_records if r["new_state"] == "stopping")
         assert float(stop_record["cost_delta"]) == pytest.approx(
             -float(Decimal("0.0336")), abs=1e-9
@@ -793,12 +712,7 @@ class TestInterruption:
             spot={"discount_percent": 65},
             baseline=[
                 {"service": "ec2", "count": 1, "instance_type": "m5.large"},
-                {
-                    "service": "ec2",
-                    "count": 1,
-                    "instance_type": "m5.large",
-                    "purchase_option": "spot",
-                },
+                _SPOT_M5,
             ],
             events=[
                 {
@@ -815,7 +729,10 @@ class TestInterruption:
             "refused_actions"
         ]
         assert refusals == []
-        assert [r for r in _gt_records(output) if r.get("interrupted") is True]
+        interrupted = {r["resource_id"] for r in _gt_records(output) if r.get("interrupted")}
+        assert interrupted == {
+            row["line_item_resource_id"] for row in _spot_rows(_cur_rows(output))
+        }
 
     def test_interrupt_refuses_a_stopped_spot_instance(self, tmp_path: Path) -> None:
         scenario = _scenario(
@@ -845,14 +762,7 @@ class TestInterruption:
     def test_normal_termination_of_spot_is_not_interrupted(self, tmp_path: Path) -> None:
         scenario = _scenario(
             spot={"discount_percent": 65},
-            baseline=[
-                {
-                    "service": "ec2",
-                    "count": 1,
-                    "instance_type": "m5.large",
-                    "purchase_option": "spot",
-                }
-            ],
+            baseline=[_SPOT_M5],
             events=[{"hour": 2, "action": "terminate_instances", "count": 1, "selector": "all"}],
             duration_hours=4,
         )
@@ -862,39 +772,9 @@ class TestInterruption:
             for r in _gt_records(output)
             if r.get("event_type") == "state_change" and r.get("resource_id", "").startswith("i-")
         ]
-        assert spot_records
+        assert [r["new_state"] for r in spot_records][-1] == "terminated"
         assert all(r.get("purchase_option") == "spot" for r in spot_records)
         assert all("interrupted" not in r for r in spot_records)
-
-    def test_action_target_type_is_ec2(self) -> None:
-        world = WorldState(seed=42)
-        on_demand = EC2Resource(
-            id="i-on",
-            account_id=ACCOUNT,
-            region=REGION,
-            state=ResourceState.RUNNING,
-            created_at=START,
-            instance_type="m5.large",
-            launch_time=START,
-        )
-        spot = EC2Resource(
-            id="i-spot",
-            account_id=ACCOUNT,
-            region=REGION,
-            state=ResourceState.RUNNING,
-            created_at=START,
-            instance_type="m5.large",
-            purchase_option="spot",
-            spot_price_multiplier=Decimal("0.35"),
-            spot_price_day="2024-01-01",
-            launch_time=START,
-        )
-        world.add_resource(on_demand)
-        world.add_resource(spot)
-        selected = select_resources(world, "all", 5, EC2Resource)
-        assert {r.id for r in selected} == {"i-on", "i-spot"}
-        assert [r.id for r in select_resources(world, "purchase_option=spot", 5)] == ["i-spot"]
-        assert [r.id for r in select_resources(world, "purchase_option=on_demand", 5)] == ["i-on"]
 
 
 class TestCurFocusGroundTruthAgreement:
@@ -948,7 +828,6 @@ class TestCurFocusGroundTruthAgreement:
         assert scenario.spot is not None
         config = scenario.spot
         spot_cur = _spot_rows(cur_rows)
-        assert spot_cur
         assert len(spot_cur) == 2 * 48
         expected_rates_by_day = {
             day: _spot_price(config, 42, REGION, "m5.large", day)
@@ -1024,9 +903,7 @@ class TestCurFocusGroundTruthAgreement:
             region="eu-west-1",
         )
         output = _run(tmp_path, scenario, focus=False)
-        spot = _spot_rows(_cur_rows(output))
-        assert spot
-        row = spot[0]
+        row = _spot_rows(_cur_rows(output))[0]
         assert row["line_item_usage_type"] == "EU-SpotUsage:m5.large"
         assert row["line_item_operation"] == "RunInstances:SV002"
         assert row["line_item_availability_zone"] == "eu-west-1b"
@@ -1041,12 +918,7 @@ class TestCommitmentsCoverage:
         scenario = _scenario(
             spot={"discount_percent": 65},
             baseline=[
-                {
-                    "service": "ec2",
-                    "count": 1,
-                    "instance_type": "m5.large",
-                    "purchase_option": "spot",
-                },
+                _SPOT_M5,
                 {"service": "ec2", "count": 1, "instance_type": "m5.large"},
             ],
             commitments=[
@@ -1066,7 +938,7 @@ class TestCommitmentsCoverage:
         output = _run(tmp_path, scenario, focus=False)
         rows = _cur_rows(output)
         spot_rows = _spot_rows(rows)
-        assert spot_rows
+        assert len(spot_rows) == 24
         assert all(row["line_item_line_item_type"] == "Usage" for row in spot_rows)
         for row in spot_rows:
             assert row["savings_plan_savings_plan_a_r_n"] is None
@@ -1074,11 +946,6 @@ class TestCommitmentsCoverage:
 
         # The on-demand baseline is covered, with plan commitment still unused.
         assert any(row["line_item_line_item_type"] == "SavingsPlanCoveredUsage" for row in rows)
-        assert not any(
-            row["line_item_line_item_type"] == "SavingsPlanCoveredUsage"
-            and "SpotUsage:" in str(row["line_item_usage_type"])
-            for row in rows
-        )
 
         # Per hour: on-demand 0.096 (covered) + spot 0.0336 (uncovered).
         eligible = float(Decimal("0.096") + Decimal("0.0336"))
@@ -1087,7 +954,7 @@ class TestCommitmentsCoverage:
             for record in _gt_records(output)
             if record.get("event_type") == "hourly_checkpoint"
         ]
-        assert checkpoints
+        assert len(checkpoints) == 24
         for checkpoint in checkpoints:
             assert float(checkpoint["total_on_demand_cost"]) == pytest.approx(eligible, abs=1e-9)
             expected_coverage = 0.096 / eligible * 100.0
@@ -1128,12 +995,7 @@ class TestRiAndSpIneligibility:
         scenario = _scenario(
             spot={"discount_percent": 65},
             baseline=[
-                {
-                    "service": "ec2",
-                    "count": 1,
-                    "instance_type": "m5.large",
-                    "purchase_option": "spot",
-                },
+                _SPOT_M5,
                 {"service": "ec2", "count": 1, "instance_type": "m5.large"},
             ],
             commitments=[
@@ -1167,17 +1029,12 @@ class TestRiAndSpIneligibility:
         output = _run(tmp_path, scenario, focus=False)
         rows = _cur_rows(output)
         spot_rows = _spot_rows(rows)
-        assert spot_rows
+        assert len(spot_rows) == 4
         for row in spot_rows:
             assert row["line_item_line_item_type"] == "Usage"
             assert row["reservation_reservation_a_r_n"] is None
             assert row["savings_plan_savings_plan_a_r_n"] is None
         assert any(row["line_item_line_item_type"] == "DiscountedUsage" for row in rows)
-        assert not any(
-            row["line_item_line_item_type"] != "Usage"
-            and "SpotUsage:" in str(row["line_item_usage_type"])
-            for row in rows
-        )
         # Spot spend is still in the coverage denominator.
         checkpoint = next(
             record
@@ -1198,21 +1055,14 @@ class TestEdpDiscount:
     def test_edp_discount_nets_spot_costs_in_cur_and_focus(self, tmp_path: Path) -> None:
         scenario = _scenario(
             spot={"discount_percent": 60},
-            baseline=[
-                {
-                    "service": "ec2",
-                    "count": 1,
-                    "instance_type": "m5.large",
-                    "purchase_option": "spot",
-                }
-            ],
+            baseline=[_SPOT_M5],
             discount={"type": "edp", "percent": 10, "services": {"ec2": 20}},
             duration_hours=2,
         )
         output = _run(tmp_path, scenario)
         rows = _cur_rows(output)
-        spot_rows = _spot_rows(rows)
-        assert spot_rows
+        spot_rows = [row for row in _spot_rows(rows) if row["line_item_line_item_type"] == "Usage"]
+        assert len(spot_rows) == 2
         gross = float(Decimal("0.096") * Decimal("0.4"))  # 0.0384
         net = gross * 0.8
         row = spot_rows[0]
@@ -1225,7 +1075,7 @@ class TestEdpDiscount:
             if r["line_item_line_item_type"] == "EdpDiscount"
             and r["line_item_resource_id"] == row["line_item_resource_id"]
         ]
-        assert discount_rows
+        assert len(discount_rows) == 2
         assert float(discount_rows[0]["line_item_unblended_cost"]) == pytest.approx(gross * -0.2)
         assert "SpotUsage:" in str(discount_rows[0]["line_item_usage_type"])
 
@@ -1234,7 +1084,7 @@ class TestEdpDiscount:
             for r in _focus_rows(output)
             if json.loads(str(r["SkuPriceDetails"])).get("x_Spot") == "True"
         ]
-        assert focus_spot
+        assert len(focus_spot) == 2
         for focus_row in focus_spot:
             assert focus_row["PricingCategory"] == "Dynamic"
             assert float(focus_row["ListCost"]) == pytest.approx(gross)
@@ -1249,7 +1099,7 @@ class TestEdpDiscount:
             for record in _gt_records(output)
             if record.get("event_type") == "hourly_checkpoint"
         ]
-        assert checkpoints
+        assert len(checkpoints) == 2
         assert all(
             float(checkpoint["total_expected_cost"]) == pytest.approx(gross, abs=1e-9)
             for checkpoint in checkpoints
@@ -1304,7 +1154,7 @@ class TestSplitCost:
             if "SpotUsage:" in str(r["line_item_usage_type"])
             and r["split_line_item_parent_resource_id"] is None
         ]
-        assert host_rows
+        assert len(host_rows) == 4
         expected_rate = float(Decimal("0.192") * Decimal("0.35"))
         for host in host_rows:
             assert float(host["line_item_unblended_cost"]) == pytest.approx(expected_rate)
@@ -1316,7 +1166,6 @@ class TestSplitCost:
             if r["line_item_product_code"] == "AmazonECS"
             and r["split_line_item_parent_resource_id"] is not None
         ]
-        assert split_rows
         parent_ids = {r["line_item_resource_id"] for r in host_rows}
         assert {r["split_line_item_parent_resource_id"] for r in split_rows} <= parent_ids
 
@@ -1338,7 +1187,8 @@ class TestSplitCost:
             ): float(r["line_item_unblended_cost"])
             for r in host_rows
         }
-        assert set(by_hour) <= set(host_costs)
+        # The tasks are still starting at hour 0, so there is nothing to split yet.
+        assert set(by_hour) == {key for key in host_costs if key[1] > START}
         for key, total in by_hour.items():
             assert total == pytest.approx(host_costs[key], abs=1e-6)
             assert total < 0.192
@@ -1350,14 +1200,7 @@ class TestAggregationAndJobs:
     def test_daily_aggregation_and_jobs_agree(self, tmp_path: Path) -> None:
         base = _scenario(
             spot={"discount_percent": 65, "price_variation_percent": 10},
-            baseline=[
-                {
-                    "service": "ec2",
-                    "count": 1,
-                    "instance_type": "m5.large",
-                    "purchase_option": "spot",
-                }
-            ],
+            baseline=[_SPOT_M5],
             duration_hours=48,
         )
         full_one = _run(tmp_path, base, jobs=1, focus=False, ground_truth=False, name="full1")
@@ -1366,14 +1209,7 @@ class TestAggregationAndJobs:
 
         scenario = _scenario(
             spot={"discount_percent": 65, "price_variation_percent": 10},
-            baseline=[
-                {
-                    "service": "ec2",
-                    "count": 1,
-                    "instance_type": "m5.large",
-                    "purchase_option": "spot",
-                }
-            ],
+            baseline=[_SPOT_M5],
             duration_hours=48,
             aggregation_enabled=True,
             hourly_window_days=1,
@@ -1384,7 +1220,6 @@ class TestAggregationAndJobs:
 
         full_rows = _spot_rows(_cur_rows(full_one))
         agg_rows = _spot_rows(_cur_rows(agg_one))
-        assert agg_rows
         assert len(agg_rows) < len(full_rows)
         assert sum(float(r["line_item_unblended_cost"]) for r in agg_rows) == pytest.approx(
             sum(float(r["line_item_unblended_cost"]) for r in full_rows), abs=1e-9
@@ -1420,14 +1255,7 @@ class TestMonthBoundary:
         config = SpotConfig(discount_percent=65, price_variation_percent=10)
         scenario = _scenario(
             spot=config.model_dump(),
-            baseline=[
-                {
-                    "service": "ec2",
-                    "count": 1,
-                    "instance_type": "m5.large",
-                    "purchase_option": "spot",
-                }
-            ],
+            baseline=[_SPOT_M5],
             start_date="2024-01-31T00:00:00",
             duration_hours=48,
         )
@@ -1440,7 +1268,6 @@ class TestMonthBoundary:
         focus_files = focus_parquet_files(output)
         assert len(focus_files) == 2
         rows = _spot_rows(_cur_rows(output))
-        assert rows
         january = [
             r for r in rows if r["line_item_usage_start_date"].replace(tzinfo=UTC).month == 1
         ]

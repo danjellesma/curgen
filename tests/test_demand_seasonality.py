@@ -33,7 +33,7 @@ from curgen.demand import (
 from curgen.director import FluxDirector
 from curgen.observers.cur2 import CUR2Observer
 from curgen.observers.ground_truth import GroundTruthObserver
-from curgen.scenario import DemandConfig, ScenarioConfig, load_scenario
+from curgen.scenario import DemandConfig, load_scenario
 from tests.test_ground_truth_reconciliation import _reconciliation_errors
 
 #: The scenario seed used by the integration runs.
@@ -133,23 +133,14 @@ class TestSeasonality:
 class TestTrend:
     """Compound growth or decline anchored at the simulation start date."""
 
-    def test_day_zero_is_baseline_and_thirty_days_is_one_month(self) -> None:
-        policy = DemandPolicy(trend_pct_per_month=5.0)
-        run_start = datetime(2024, 1, 1, tzinfo=UTC)
-        assert _factor(policy, _at(date(2024, 1, 1)), run_start) == 1.0
-        assert _factor(policy, _at(date(2024, 1, 31)), run_start) == pytest.approx(1.05)
-        assert _factor(policy, _at(date(2024, 3, 1)), run_start) == pytest.approx(1.05**2)
-
-    def test_negative_trend_declines(self) -> None:
-        policy = DemandPolicy(trend_pct_per_month=-10.0)
-        run_start = datetime(2024, 1, 1, tzinfo=UTC)
-        assert _factor(policy, _at(date(2024, 1, 1)), run_start) == 1.0
-        assert _factor(policy, _at(date(2024, 1, 31)), run_start) == pytest.approx(0.9)
-        assert _factor(policy, _at(date(2024, 3, 1)), run_start) == pytest.approx(0.81)
-
-    def test_zero_trend_is_exactly_one_on_any_date(self) -> None:
-        policy = DemandPolicy(trend_pct_per_month=0.0)
-        assert _factor(policy, _at(date(2024, 7, 19))) == 1.0
+    @pytest.mark.parametrize(("percent", "ratio"), [(5.0, 1.05), (-10.0, 0.9)])
+    def test_day_zero_is_baseline_and_thirty_days_is_one_month(
+        self, percent: float, ratio: float
+    ) -> None:
+        policy = DemandPolicy(trend_pct_per_month=percent)
+        assert _factor(policy, _at(date(2024, 1, 1))) == 1.0
+        assert _factor(policy, _at(date(2024, 1, 31))) == pytest.approx(ratio)
+        assert _factor(policy, _at(date(2024, 3, 1))) == pytest.approx(ratio**2)
 
 
 class TestMonthEnd:
@@ -257,13 +248,7 @@ class TestSeasonalityConfigValidation:
     """Reject seasonality and long-term knobs that would be nonsensical."""
 
     def test_defaults_mean_no_effect(self) -> None:
-        config = DemandConfig()
-        assert config.trend_pct_per_month == 0.0
-        assert config.month_end_factor == 1.0
-        assert config.seasonality.profile == "none"
-        assert config.seasonality.amplitude == 1.0
-        assert config.seasonality.monthly is None
-        policy = config.to_policy()
+        policy = DemandConfig().to_policy()
         assert policy.trend_pct_per_month == 0.0
         assert policy.month_end_factor == 1.0
         assert policy.seasonality == SeasonalityPolicy()
@@ -280,23 +265,23 @@ class TestSeasonalityConfigValidation:
             DemandConfig(seasonality={"monthly": monthly})
 
     def test_unknown_profile_is_rejected(self) -> None:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="profile"):
             DemandConfig(seasonality={"profile": "summer"})
 
     @pytest.mark.parametrize(
-        "kwargs",
-        [
-            {"trend_pct_per_month": -50.1},
-            {"trend_pct_per_month": 100.1},
-            {"month_end_factor": 0.09},
-            {"month_end_factor": 5.1},
-            {"seasonality": {"amplitude": -0.1}},
-            {"seasonality": {"amplitude": 3.1}},
-        ],
+        ("field", "low", "high"),
+        [("trend_pct_per_month", -50, 100), ("month_end_factor", 0.1, 5), ("amplitude", 0, 3)],
     )
-    def test_out_of_range_values_are_rejected(self, kwargs: dict[str, Any]) -> None:
-        with pytest.raises(ValidationError):
-            DemandConfig(**kwargs)
+    def test_bounds(self, field: str, low: float, high: float) -> None:
+        def config(value: float) -> DemandConfig:
+            values = {field: value}
+            return DemandConfig(**({"seasonality": values} if field == "amplitude" else values))
+
+        config(low)
+        config(high)
+        for value in (low - 0.01, high + 0.01):
+            with pytest.raises(ValidationError, match=field):
+                config(value)
 
     def test_unknown_key_is_rejected(self) -> None:
         with pytest.raises(ValidationError):
@@ -324,27 +309,6 @@ class TestSeasonalityConfigValidation:
         assert sqs.month_end_factor == 0.5
         assert sqs.seasonality == SeasonalityPolicy(profile="b2b", monthly=tuple([1.0] * 12))
         assert sqs.seasonality.amplitude == 1.0
-
-    def test_yaml_scenario_loads_the_new_block(self) -> None:
-        scenario = ScenarioConfig.model_validate(
-            {
-                "seed": SEED,
-                "company": "test-company",
-                "simulation": {
-                    "start_date": "2024-01-01T00:00:00Z",
-                    "duration_hours": 24,
-                    "accounts": [{"id": "123456789012", "name": "test", "regions": ["us-east-1"]}],
-                },
-                "scripted_events": [],
-                "demand": {
-                    "trend_pct_per_month": 5,
-                    "month_end_factor": 1.2,
-                    "seasonality": {"profile": "retail", "amplitude": 1.5},
-                },
-            }
-        )
-        assert scenario.demand.trend_pct_per_month == 5.0
-        assert scenario.demand.seasonality.amplitude == 1.5
 
 
 # ---------------------------------------------------------------------------
@@ -571,7 +535,7 @@ class TestLongTermIntegration:
             and record.get("cause") == "demand"
             and record.get("resource_type") == "sqs"
         ]
-        assert len(records) >= RUN_DAYS
+        assert len({record["timestamp"][:10] for record in records}) == RUN_DAYS
         for record in records:
             timestamp = datetime.fromisoformat(record["timestamp"])
             if timestamp.tzinfo is None:

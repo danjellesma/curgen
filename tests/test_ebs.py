@@ -1,638 +1,182 @@
-"""Tests for EBS volume support in CURGen.
+"""EBS: line item prices per volume type, and attaching and detaching volumes.
 
-This module contains unit and integration tests for EBS volume creation,
-attachment, detachment, deletion, pricing, and observer output formats.
+The bill and ground truth over a lifecycle are in test_service_billing.py; refusals
+shared by every service and attribute bounds are in test_service_guards.py.
 """
 
 from __future__ import annotations
 
-import json
-import tempfile
-from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from curgen.cur2_files import read_cur2_table
 from curgen.director import FluxDirector
-from curgen.models import EBSResource, EBSState, ResourceState
-from curgen.observers import (
-    GroundTruthObserver,
-)
-from curgen.observers.cur2 import CUR2Observer
+from curgen.models import EBSResource, EBSState
 from curgen.pricing import PricingLoader
-from curgen.scenario import AccountConfig, ScenarioConfig, SimulationConfig
-from curgen.selector import select_resources
+from tests.service_helpers import (
+    ACCOUNT,
+    REGION,
+    SECONDS_PER_HOUR,
+    assert_line_items,
+    make_director,
+    rates,
+    run_events,
+)
+
+HOURS_PER_MONTH = 730
 
 
-@pytest.fixture
-def pricing_loader() -> PricingLoader:
-    """Create a PricingLoader instance."""
-    return PricingLoader()
-
-
-@pytest.fixture
-def simple_scenario() -> ScenarioConfig:
-    """Create a simple scenario for testing."""
-    return ScenarioConfig(
-        company="TestCorp",
-        simulation=SimulationConfig(
-            start_date=datetime(2024, 1, 1, 0, 0, 0),
-            duration_hours=24,
-            accounts=[
-                AccountConfig(
-                    id="123456789012",
-                    name="Test Account",
-                    regions=["us-east-1"],
-                )
-            ],
-        ),
-        seed=42,
-        scripted_events=[],
+@pytest.mark.parametrize(
+    ("iops", "throughput", "billed_iops", "billed_mbps"),
+    [
+        (3000, 125, 0, 0),
+        (3001, 126, 1, 1),
+        (6000, 325, 3000, 200),
+    ],
+)
+def test_gp3_bills_only_performance_above_the_free_baseline(
+    iops: int, throughput: int, billed_iops: int, billed_mbps: int
+) -> None:
+    """3,000 IOPS and 125 MB/s are included in the gp3 storage price."""
+    loader = PricingLoader()
+    rate = rates(loader, "ebs")["gp3"]
+    assert_line_items(
+        loader.price_ebs("gp3", 730, iops, throughput),
+        [
+            ("EBS:VolumeUsage.gp3", "GB-Mo", 1, rate["gb_month_price"]),
+            (
+                "EBS:VolumeP-IOPS.gp3",
+                "IOPS-Mo",
+                billed_iops / HOURS_PER_MONTH,
+                rate["iops_price_per_month"],
+            ),
+            (
+                "EBS:VolumeP-Throughput.gp3",
+                "MBps-Mo",
+                billed_mbps / HOURS_PER_MONTH,
+                rate["throughput_price_per_mbps_month"],
+            ),
+        ],
     )
 
 
+def test_gp3_without_stated_performance_costs_only_its_storage() -> None:
+    """Leaving IOPS and throughput unset means the free baseline."""
+    loader = PricingLoader()
+    assert loader.get_ebs_hourly_price("gp3", 730) == pytest.approx(
+        rates(loader, "ebs")["gp3"]["gb_month_price"]
+    )
+
+
+@pytest.mark.parametrize(("volume_type", "suffix"), [("io1", "piops"), ("io2", "io2")])
+def test_provisioned_iops_volumes_bill_every_iops(volume_type: str, suffix: str) -> None:
+    """io1 and io2 have no free baseline; io1 keeps its legacy "piops" usage type."""
+    loader = PricingLoader()
+    rate = rates(loader, "ebs")[volume_type]
+    assert_line_items(
+        loader.price_ebs(volume_type, 730, iops=7300),
+        [
+            (f"EBS:VolumeUsage.{suffix}", "GB-Mo", 1, rate["gb_month_price"]),
+            (f"EBS:VolumeP-IOPS.{suffix}", "IOPS-Mo", 10, rate["iops_price_per_month"]),
+        ],
+    )
+
+
+@pytest.mark.parametrize("volume_type", ["gp2", "st1", "sc1"])
+def test_other_volumes_bill_storage_only(volume_type: str) -> None:
+    """IOPS and throughput are not separately priced for these types."""
+    loader = PricingLoader()
+    assert_line_items(
+        loader.price_ebs(volume_type, 1460, iops=6000, throughput=500),
+        [
+            (
+                f"EBS:VolumeUsage.{volume_type}",
+                "GB-Mo",
+                2,
+                rates(loader, "ebs")[volume_type]["gb_month_price"],
+            )
+        ],
+    )
+
+
+def test_storage_product_family(tmp_path: Path) -> None:
+    """EBS rows sit in the Storage family of AmazonEC2, not Compute Instance."""
+    run = run_events(
+        tmp_path,
+        [{"hour": 0, "action": "create_volumes", "volume_type": "gp3", "size_gb": 100}],
+        hours=2,
+    )
+    assert run.cur_rows
+    for row in run.cur_rows:
+        product = dict(row["product"])
+        assert row["product_servicecode"] == product["servicecode"] == "AmazonEC2"
+        assert row["product_product_family"] == product["productFamily"] == "Storage"
+        assert product["volumeType"] == "gp3"
+
+
 @pytest.fixture
-def output_dir() -> Path:
-    """Create a temporary output directory."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        yield Path(tmpdir)
-
-
-class TestEBSPricing:
-    """Tests for EBS volume pricing calculations."""
-
-    def test_gp3_base_price(self, pricing_loader: PricingLoader) -> None:
-        """Test gp3 base price calculation."""
-        # gp3: $0.08/GB-month, 100GB = $8/month = ~$0.01096/hour
-        hourly_price = pricing_loader.get_ebs_hourly_price(
-            volume_type="gp3",
-            size_gb=100,
-            region="us-east-1",
-        )
-        expected = (0.08 * 100) / 730.0
-        assert abs(hourly_price - expected) < 0.0001
-
-    def test_gp3_with_extra_iops(self, pricing_loader: PricingLoader) -> None:
-        """Test gp3 price with provisioned IOPS above baseline."""
-        # gp3: base + 1000 extra IOPS at $0.005/IOPS-month
-        hourly_price = pricing_loader.get_ebs_hourly_price(
-            volume_type="gp3",
-            size_gb=100,
-            iops=4000,  # 1000 over baseline of 3000
-            region="us-east-1",
-        )
-        base_storage = (0.08 * 100) / 730.0
-        extra_iops_cost = (1000 * 0.005) / 730.0
-        expected = base_storage + extra_iops_cost
-        assert abs(hourly_price - expected) < 0.0001
-
-    def test_gp3_with_extra_throughput(self, pricing_loader: PricingLoader) -> None:
-        """Test gp3 price with provisioned throughput above baseline."""
-        # gp3: base + 75 extra MB/s at $0.04/MB/s-month
-        hourly_price = pricing_loader.get_ebs_hourly_price(
-            volume_type="gp3",
-            size_gb=100,
-            throughput=200,  # 75 over baseline of 125
-            region="us-east-1",
-        )
-        base_storage = (0.08 * 100) / 730.0
-        extra_throughput_cost = (75 * 0.04) / 730.0
-        expected = base_storage + extra_throughput_cost
-        assert abs(hourly_price - expected) < 0.0001
-
-    def test_gp2_price(self, pricing_loader: PricingLoader) -> None:
-        """Test gp2 price calculation."""
-        # gp2: $0.10/GB-month, 100GB = $10/month
-        hourly_price = pricing_loader.get_ebs_hourly_price(
-            volume_type="gp2",
-            size_gb=100,
-            region="us-east-1",
-        )
-        expected = (0.10 * 100) / 730.0
-        assert abs(hourly_price - expected) < 0.0001
-
-    def test_io1_price_with_iops(self, pricing_loader: PricingLoader) -> None:
-        """Test io1 price with provisioned IOPS."""
-        # io1: $0.125/GB-month + $0.065/IOPS-month
-        hourly_price = pricing_loader.get_ebs_hourly_price(
-            volume_type="io1",
-            size_gb=100,
-            iops=3000,
-            region="us-east-1",
-        )
-        storage_cost = (0.125 * 100) / 730.0
-        iops_cost = (3000 * 0.065) / 730.0
-        expected = storage_cost + iops_cost
-        assert abs(hourly_price - expected) < 0.0001
-
-    def test_st1_price(self, pricing_loader: PricingLoader) -> None:
-        """Test st1 (throughput optimized HDD) price."""
-        # st1: $0.045/GB-month
-        hourly_price = pricing_loader.get_ebs_hourly_price(
-            volume_type="st1",
-            size_gb=500,
-            region="us-east-1",
-        )
-        expected = (0.045 * 500) / 730.0
-        assert abs(hourly_price - expected) < 0.0001
-
-    def test_sc1_price(self, pricing_loader: PricingLoader) -> None:
-        """Test sc1 (cold HDD) price."""
-        # sc1: $0.015/GB-month
-        hourly_price = pricing_loader.get_ebs_hourly_price(
-            volume_type="sc1",
-            size_gb=500,
-            region="us-east-1",
-        )
-        expected = (0.015 * 500) / 730.0
-        assert abs(hourly_price - expected) < 0.0001
-
-
-class TestEBSVolumeLifecycle:
-    """Tests for EBS volume lifecycle operations."""
-
-    def test_create_volume(
-        self,
-        simple_scenario: ScenarioConfig,
-        output_dir: Path,
-    ) -> None:
-        """Test creating an EBS volume."""
-        director = FluxDirector(scenario=simple_scenario, output_dir=output_dir)
-
-        volume_id = director.create_volume(
-            volume_type="gp3",
-            size_gb=100,
-            account_id="123456789012",
-            region="us-east-1",
-            tags={"Name": "test-volume"},
-        )
-
-        assert volume_id.startswith("vol-")
-        resource = director.world.get_resource(volume_id)
-        assert resource is not None
-        assert isinstance(resource, EBSResource)
-        assert resource.volume_type == "gp3"
-        assert resource.size_gb == 100
-        assert resource.ebs_state == EBSState.CREATING
-        assert resource.tags["Name"] == "test-volume"
-
-    def test_volume_transitions_to_available(
-        self,
-        simple_scenario: ScenarioConfig,
-        output_dir: Path,
-    ) -> None:
-        """Test that volume transitions from CREATING to AVAILABLE."""
-        director = FluxDirector(scenario=simple_scenario, output_dir=output_dir)
-
-        volume_id = director.create_volume(
-            volume_type="gp3",
-            size_gb=100,
-            account_id="123456789012",
-            region="us-east-1",
-        )
-
-        # Run simulation for a short time to allow transition
-        director.env.run(until=60)  # 60 seconds
-
-        resource = director.world.get_resource(volume_id)
-        assert resource is not None
-        assert isinstance(resource, EBSResource)
-        assert resource.ebs_state == EBSState.AVAILABLE
-
-    def test_attach_volume(
-        self,
-        simple_scenario: ScenarioConfig,
-        output_dir: Path,
-    ) -> None:
-        """Test attaching an EBS volume to an EC2 instance."""
-        director = FluxDirector(scenario=simple_scenario, output_dir=output_dir)
-
-        # Create an instance and a volume
-        instance_id = director.launch_instance(
-            instance_type="t3.micro",
-            account_id="123456789012",
-            region="us-east-1",
-        )
-        volume_id = director.create_volume(
-            volume_type="gp3",
-            size_gb=100,
-            account_id="123456789012",
-            region="us-east-1",
-        )
-
-        # Run simulation to let them become ready
-        director.env.run(until=120)
-
-        # Attach the volume
-        result = director.attach_volume(volume_id, instance_id)
-        assert result is True
-
-        volume = director.world.get_resource(volume_id)
-        assert isinstance(volume, EBSResource)
-        assert volume.ebs_state == EBSState.IN_USE
-        assert volume.attached_instance_id == instance_id
-
-    def test_detach_volume(
-        self,
-        simple_scenario: ScenarioConfig,
-        output_dir: Path,
-    ) -> None:
-        """Test detaching an EBS volume from an EC2 instance."""
-        director = FluxDirector(scenario=simple_scenario, output_dir=output_dir)
-
-        # Create and attach
-        instance_id = director.launch_instance(
-            instance_type="t3.micro",
-            account_id="123456789012",
-            region="us-east-1",
-        )
-        volume_id = director.create_volume(
-            volume_type="gp3",
-            size_gb=100,
-            account_id="123456789012",
-            region="us-east-1",
-        )
-        director.env.run(until=120)
-        director.attach_volume(volume_id, instance_id)
-
-        # Detach
-        result = director.detach_volume(volume_id)
-        assert result is True
-
-        volume = director.world.get_resource(volume_id)
-        assert isinstance(volume, EBSResource)
-        assert volume.ebs_state == EBSState.AVAILABLE
-        assert volume.attached_instance_id is None
-
-    def test_delete_volume(
-        self,
-        simple_scenario: ScenarioConfig,
-        output_dir: Path,
-    ) -> None:
-        """Test deleting an EBS volume."""
-        director = FluxDirector(scenario=simple_scenario, output_dir=output_dir)
-
-        volume_id = director.create_volume(
-            volume_type="gp3",
-            size_gb=100,
-            account_id="123456789012",
-            region="us-east-1",
-        )
-        director.env.run(until=60)  # Wait for AVAILABLE
-
-        # Delete
-        result = director.delete_volume(volume_id)
-        assert result is True
-
-        volume = director.world.get_resource(volume_id)
-        assert isinstance(volume, EBSResource)
-        assert volume.ebs_state == EBSState.DELETING
-
-        # Run to complete deletion
-        director.env.run(until=120)
-        assert volume.ebs_state == EBSState.DELETED
-        assert volume.state == ResourceState.TERMINATED
-
-    def test_cannot_delete_attached_volume(
-        self,
-        simple_scenario: ScenarioConfig,
-        output_dir: Path,
-    ) -> None:
-        """Test that attached volumes cannot be deleted."""
-        director = FluxDirector(scenario=simple_scenario, output_dir=output_dir)
-
-        instance_id = director.launch_instance(
-            instance_type="t3.micro",
-            account_id="123456789012",
-            region="us-east-1",
-        )
-        volume_id = director.create_volume(
-            volume_type="gp3",
-            size_gb=100,
-            account_id="123456789012",
-            region="us-east-1",
-        )
-        director.env.run(until=120)
-        director.attach_volume(volume_id, instance_id)
-
-        # Try to delete attached volume
-        result = director.delete_volume(volume_id)
-        assert result is False  # Should fail
-
-
-class TestEBSSelector:
-    """Tests for EBS resource selection."""
-
-    def test_select_by_volume_type(
-        self,
-        simple_scenario: ScenarioConfig,
-        output_dir: Path,
-    ) -> None:
-        """Test selecting volumes by volume type."""
-        director = FluxDirector(scenario=simple_scenario, output_dir=output_dir)
-
-        # Create volumes of different types
-        director.create_volume(
-            volume_type="gp3",
-            size_gb=100,
-            account_id="123456789012",
-            region="us-east-1",
-        )
-        director.create_volume(
-            volume_type="gp2",
-            size_gb=100,
-            account_id="123456789012",
-            region="us-east-1",
-        )
-        director.create_volume(
-            volume_type="gp3",
-            size_gb=200,
-            account_id="123456789012",
-            region="us-east-1",
-        )
-
-        director.env.run(until=60)
-
-        # Select only gp3 volumes
-        selected = select_resources(director.world, "volume_type=gp3", 10)
-        assert len(selected) == 2
-        for resource in selected:
-            assert isinstance(resource, EBSResource)
-            assert resource.volume_type == "gp3"
-
-    def test_select_by_resource_type(
-        self,
-        simple_scenario: ScenarioConfig,
-        output_dir: Path,
-    ) -> None:
-        """Test selecting all EBS resources by resource type."""
-        director = FluxDirector(scenario=simple_scenario, output_dir=output_dir)
-
-        # Create an instance and volumes
-        director.launch_instance(
-            instance_type="t3.micro",
-            account_id="123456789012",
-            region="us-east-1",
-        )
-        director.create_volume(
-            volume_type="gp3",
-            size_gb=100,
-            account_id="123456789012",
-            region="us-east-1",
-        )
-        director.create_volume(
-            volume_type="gp2",
-            size_gb=100,
-            account_id="123456789012",
-            region="us-east-1",
-        )
-
-        director.env.run(until=60)
-
-        # Select only EBS resources
-        selected = select_resources(director.world, "resource_type=ebs", 10)
-        assert len(selected) == 2
-        for resource in selected:
-            assert isinstance(resource, EBSResource)
-
-
-class TestEBSObservers:
-    """Tests for EBS observer output formats."""
-
-    def test_cur_ebs_line_items(
-        self,
-        simple_scenario: ScenarioConfig,
-        output_dir: Path,
-    ) -> None:
-        """Test CUR2 generates EBS line items."""
-        director = FluxDirector(scenario=simple_scenario, output_dir=output_dir)
-        cur_observer = CUR2Observer(
-            output_dir=output_dir,
-            world_state=director.world,
-            pricing_loader=director.pricing_loader,
-            interval_ledger=director.interval_ledger,
-            scenario=simple_scenario,
-        )
-        director.add_observer(cur_observer)
-
-        director.create_volume(
-            volume_type="gp3",
-            size_gb=100,
-            account_id="123456789012",
-            region="us-east-1",
-        )
-
-        # Run for 2 hours to generate CUR entries
-        director.env.process(director._hour_tick_process())
-        director.env.run(until=2 * 3600)
-        director.close_billing_intervals(simple_scenario.simulation.start_date + timedelta(hours=2))
-        cur_observer.finalize()
-
-        # Check CUR2 output
-        table = read_cur2_table(output_dir)
-        assert table.num_rows > 0
-        assert set(table.column("line_item_product_code").to_pylist()) == {"AmazonEC2"}
-        product_maps = table.column("product").to_pylist()
-        assert any(dict(m).get("volumeType") == "gp3" for m in product_maps)
-
-    def test_ebs_rows_bill_under_amazon_ec2(
-        self,
-        simple_scenario: ScenarioConfig,
-        output_dir: Path,
-    ) -> None:
-        """EBS bills under AmazonEC2 with product family Storage, as in AWS (#53a)."""
-        director = FluxDirector(scenario=simple_scenario, output_dir=output_dir)
-        cur_observer = CUR2Observer(
-            output_dir=output_dir,
-            world_state=director.world,
-            pricing_loader=director.pricing_loader,
-            interval_ledger=director.interval_ledger,
-            scenario=simple_scenario,
-        )
-        director.add_observer(cur_observer)
-
-        director.create_volume(
-            volume_type="gp3",
-            size_gb=100,
-            account_id="123456789012",
-            region="us-east-1",
-        )
-
-        director.env.process(director._hour_tick_process())
-        director.env.run(until=2 * 3600)
-        director.close_billing_intervals(simple_scenario.simulation.start_date + timedelta(hours=2))
-        cur_observer.finalize()
-
-        table = read_cur2_table(output_dir)
-        ebs_rows = [row for row in table.to_pylist() if "EBS:" in row["line_item_usage_type"]]
-        assert ebs_rows
-        for row in ebs_rows:
-            assert row["line_item_product_code"] == "AmazonEC2"
-            assert row["product_servicecode"] == "AmazonEC2"
-            assert row["product_product_family"] == "Storage"
-            product_map = dict(row["product"])
-            assert product_map["servicecode"] == "AmazonEC2"
-            assert product_map["productFamily"] == "Storage"
-
-    def test_ground_truth_ebs_cost_tracking(
-        self,
-        simple_scenario: ScenarioConfig,
-        output_dir: Path,
-    ) -> None:
-        """Test ground truth tracks EBS costs."""
-        director = FluxDirector(scenario=simple_scenario, output_dir=output_dir)
-        ground_truth_observer = GroundTruthObserver(
-            output_dir=output_dir,
-            world_state=director.world,
-            pricing_loader=director.pricing_loader,
-        )
-        director.add_observer(ground_truth_observer)
-
-        director.create_volume(
-            volume_type="gp3",
-            size_gb=100,
-            account_id="123456789012",
-            region="us-east-1",
-        )
-
-        # Run for 2 hours
-        director.env.process(director._hour_tick_process())
-        director.env.run(until=2 * 3600)
-        ground_truth_observer.finalize()
-
-        # Check ground truth output
-        gt_files = list((output_dir / "ground_truth").glob("*.jsonl"))
-        assert len(gt_files) > 0
-
-        records = []
-        for line in gt_files[0].read_text().strip().split("\n"):
-            if line:
-                records.append(json.loads(line))
-
-        # Should have state change records for EBS
-        ebs_records = [r for r in records if r.get("resource_type") == "ebs"]
-        assert len(ebs_records) >= 1
-
-
-class TestEBSWithIOPSAndThroughput:
-    """Tests for EBS volumes with provisioned IOPS and throughput."""
-
-    def test_create_gp3_with_custom_iops(
-        self,
-        simple_scenario: ScenarioConfig,
-        output_dir: Path,
-    ) -> None:
-        """Test creating gp3 with custom IOPS."""
-        director = FluxDirector(scenario=simple_scenario, output_dir=output_dir)
-
-        volume_id = director.create_volume(
-            volume_type="gp3",
-            size_gb=100,
-            account_id="123456789012",
-            region="us-east-1",
-            iops=5000,
-            throughput=250,
-        )
-
-        resource = director.world.get_resource(volume_id)
-        assert isinstance(resource, EBSResource)
-        assert resource.iops == 5000
-        assert resource.throughput == 250
-
-    def test_create_io1_with_high_iops(
-        self,
-        simple_scenario: ScenarioConfig,
-        output_dir: Path,
-    ) -> None:
-        """Test creating io1 with high IOPS."""
-        director = FluxDirector(scenario=simple_scenario, output_dir=output_dir)
-
-        volume_id = director.create_volume(
-            volume_type="io1",
-            size_gb=500,
-            account_id="123456789012",
-            region="us-east-1",
-            iops=10000,
-        )
-
-        resource = director.world.get_resource(volume_id)
-        assert isinstance(resource, EBSResource)
-        assert resource.volume_type == "io1"
-        assert resource.iops == 10000
-
-
-class TestEBSDecomposition:
-    """Tests for EBS price decomposition into structured LineItems."""
-
-    def test_price_ebs_gp3_returns_three_line_items(self, pricing_loader: PricingLoader) -> None:
-        """Test that price_ebs returns 3 line items: storage, IOPS, throughput."""
-        from decimal import Decimal
-
-        from curgen.pricing import LineItem
-
-        items = pricing_loader.price_ebs(
-            volume_type="gp3",
-            size_gb=100,
-            iops=4000,
-            throughput=200,
-            region="us-east-1",
-        )
-
-        assert len(items) == 3
-        for item in items:
-            assert isinstance(item, LineItem)
-            assert isinstance(item.quantity, Decimal)
-            assert isinstance(item.rate, Decimal)
-            assert item.cost == item.quantity * item.rate
-
-        storage = items[0]
-        assert storage.usage_type == "EBS:VolumeUsage.gp3"
-        assert storage.quantity == Decimal("100") / Decimal("730")
-        assert storage.cost > Decimal("0")
-
-        iops_item = items[1]
-        assert iops_item.usage_type == "EBS:VolumeP-IOPS.gp3"
-        # 4000 - 3000 baseline = 1000 extra IOPS
-        assert iops_item.quantity == Decimal("1000") / Decimal("730")
-        assert iops_item.cost > Decimal("0")
-
-        throughput_item = items[2]
-        assert throughput_item.usage_type == "EBS:VolumeP-Throughput.gp3"
-        # 200 - 125 baseline = 75 extra MB/s
-        assert throughput_item.quantity == Decimal("75") / Decimal("730")
-        assert throughput_item.cost > Decimal("0")
-
-    def test_price_ebs_gp2_no_iops_returns_zero_iops_and_throughput(
-        self, pricing_loader: PricingLoader
-    ) -> None:
-        """gp2 bills no IOPS or throughput, so only the storage item is emitted."""
-        from decimal import Decimal
-
-        items = pricing_loader.price_ebs(
-            volume_type="gp2",
-            size_gb=100,
-            region="us-east-1",
-        )
-
-        assert len(items) == 1
-        assert items[0].usage_type == "EBS:VolumeUsage.gp2"
-        assert items[0].cost > Decimal("0")
-
-    def test_price_ebs_matches_summing_wrapper(self, pricing_loader: PricingLoader) -> None:
-        """Test that get_ebs_hourly_price equals sum of price_ebs items."""
-        from curgen.pricing import sum_line_items
-
-        items = pricing_loader.price_ebs(
-            volume_type="io1",
-            size_gb=500,
-            iops=10000,
-            region="us-east-1",
-        )
-        wrapper_price = pricing_loader.get_ebs_hourly_price(
-            volume_type="io1",
-            size_gb=500,
-            iops=10000,
-            region="us-east-1",
-        )
-        assert abs(sum_line_items(items) - wrapper_price) < 1e-9
+def attachable(tmp_path: Path) -> tuple[FluxDirector, EBSResource, str]:
+    """An available volume and a running instance."""
+    director = make_director(tmp_path)
+    volume_id = director.create_volume("gp3", 100, ACCOUNT, REGION)
+    instance_id = director.launch_instance("t3.micro", ACCOUNT, REGION)
+    director.env.run(until=SECONDS_PER_HOUR)
+    volume = director.world.get_resource(volume_id)
+    assert isinstance(volume, EBSResource)
+    return director, volume, instance_id
+
+
+def test_attach_and_detach(attachable: tuple[FluxDirector, EBSResource, str]) -> None:
+    """An attached volume cannot be attached again or deleted until it is detached."""
+    director, volume, instance_id = attachable
+
+    assert director.detach_volume(volume.id) is False
+    assert director.attach_volume(volume.id, instance_id)
+    assert (volume.ebs_state, volume.attached_instance_id) == (EBSState.IN_USE, instance_id)
+    assert director.attach_volume(volume.id, instance_id) is False
+    assert director.delete_volume(volume.id) is False
+    assert volume.ebs_state is EBSState.IN_USE
+
+    assert director.detach_volume(volume.id)
+    assert (volume.ebs_state, volume.attached_instance_id) == (EBSState.AVAILABLE, None)
+    assert director.delete_volume(volume.id)
+
+
+def test_attach_needs_an_ec2_instance(attachable: tuple[FluxDirector, EBSResource, str]) -> None:
+    """A missing instance id, or the id of something else, leaves the volume available."""
+    director, volume, _ = attachable
+    for target in ("i-missing", volume.id):
+        assert director.attach_volume(volume.id, target) is False
+        assert (volume.ebs_state, volume.attached_instance_id) == (EBSState.AVAILABLE, None)
+
+
+def test_modify_changes_only_what_is_given(
+    attachable: tuple[FluxDirector, EBSResource, str],
+) -> None:
+    """An attached volume can be resized in place without touching its performance."""
+    director, volume, instance_id = attachable
+    assert director.modify_volume(volume.id, new_iops=4000, new_throughput=300)
+    assert director.attach_volume(volume.id, instance_id)
+    assert director.modify_volume(volume.id, new_size_gb=500)
+    assert (volume.size_gb, volume.iops, volume.throughput) == (500, 4000, 300)
+
+
+@pytest.mark.parametrize(("instances", "attached"), [(0, 0), (2, 3)])
+def test_scripted_attach_spreads_volumes_over_running_instances(
+    instances: int, attached: int, tmp_path: Path
+) -> None:
+    """Three volumes go round-robin; with no instance running each one is refused."""
+    events = [{"hour": 0, "action": "create_volumes", "count": 3, "volume_type": "gp3"}]
+    if instances:
+        events.append({"hour": 0, "action": "launch_instances", "count": instances})
+    events.append(
+        {"hour": 1, "action": "attach_volumes", "count": 3, "selector": "volume_type=gp3"}
+    )
+    director = make_director(tmp_path, events, hours=2)
+    director.run()
+
+    volumes = [r for r in director.world.resources.values() if isinstance(r, EBSResource)]
+    hosts = [v.attached_instance_id for v in volumes if v.attached_instance_id]
+    assert len(hosts) == attached
+    assert len(set(hosts)) == instances
+    assert len(director.refused_actions) == 3 - attached

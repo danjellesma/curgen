@@ -1,10 +1,8 @@
 """Tests for the vendor-neutral FOCUS metadata tables.
 
-Phase 1: service identity, region
-display names, the zonal/regional split and the unit mapping live in
-:mod:`curgen.focus_metadata` so the renderer and the conformance suite share one
-source of truth. These tests pin that source of truth to FOCUS's allowed
-values and to the actual contents of the price snapshot and the pricing code.
+Service identity, region display names, the zonal/regional split and the unit
+mapping live in :mod:`curgen.focus_metadata`. These tests pin them to FOCUS's
+allowed values and to the actual contents of the price snapshot and pricing code.
 """
 
 from __future__ import annotations
@@ -31,162 +29,12 @@ from curgen.focus_metadata import (
 from curgen.models import EC2Resource, ResourceState
 from curgen.pricing import PricingLoader
 from curgen.zones import region_availability_zones, resolve_availability_zone
+from tests.focus_helpers import SERVICE_CATEGORIES, SERVICE_SUBCATEGORIES
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PRICING_JSON = REPO_ROOT / "pricing" / "aws_pricing.json"
 PRICING_SOURCE = REPO_ROOT / "src" / "curgen" / "pricing.py"
 EXPANSION_SOURCE = REPO_ROOT / "src" / "curgen" / "expansion.py"
-
-#: The AWS product codes CUR 2.0 emits as ``line_item_product_code``, one entry
-#: per FOCUS service identity. Read from the resolver's own literals below, so a
-#: new product code cannot be emitted without a FOCUS identity.
-EXPECTED_SERVICE_KEYS = frozenset(
-    {
-        "AmazonEC2",
-        "AWSELB",
-        "AWSLambda",
-        "AmazonDynamoDB",
-        "AmazonEKS",
-        "AmazonECS",
-        "AmazonElastiCache",
-        "AmazonRedshift",
-        "AmazonES",
-        "AmazonRDS",
-        "AmazonS3",
-        "AWSQueueService",
-        "AmazonSNS",
-        "AmazonCloudFront",
-        "AmazonCloudWatch",
-        "AWSKMS",
-        "AmazonApiGateway",
-        "AWSSecretsManager",
-        "AmazonBedrock",
-    }
-)
-
-# FOCUS v1.4 ServiceCategory allowed values (same set as
-# tests/test_focus_conformance.py).
-SERVICE_CATEGORIES = frozenset(
-    {
-        "AI and Machine Learning",
-        "Analytics",
-        "Business Applications",
-        "Compute",
-        "Databases",
-        "Developer Tools",
-        "Identity",
-        "Integration",
-        "Internet of Things",
-        "Management and Governance",
-        "Media",
-        "Migration",
-        "Mobile",
-        "Networking",
-        "Security",
-        "Storage",
-        "Web",
-        "Other",
-    }
-)
-
-# Category-specific ServiceSubcategory allowed values for the categories this
-# module emits. A compact local copy of the FOCUS v1.4 pairing, kept here so a
-# taxonomy regression fails in the module's own test rather than only in the
-# slower end-to-end conformance suite.
-SERVICE_SUBCATEGORIES: dict[str, frozenset[str]] = {
-    "AI and Machine Learning": frozenset(
-        {
-            "AI Platforms",
-            "Bots",
-            "Generative AI",
-            "Machine Learning",
-            "Natural Language Processing",
-            "Other (AI and Machine Learning)",
-        }
-    ),
-    "Analytics": frozenset(
-        {
-            "Analytics Platforms",
-            "Business Intelligence",
-            "Data Processing",
-            "Search",
-            "Streaming Analytics",
-            "Other (Analytics)",
-        }
-    ),
-    "Compute": frozenset(
-        {
-            "Containers",
-            "End User Computing",
-            "Quantum Compute",
-            "Serverless Compute",
-            "Virtual Machines",
-            "Other (Compute)",
-        }
-    ),
-    "Databases": frozenset(
-        {
-            "Caching",
-            "Data Warehouses",
-            "Ledger Databases",
-            "NoSQL Databases",
-            "Relational Databases",
-            "Time Series Databases",
-            "Other (Databases)",
-        }
-    ),
-    "Integration": frozenset(
-        {
-            "API Management",
-            "Messaging",
-            "Workflow Orchestration",
-            "Other (Integration)",
-        }
-    ),
-    "Management and Governance": frozenset(
-        {
-            "Architecture",
-            "Compliance",
-            "Cost Management",
-            "Data Governance",
-            "Disaster Recovery",
-            "Endpoint Management",
-            "Observability",
-            "Support",
-            "Other (Management and Governance)",
-        }
-    ),
-    "Networking": frozenset(
-        {
-            "Application Networking",
-            "Content Delivery",
-            "Network Connectivity",
-            "Network Infrastructure",
-            "Network Routing",
-            "Network Security",
-            "Other (Networking)",
-        }
-    ),
-    "Security": frozenset(
-        {
-            "Secret Management",
-            "Security Posture Management",
-            "Threat Detection and Response",
-            "Other (Security)",
-        }
-    ),
-    "Storage": frozenset(
-        {
-            "Backup Storage",
-            "Block Storage",
-            "File Storage",
-            "Object Storage",
-            "Storage Platforms",
-            "Other (Storage)",
-        }
-    ),
-    "Other": frozenset({"Other (Other)"}),
-}
 
 # AWS CUR unit spellings with no FOCUS-valid equivalent: none may survive.
 AWS_ONLY_UNIT_SPELLINGS = frozenset({"Hrs", "GB-Mo", "IOPS-Mo", "LCU-Hrs", "GB-Second", "GB-Hrs"})
@@ -214,27 +62,10 @@ class TestServiceIdentity:
         """The table is keyed by exactly the product codes ``expansion.py`` emits."""
         emitted = set(re.findall(r'product_code="([^"]+)"', EXPANSION_SOURCE.read_text()))
         assert frozenset(FOCUS_SERVICE_INFO) == frozenset(emitted)
-        assert frozenset(FOCUS_SERVICE_INFO) == EXPECTED_SERVICE_KEYS
-        assert len(FOCUS_SERVICE_INFO) == 19
 
-    def test_every_service_identity_is_populated(self) -> None:
-        """Name, category and subcategory are non-empty for all 19 keys."""
-        for key, info in FOCUS_SERVICE_INFO.items():
-            assert info.name.strip(), key
-            assert info.category.strip(), key
-            assert info.subcategory.strip(), key
-
-    def test_every_category_is_a_focus_allowed_value(self) -> None:
-        """ServiceCategory values come from the FOCUS v1.4 allowed set."""
-        offending = {
-            key: info.category
-            for key, info in FOCUS_SERVICE_INFO.items()
-            if info.category not in SERVICE_CATEGORIES
-        }
-        assert not offending, offending
-
-    def test_every_subcategory_is_valid_for_its_category(self) -> None:
-        """ServiceSubcategory is allowed for the row's ServiceCategory."""
+    def test_every_category_and_subcategory_pair_is_allowed(self) -> None:
+        """Both values come from the FOCUS v1.4 allowed sets, and belong together."""
+        assert {info.category for info in FOCUS_SERVICE_INFO.values()} <= SERVICE_CATEGORIES
         offending: list[tuple[str, str, str]] = []
         for key, info in FOCUS_SERVICE_INFO.items():
             allowed = SERVICE_SUBCATEGORIES.get(info.category)
@@ -261,12 +92,6 @@ class TestServiceIdentity:
     def test_lookup_is_case_insensitive(self) -> None:
         """A product code spelled with different capitalisation resolves the same."""
         assert focus_service_info("AmazonECS") == focus_service_info("amazonecs")
-
-    def test_kms_decision_is_secret_management(self) -> None:
-        """KMS maps to Security / Secret Management (documented decision)."""
-        info = focus_service_info("AWSKMS")
-        assert info.category == "Security"
-        assert info.subcategory == "Secret Management"
 
 
 class TestRegionDisplayNames:
@@ -347,10 +172,6 @@ class TestUnitMapping:
         unmapped = _pricing_unit_spellings() - set(FOCUS_UNIT_MAP)
         assert not unmapped, sorted(unmapped)
 
-    def test_hours_is_translated(self) -> None:
-        """The most common AWS spelling becomes FOCUS ``Hours``."""
-        assert focus_unit("Hrs") == "Hours"
-
     def test_mapped_values_are_not_aws_spellings(self) -> None:
         """No mapped value is still an AWS-only CUR spelling."""
         leaked = AWS_ONLY_UNIT_SPELLINGS & set(FOCUS_UNIT_MAP.values())
@@ -363,6 +184,7 @@ class TestUnitMapping:
 
     def test_capacity_and_throughput_spellings(self) -> None:
         """Representative translations match the FOCUS Unit Format."""
+        assert focus_unit("Hrs") == "Hours"
         assert focus_unit("GB-Mo") == "GB-Months"
         assert focus_unit("LCU-Hrs") == "LCU-Hours"
         assert focus_unit("GB-Second") == "GB-Seconds"

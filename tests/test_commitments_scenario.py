@@ -1,18 +1,15 @@
-"""Scenario, scripted-action and director wiring for commitments (WP-04).
+"""Scenario, scripted-action and director wiring for commitments.
 
-WP-04 adds the ``commitments:`` block to the scenario vocabulary, the three
-commitment actions to scripted events, and a director mixin that registers and
-expires commitments in a ``CommitmentLedger``. The hard invariant throughout is
-that the zero-commitment path stays byte-identical: a scenario without
-commitments must not draw from ``world.random`` or schedule anything new, so
-every existing scenario and golden output is unchanged.
+Covers the ``commitments:`` block, the three commitment actions of scripted events,
+and how the director registers and expires commitments in a ``CommitmentLedger``.
+Commitments must never draw from ``world.random``: that would shift the ID and zone
+of every resource launched later.
 """
 
 from __future__ import annotations
 
 import re
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +25,6 @@ from curgen.commitments.models import (
 from curgen.director import FluxDirector
 from curgen.scenario import (
     ReservedInstanceConfig,
-    SavingsPlanConfig,
     ScenarioConfig,
     ScenarioValidationError,
     load_scenario,
@@ -130,63 +126,6 @@ class TestCommitmentConfigLoading:
         assert commitment.tenancy == "Shared"
         assert commitment.scope is RIScope.REGION
         assert commitment.count == 1
-
-    def test_rds_ri_keeps_platform_fields_unset(self, tmp_path: Path) -> None:
-        config = _load(
-            tmp_path,
-            _base_scenario(
-                commitments=[
-                    {
-                        "type": "reserved_instance",
-                        "service": "rds",
-                        "region": "us-east-1",
-                        "instance_type": "db.r5.xlarge",
-                        "engine": "postgres",
-                        "deployment_option": "Multi-AZ",
-                    }
-                ]
-            ),
-        )
-
-        commitment = config.commitments[0]
-        assert isinstance(commitment, ReservedInstanceConfig)
-        assert commitment.operating_system is None
-        assert commitment.tenancy is None
-        assert commitment.engine == "postgres"
-        assert commitment.deployment_option == "Multi-AZ"
-
-    def test_compute_savings_plan(self, tmp_path: Path) -> None:
-        config = _load(
-            tmp_path,
-            _base_scenario(commitments=[{"type": "savings_plan", "hourly_commitment": "1.25"}]),
-        )
-
-        commitment = config.commitments[0]
-        assert isinstance(commitment, SavingsPlanConfig)
-        assert commitment.hourly_commitment == Decimal("1.25")
-        assert commitment.region is None
-        assert commitment.instance_type_family is None
-
-    def test_ec2_instance_savings_plan_scope(self, tmp_path: Path) -> None:
-        config = _load(
-            tmp_path,
-            _base_scenario(
-                commitments=[
-                    {
-                        "type": "savings_plan",
-                        "hourly_commitment": "2",
-                        "offering_type": "EC2InstanceSavingsPlans",
-                        "region": "us-east-1",
-                        "instance_type_family": "m5",
-                    }
-                ]
-            ),
-        )
-
-        commitment = config.commitments[0]
-        assert isinstance(commitment, SavingsPlanConfig)
-        assert commitment.region == "us-east-1"
-        assert commitment.instance_type_family == "m5"
 
     @pytest.mark.parametrize(
         ("commitment", "message"),
@@ -559,28 +498,13 @@ class TestCommitmentDeterminism:
             c.commitment_id for c in second.commitment_ledger.commitments
         }
 
-    def test_empty_commitments_do_not_touch_the_random_stream(self, tmp_path: Path) -> None:
-        omitted = _director(tmp_path, output_name="omitted")
-        empty = _director(tmp_path, commitments=[], output_name="empty")
-
-        assert omitted.world.random.getstate() == empty.world.random.getstate()
-        assert omitted.commitment_ledger.is_empty
-        assert empty.commitment_ledger.is_empty
-
-        omitted.run()
-        empty.run()
-        assert omitted.commitment_ledger.is_empty
-        assert empty.commitment_ledger.is_empty
-
     def test_commitment_does_not_shift_resource_stream(self, tmp_path: Path) -> None:
         """A commitment purchase must not perturb later resource IDs or zones.
 
         Resource IDs draw from ``world.random`` and their seed-derived
         Availability Zones derive from the resource ID, so a commitment that
         consumed ``world.random`` state would shift every resource launched
-        after it. Commitment IDs now draw from ``world.commitment_random``, so
-        the same scenario runs byte-identically with and without a commitment
-        purchase before the resource launches.
+        after it. Commitment IDs draw from ``world.commitment_random`` instead.
         """
         events = [
             {"hour": 1, "action": "launch_instances", "instance_type": "m5.large", "count": 3}

@@ -1,12 +1,11 @@
-"""Contract tests for scenarios/presets/catalog.yaml and the presets it lists.
+"""The preset catalog's figures and entries match the presets it lists.
 
-The catalog's spend figures are promises to users, so each one is re-measured from a real run.
-Parsing uses pyyaml directly so this file does not depend on the CLI's preset loader.
+The spend and resource counts are promises to users, so each is re-measured from a real
+run. The catalog is parsed with pyyaml so this file does not depend on the CLI's loader.
 """
 
+import json
 import re
-import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +13,7 @@ import pyarrow.compute as pc
 import pytest
 import yaml
 
+from curgen.cli import run_simulation
 from curgen.cur2_files import read_cur2_table
 from curgen.scenario import load_scenario
 
@@ -30,72 +30,21 @@ REQUIRED_KEYS = {
     "monthly_spend_usd",
     "resources",
 }
-EXPECTED_NAMES = {
-    "solo",
-    "startup",
-    "small",
-    "medium",
-    "large",
-    "enterprise",
-    "serverless",
-    "kubernetes",
-    "data-platform",
-    "cost-spike",
-    "ai-app",
-}
-FAST_PRESETS = ["solo", "startup", "small", "ai-app"]
-SLOW_PRESETS = sorted(EXPECTED_NAMES - set(FAST_PRESETS))
-SPEND_TOLERANCE = 0.15
+FAST_PRESETS = {"solo", "startup", "small", "ai-app", "data-platform", "cost-spike"}
+#: The catalog rounds to two significant figures, which moves a figure by at most 5%.
+SPEND_TOLERANCE = 0.05
 
 
 def _catalog() -> list[dict[str, Any]]:
-    with CATALOG_PATH.open() as f:
-        entries: list[dict[str, Any]] = yaml.safe_load(f)["presets"]
+    entries: list[dict[str, Any]] = yaml.safe_load(CATALOG_PATH.read_text())["presets"]
     return entries
 
 
-def _entry(name: str) -> dict[str, Any]:
-    return next(e for e in _catalog() if e["name"] == name)
-
-
-def _measured_spend(name: str, tmp_path: Path) -> float:
-    """Run a preset under --strict and return its total unblended cost."""
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "curgen.cli",
-            "run",
-            "--scenario",
-            str(PRESETS_DIR / _entry(name)["file"]),
-            "--output",
-            str(tmp_path),
-            "--strict",
-            "--no-ground-truth",
-            "-q",
-        ],
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stderr[-2000:]
-    run_dir = next(p for p in tmp_path.iterdir() if p.is_dir())
-    table = read_cur2_table(run_dir, columns=["line_item_unblended_cost"])
-    return float(pc.sum(table["line_item_unblended_cost"]).as_py())
-
-
-def _assert_spend_matches_catalog(name: str, tmp_path: Path) -> None:
-    catalogued = _entry(name)["monthly_spend_usd"]
-    measured = _measured_spend(name, tmp_path)
-    assert abs(measured - catalogued) <= SPEND_TOLERANCE * catalogued, (
-        f"{name}: measured ${measured:,.0f} is more than 15% from the catalog's ${catalogued:,}"
-    )
-
-
 class TestCatalogContract:
-    def test_names_are_unique_and_complete(self) -> None:
-        names = [e["name"] for e in _catalog()]
-        assert len(names) == len(set(names))
-        assert set(names) == EXPECTED_NAMES
+    def test_every_preset_file_is_listed_once(self) -> None:
+        on_disk = sorted(p.name for p in PRESETS_DIR.glob("*.yaml") if p != CATALOG_PATH)
+        assert sorted(e["file"] for e in _catalog()) == on_disk
+        assert len({e["name"] for e in _catalog()}) == len(on_disk)
 
     @pytest.mark.parametrize("entry", _catalog(), ids=lambda e: e["name"])
     def test_entry_matches_contract(self, entry: dict[str, Any]) -> None:
@@ -104,21 +53,11 @@ class TestCatalogContract:
         assert isinstance(entry["team"], str) and entry["team"]
         assert isinstance(entry["summary"], str) and entry["summary"]
         assert entry["duration_days"] == 30
-        assert isinstance(entry["resources"], int) and entry["resources"] > 0
+        scenario = load_scenario(str(PRESETS_DIR / entry["file"]))
+        assert scenario.simulation.duration_hours == entry["duration_days"] * 24
         spend = entry["monthly_spend_usd"]
         assert isinstance(spend, int) and spend > 0
         assert float(f"{spend:.2g}") == spend, "spend must be rounded to 2 significant figures"
-
-    @pytest.mark.parametrize("entry", _catalog(), ids=lambda e: e["name"])
-    def test_file_exists_and_loads(self, entry: dict[str, Any]) -> None:
-        path = PRESETS_DIR / entry["file"]
-        assert path.is_file()
-        scenario = load_scenario(str(path))
-        assert scenario.simulation.duration_hours == entry["duration_days"] * 24
-
-    def test_every_preset_file_is_listed(self) -> None:
-        on_disk = {p.name for p in PRESETS_DIR.glob("*.yaml")} - {"catalog.yaml"}
-        assert on_disk == {e["file"] for e in _catalog()}
 
     @pytest.mark.parametrize("entry", _catalog(), ids=lambda e: e["name"])
     def test_file_opens_with_a_comment_saying_who_it_models(self, entry: dict[str, Any]) -> None:
@@ -127,12 +66,32 @@ class TestCatalogContract:
         assert re.match(r"# Who: ", head[1])
 
 
-class TestSpendMatchesCatalog:
-    @pytest.mark.parametrize("name", FAST_PRESETS)
-    def test_fast_preset(self, name: str, tmp_path: Path) -> None:
-        _assert_spend_matches_catalog(name, tmp_path)
+@pytest.mark.parametrize(
+    "entry",
+    [
+        pytest.param(e, id=e["name"], marks=() if e["name"] in FAST_PRESETS else pytest.mark.slow)
+        for e in _catalog()
+    ],
+)
+def test_measured_run_matches_catalog(entry: dict[str, Any], tmp_path: Path) -> None:
+    """A clean ``--strict`` run costs and creates what the catalog promises.
 
-    @pytest.mark.slow
-    @pytest.mark.parametrize("name", SLOW_PRESETS)
-    def test_slow_preset(self, name: str, tmp_path: Path) -> None:
-        _assert_spend_matches_catalog(name, tmp_path)
+    Daily rows total the same as hourly ones and render in about half the time.
+    """
+    code = run_simulation(
+        str(PRESETS_DIR / entry["file"]),
+        str(tmp_path),
+        fidelity="aggregated",
+        strict=True,
+        ground_truth=False,
+        progress=False,
+        quiet=True,
+    )
+    assert code == 0
+    (run_dir,) = tmp_path.iterdir()
+
+    manifest = json.loads((run_dir / "manifest.json").read_text())
+    assert manifest["total_resources_created"] == entry["resources"]
+    costs = read_cur2_table(run_dir, columns=["line_item_unblended_cost"])
+    spend = float(pc.sum(costs["line_item_unblended_cost"]).as_py())
+    assert spend == pytest.approx(entry["monthly_spend_usd"], rel=SPEND_TOLERANCE)

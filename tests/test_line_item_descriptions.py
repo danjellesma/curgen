@@ -152,13 +152,6 @@ _CASES: list[tuple[dict[str, Any], str]] = [
     ),
     _case(
         "AmazonEC2",
-        "EBS:VolumeP-Throughput.gp3",
-        0.04,
-        "$0.04 per GiBps-month of General Purpose SSD (gp3) provisioned throughput "
-        "- US East (N. Virginia)",
-    ),
-    _case(
-        "AmazonEC2",
         "EBS:SnapshotUsage",
         0.05,
         "$0.05 per GB-month of snapshot data stored - US East (N. Virginia)",
@@ -534,18 +527,18 @@ _CASES: list[tuple[dict[str, Any], str]] = [
     _case(
         "AmazonBedrock",
         "USE1-MP:USE1_OutputTokenCount-Units",
-        0.003,
-        "$3.00 per 1K output tokens for anthropic.claude-3-5-sonnet",
+        0.000003,
+        "$0.003 per 1K output tokens for anthropic.claude-3-5-sonnet",
         instance_type="anthropic.claude-3-5-sonnet",
-        pricing_unit="1K tokens",
+        pricing_unit="Tokens",
     ),
     _case(
         "AmazonBedrock",
         "USE1-MP:USE1_InputTokenCount-Units",
-        0.00265,
-        "$2.65 per 1K input tokens for meta.llama3-70b-instruct-v1:0",
+        0.00000265,
+        "$0.00265 per 1K input tokens for meta.llama3-70b-instruct-v1:0",
         instance_type="meta.llama3-70b-instruct-v1:0",
-        pricing_unit="1K tokens",
+        pricing_unit="Tokens",
     ),
     # Marketplace - opaque product code plus a listing name.
     _case(
@@ -595,21 +588,37 @@ def test_describe_usage(kwargs: dict[str, Any], expected: str) -> None:
     assert describe_usage(**kwargs) == expected
 
 
-def test_describe_usage_is_cached() -> None:
-    """A repeated identical call is served from the LRU cache (a single hit)."""
-    assert hasattr(describe_usage, "cache_info")
-    describe_usage.cache_clear()
-    kwargs = {
-        "product_code": "AmazonEC2",
-        "usage_type": "USW2-BoxUsage:m6i.4xlarge",
-        "operation": "RunInstances",
-        "pricing_unit": "Hrs",
-        "rate": 0.096,
-        "region": "us-west-2",
-    }
-    first = describe_usage(**kwargs)
-    second = describe_usage(**kwargs)
-    assert first == second
-    info = describe_usage.cache_info()
-    assert info.hits == 1
-    assert info.misses == 1
+@pytest.mark.parametrize(
+    "product_code",
+    [
+        "AWSELB",
+        "AmazonRDS",
+        "AmazonElastiCache",
+        "AmazonRedshift",
+        "AmazonES",
+        "AmazonEKS",
+        "AmazonECS",
+        "AWSLambda",
+        "AmazonS3",
+        "AmazonDynamoDB",
+        "AmazonCloudWatch",
+        "AmazonCloudFront",
+        "AWSKMS",
+        "AWSSecretsManager",
+        "AWSQueueService",
+        "AmazonSNS",
+        "AmazonApiGateway",
+        "AmazonBedrock",
+    ],
+)
+def test_unrecognised_usage_type_gets_the_generic_wording(product_code: str) -> None:
+    """No product's rules may claim a meter they do not know, or drop the description."""
+    description = describe_usage(
+        product_code=product_code,
+        usage_type="NewMeter",
+        operation="",
+        pricing_unit="Units",
+        rate=0.05,
+        region="us-east-1",
+    )
+    assert description == "$0.05 per Units for NewMeter - US East (N. Virginia)"

@@ -1,10 +1,7 @@
-"""Shared helpers for the FOCUS conformance and column-coverage suites.
+"""Shared FOCUS test support: the scenario runner and the v1.4 allowed values.
 
-Both suites describe the post-Phase-1 target state and run the same scenario matrix through
-``curgen run --focus`` in a subprocess, exactly as ``tests/test_cli_focus.py``
-does. Keeping the runner here avoids duplicating the subprocess contract (and
-the output-path conventions) across the two modules. A plain ``--focus`` writes
-the latest spec version, v1.5.
+Scenarios run through ``curgen run --focus`` in a subprocess, exactly as a user
+runs them. A plain ``--focus`` writes the latest spec version, v1.5.
 """
 
 from __future__ import annotations
@@ -30,6 +27,129 @@ CONSOLIDATED_BILLING_SCENARIO = (
 SCENARIOS: dict[str, Path] = {
     "full_lifecycle": FULL_LIFECYCLE_SCENARIO,
     "consolidated_billing": CONSOLIDATED_BILLING_SCENARIO,
+}
+
+
+# FOCUS v1.4 ServiceCategory allowed values.
+SERVICE_CATEGORIES = frozenset(
+    {
+        "AI and Machine Learning",
+        "Analytics",
+        "Business Applications",
+        "Compute",
+        "Databases",
+        "Developer Tools",
+        "Identity",
+        "Integration",
+        "Internet of Things",
+        "Management and Governance",
+        "Media",
+        "Migration",
+        "Mobile",
+        "Networking",
+        "Security",
+        "Storage",
+        "Web",
+        "Other",
+    }
+)
+
+# Category-specific ServiceSubcategory allowed values. Only the categories
+# CURGen emits today are enumerated; a category outside this map fails the
+# pairing test rather than silently accepting an unchecked subcategory.
+SERVICE_SUBCATEGORIES: dict[str, frozenset[str]] = {
+    "AI and Machine Learning": frozenset(
+        {
+            "AI Platforms",
+            "Bots",
+            "Generative AI",
+            "Machine Learning",
+            "Natural Language Processing",
+            "Other (AI and Machine Learning)",
+        }
+    ),
+    "Analytics": frozenset(
+        {
+            "Analytics Platforms",
+            "Business Intelligence",
+            "Data Processing",
+            "Search",
+            "Streaming Analytics",
+            "Other (Analytics)",
+        }
+    ),
+    "Compute": frozenset(
+        {
+            "Containers",
+            "End User Computing",
+            "Quantum Compute",
+            "Serverless Compute",
+            "Virtual Machines",
+            "Other (Compute)",
+        }
+    ),
+    "Databases": frozenset(
+        {
+            "Caching",
+            "Data Warehouses",
+            "Ledger Databases",
+            "NoSQL Databases",
+            "Relational Databases",
+            "Time Series Databases",
+            "Other (Databases)",
+        }
+    ),
+    "Integration": frozenset(
+        {
+            "API Management",
+            "Messaging",
+            "Workflow Orchestration",
+            "Other (Integration)",
+        }
+    ),
+    "Management and Governance": frozenset(
+        {
+            "Architecture",
+            "Compliance",
+            "Cost Management",
+            "Data Governance",
+            "Disaster Recovery",
+            "Endpoint Management",
+            "Observability",
+            "Support",
+            "Other (Management and Governance)",
+        }
+    ),
+    "Networking": frozenset(
+        {
+            "Application Networking",
+            "Content Delivery",
+            "Network Connectivity",
+            "Network Infrastructure",
+            "Network Routing",
+            "Network Security",
+            "Other (Networking)",
+        }
+    ),
+    "Security": frozenset(
+        {
+            "Secret Management",
+            "Security Posture Management",
+            "Threat Detection and Response",
+            "Other (Security)",
+        }
+    ),
+    "Storage": frozenset(
+        {
+            "Backup Storage",
+            "Block Storage",
+            "File Storage",
+            "Object Storage",
+            "Storage Platforms",
+            "Other (Storage)",
+        }
+    ),
+    "Other": frozenset({"Other (Other)"}),
 }
 
 

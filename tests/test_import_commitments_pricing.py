@@ -159,7 +159,7 @@ def _sp_row(
 
 
 def _base_rows() -> list[dict[str, Any]]:
-    """A small Phase 1 table: EC2 RIs (all payment options, 1yr and 3yr, two regions),
+    """A small table: EC2 RIs (all payment options, 1yr and 3yr, two regions),
     plus EC2, Fargate and Lambda Savings Plans."""
     return [
         _ri_row(region="us-east-1", option="All Upfront", upfront=120.0, recurring=0.0),
@@ -430,33 +430,6 @@ class TestSchemaContract:
         schema = import_commitments.load_schema()
         assert [spec["name"] for spec in schema["parquet_columns"]] == CONTRACT_COLUMNS
 
-    def test_every_column_declares_a_known_arrow_type(self) -> None:
-        schema = import_commitments.load_schema()
-        for spec in schema["parquet_columns"]:
-            assert spec["type"] in import_commitments.ARROW_TYPES
-            assert isinstance(spec["nullable"], bool)
-            assert spec["description"]
-
-    def test_natural_primary_key_has_the_12_contract_expressions(self) -> None:
-        schema = import_commitments.load_schema()
-        assert len(schema["natural_primary_key"]) == 12
-        columns = [name for name, _fill in import_commitments.key_columns(schema)]
-        assert columns == [
-            "commitment_family",
-            "service",
-            "region",
-            "offering_type",
-            "lease_contract_length",
-            "purchase_option",
-            "instance_type",
-            "operating_system",
-            "tenancy",
-            "engine",
-            "deployment_option",
-            "usage_component",
-        ]
-        assert set(columns) <= set(CONTRACT_COLUMNS)
-
     def test_schema_text_carries_no_private_content(self) -> None:
         raw = SCHEMA_PATH.read_text()
         for pattern in import_commitments.BUILTIN_FORBIDDEN:
@@ -552,40 +525,25 @@ class TestValidHandoff:
 class TestDigestsAndManifest:
     """The manifest and the provenance must describe the Parquet file the handoff carries."""
 
-    def test_manifest_sha256_mismatch_is_rejected(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        ("field", "value"), [("sha256", "0" * 64), ("bytes", 1), ("row_count", 1)]
+    )
+    def test_manifest_mismatch_is_rejected(self, tmp_path: Path, field: str, value: Any) -> None:
         def corrupt(manifest: dict[str, Any]) -> None:
-            manifest["files"][import_commitments.PARQUET_NAME]["sha256"] = "0" * 64
+            manifest["files"][import_commitments.PARQUET_NAME][field] = value
 
         handoff = _write_handoff(tmp_path / "handoff", mutate_manifest=corrupt)
-        _rejected(_errors(handoff), "sha256 mismatch")
+        _rejected(_errors(handoff), f"{field} mismatch")
 
-    def test_manifest_bytes_mismatch_is_rejected(self, tmp_path: Path) -> None:
-        def corrupt(manifest: dict[str, Any]) -> None:
-            manifest["files"][import_commitments.PARQUET_NAME]["bytes"] = 1
-
-        handoff = _write_handoff(tmp_path / "handoff", mutate_manifest=corrupt)
-        _rejected(_errors(handoff), "bytes mismatch")
-
-    def test_manifest_row_count_mismatch_is_rejected(self, tmp_path: Path) -> None:
-        def corrupt(manifest: dict[str, Any]) -> None:
-            manifest["files"][import_commitments.PARQUET_NAME]["row_count"] = 1
-
-        handoff = _write_handoff(tmp_path / "handoff", mutate_manifest=corrupt)
-        _rejected(_errors(handoff), "row_count mismatch")
-
-    def test_provenance_sha256_is_always_checked_without_a_manifest(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(("field", "value"), [("parquet_sha256", "0" * 64), ("row_count", 999)])
+    def test_provenance_is_checked_without_a_manifest(
+        self, tmp_path: Path, field: str, value: Any
+    ) -> None:
         def corrupt(provenance: dict[str, Any]) -> None:
-            provenance["parquet_sha256"] = "0" * 64
+            provenance[field] = value
 
         handoff = _write_handoff(tmp_path / "handoff", manifest=False, mutate_provenance=corrupt)
-        _rejected(_errors(handoff), "parquet_sha256")
-
-    def test_provenance_row_count_is_always_checked(self, tmp_path: Path) -> None:
-        def corrupt(provenance: dict[str, Any]) -> None:
-            provenance["row_count"] = 999
-
-        handoff = _write_handoff(tmp_path / "handoff", manifest=False, mutate_provenance=corrupt)
-        _rejected(_errors(handoff), "row_count")
+        _rejected(_errors(handoff), field)
 
 
 # --------------------------------------------------------------------------- provenance shape
@@ -601,29 +559,30 @@ class TestProvenanceSchema:
         handoff = _write_handoff(tmp_path / "handoff", mutate_provenance=corrupt)
         _rejected(_errors(handoff), "'row_count' is a required property")
 
-    def test_bad_digest_format_is_rejected(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("parquet_sha256", "not-a-digest"),
+            ("summary", {"ec2.reserved_instance.mystery": {"rows": 1}}),
+        ],
+    )
+    def test_malformed_field_is_rejected(self, tmp_path: Path, field: str, value: Any) -> None:
         def corrupt(provenance: dict[str, Any]) -> None:
-            provenance["parquet_sha256"] = "not-a-digest"
+            provenance[field] = value
 
         handoff = _write_handoff(tmp_path / "handoff", mutate_provenance=corrupt)
         _rejected(_errors(handoff), "provenance schema")
 
-    def test_unknown_summary_key_is_rejected(self, tmp_path: Path) -> None:
-        def corrupt(provenance: dict[str, Any]) -> None:
-            provenance["summary"] = {"ec2.reserved_instance.mystery": {"rows": 1}}
-
-        handoff = _write_handoff(tmp_path / "handoff", mutate_provenance=corrupt)
-        _rejected(_errors(handoff), "provenance schema")
-
-    def test_provenance_must_be_a_json_object(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        ("text", "fragment"),
+        [("[]\n", "must be a JSON object"), ("{not json", "not valid JSON")],
+    )
+    def test_provenance_must_be_a_json_object(
+        self, tmp_path: Path, text: str, fragment: str
+    ) -> None:
         handoff = _write_handoff(tmp_path / "handoff")
-        (handoff / import_commitments.PROVENANCE_NAME).write_text("[]\n")
-        _rejected(_errors(handoff), "must be a JSON object")
-
-    def test_provenance_must_be_valid_json(self, tmp_path: Path) -> None:
-        handoff = _write_handoff(tmp_path / "handoff")
-        (handoff / import_commitments.PROVENANCE_NAME).write_text("{not json")
-        _rejected(_errors(handoff), "not valid JSON")
+        (handoff / import_commitments.PROVENANCE_NAME).write_text(text)
+        _rejected(_errors(handoff), fragment)
 
 
 # --------------------------------------------------------------------------- Arrow schema
@@ -632,21 +591,20 @@ class TestProvenanceSchema:
 class TestParquetSchema:
     """The Parquet file's columns, types and nullability must match the contract exactly."""
 
-    def test_wrong_column_name_is_rejected(self, tmp_path: Path) -> None:
-        handoff = _write_handoff(tmp_path / "handoff", table_builder=_renamed_column)
-        _rejected(_errors(handoff), "column names or order differ")
-
-    def test_wrong_column_order_is_rejected(self, tmp_path: Path) -> None:
-        handoff = _write_handoff(tmp_path / "handoff", table_builder=_reversed_columns)
-        _rejected(_errors(handoff), "column names or order differ")
-
-    def test_wrong_arrow_type_is_rejected(self, tmp_path: Path) -> None:
-        handoff = _write_handoff(tmp_path / "handoff", table_builder=_stringify_upfront)
-        _rejected(_errors(handoff), "upfront_fee has type string")
-
-    def test_nullable_column_marked_optional_is_rejected(self, tmp_path: Path) -> None:
-        handoff = _write_handoff(tmp_path / "handoff", table_builder=_optional_region)
-        _rejected(_errors(handoff), "region is nullable=True")
+    @pytest.mark.parametrize(
+        ("table_builder", "fragment"),
+        [
+            (_renamed_column, "column names or order differ"),
+            (_reversed_columns, "column names or order differ"),
+            (_stringify_upfront, "upfront_fee has type string"),
+            (_optional_region, "region is nullable=True"),
+        ],
+    )
+    def test_schema_drift_is_rejected(
+        self, tmp_path: Path, table_builder: Any, fragment: str
+    ) -> None:
+        handoff = _write_handoff(tmp_path / "handoff", table_builder=table_builder)
+        _rejected(_errors(handoff), fragment)
 
     def test_null_in_non_nullable_column_is_rejected(self) -> None:
         schema = import_commitments.load_schema()
@@ -663,70 +621,59 @@ class TestParquetSchema:
 # --------------------------------------------------------------------------- value bounds
 
 
-class TestColumnValues:
-    """Enums, the region pattern and the positive effective rate are enforced."""
+class TestRowValues:
+    """One bad row among good ones is enough to reject the handoff, for its own reason."""
 
-    def test_unknown_purchase_option_is_rejected(self, tmp_path: Path) -> None:
-        rows = [*_base_rows(), _ri_row(option="Heavy Utilization")]
-        handoff = _write_handoff(tmp_path / "handoff", rows)
-        _rejected(_errors(handoff), "outside the contract enum")
-
-    def test_non_standard_region_is_rejected(self, tmp_path: Path) -> None:
-        rows = [*_base_rows(), _ri_row(region="us-east-1a")]
-        handoff = _write_handoff(tmp_path / "handoff", rows)
-        _rejected(_errors(handoff), "not matching")
-
-    def test_non_positive_effective_rate_is_rejected(self, tmp_path: Path) -> None:
-        rows = [*_base_rows(), _sp_row(region="eu-west-1", rate=0.0)]
-        handoff = _write_handoff(tmp_path / "handoff", rows)
-        _rejected(_errors(handoff), "not strictly above")
-
-
-# --------------------------------------------------------------------------- primary key
-
-
-class TestNaturalPrimaryKey:
-    """Duplicate keys and unsorted rows are both rejected."""
-
-    def test_duplicate_key_is_rejected(self, tmp_path: Path) -> None:
-        rows = [*_base_rows(), _ri_row(option="No Upfront", recurring=0.099)]
-        handoff = _write_handoff(tmp_path / "handoff", rows)
-        _rejected(_errors(handoff), "duplicate natural primary keys")
-
-    def test_unsorted_rows_are_rejected(self, tmp_path: Path) -> None:
-        rows = list(reversed(_base_rows()))
-        handoff = _write_handoff(tmp_path / "handoff", rows, sort=False)
-        _rejected(_errors(handoff), "not sorted by the natural primary key")
-
-
-# --------------------------------------------------------------------------- RI invariants
-
-
-class TestReservedInstanceInvariants:
-    """Payment option and amortization rules for Reserved Instance rows."""
-
-    def test_all_upfront_with_recurring_rate_is_rejected(self, tmp_path: Path) -> None:
-        rows = [*_base_rows(), _ri_row(option="All Upfront", upfront=120.0, recurring=0.05)]
-        handoff = _write_handoff(tmp_path / "handoff", rows)
-        _rejected(_errors(handoff), "'All Upfront' rows must have")
-
-    def test_no_upfront_with_upfront_fee_is_rejected(self, tmp_path: Path) -> None:
-        rows = [*_base_rows(), _ri_row(option="No Upfront", upfront=5.0, recurring=0.1)]
-        handoff = _write_handoff(tmp_path / "handoff", rows)
-        _rejected(_errors(handoff), "'No Upfront' rows must have")
-
-    def test_partial_upfront_without_recurring_rate_is_rejected(self, tmp_path: Path) -> None:
-        rows = [*_base_rows(), _ri_row(option="Partial Upfront", upfront=60.0, recurring=0.0)]
-        handoff = _write_handoff(tmp_path / "handoff", rows)
-        _rejected(_errors(handoff), "'Partial Upfront' rows must have")
-
-    def test_wrong_effective_rate_is_rejected(self, tmp_path: Path) -> None:
-        rows = [
-            *_base_rows(),
-            _ri_row(option="All Upfront", upfront=120.0, recurring=0.0, effective=0.05),
-        ]
-        handoff = _write_handoff(tmp_path / "handoff", rows)
-        _rejected(_errors(handoff), "effective_rate must equal")
+    @pytest.mark.parametrize(
+        ("row", "fragment"),
+        [
+            pytest.param(
+                _ri_row(option="Heavy Utilization"), "outside the contract enum", id="enum"
+            ),
+            pytest.param(_ri_row(region="us-east-1a"), "not matching", id="region"),
+            pytest.param(
+                _sp_row(region="eu-west-1", rate=0.0), "not strictly above", id="zero-rate"
+            ),
+            pytest.param(
+                _ri_row(option="No Upfront", recurring=0.099),
+                "duplicate natural primary keys",
+                id="duplicate-key",
+            ),
+            pytest.param(
+                _ri_row(option="All Upfront", upfront=120.0, recurring=0.05),
+                "'All Upfront' rows must have",
+                id="all-upfront-with-recurring",
+            ),
+            pytest.param(
+                _ri_row(option="No Upfront", upfront=5.0, recurring=0.1),
+                "'No Upfront' rows must have",
+                id="no-upfront-with-fee",
+            ),
+            pytest.param(
+                _ri_row(option="Partial Upfront", upfront=60.0, recurring=0.0),
+                "'Partial Upfront' rows must have",
+                id="partial-without-recurring",
+            ),
+            pytest.param(
+                _ri_row(option="All Upfront", upfront=120.0, recurring=0.0, effective=0.05),
+                "effective_rate must equal",
+                id="effective-rate",
+            ),
+            pytest.param(
+                _sp_row(region="eu-west-1", upfront=10.0),
+                "savings_plan rows must have NULL",
+                id="sp-upfront",
+            ),
+            pytest.param(
+                _sp_row(region="eu-west-1", recurring=0.01),
+                "savings_plan rows must have NULL",
+                id="sp-recurring",
+            ),
+        ],
+    )
+    def test_bad_row_is_rejected(self, tmp_path: Path, row: dict[str, Any], fragment: str) -> None:
+        handoff = _write_handoff(tmp_path / "handoff", [*_base_rows(), row])
+        _rejected(_errors(handoff), fragment)
 
     def test_three_year_amortizes_over_26280_hours(self, tmp_path: Path) -> None:
         rows = [_ri_row(lease="3yr", option="All Upfront", upfront=3000.0, recurring=0.0)]
@@ -738,21 +685,16 @@ class TestReservedInstanceInvariants:
         _rejected(_errors(one_year), "effective_rate must equal")
 
 
-# --------------------------------------------------------------------------- SP invariants
+# --------------------------------------------------------------------------- primary key
 
 
-class TestSavingsPlanInvariants:
-    """Savings Plan rows carry NULL fees and a positive effective rate."""
+class TestNaturalPrimaryKey:
+    """The rows must arrive in primary-key order."""
 
-    def test_non_null_upfront_fee_is_rejected(self, tmp_path: Path) -> None:
-        rows = [*_base_rows(), _sp_row(region="eu-west-1", upfront=10.0)]
-        handoff = _write_handoff(tmp_path / "handoff", rows)
-        _rejected(_errors(handoff), "savings_plan rows must have NULL")
-
-    def test_non_null_recurring_rate_is_rejected(self, tmp_path: Path) -> None:
-        rows = [*_base_rows(), _sp_row(region="eu-west-1", recurring=0.01)]
-        handoff = _write_handoff(tmp_path / "handoff", rows)
-        _rejected(_errors(handoff), "savings_plan rows must have NULL")
+    def test_unsorted_rows_are_rejected(self, tmp_path: Path) -> None:
+        rows = list(reversed(_base_rows()))
+        handoff = _write_handoff(tmp_path / "handoff", rows, sort=False)
+        _rejected(_errors(handoff), "not sorted by the natural primary key")
 
 
 # --------------------------------------------------------------------------- hygiene

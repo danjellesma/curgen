@@ -1,4 +1,4 @@
-"""Tests for the EC2 Reserved Instance hourly allocator (WP-06).
+"""Tests for the EC2 Reserved Instance hourly allocator.
 
 Covers the pure per-hour allocator and the billing-period ``RIFee``
 accumulator: the empty-RI fast path, regional size flexibility with exact
@@ -398,24 +398,14 @@ def test_zonal_ri_is_allocated_before_regional_ri() -> None:
     assert tallies["ri-regional"].unused_normalized_units == Decimal("4")
 
 
-def test_regional_windows_ri_is_not_size_flexible() -> None:
-    ri = _ri(instance_type="m5.large", operating_system="Windows")
+@pytest.mark.parametrize("platform", [{"operating_system": "Windows"}, {"tenancy": "Dedicated"}])
+def test_regional_windows_or_dedicated_ri_covers_only_its_exact_size(
+    platform: dict[str, str],
+) -> None:
+    ri = _ri(instance_type="m5.large", **platform)
     rows = [
-        _row(resource_id="i-0001", instance_type="m5.large", operating_system="Windows"),
-        _row(resource_id="i-0002", instance_type="m5.xlarge", operating_system="Windows"),
-    ]
-
-    result = _allocate(rows, [ri])
-
-    assert [covered.resource_id for covered in result.allocated_rows] == ["i-0001"]
-    assert [row.resource_id for row in result.remaining_uncovered] == ["i-0002"]
-
-
-def test_regional_dedicated_ri_is_not_size_flexible() -> None:
-    ri = _ri(instance_type="m5.large", tenancy="Dedicated")
-    rows = [
-        _row(resource_id="i-0001", instance_type="m5.large", tenancy="Dedicated"),
-        _row(resource_id="i-0002", instance_type="m5.xlarge", tenancy="Dedicated"),
+        _row(resource_id="i-0001", instance_type="m5.large", **platform),
+        _row(resource_id="i-0002", instance_type="m5.xlarge", **platform),
     ]
 
     result = _allocate(rows, [ri])
@@ -598,7 +588,7 @@ def test_fee_row_is_omitted_outside_the_purchase_hour() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Non-EC2 services (Milestone C stub)
+# Non-EC2 services
 # --------------------------------------------------------------------------- #
 
 
@@ -789,7 +779,6 @@ def test_period_accumulator_emits_one_rifee_per_ri() -> None:
     assert fee.ri_unused_recurring_fee == ZERO
     assert fee.ri_unused_amortized_upfront_fee_for_billing_period == ZERO
     assert fee.ri_upfront_value == Decimal("2") * Decimal("438")
-    assert fee.ri_total_reserved_units == Decimal("2") * Decimal("3")
 
     assert (
         allocated_total
@@ -1000,16 +989,39 @@ def _canonical_remaining(rows: list[HourlyUsageRow]) -> list[tuple[object, ...]]
 
 
 @given(rows=_usage_rows(), ris=_reserved_instances())
-def test_property_quantity_conservation(
+def test_property_each_resource_keeps_its_quantity(
     rows: list[HourlyUsageRow], ris: list[ReservedInstanceCommitment]
 ) -> None:
+    """Checked per resource: a total would hide coverage moved between resources."""
     result = _allocate(rows, ris, payer_account_ids=_PAYER_MAP)
 
-    covered = sum((row.quantity for row in result.allocated_rows), start=ZERO)
-    remaining = sum((row.quantity for row in result.remaining_uncovered), start=ZERO)
-    original = sum((row.quantity for row in rows), start=ZERO)
+    split = [*result.allocated_rows, *result.remaining_uncovered]
+    billed: dict[str, Decimal] = {}
+    for row in split:
+        billed[row.resource_id] = billed.get(row.resource_id, ZERO) + row.quantity
 
-    assert covered + remaining == original
+    assert all(row.quantity > ZERO for row in split)
+    assert billed == {row.resource_id: row.quantity for row in rows}
+
+
+@given(rows=_usage_rows(), ris=_reserved_instances())
+def test_property_covered_rows_carry_exactly_the_used_fee_of_their_ri(
+    rows: list[HourlyUsageRow], ris: list[ReservedInstanceCommitment]
+) -> None:
+    """Checked per reservation: a total would hide a fee charged to the wrong one."""
+    result = _allocate(rows, ris, payer_account_ids=_PAYER_MAP)
+
+    assert {row.commitment_id for row in result.allocated_rows} <= {ri.commitment_id for ri in ris}
+    for tally in result.ri_tallies:
+        charged = sum(
+            (
+                row.effective_cost
+                for row in result.allocated_rows
+                if row.commitment_id == tally.commitment_id
+            ),
+            start=ZERO,
+        )
+        assert charged == tally.used_recurring_fee + tally.used_amortized_upfront_fee
 
 
 @given(rows=_usage_rows(), ris=_reserved_instances())

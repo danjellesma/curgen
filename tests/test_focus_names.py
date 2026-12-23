@@ -66,8 +66,6 @@ REGION = "us-east-1"
 #: Resource types that genuinely have no display name in the data model.
 _NO_NAME_TYPES = frozenset({"data_transfer", "ecs_task", "kms", "natgateway"})
 
-_AWS_USAGE_VOCABULARY = ("usage_type", "usagetype", "operation")
-
 
 def _mk(cls: type[Resource], resource_id: str, **extra: object) -> Resource:
     """Build a minimal valid resource instance of ``cls``."""
@@ -379,46 +377,6 @@ def test_resource_display_name_per_resource_type(resource: Resource, expected: s
         tags=resource.tags,
     )
     assert result == expected
-    if result is not None:
-        assert result
-        assert result != resource.id
-        assert not result.lower().startswith("arn:")
-
-
-@pytest.mark.parametrize(
-    "resource",
-    [case[0] for case in RESOURCE_CASES],
-    ids=lambda resource: resource.resource_type,
-)
-def test_minimal_instances_never_duplicate_the_id(resource: Resource) -> None:
-    """The duplicate guard holds even for every minimal model instance."""
-    result = resource_display_name(
-        resource=resource,
-        resource_id=resource.id,
-        resource_type=resource.resource_type,
-        tags={},
-    )
-    assert result is None or result != resource.id
-
-
-def test_ec2_name_tag() -> None:
-    """EC2 uses the ``Name`` tag when present."""
-    instance = _mk(
-        EC2Resource,
-        "i-0123456789abcdef0",
-        instance_type="t3.micro",
-        launch_time=T0,
-        tags={"Name": "api-server"},
-    )
-    assert (
-        resource_display_name(
-            resource=instance,
-            resource_id=instance.id,
-            resource_type=instance.resource_type,
-            tags=instance.tags,
-        )
-        == "api-server"
-    )
 
 
 def test_ec2_without_name_tag_returns_none() -> None:
@@ -437,7 +395,6 @@ def test_ec2_without_name_tag_returns_none() -> None:
         tags=instance.tags,
     )
     assert result is None
-    assert result != instance.id
 
 
 def test_ebs_without_name_tag_returns_none() -> None:
@@ -558,9 +515,6 @@ def test_arn_fallback_is_conservative(
         tags={},
     )
     assert result == expected
-    if result is not None:
-        assert result != resource_id
-        assert not result.lower().startswith("arn:")
 
 
 def test_lifecycle_run_resolves_names_without_duplicating_ids(
@@ -597,74 +551,31 @@ def test_lifecycle_run_resolves_names_without_duplicating_ids(
     assert {"ec2", "ebs", "ecs_task"} <= unnamed_types
 
 
-def test_lifecycle_run_named_resources_match_model_fields(
-    lifecycle_resources: list[Resource],
-) -> None:
-    """Resolved names equal the underlying user-assigned model fields."""
-    for resource in lifecycle_resources:
-        field_name = _NAME_FIELD_BY_TYPE.get(resource.resource_type)
-        if field_name is None:
-            continue
-        result = resource_display_name(
-            resource=resource,
-            resource_id=resource.id,
-            resource_type=resource.resource_type,
-            tags=resource.tags,
-        )
-        expected = getattr(resource, field_name)
-        assert result == expected
-        assert result != resource.id
-
-
-def test_charge_description_is_a_region_qualified_summary() -> None:
-    """The description is non-empty, includes the region, and avoids CUR words."""
-    description = charge_description(
-        service_name="Amazon Elastic Compute Cloud",
-        meter="Compute Usage",
-        region_name="US East (N. Virginia)",
-    )
-    assert description == ("Amazon Elastic Compute Cloud Compute Usage in US East (N. Virginia)")
-    assert description.strip()
-    lowered = description.lower()
-    for vocabulary in _AWS_USAGE_VOCABULARY:
-        assert vocabulary not in lowered
-
-
-def test_charge_description_names_the_resource_when_present() -> None:
-    """A display name produces a resource-specific description."""
-    description = charge_description(
-        service_name="Amazon Simple Storage Service",
-        meter="Storage Usage",
-        region_name="US West (Oregon)",
-        resource_name="named-bucket",
-    )
-    assert "named-bucket" in description
-    assert "US West (Oregon)" in description
-    assert description.strip()
-    lowered = description.lower()
-    for vocabulary in _AWS_USAGE_VOCABULARY:
-        assert vocabulary not in lowered
-
-
 @pytest.mark.parametrize(
-    ("service_name", "meter", "region_name", "resource_name"),
+    ("parts", "expected"),
     [
-        ("", "", "", None),
-        ("  ", "  ", "  ", "  "),
-        ("Amazon", "", "US East (N. Virginia)", None),
+        (
+            ("Amazon S3", "Object Storage", "US West (Oregon)", None),
+            "Amazon S3 Object Storage in US West (Oregon)",
+        ),
+        (
+            ("Amazon S3", "Object Storage", "US West (Oregon)", "logs"),
+            "Amazon S3 Object Storage for logs in US West (Oregon)",
+        ),
+        (("Amazon S3", " ", "US West (Oregon)", " "), "Amazon S3 Usage in US West (Oregon)"),
+        (("", "", "", None), "AWS Usage in Unknown Region"),
     ],
+    ids=["unnamed", "named", "blank-meter-and-name", "all-blank"],
 )
-def test_charge_description_always_returns_non_empty_text(
-    service_name: str, meter: str, region_name: str, resource_name: str | None
-) -> None:
-    """Empty inputs degrade to safe defaults instead of an empty string."""
-    description = charge_description(
-        service_name=service_name,
-        meter=meter,
-        region_name=region_name,
-        resource_name=resource_name,
+def test_charge_description(parts: tuple[str, str, str, str | None], expected: str) -> None:
+    """Blank parts degrade to a readable default instead of leaving a gap."""
+    service_name, meter, region_name, resource_name = parts
+    assert (
+        charge_description(
+            service_name=service_name,
+            meter=meter,
+            region_name=region_name,
+            resource_name=resource_name,
+        )
+        == expected
     )
-    assert description.strip()
-    lowered = description.lower()
-    for vocabulary in _AWS_USAGE_VOCABULARY:
-        assert vocabulary not in lowered

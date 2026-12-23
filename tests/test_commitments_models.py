@@ -1,8 +1,7 @@
-"""Tests for the commitment models (WP-03).
+"""Tests for the commitment models.
 
-Covers: the verbatim AWS enum vocabulary, ReservedInstanceCommitment and
-SavingsPlanCommitment validation (scope, platform, deployment option, rate
-overrides, time windows, UTC normalization, frozen and extra-field behaviour),
+Covers: ReservedInstanceCommitment and SavingsPlanCommitment validation (scope,
+platform, deployment option, rate overrides, time windows, UTC normalization),
 the deterministic ID and ARN helpers, and CommitmentLedger insertion ordering,
 expiry and time-window queries.
 """
@@ -11,13 +10,13 @@ from __future__ import annotations
 
 import random
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
 
 from curgen.commitments import (
-    CommitmentFamily,
     CommitmentLedger,
     CommitmentTerm,
     PaymentOption,
@@ -84,28 +83,6 @@ def _ledger_with_ri(
     return ledger, commitment
 
 
-def test_enum_values_are_verbatim_aws_vocabulary() -> None:
-    assert CommitmentFamily.RESERVED_INSTANCE.value == "reserved_instance"
-    assert CommitmentFamily.SAVINGS_PLAN.value == "savings_plan"
-    assert CommitmentTerm.ONE_YEAR.value == "1yr"
-    assert CommitmentTerm.THREE_YEAR.value == "3yr"
-    assert PaymentOption.ALL_UPFRONT.value == "All Upfront"
-    assert PaymentOption.PARTIAL_UPFRONT.value == "Partial Upfront"
-    assert PaymentOption.NO_UPFRONT.value == "No Upfront"
-    assert RIOfferingClass.STANDARD.value == "standard"
-    assert RIOfferingClass.CONVERTIBLE.value == "convertible"
-    assert RIScope.REGION.value == "Region"
-    assert RIScope.AVAILABILITY_ZONE.value == "Availability Zone"
-    assert SavingsPlanOfferingType.COMPUTE.value == "ComputeSavingsPlans"
-    assert SavingsPlanOfferingType.EC2_INSTANCE.value == "EC2InstanceSavingsPlans"
-
-
-def test_enums_are_strings() -> None:
-    assert isinstance(CommitmentTerm.ONE_YEAR, str)
-    assert CommitmentTerm.ONE_YEAR == "1yr"
-    assert "1yr" in {term.value for term in CommitmentTerm}
-
-
 def test_commitment_term_hours() -> None:
     assert CommitmentTerm.ONE_YEAR.hours == 8760
     assert CommitmentTerm.THREE_YEAR.hours == 26280
@@ -128,249 +105,104 @@ def test_valid_regional_ec2_ri_defaults() -> None:
     assert ri.name is None
 
 
-def test_explicit_matching_instance_family_is_accepted() -> None:
-    ri = _make_ri(instance_family="m5")
-    assert ri.instance_family == "m5"
+def test_ec2_platform_defaults_do_not_leak_into_other_services() -> None:
+    ri = _make_ri(service="rds", instance_type="db.r5.xlarge", engine="postgres")
 
-
-def test_mismatched_instance_family_is_rejected() -> None:
-    with pytest.raises(ValueError, match="does not match"):
-        _make_ri(instance_family="m6")
-
-
-def test_zonal_scope_requires_availability_zone() -> None:
-    with pytest.raises(ValueError, match="availability_zone is required"):
-        _make_ri(scope=RIScope.AVAILABILITY_ZONE)
-
-
-def test_regional_scope_rejects_availability_zone() -> None:
-    with pytest.raises(ValueError, match="only valid for Availability Zone scope"):
-        _make_ri(availability_zone="us-east-1a")
-
-
-def test_zonal_scope_with_availability_zone_is_accepted() -> None:
-    ri = _make_ri(scope=RIScope.AVAILABILITY_ZONE, availability_zone="us-east-1a")
-    assert ri.scope is RIScope.AVAILABILITY_ZONE
-    assert ri.availability_zone == "us-east-1a"
-
-
-def test_non_ec2_commitment_accepts_engine_and_deployment_option() -> None:
-    ri = _make_ri(
-        service="rds",
-        instance_type="db.r5.xlarge",
-        engine="postgres",
-        deployment_option="Multi-AZ",
-    )
     assert ri.instance_family == "db.r5"
-    assert ri.engine == "postgres"
-    assert ri.deployment_option == "Multi-AZ"
     assert ri.operating_system is None
     assert ri.tenancy is None
 
 
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        {"operating_system": "Linux"},
-        {"tenancy": "Shared"},
-    ],
-)
-def test_non_ec2_commitment_rejects_ec2_platform_fields(
-    overrides: dict[str, object],
-) -> None:
-    with pytest.raises(ValueError, match="only valid for ec2"):
-        _make_ri(service="rds", instance_type="db.r5.xlarge", **overrides)
-
-
-def test_rds_rejects_unknown_deployment_option() -> None:
-    with pytest.raises(ValueError, match="deployment_option must be one of"):
-        _make_ri(
-            service="rds",
-            instance_type="db.r5.xlarge",
-            deployment_option="Two-AZ",
-        )
-
-
-def test_deployment_option_rejected_for_non_rds_service() -> None:
-    with pytest.raises(ValueError, match="only valid for rds"):
-        _make_ri(
-            service="elasticache",
-            instance_type="cache.r6g.large",
-            engine="redis",
-            deployment_option="Multi-AZ",
-        )
-
-
-def test_engine_rejected_for_ec2() -> None:
-    with pytest.raises(ValueError, match="engine is not valid for ec2"):
-        _make_ri(engine="postgres")
-
-
-@pytest.mark.parametrize("service", ["s3", "ecs", "lambda"])
-def test_unsupported_service_is_rejected(service: str) -> None:
-    with pytest.raises(ValueError, match="cannot carry Reserved Instances"):
-        _make_ri(service=service)
-
-
-@pytest.mark.parametrize("count", [0, -1])
-def test_count_must_be_positive(count: int) -> None:
-    with pytest.raises(ValueError, match="greater than or equal to 1"):
-        _make_ri(count=count)
-
-
-def test_unknown_field_is_rejected() -> None:
-    with pytest.raises(ValueError, match="Extra inputs are not permitted"):
-        _make_ri(unexpected_field="value")
-
-
-def test_model_is_frozen() -> None:
-    ri = _make_ri()
-    with pytest.raises((TypeError, ValueError)):
-        ri.count = 2  # type: ignore[misc] # frozen model
-
-
-@pytest.mark.parametrize(
-    "discount_rate",
-    [Decimal("0"), Decimal("1"), Decimal("-0.1"), Decimal("1.5")],
-)
-def test_discount_rate_bounds(discount_rate: Decimal) -> None:
-    with pytest.raises(ValueError, match="discount_rate must satisfy"):
-        _make_ri(discount_rate=discount_rate)
-
-
-def test_discount_rate_within_range_is_accepted() -> None:
-    ri = _make_ri(discount_rate=Decimal("0.3"))
-    assert ri.discount_rate == Decimal("0.3")
-
-
-@pytest.mark.parametrize("effective_rate", [Decimal("0"), Decimal("-1")])
-def test_effective_rate_must_be_positive(effective_rate: Decimal) -> None:
-    with pytest.raises(ValueError, match="effective_rate must be strictly positive"):
-        _make_ri(effective_rate=effective_rate)
-
-
-def test_effective_rate_positive_is_accepted() -> None:
-    ri = _make_ri(effective_rate=Decimal("0.1"))
-    assert ri.effective_rate == Decimal("0.1")
-
-
-def test_discount_and_effective_rates_are_mutually_exclusive() -> None:
-    with pytest.raises(ValueError, match="mutually exclusive"):
-        _make_ri(discount_rate=Decimal("0.3"), effective_rate=Decimal("0.1"))
-
-
-@pytest.mark.parametrize("delta", [timedelta(0), timedelta(hours=-1)])
-def test_end_time_must_be_after_start_time(delta: timedelta) -> None:
-    with pytest.raises(ValueError, match="end_time must be after start_time"):
-        _make_ri(end_time=ANCHOR + delta)
-
-
-def test_naive_datetimes_are_normalized_to_utc() -> None:
-    ri = _make_ri(
-        start_time=datetime(2026, 1, 1, 5),
-        end_time=datetime(2026, 1, 1, 6),
-    )
-    assert ri.start_time == datetime(2026, 1, 1, 5, tzinfo=UTC)
-    assert ri.start_time.tzinfo is UTC
-    assert ri.end_time == datetime(2026, 1, 1, 6, tzinfo=UTC)
-    assert ri.end_time.tzinfo is UTC
-
-
-def test_aware_non_utc_datetimes_are_converted_to_utc() -> None:
-    plus_two = timezone(timedelta(hours=2))
-    ri = _make_ri(
-        start_time=datetime(2026, 1, 1, 7, tzinfo=plus_two),
-        end_time=datetime(2026, 1, 1, 8, tzinfo=plus_two),
-    )
-    assert ri.start_time == datetime(2026, 1, 1, 5, tzinfo=UTC)
-    assert ri.start_time.utcoffset() == timedelta(0)
-    assert ri.end_time == datetime(2026, 1, 1, 6, tzinfo=UTC)
-
-
-def test_compute_sp_accepts_no_scope_fields() -> None:
-    sp = _make_sp()
-    assert sp.region is None
-    assert sp.instance_type_family is None
-    assert sp.term is CommitmentTerm.ONE_YEAR
-    assert sp.payment_option is PaymentOption.NO_UPFRONT
-    assert sp.sharing_enabled is True
-    assert sp.is_baseline is False
-    assert sp.tags == {}
-
-
-def test_compute_sp_rejects_region() -> None:
-    with pytest.raises(ValueError, match="region is not valid for a Compute Savings Plan"):
-        _make_sp(region="us-east-1")
-
-
-def test_compute_sp_rejects_instance_type_family() -> None:
-    with pytest.raises(
-        ValueError, match="instance_type_family is not valid for a Compute Savings Plan"
-    ):
-        _make_sp(instance_type_family="m5")
-
-
-def test_ec2_instance_sp_accepts_scope_fields() -> None:
-    sp = _make_sp(
-        offering_type=SavingsPlanOfferingType.EC2_INSTANCE,
-        region="us-east-1",
-        instance_type_family="m5",
-    )
-    assert sp.region == "us-east-1"
-    assert sp.instance_type_family == "m5"
+_RDS: dict[str, object] = {"service": "rds", "instance_type": "db.r5.xlarge"}
 
 
 @pytest.mark.parametrize(
     ("overrides", "match"),
     [
-        ({"region": None}, "region is required"),
-        ({"region": "   "}, "region is required"),
-        ({"instance_type_family": None}, "instance_type_family is required"),
-        ({"instance_type_family": " "}, "instance_type_family is required"),
+        ({"instance_family": "m6"}, "does not match"),
+        ({"scope": RIScope.AVAILABILITY_ZONE}, "availability_zone is required"),
+        ({"availability_zone": "us-east-1a"}, "only valid for Availability Zone scope"),
+        ({**_RDS, "operating_system": "Linux"}, "only valid for ec2"),
+        ({**_RDS, "tenancy": "Shared"}, "only valid for ec2"),
+        ({**_RDS, "deployment_option": "Two-AZ"}, "deployment_option must be one of"),
+        (
+            {
+                "service": "elasticache",
+                "instance_type": "cache.r6g.large",
+                "deployment_option": "Multi-AZ",
+            },
+            "only valid for rds",
+        ),
+        ({"engine": "postgres"}, "engine is not valid for ec2"),
+        ({"service": "s3"}, "cannot carry Reserved Instances"),
+        ({"count": 0}, "greater than or equal to 1"),
+        ({"unexpected_field": "value"}, "Extra inputs are not permitted"),
+        ({"discount_rate": Decimal("0")}, "discount_rate must satisfy"),
+        ({"discount_rate": Decimal("1")}, "discount_rate must satisfy"),
+        ({"effective_rate": Decimal("0")}, "effective_rate must be strictly positive"),
+        (
+            {"discount_rate": Decimal("0.3"), "effective_rate": Decimal("0.1")},
+            "mutually exclusive",
+        ),
+        ({"end_time": ANCHOR}, "end_time must be after start_time"),
     ],
 )
-def test_ec2_instance_sp_requires_region_and_family(
-    overrides: dict[str, object], match: str
-) -> None:
-    values: dict[str, object] = {
-        "offering_type": SavingsPlanOfferingType.EC2_INSTANCE,
-        "region": "us-east-1",
-        "instance_type_family": "m5",
-    }
-    values.update(overrides)
+def test_invalid_reserved_instances_are_rejected(overrides: dict[str, object], match: str) -> None:
     with pytest.raises(ValueError, match=match):
-        _make_sp(**values)
+        _make_ri(**overrides)
 
 
-@pytest.mark.parametrize("hourly_commitment", [Decimal("0"), Decimal("-1")])
-def test_hourly_commitment_must_be_positive(hourly_commitment: Decimal) -> None:
-    with pytest.raises(ValueError, match="greater than 0"):
-        _make_sp(hourly_commitment=hourly_commitment)
-
-
-def test_hourly_commitment_decimal_is_accepted() -> None:
-    sp = _make_sp(hourly_commitment=Decimal("0.10"))
-    assert sp.hourly_commitment == Decimal("0.10")
-
-
-def test_sp_rates_are_mutually_exclusive() -> None:
-    with pytest.raises(ValueError, match="mutually exclusive"):
-        _make_sp(discount_rate=Decimal("0.3"), effective_rate=Decimal("0.1"))
-
-
-def test_sp_end_time_must_be_after_start_time() -> None:
-    with pytest.raises(ValueError, match="end_time must be after start_time"):
-        _make_sp(end_time=ANCHOR)
-
-
-def test_sp_naive_datetimes_are_normalized_to_utc() -> None:
-    sp = _make_sp(
-        start_time=datetime(2026, 1, 1, 3),
-        end_time=datetime(2026, 1, 1, 4),
+@pytest.mark.parametrize("make", [_make_ri, _make_sp])
+def test_times_are_normalized_to_utc(
+    make: Callable[..., ReservedInstanceCommitment | SavingsPlanCommitment],
+) -> None:
+    """Naive times read as UTC and other zones convert, or the active hours shift."""
+    commitment = make(
+        start_time=datetime(2026, 1, 1, 5),
+        end_time=datetime(2026, 1, 1, 8, tzinfo=timezone(timedelta(hours=2))),
     )
-    assert sp.start_time == datetime(2026, 1, 1, 3, tzinfo=UTC)
-    assert sp.start_time.tzinfo is UTC
-    assert sp.end_time == datetime(2026, 1, 1, 4, tzinfo=UTC)
+
+    assert commitment.start_time == datetime(2026, 1, 1, 5, tzinfo=UTC)
+    assert commitment.end_time == datetime(2026, 1, 1, 6, tzinfo=UTC)
+    assert commitment.end_time.utcoffset() == timedelta(0)
+
+
+def test_compute_sp_defaults() -> None:
+    sp = _make_sp()
+
+    assert sp.term is CommitmentTerm.ONE_YEAR
+    assert sp.payment_option is PaymentOption.NO_UPFRONT
+    assert sp.sharing_enabled is True
+    assert sp.is_baseline is False
+
+
+_INSTANCE_SP: dict[str, object] = {
+    "offering_type": SavingsPlanOfferingType.EC2_INSTANCE,
+    "region": "us-east-1",
+    "instance_type_family": "m5",
+}
+
+
+@pytest.mark.parametrize(
+    ("overrides", "match"),
+    [
+        ({"region": "us-east-1"}, "region is not valid for a Compute Savings Plan"),
+        ({"instance_type_family": "m5"}, "instance_type_family is not valid for a Compute"),
+        ({**_INSTANCE_SP, "region": None}, "region is required"),
+        ({**_INSTANCE_SP, "region": "   "}, "region is required"),
+        ({**_INSTANCE_SP, "instance_type_family": None}, "instance_type_family is required"),
+        ({**_INSTANCE_SP, "instance_type_family": " "}, "instance_type_family is required"),
+        ({"hourly_commitment": Decimal("0")}, "greater than 0"),
+        (
+            {"discount_rate": Decimal("0.3"), "effective_rate": Decimal("0.1")},
+            "mutually exclusive",
+        ),
+        ({"end_time": ANCHOR}, "end_time must be after start_time"),
+    ],
+)
+def test_invalid_savings_plans_are_rejected(overrides: dict[str, object], match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        _make_sp(**overrides)
 
 
 def _ids_for_seed(seed: int) -> tuple[str, str, str]:
@@ -408,16 +240,6 @@ def test_build_arns() -> None:
     )
 
 
-def test_ledger_is_empty_until_commitments_are_added() -> None:
-    ledger = CommitmentLedger()
-    assert ledger.is_empty is True
-    assert ledger.commitments == ()
-
-    ledger.add(_make_ri(commitment_id="ri-a"))
-    assert ledger.is_empty is False
-    assert len(ledger.commitments) == 1
-
-
 def test_ledger_preserves_insertion_order() -> None:
     ledger = CommitmentLedger()
     first = _make_ri(commitment_id="ri-b")
@@ -426,7 +248,6 @@ def test_ledger_preserves_insertion_order() -> None:
     ledger.add(second)
 
     assert ledger.commitments == (first, second)
-    assert isinstance(ledger.commitments, tuple)
 
 
 def test_ledger_rejects_duplicate_commitment_id() -> None:

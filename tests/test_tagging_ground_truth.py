@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
-import sys
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -16,8 +14,8 @@ from curgen.observers.cur2 import CUR2Observer
 from curgen.observers.ground_truth import GroundTruthObserver
 from curgen.scenario import ScenarioConfig, load_scenario
 from curgen.tagging import resolve_tagging_policy
+from tests.cli_helpers import simulate
 
-PROJECT_ROOT = Path(__file__).parent.parent
 ACCOUNT_ID = "111122223333"
 CLUSTER = "kelp-ecs"
 
@@ -151,9 +149,8 @@ class TestActivationInCur:
         assert pre_rows > 0, "expected CUR rows before the activation date"
         assert post_rows > 0, "expected CUR rows at/after the activation date"
 
-    def test_boundary_between_ticks_splits_at_midnight_without_cost_change(
-        self, tmp_path: Path
-    ) -> None:
+    def test_activation_at_midnight_when_the_run_starts_between_hours(self, tmp_path: Path) -> None:
+        """A 23:45 start bills from 00:00, already tagged, at the cost it has with no policy."""
         policy_path = _write(
             tmp_path,
             "offset_policy.yaml",
@@ -200,29 +197,10 @@ class TestActivationInCur:
         assert policy_cost > 0.0
         assert policy_cost == pytest.approx(no_policy_cost, rel=1e-9, abs=1e-9)
 
-        boundary = datetime(2024, 1, 2, 0, 0, tzinfo=UTC)
-        boundary_rows = 0
-        for start, product, resource_tags, tags in zip(
-            table.column("line_item_usage_start_date").to_pylist(),
-            table.column("line_item_product_code").to_pylist(),
-            table.column("resource_tags").to_pylist(),
-            table.column("tags").to_pylist(),
-            strict=True,
-        ):
-            if product != "AmazonEC2":
-                continue
-            assert isinstance(start, datetime)
-            start_utc = start.astimezone(UTC) if start.tzinfo else start.replace(tzinfo=UTC)
-            tag_map = dict(resource_tags or [])
-            combined = dict(tags or [])
-            if start_utc < boundary:
-                assert "user_Environment" not in tag_map
-                assert "resourceTags/Environment" not in combined
-            elif start_utc == boundary:
-                boundary_rows += 1
-                assert tag_map["user_Environment"] == "prod"
-                assert combined["resourceTags/Environment"] == "prod"
-        assert boundary_rows > 0, "expected the 2024-01-02T00:00Z CUR row"
+        (row,) = table.to_pylist()
+        assert row["line_item_usage_start_date"] == datetime(2024, 1, 2, tzinfo=UTC)
+        assert dict(row["resource_tags"])["user_Environment"] == "prod"
+        assert dict(row["tags"])["resourceTags/Environment"] == "prod"
 
 
 class TestTagTruthOutput:
@@ -312,7 +290,7 @@ tagging_policy:
             for line in policy_bytes.decode("utf-8").splitlines():
                 if line.strip():
                     event_types.add(str(json.loads(line)["event_type"]))
-        assert "tag_change" not in event_types
+        assert "state_change" in event_types
         assert all("tag" not in event_type for event_type in event_types)
 
     def test_cli_writes_tag_truth_only_with_ground_truth(self, tmp_path: Path) -> None:
@@ -331,37 +309,11 @@ tagging_policy:
             tmp_path, "cli.yaml", _policy_scenario(policy, events, duration_hours=2)
         )
 
-        def run_cli(output_dir: Path, *extra: str) -> Path:
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "curgen.cli",
-                    "run",
-                    "--scenario",
-                    str(scenario_path),
-                    "--output",
-                    str(output_dir),
-                    "--quiet",
-                    *extra,
-                ],
-                capture_output=True,
-                text=True,
-                cwd=PROJECT_ROOT,
-            )
-            assert result.returncode == 0, result.stderr
-            subdirs = [p for p in output_dir.iterdir() if p.is_dir()]
-            assert len(subdirs) == 1
-            return subdirs[0]
-
-        with_gt = run_cli(tmp_path / "with_gt")
-        tag_truth = with_gt / "ground_truth" / "tag_truth.json"
-        assert tag_truth.exists()
-        document = json.loads(tag_truth.read_text(encoding="utf-8"))
-        assert document["schema_version"] == 1
+        with_gt = simulate(scenario_path, tmp_path / "with_gt")
+        document = json.loads((with_gt / "ground_truth" / "tag_truth.json").read_text())
         assert len(document["resources"]) == 1
 
-        without_gt = run_cli(tmp_path / "without_gt", "--no-ground-truth")
+        without_gt = simulate(scenario_path, tmp_path / "without_gt", "--no-ground-truth")
         assert not (without_gt / "ground_truth").exists()
 
 

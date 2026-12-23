@@ -1,973 +1,473 @@
-"""Tests for ``curgen score`` and the scoring module."""
+"""``curgen score`` grades a findings file against a run's recorded anomalies."""
 
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from curgen import cli
-from curgen.director import FluxDirector
-from curgen.observers.ground_truth import GroundTruthObserver
-from curgen.scenario import load_scenario, resolve_payer_account_ids
-from curgen.score import (
-    EXIT_SCORE_THRESHOLD,
-    Finding,
-    ScoreError,
-    load_findings,
-    score_run,
-)
+from curgen.score import EXIT_SCORE_THRESHOLD, Finding, ScoreError, load_findings, score_run
 
 ROOT = Path(__file__).resolve().parent.parent
 SAAS_STARTUP = ROOT / "scenarios" / "archetypes" / "saas_startup.yaml"
+START = "2024-01-01T00:00:00Z"
+
+#: What an anomaly that changed one EC2 instance records.
+_FIRED: dict[str, Any] = {
+    "status": "fired",
+    "first_change_at": START,
+    "services": ["ec2"],
+    "product_codes": ["AmazonEC2"],
+    "account_ids": ["111122223333"],
+    "resource_ids": ["i-0001", "i-0002"],
+}
+_NOTHING_RECORDED: dict[str, Any] = {
+    "first_change_at": None,
+    "services": [],
+    "product_codes": [],
+    "account_ids": [],
+    "resource_ids": [],
+}
 
 
-def _observed(
-    *,
-    status: str = "fired",
-    first_change_at: str | None = "2024-01-01T00:00:00Z",
-    services: list[str] | None = None,
-    product_codes: list[str] | None = None,
-    account_ids: list[str] | None = None,
-    resource_ids: list[str] | None = None,
-) -> dict[str, Any]:
+def _anomaly(name: str = "a", *, entry: dict[str, Any] | None = None, **observed: Any) -> Any:
+    """An ``anomalies.json`` entry; ``observed`` overrides what the run recorded."""
     return {
-        "status": status,
-        "first_change_at": first_change_at,
-        "services": services if services is not None else ["ec2"],
-        "product_codes": product_codes if product_codes is not None else ["AmazonEC2"],
-        "account_ids": account_ids if account_ids is not None else ["111122223333"],
-        "resource_ids": resource_ids if resource_ids is not None else ["i-0001"],
-    }
-
-
-def _anomaly(
-    name: str,
-    observed: dict[str, Any],
-    *,
-    day: int = 0,
-    hour: int = 0,
-    sim_hour: int | None = None,
-    expected_service: str | None = None,
-) -> dict[str, Any]:
-    entry: dict[str, Any] = {
         "name": name,
-        "day": day,
-        "hour": hour,
-        "sim_hour": sim_hour if sim_hour is not None else day * 24 + hour,
-        "observed": observed,
+        "day": 0,
+        "hour": 0,
+        "sim_hour": 0,
+        **(entry or {}),
+        "observed": _FIRED | observed,
     }
-    if expected_service is not None:
-        entry["expected_detection"] = {
-            "cost_delta_per_hour": 1.0,
-            "explanation": "test",
-            "affected_service": expected_service,
-            "affected_team": None,
-        }
-    return entry
 
 
-def _write_run(
-    tmp_path: Path,
-    anomalies: list[dict[str, Any]],
-    *,
-    manifest_start: str | None = "2024-01-01T00:00:00",
-) -> Path:
+def _unattributed(**entry: Any) -> Any:
+    """A bill change with no resource to blame, such as an expiring commitment."""
+    return _anomaly(entry=entry, status="unattributed", **_NOTHING_RECORDED)
+
+
+def _not_fired() -> Any:
+    return _anomaly("never", status="not_fired", **_NOTHING_RECORDED)
+
+
+def _write_run(tmp_path: Path, anomalies: Any, manifest: Any = None) -> Path:
+    """Write the two files scoring reads; strings are written as they are."""
+
+    def text(content: Any) -> str:
+        return content if isinstance(content, str) else json.dumps(content)
+
     run_dir = tmp_path / "run"
-    gt_dir = run_dir / "ground_truth"
-    gt_dir.mkdir(parents=True, exist_ok=True)
-    (gt_dir / "anomalies.json").write_text(json.dumps(anomalies, indent=2), encoding="utf-8")
-    if manifest_start is not None:
-        (run_dir / "manifest.json").write_text(
-            json.dumps({"start_time": manifest_start}), encoding="utf-8"
-        )
+    (run_dir / "ground_truth").mkdir(parents=True, exist_ok=True)
+    (run_dir / "ground_truth" / "anomalies.json").write_text(text(anomalies))
+    if manifest is not None:
+        (run_dir / "manifest.json").write_text(text(manifest))
     return run_dir
 
 
-def _write_findings(tmp_path: Path, name: str, rows: list[dict[str, Any]]) -> Path:
-    path = tmp_path / name
-    path.write_text(json.dumps(rows, indent=2), encoding="utf-8")
+def _write_findings(tmp_path: Path, rows: Any) -> Path:
+    path = tmp_path / "findings.json"
+    path.write_text(rows if isinstance(rows, str) else json.dumps(rows))
     return path
 
 
-def _json_rows(tmp_path: Path, rows: list[dict[str, Any]], name: str = "findings.json") -> Path:
-    return _write_findings(tmp_path, name, rows)
+def _score(tmp_path: Path, anomalies: Any, rows: Any, **kwargs: Any) -> Any:
+    run = _write_run(tmp_path, anomalies, {"start_time": "2024-01-01T00:00:00"})
+    return score_run(run, _write_findings(tmp_path, rows), **kwargs)
 
 
-@pytest.fixture
-def one_run(tmp_path: Path) -> Path:
-    return _write_run(tmp_path, [_anomaly("anomaly_a", _observed())])
+def _at(time: str, **fields: str) -> dict[str, str]:
+    return {"timestamp": f"2024-01-{time}", **fields}
 
 
-# ---------------------------------------------------------------------------
-# Findings loading
-# ---------------------------------------------------------------------------
-
-
-def test_load_findings_json_and_csv_identically(tmp_path: Path) -> None:
-    json_path = tmp_path / "findings.JSON"
-    json_path.write_text(
-        json.dumps(
-            [
-                {
-                    "timestamp": "2024-01-01T02:00:00Z",
-                    "service": "ec2",
-                    "account_id": "111122223333",
-                    "resource_id": "i-0001",
-                    "extra": "ignored",
-                },
-                {"timestamp": "2024-01-02"},
-            ]
-        ),
-        encoding="utf-8",
-    )
-    csv_path = tmp_path / "findings.CSV"
-    csv_path.write_text(
-        "timestamp,service,account_id,resource_id,extra\n"
-        "2024-01-01T02:00:00Z,ec2,111122223333,i-0001,ignored\n"
-        "2024-01-02,,,,\n",
-        encoding="utf-8",
-    )
-    from_json = load_findings(json_path)
-    from_csv = load_findings(csv_path)
-    assert [finding.timestamp for finding in from_json] == [
-        finding.timestamp for finding in from_csv
-    ]
-    assert [finding.date_only for finding in from_json] == [False, True]
-    assert from_json == from_csv
-    assert from_json[0] == Finding(
-        timestamp=from_json[0].timestamp,
-        date_only=False,
-        service="ec2",
-        account_id="111122223333",
-        resource_id="i-0001",
-    )
-    assert from_json[1].service is None
-
-
-def test_load_findings_rejects_bad_extension_and_missing_file(tmp_path: Path) -> None:
-    bad = tmp_path / "findings.txt"
-    bad.write_text("timestamp\n", encoding="utf-8")
-    with pytest.raises(ScoreError, match="Unsupported findings file extension"):
-        load_findings(bad)
-    with pytest.raises(ScoreError, match="Findings file not found"):
-        load_findings(tmp_path / "missing.json")
-
-
-def test_load_findings_malformed_json_row_names_row_field_and_value(tmp_path: Path) -> None:
-    path = _json_rows(
-        tmp_path,
-        [
-            {"timestamp": "2024-01-01T00:00:00Z"},
-            {"timestamp": "not-a-date"},
-        ],
-    )
-    with pytest.raises(ScoreError) as exc_info:
-        load_findings(path)
-    message = str(exc_info.value)
-    assert "row 2" in message
-    assert "timestamp" in message
-    assert "not-a-date" in message
-
-
-def test_load_findings_malformed_csv_row_names_row_field_and_value(tmp_path: Path) -> None:
-    path = tmp_path / "findings.csv"
-    path.write_text(
-        "timestamp,service\n2024-01-01T00:00:00Z,ec2\nbad-time,ec2\n",
-        encoding="utf-8",
-    )
-    with pytest.raises(ScoreError) as exc_info:
-        load_findings(path)
-    message = str(exc_info.value)
-    assert "row 3" in message
-    assert "timestamp" in message
-    assert "bad-time" in message
-
-
-def test_load_findings_missing_timestamp_and_non_string_field(tmp_path: Path) -> None:
-    missing = _json_rows(tmp_path, [{"service": "ec2"}], "missing.json")
-    with pytest.raises(ScoreError, match="row 1.*timestamp"):
-        load_findings(missing)
-    non_string = _json_rows(tmp_path, [{"timestamp": "2024-01-01", "service": 4}], "bad.json")
-    with pytest.raises(ScoreError, match="row 1.*service.*4"):
-        load_findings(non_string)
-
-
-# ---------------------------------------------------------------------------
-# Matching rules
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("service", ["nat_gateway", "NAT-GATEWAY", "natgateway", "AmazonEC2"])
-def test_service_matching_short_name_and_product_code(tmp_path: Path, service: str) -> None:
-    run = _write_run(
-        tmp_path,
-        [
-            _anomaly(
-                "nat",
-                _observed(
-                    first_change_at="2024-01-01T00:00:00Z",
-                    services=["nat_gateway"],
-                    product_codes=["AmazonEC2"],
-                ),
+class TestLoadFindings:
+    def test_json_and_csv_give_the_same_findings(self, tmp_path: Path) -> None:
+        """Spreadsheet CSVs bring a BOM, padded headers and blank rows; offsets become UTC."""
+        json_path = tmp_path / "findings.JSON"
+        json_path.write_text(
+            json.dumps(
+                [
+                    {
+                        "timestamp": "2024-01-01T02:00:00+02:00",
+                        "service": " ec2 ",
+                        "account_id": "111122223333",
+                        "resource_id": "i-0001",
+                        "extra": 7,
+                    },
+                    {"timestamp": "2024-01-02", "service": ""},
+                    {"timestamp": "2024-01-03T04:00:00"},
+                ]
             )
-        ],
-    )
-    findings = _json_rows(
-        tmp_path,
-        [{"timestamp": "2024-01-01T03:00:00Z", "service": service}],
-    )
-    report = score_run(run, findings)
-    assert report.detected == 1
-    assert report.false_positives == 0
-    assert report.anomalies[0].hours_to_detect == pytest.approx(3.0)
-
-
-def test_service_account_and_resource_mismatches_are_false_positives(tmp_path: Path) -> None:
-    run = _write_run(tmp_path, [_anomaly("ec2", _observed())])
-    for index, fields in enumerate(
-        (
-            {"service": "rds"},
-            {"account_id": "999999999999"},
-            {"resource_id": "i-other"},
-        ),
-        start=1,
-    ):
-        findings = _json_rows(
-            tmp_path, [{"timestamp": "2024-01-01T01:00:00Z", **fields}], f"mismatch{index}.json"
         )
-        report = score_run(run, findings)
-        assert report.detected == 0
-        assert report.missed == 1
-        assert report.false_positives == 1
+        csv_path = tmp_path / "findings.CSV"
+        csv_path.write_text(
+            "\ufefftimestamp , service,account_id,resource_id,extra\n"
+            "2024-01-01T02:00:00+02:00, ec2 ,111122223333,i-0001,7\n"
+            ",,,,\n"
+            "2024-01-02,,,,\n"
+            "2024-01-03T04:00:00\n",
+            encoding="utf-8",
+        )
+        expected = [
+            Finding(
+                timestamp=datetime(2024, 1, 1, 0, tzinfo=UTC),
+                service="ec2",
+                account_id="111122223333",
+                resource_id="i-0001",
+            ),
+            Finding(timestamp=datetime(2024, 1, 2, tzinfo=UTC), date_only=True),
+            Finding(timestamp=datetime(2024, 1, 3, 4, tzinfo=UTC)),
+        ]
+        assert load_findings(json_path) == expected
+        assert load_findings(csv_path) == expected
 
-
-def test_service_account_and_resource_agreement(tmp_path: Path) -> None:
-    run = _write_run(
-        tmp_path,
+    @pytest.mark.parametrize(
+        ("name", "content", "message"),
         [
-            _anomaly(
-                "ec2",
-                _observed(
-                    services=["ec2"],
-                    product_codes=["AmazonEC2"],
-                    account_ids=["111122223333"],
-                    resource_ids=["i-0001", "i-0002"],
-                ),
-            )
+            ("f.txt", "timestamp\n", "Unsupported findings file extension"),
+            ("f.json", "{", "Invalid JSON"),
+            ("f.json", "{}", "must contain a JSON array"),
+            ("f.json", '["2024-01-01"]', "row 1 .*must be an object"),
+            ("f.json", '[{"service": "ec2"}]', "row 1 .*missing required field 'timestamp'"),
+            ("f.json", '[{"timestamp": 5}]', "row 1 .*'timestamp' must be a string, got 5"),
+            ("f.json", '[{"timestamp": " "}]', "row 1 .*'timestamp' has invalid value"),
+            (
+                "f.json",
+                '[{"timestamp": "2024-01-01"}, {"timestamp": "2024-02-30"}]',
+                "row 2 .*'timestamp' has invalid value '2024-02-30'",
+            ),
+            (
+                "f.json",
+                '[{"timestamp": "2024-01-01", "service": 4}]',
+                "row 1 .*'service' must be a string, got 4",
+            ),
+            ("f.csv", "", "no header row"),
+            ("f.csv", "time,service\n", "missing required column 'timestamp'"),
+            ("f.csv", "timestamp\n2024-01-01\nnope\n", "row 3 .*'timestamp' .*'nope'"),
+            ("f.csv", "timestamp\n2024-01-01,ec2\n", "row 2 .*too many fields"),
         ],
     )
-    findings = _json_rows(
-        tmp_path,
+    def test_malformed_file_says_what_and_where(
+        self, tmp_path: Path, name: str, content: str, message: str
+    ) -> None:
+        path = tmp_path / name
+        path.write_text(content)
+        with pytest.raises(ScoreError, match=message):
+            load_findings(path)
+
+    def test_missing_file_directory_and_binary_file(self, tmp_path: Path) -> None:
+        with pytest.raises(ScoreError, match="not found"):
+            load_findings(tmp_path / "missing.json")
+        (tmp_path / "dir.json").mkdir()
+        with pytest.raises(ScoreError, match="not a file"):
+            load_findings(tmp_path / "dir.json")
+        for name in ("binary.json", "binary.csv"):
+            (tmp_path / name).write_bytes(b"\xff\xfe\x00")
+            with pytest.raises(ScoreError, match="Cannot read findings file"):
+                load_findings(tmp_path / name)
+
+
+class TestMatching:
+    @pytest.mark.parametrize(
+        ("fields", "detected"),
         [
-            {
-                "timestamp": "2024-01-01T01:00:00Z",
-                "service": "EC2",
-                "account_id": "111122223333",
-                "resource_id": "i-0002",
-            }
+            ({}, True),
+            ({"service": "nat_gateway"}, True),
+            ({"service": "NAT-GATEWAY"}, True),
+            ({"service": "AmazonEC2"}, True),
+            ({"service": "rds"}, False),
+            ({"account_id": "111122223333", "resource_id": "i-0002"}, True),
+            ({"account_id": "999999999999"}, False),
+            ({"resource_id": "i-other"}, False),
+            ({"service": "nat_gateway", "resource_id": "i-other"}, False),
         ],
     )
-    report = score_run(run, findings)
-    assert report.detected == 1
-    assert report.false_positives == 0
+    def test_every_supplied_field_must_agree(
+        self, tmp_path: Path, fields: dict[str, str], detected: bool
+    ) -> None:
+        report = _score(
+            tmp_path, [_anomaly(services=["nat_gateway"])], [_at("01T03:00:00Z", **fields)]
+        )
+        assert (report.detected, report.false_positives) == ((1, 0) if detected else (0, 1))
 
-
-def test_finding_matching_multiple_anomalies_credits_most_recent_start(tmp_path: Path) -> None:
-    run = _write_run(
-        tmp_path,
+    @pytest.mark.parametrize(
+        ("expected_service", "service", "detected"),
         [
-            _anomaly("earlier", _observed(first_change_at="2024-01-01T00:00:00Z")),
-            _anomaly("later", _observed(first_change_at="2024-01-01T06:00:00Z")),
+            ("ec2", "EC2", True),
+            ("ec2", "AmazonEC2", True),
+            ("AmazonEC2", "ec2", True),
+            ("ec2", "s3", False),
+            (None, "s3", True),
         ],
     )
-    findings = _json_rows(tmp_path, [{"timestamp": "2024-01-01T07:00:00Z"}])
-    report = score_run(run, findings)
-    by_name = {item.name: item for item in report.anomalies}
-    assert by_name["earlier"].status == "missed"
-    assert by_name["earlier"].hours_to_detect is None
-    assert by_name["later"].status == "detected"
-    assert by_name["later"].hours_to_detect == pytest.approx(1.0)
-    assert report.detected == 1
-    assert report.missed == 1
+    def test_unattributed_anomaly_only_checks_the_expected_service(
+        self, tmp_path: Path, expected_service: str | None, service: str, detected: bool
+    ) -> None:
+        """It recorded no account or resource, so a finding that names one still matches."""
+        entry = {"expected_detection": {"affected_service": expected_service}}
+        finding = _at("01T01:00:00Z", service=service, account_id="1", resource_id="i-1")
+        assert _score(tmp_path, [_unattributed(**entry)], [finding]).detected == int(detected)
 
+    @pytest.mark.parametrize(
+        "entry", [{"sim_hour": 26}, {"sim_hour": None, "day": 1, "hour": 2}], ids=["sim", "day"]
+    )
+    def test_unattributed_anomaly_starts_when_it_was_scheduled(
+        self, tmp_path: Path, entry: dict[str, Any]
+    ) -> None:
+        report = _score(tmp_path, [_unattributed(**entry)], [_at("02T03:00:00Z")])
+        assert report.anomalies[0].hours_to_detect == 1.0
 
-def test_duplicate_findings_are_not_false_positives_or_precision_hits(tmp_path: Path) -> None:
-    run = _write_run(tmp_path, [_anomaly("one", _observed())])
-    findings = _json_rows(
-        tmp_path,
+    def test_overlapping_anomalies_credit_the_most_recent_start(self, tmp_path: Path) -> None:
+        anomalies = [_anomaly("earlier"), _anomaly("later", first_change_at="2024-01-01T06:00:00Z")]
+        report = _score(tmp_path, anomalies, [_at("01T07:00:00Z")])
+        assert [(a.name, a.status, a.hours_to_detect) for a in report.anomalies] == [
+            ("earlier", "missed", None),
+            ("later", "detected", 1.0),
+        ]
+
+    @pytest.mark.parametrize(
+        ("time", "hours"),
         [
-            {"timestamp": "2024-01-01T01:00:00Z"},
-            {"timestamp": "2024-01-01T02:00:00Z"},
+            ("06T11:59:59Z", None),
+            # CUR rows are stamped on the hour, before a change made within that hour.
+            ("06T12:00:00Z", 0.0),
+            ("07T11:59:59Z", pytest.approx(24, abs=0.001)),
+            ("07T12:00:00Z", None),
+            # A bare date stands for its whole UTC day, and matches if any of it overlaps.
+            ("05", None),
+            ("06", 0.0),
+            ("07", 12.0),
+            ("08", None),
         ],
     )
-    report = score_run(run, findings)
-    assert report.detected == 1
-    assert report.duplicates == 1
-    assert report.false_positives == 0
-    assert report.precision == 1.0
-    assert report.anomalies[0].hours_to_detect == pytest.approx(1.0)
+    def test_window_edges(self, tmp_path: Path, time: str, hours: Any) -> None:
+        """The window is ``[12:00, 12:00 next day)`` for a change at 12:00:45."""
+        anomaly = _anomaly(first_change_at="2024-01-06T12:00:45Z")
+        report = _score(tmp_path, [anomaly], [_at(time)])
+        assert report.anomalies[0].hours_to_detect == hours
+        assert report.false_positives == (1 if hours is None else 0)
+
+    def test_window_hours_sets_the_length(self, tmp_path: Path) -> None:
+        findings = [_at("01T02:00:00Z")]
+        assert _score(tmp_path, [_anomaly()], findings, window_hours=2.5).detected == 1
+        assert _score(tmp_path, [_anomaly()], findings, window_hours=2).detected == 0
+        for bad in (0, -1, float("nan"), float("inf")):
+            with pytest.raises(ScoreError, match="window_hours must be greater than 0"):
+                _score(tmp_path, [_anomaly()], findings, window_hours=bad)
 
 
-def test_finding_outside_window_is_missed_and_false_positive(tmp_path: Path) -> None:
-    run = _write_run(tmp_path, [_anomaly("one", _observed())])
-    findings = _json_rows(tmp_path, [{"timestamp": "2024-01-02T00:00:00Z"}])
-    report = score_run(run, findings)
-    assert report.anomalies[0].status == "missed"
-    assert report.false_positives == 1
-    assert report.recall == 0.0
-    assert report.precision == 0.0
-    assert report.f1 is None
+class TestReport:
+    def test_counts_ratios_and_structure(self, tmp_path: Path) -> None:
+        """2 of 3 detected, 1 false positive, and extra hits counted apart from precision.
 
+        The earliest finding sets the detection time, although it is not first in the file.
+        """
+        report = _score(
+            tmp_path,
+            [
+                _anomaly("first"),
+                _anomaly("second", first_change_at="2024-01-05T00:00:00Z"),
+                _anomaly("third", first_change_at="2024-01-10T00:00:00Z"),
+                _not_fired(),
+            ],
+            [
+                _at("01T09:00:00Z"),
+                _at("01T02:00:00Z"),
+                _at("05T05:00:00Z"),
+                _at("20T00:00:00Z"),
+            ],
+        )
+        assert report.to_dict() == {
+            "window_hours": 24.0,
+            "anomalies": [
+                {"name": "first", "status": "detected", "hours_to_detect": 2.0},
+                {"name": "second", "status": "detected", "hours_to_detect": 5.0},
+                {"name": "third", "status": "missed", "hours_to_detect": None},
+                {"name": "never", "status": "not_fired", "hours_to_detect": None},
+            ],
+            "totals": {
+                "detected": 2,
+                "missed": 1,
+                "not_fired": 1,
+                "false_positives": 1,
+                "duplicates": 1,
+                "recall": pytest.approx(2 / 3),
+                "precision": pytest.approx(2 / 3),
+                "f1": pytest.approx(2 / 3),
+                "mean_hours_to_detect": 3.5,
+            },
+        }
+        lines = [line.split() for line in report.format_text().splitlines()]
+        assert ["detected", "first", "2.0", "h"] in lines
+        assert ["missed", "third", "n/a"] in lines
+        assert ["recall:", "0.67"] in lines
+        assert ["mean_hours_to_detect:", "3.5", "h"] in lines
 
-def test_not_fired_listed_never_missed_and_matching_it_is_false_positive(tmp_path: Path) -> None:
-    run = _write_run(
-        tmp_path,
+    @pytest.mark.parametrize(
+        ("anomalies", "rows", "recall", "precision"),
         [
-            _anomaly(
-                "never",
-                _observed(
-                    status="not_fired",
-                    first_change_at=None,
-                    services=[],
-                    product_codes=[],
-                    account_ids=[],
-                    resource_ids=[],
-                ),
-                sim_hour=0,
-            )
-        ],
-        manifest_start=None,
-    )
-    findings = _json_rows(tmp_path, [{"timestamp": "2024-01-01T00:00:00Z"}])
-    report = score_run(run, findings)
-    assert report.anomalies[0].name == "never"
-    assert report.anomalies[0].status == "not_fired"
-    assert report.anomalies[0].hours_to_detect is None
-    assert report.missed == 0
-    assert report.not_fired == 1
-    assert report.false_positives == 1
-
-
-# ---------------------------------------------------------------------------
-# Timing: date-only, window edges, override
-# ---------------------------------------------------------------------------
-
-
-def test_date_only_findings_use_utc_day_overlap_and_hours(tmp_path: Path) -> None:
-    run = _write_run(
-        tmp_path,
-        [
-            _anomaly(
-                "midday",
-                _observed(first_change_at="2024-03-06T12:00:00Z"),
-            )
-        ],
-    )
-    same_day = _json_rows(tmp_path, [{"timestamp": "2024-03-06"}], "same.json")
-    report = score_run(run, same_day)
-    assert report.anomalies[0].status == "detected"
-    assert report.anomalies[0].hours_to_detect == 0.0
-
-    next_day = _json_rows(tmp_path, [{"timestamp": "2024-03-07"}], "next.json")
-    report = score_run(run, next_day)
-    assert report.anomalies[0].status == "detected"
-    assert report.anomalies[0].hours_to_detect == pytest.approx(12.0)
-
-    too_late = _json_rows(tmp_path, [{"timestamp": "2024-03-08"}], "late.json")
-    report = score_run(run, too_late)
-    assert report.anomalies[0].status == "missed"
-    assert report.false_positives == 1
-
-
-def test_window_edges_start_inclusive_end_exclusive(tmp_path: Path) -> None:
-    run = _write_run(tmp_path, [_anomaly("edge", _observed())])
-    at_start = _json_rows(tmp_path, [{"timestamp": "2024-01-01T00:00:00Z"}], "start.json")
-    report = score_run(run, at_start)
-    assert report.anomalies[0].status == "detected"
-    assert report.anomalies[0].hours_to_detect == 0.0
-
-    at_end = _json_rows(tmp_path, [{"timestamp": "2024-01-02T00:00:00Z"}], "end.json")
-    report = score_run(run, at_end)
-    assert report.anomalies[0].status == "missed"
-    assert report.false_positives == 1
-
-
-def test_window_hours_override_via_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    run = _write_run(tmp_path, [_anomaly("wide", _observed())])
-    findings = _json_rows(tmp_path, [{"timestamp": "2024-01-01T02:00:00Z"}])
-    assert cli.main(["score", str(run), str(findings), "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["totals"]["detected"] == 1
-
-    assert cli.main(["score", str(run), str(findings), "--window-hours", "1", "--json"]) == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["window_hours"] == 1.0
-    assert payload["totals"]["detected"] == 0
-    assert payload["totals"]["missed"] == 1
-    assert payload["totals"]["false_positives"] == 1
-
-
-# ---------------------------------------------------------------------------
-# Unattributed anomalies and manifest fallback
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("service", ["ec2", "EC2", "AmazonEC2", "amazonec2"])
-def test_unattributed_matches_expected_affected_service_and_product_code(
-    tmp_path: Path, service: str
-) -> None:
-    run = _write_run(
-        tmp_path,
-        [
-            _anomaly(
-                "expiry",
-                _observed(
-                    status="unattributed",
-                    first_change_at=None,
-                    services=[],
-                    product_codes=[],
-                    account_ids=[],
-                    resource_ids=[],
-                ),
-                day=2,
-                hour=0,
-                sim_hour=48,
-                expected_service="ec2",
-            )
+            ([], [], None, None),
+            ([], [_at("01")], None, 0.0),
+            ([_not_fired()], [_at("01")], None, 0.0),
+            ([_anomaly()], [], 0.0, None),
+            ([_anomaly()], [_at("20")], 0.0, 0.0),
         ],
     )
-    findings = _json_rows(
-        tmp_path,
-        [{"timestamp": "2024-01-03T01:00:00Z", "service": service}],
-    )
-    report = score_run(run, findings)
-    assert report.anomalies[0].status == "detected"
-    assert report.anomalies[0].hours_to_detect == pytest.approx(1.0)
-    assert report.false_positives == 0
+    def test_undefined_ratios_are_null_not_zero(
+        self,
+        tmp_path: Path,
+        anomalies: Any,
+        rows: Any,
+        recall: float | None,
+        precision: float | None,
+    ) -> None:
+        report = _score(tmp_path, anomalies, rows)
+        assert (report.recall, report.precision) == (recall, precision)
+        assert report.f1 is None
+        assert report.mean_hours_to_detect is None
+        assert ("(none)" in report.format_text()) == (not anomalies)
 
 
-def test_unattributed_without_expected_service_accepts_any_service(
-    tmp_path: Path,
-) -> None:
-    run = _write_run(
-        tmp_path,
+class TestBrokenRun:
+    @pytest.mark.parametrize(
+        ("anomalies", "message"),
         [
-            _anomaly(
-                "expiry",
-                _observed(
-                    status="unattributed",
-                    first_change_at=None,
-                    services=[],
-                    product_codes=[],
-                    account_ids=[],
-                    resource_ids=[],
-                ),
-                sim_hour=24,
-            )
+            ("{", "Invalid JSON in anomalies file"),
+            ({}, "must contain a JSON array"),
+            (["a"], "entry 1 .*must be an object"),
+            ([{"observed": {}}], "entry 1 .*invalid 'name'"),
+            ([{"name": "old", "day": 0}], "'old' .*no 'observed' block.*older CURGen version"),
+            ([_anomaly(status="maybe")], "'status' has invalid value 'maybe'"),
+            ([_anomaly(first_change_at=5)], "'first_change_at' must be a timestamp"),
+            ([_anomaly(first_change_at="soon")], "'first_change_at' .*invalid value 'soon'"),
+            ([_anomaly(services="ec2")], "'services' must be a list of strings"),
+            ([_anomaly(account_ids=[1])], "'account_ids' must be a list of strings"),
+            ([_unattributed(sim_hour="9")], "'sim_hour' must be a number, got '9'"),
+            ([_unattributed(sim_hour=None, day="x")], r"cannot resolve sim_hour \(day='x'"),
         ],
     )
-    with_service = _json_rows(
-        tmp_path, [{"timestamp": "2024-01-02T01:00:00Z", "service": "ec2"}], "svc.json"
-    )
-    report = score_run(run, with_service)
-    assert report.anomalies[0].status == "detected"
-    assert report.false_positives == 0
+    def test_malformed_anomalies(self, tmp_path: Path, anomalies: Any, message: str) -> None:
+        with pytest.raises(ScoreError, match=message):
+            _score(tmp_path, anomalies, [])
 
-    no_service = _json_rows(tmp_path, [{"timestamp": "2024-01-02T01:00:00Z"}], "plain.json")
-    report = score_run(run, no_service)
-    assert report.anomalies[0].status == "detected"
-
-
-def test_unattributed_start_falls_back_to_day_and_hour_without_sim_hour(tmp_path: Path) -> None:
-    entry = _anomaly(
-        "fallback",
-        _observed(
-            status="unattributed",
-            first_change_at=None,
-            services=[],
-            product_codes=[],
-            account_ids=[],
-            resource_ids=[],
-        ),
-        day=1,
-        hour=2,
-        expected_service="rds",
-    )
-    del entry["sim_hour"]
-    run = _write_run(tmp_path, [entry])
-    findings = _json_rows(
-        tmp_path,
-        [{"timestamp": "2024-01-02T03:00:00Z", "service": "rds"}],
-    )
-    report = score_run(run, findings)
-    assert report.anomalies[0].status == "detected"
-    assert report.anomalies[0].hours_to_detect == pytest.approx(1.0)
-
-
-def test_manifest_not_required_when_first_change_at_present(tmp_path: Path) -> None:
-    run = _write_run(tmp_path, [_anomaly("fired", _observed())], manifest_start=None)
-    findings = _json_rows(tmp_path, [{"timestamp": "2024-01-01T01:00:00Z"}])
-    report = score_run(run, findings)
-    assert report.detected == 1
-
-
-def test_missing_manifest_for_fallback_is_clear_error(tmp_path: Path) -> None:
-    run = _write_run(
-        tmp_path,
+    @pytest.mark.parametrize(
+        ("manifest", "message"),
         [
-            _anomaly(
-                "expiry",
-                _observed(
-                    status="unattributed",
-                    first_change_at=None,
-                    services=[],
-                    product_codes=[],
-                    account_ids=[],
-                    resource_ids=[],
-                ),
-                sim_hour=24,
-            )
-        ],
-        manifest_start=None,
-    )
-    findings = _json_rows(tmp_path, [{"timestamp": "2024-01-02T01:00:00Z"}])
-    with pytest.raises(ScoreError, match="manifest.json"):
-        score_run(run, findings)
-
-
-# ---------------------------------------------------------------------------
-# Ratios, totals and report structure
-# ---------------------------------------------------------------------------
-
-
-def test_null_ratios_with_no_eligible_anomalies(tmp_path: Path) -> None:
-    run = _write_run(tmp_path, [])
-    findings = _json_rows(tmp_path, [])
-    report = score_run(run, findings)
-    assert report.detected == 0
-    assert report.missed == 0
-    assert report.not_fired == 0
-    assert report.false_positives == 0
-    assert report.recall is None
-    assert report.precision is None
-    assert report.f1 is None
-    assert report.mean_hours_to_detect is None
-
-    wrong = _write_findings(tmp_path, "late.json", [{"timestamp": "2024-01-01T00:00:00Z"}])
-    report = score_run(run, wrong)
-    assert report.recall is None
-    assert report.precision == 0.0
-    assert report.f1 is None
-    assert report.mean_hours_to_detect is None
-
-
-def test_null_precision_and_mean_when_no_findings(tmp_path: Path) -> None:
-    run = _write_run(
-        tmp_path,
-        [
-            _anomaly("a", _observed()),
-            _anomaly("b", _observed(first_change_at="2024-01-01T06:00:00Z")),
+            (None, r"manifest\.json was not found"),
+            ("{", "Invalid JSON in manifest"),
+            ([], "must contain a JSON object"),
+            ({"start_time": " "}, "no usable field 'start_time'"),
         ],
     )
-    findings = _json_rows(tmp_path, [])
-    report = score_run(run, findings)
-    assert report.detected == 0
-    assert report.missed == 2
-    assert report.recall == 0.0
-    assert report.precision is None
-    assert report.f1 is None
-    assert report.mean_hours_to_detect is None
+    def test_manifest_is_needed_only_for_a_scheduled_start(
+        self, tmp_path: Path, manifest: Any, message: str
+    ) -> None:
+        findings = _write_findings(tmp_path, [_at("01T01:00:00Z")])
+        assert score_run(_write_run(tmp_path, [_anomaly()], manifest), findings).detected == 1
+        with pytest.raises(ScoreError, match=message):
+            score_run(_write_run(tmp_path, [_unattributed()], manifest), findings)
+
+    def test_run_path_problems(self, tmp_path: Path) -> None:
+        findings = _write_findings(tmp_path, [])
+        with pytest.raises(ScoreError, match="Run directory not found"):
+            score_run(tmp_path / "missing", findings)
+        with pytest.raises(ScoreError, match="not a directory"):
+            score_run(findings, findings)
+        with pytest.raises(ScoreError, match=r"not found: .*anomalies\.json"):
+            score_run(tmp_path, findings)
 
 
-def test_all_not_fired_has_null_ratios(tmp_path: Path) -> None:
-    run = _write_run(
-        tmp_path,
+class TestCommand:
+    def test_json_report_and_input_error(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        run = _write_run(tmp_path, [_anomaly()])
+        findings = _write_findings(tmp_path, [_at("01T02:00:00Z")])
+        args = ["score", str(run), str(findings), "--window-hours", "3", "--json"]
+        assert cli.main(args) == 0
+        assert json.loads(capsys.readouterr().out) == score_run(run, findings, 3).to_dict()
+
+        assert cli.main(["score", str(tmp_path / "missing"), str(findings)]) == 1
+        captured = capsys.readouterr()
+        assert captured.err.startswith("Error: Run directory not found")
+        assert captured.out == ""
+
+    @pytest.mark.parametrize(
+        ("args", "below"),
         [
-            _anomaly(
-                "never",
-                _observed(
-                    status="not_fired",
-                    first_change_at=None,
-                    services=[],
-                    product_codes=[],
-                    account_ids=[],
-                    resource_ids=[],
-                ),
-            )
-        ],
-        manifest_start=None,
-    )
-    report = score_run(run, _json_rows(tmp_path, []))
-    assert report.not_fired == 1
-    assert report.recall is None
-    assert report.precision is None
-    assert report.f1 is None
-    assert report.mean_hours_to_detect is None
-
-
-def test_ratio_math_and_report_structure(tmp_path: Path) -> None:
-    run = _write_run(
-        tmp_path,
-        [
-            _anomaly("a", _observed(first_change_at="2024-01-01T00:00:00Z")),
-            _anomaly("b", _observed(first_change_at="2024-01-01T10:00:00Z")),
+            (["--min-recall", "0.5", "--min-precision", "0.5"], []),
+            (["--min-recall", "0.51"], ["recall"]),
+            (["--min-precision", "0.51"], ["precision"]),
+            (["--min-recall", "1", "--min-precision", "1"], ["recall", "precision"]),
         ],
     )
-    findings = _json_rows(
-        tmp_path,
+    def test_thresholds(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        args: list[str],
+        below: list[str],
+    ) -> None:
+        """Recall and precision are both 0.5; the report prints whether or not that passes."""
+        run = _write_run(
+            tmp_path, [_anomaly("a"), _anomaly("b", first_change_at="2024-01-10T00:00:00Z")]
+        )
+        findings = _write_findings(tmp_path, [_at("01T01:00:00Z"), _at("20T00:00:00Z")])
+        assert cli.main(["score", str(run), str(findings), *args]) == (
+            EXIT_SCORE_THRESHOLD if below else 0
+        )
+        captured = capsys.readouterr()
+        assert "Score report" in captured.out
+        assert [name for name in ("recall", "precision") if name in captured.err] == below
+
+    @pytest.mark.parametrize("option", ["--min-recall", "--min-precision"])
+    def test_undefined_ratio_fails_any_threshold(self, tmp_path: Path, option: str) -> None:
+        """A run with nothing to detect must not pass a quality gate by default."""
+        run = _write_run(tmp_path, [])
+        findings = _write_findings(tmp_path, [])
+        assert cli.main(["score", str(run), str(findings), option, "0"]) == EXIT_SCORE_THRESHOLD
+
+    @pytest.mark.parametrize(
+        "args",
         [
-            {"timestamp": "2024-01-01T02:00:00Z"},
-            {"timestamp": "2024-01-01T03:00:00Z"},  # duplicate
-            {"timestamp": "2024-01-05T00:00:00Z"},  # false positive
+            ["--min-recall", "-0.1"],
+            ["--min-recall", "1.1"],
+            ["--min-precision", "-0.01"],
+            ["--min-precision", "1.01"],
+            ["--window-hours", "0"],
+            ["--window-hours", "-2"],
+            ["--window-hours", "nan"],
         ],
     )
-    report = score_run(run, findings)
-    assert report.detected == 1
-    assert report.missed == 1
-    assert report.duplicates == 1
-    assert report.false_positives == 1
-    assert report.recall == pytest.approx(0.5)
-    assert report.precision == pytest.approx(0.5)
-    assert report.f1 == pytest.approx(0.5)
-    assert report.mean_hours_to_detect == pytest.approx(2.0)
+    def test_out_of_range_arguments_exit_2(self, args: list[str]) -> None:
+        with pytest.raises(SystemExit) as exc_info:
+            cli.main(["score", "run", "findings.json", *args])
+        assert exc_info.value.code == 2
 
-    payload = report.to_dict()
-    assert list(payload) == ["window_hours", "anomalies", "totals"]
-    assert list(payload["totals"]) == [
-        "detected",
-        "missed",
-        "not_fired",
-        "false_positives",
-        "duplicates",
-        "recall",
-        "precision",
-        "f1",
-        "mean_hours_to_detect",
+
+def test_real_run_scores_perfectly_against_its_own_ground_truth(tmp_path: Path) -> None:
+    """Scoring reads the files a run really writes, with timestamps as a CUR reader sees them."""
+    code = cli.run_simulation(str(SAAS_STARTUP), str(tmp_path / "out"), progress=False, quiet=True)
+    assert code == 0
+    (run_dir,) = (tmp_path / "out").iterdir()
+    anomalies = json.loads((run_dir / "ground_truth" / "anomalies.json").read_text())
+    rows = [
+        {
+            "timestamp": f"{entry['observed']['first_change_at'][:13]}:00:00Z",
+            "service": entry["observed"]["services"][0],
+            "account_id": entry["observed"]["account_ids"][0],
+            "resource_id": entry["observed"]["resource_ids"][0],
+        }
+        for entry in anomalies
     ]
-    assert payload["anomalies"][0] == {
-        "name": "a",
-        "status": "detected",
-        "hours_to_detect": 2.0,
-    }
-    assert payload["anomalies"][1] == {
-        "name": "b",
-        "status": "missed",
-        "hours_to_detect": None,
-    }
-    text = report.format_text()
-    assert "a" in text and "b" in text
-    assert "recall" in text and "precision" in text
-
-
-# ---------------------------------------------------------------------------
-# CLI exit codes, thresholds and output
-# ---------------------------------------------------------------------------
-
-
-def test_cli_success_and_stable_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    run = _write_run(tmp_path, [_anomaly("a", _observed())])
-    findings = _json_rows(tmp_path, [{"timestamp": "2024-01-01T01:00:00Z"}])
-    args = ["score", str(run), str(findings), "--json"]
-    assert cli.main(args) == 0
-    first = capsys.readouterr()
-    assert first.err == ""
-    payload = json.loads(first.out)
-    assert payload["window_hours"] == 24.0
-    assert payload["totals"]["detected"] == 1
-    assert payload["totals"]["recall"] == 1.0
-    assert payload["totals"]["precision"] == 1.0
-    assert payload["totals"]["f1"] == 1.0
-    assert payload["totals"]["mean_hours_to_detect"] == 1.0
-    assert list(payload) == ["window_hours", "anomalies", "totals"]
-    assert list(payload["anomalies"][0]) == ["name", "status", "hours_to_detect"]
-
-    assert cli.main(args) == 0
-    second = capsys.readouterr()
-    assert first.out == second.out
-
-
-def test_cli_thresholds_return_exit_code_4(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    run = _write_run(
-        tmp_path,
-        [
-            _anomaly("a", _observed(first_change_at="2024-01-01T00:00:00Z")),
-            _anomaly("b", _observed(first_change_at="2024-01-01T10:00:00Z")),
-        ],
-    )
-    findings = _json_rows(tmp_path, [{"timestamp": "2024-01-01T01:00:00Z"}])
-
-    # recall 0.5, precision 1.0
-    assert cli.main(["score", str(run), str(findings), "--min-recall", "0.8"]) == 4
-    captured = capsys.readouterr()
-    assert "recall" in captured.err
-    assert captured.out  # report still printed
-
-    assert cli.main(["score", str(run), str(findings), "--min-recall", "0.5"]) == 0
-    capsys.readouterr()
-
-    assert cli.main(["score", str(run), str(findings), "--min-precision", "1.0"]) == 0
-    capsys.readouterr()
-
-    noisy = _json_rows(
-        tmp_path,
-        [
-            {"timestamp": "2024-01-01T01:00:00Z"},
-            {"timestamp": "2024-01-05T00:00:00Z"},
-        ],
-        "noisy.json",
-    )
-    assert cli.main(["score", str(run), str(noisy), "--min-precision", "0.9"]) == 4
-    captured = capsys.readouterr()
-    assert "precision" in captured.err
-    assert captured.out
-
-
-def test_cli_threshold_null_ratio_returns_4(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    run = _write_run(
-        tmp_path,
-        [
-            _anomaly(
-                "never",
-                _observed(
-                    status="not_fired",
-                    first_change_at=None,
-                    services=[],
-                    product_codes=[],
-                    account_ids=[],
-                    resource_ids=[],
-                ),
-            )
-        ],
-        manifest_start=None,
-    )
-    findings = _json_rows(tmp_path, [])
-    assert cli.main(["score", str(run), str(findings), "--min-recall", "0"]) == 4
-    captured = capsys.readouterr()
-    assert "recall" in captured.err and captured.out
-    assert (
-        cli.main(["score", str(run), str(findings), "--min-precision", "0"]) == EXIT_SCORE_THRESHOLD
-    )
-    captured = capsys.readouterr()
-    assert "precision" in captured.err and captured.out
-
-
-def test_cli_input_errors_return_1(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    valid_run = _write_run(tmp_path, [_anomaly("a", _observed())])
-    findings = _json_rows(tmp_path, [{"timestamp": "2024-01-01T01:00:00Z"}])
-
-    assert cli.main(["score", str(tmp_path / "missing_run"), str(findings)]) == 1
-    captured = capsys.readouterr()
-    assert captured.err.startswith("Error:")
-    assert "Run directory not found" in captured.err
-
-    no_anomalies = tmp_path / "no_anomalies"
-    no_anomalies.mkdir()
-    assert cli.main(["score", str(no_anomalies), str(findings)]) == 1
-    assert "anomalies.json" in capsys.readouterr().err
-
-    old_run = tmp_path / "old_run"
-    (old_run / "ground_truth").mkdir(parents=True)
-    (old_run / "ground_truth" / "anomalies.json").write_text(
-        json.dumps([{"name": "old", "day": 0, "hour": 0}]),
-        encoding="utf-8",
-    )
-    assert cli.main(["score", str(old_run), str(findings)]) == 1
-    err = capsys.readouterr().err
-    assert "older CURGen version" in err
-    assert "observed" in err
-
-    malformed_run = tmp_path / "malformed_run"
-    (malformed_run / "ground_truth").mkdir(parents=True)
-    (malformed_run / "ground_truth" / "anomalies.json").write_text("{not json", encoding="utf-8")
-    assert cli.main(["score", str(malformed_run), str(findings)]) == 1
-    assert "malformed_run" in capsys.readouterr().err
-
-    malformed_json = _json_rows(
-        tmp_path, [{"timestamp": "2024-01-01T00:00:00Z"}, {"timestamp": "oops"}], "bad.json"
-    )
-    assert cli.main(["score", str(valid_run), str(malformed_json)]) == 1
-    err = capsys.readouterr().err
-    assert "row 2" in err
-    assert "oops" in err
-
-    malformed_csv = tmp_path / "bad.csv"
-    malformed_csv.write_text("timestamp\n2024-01-01T00:00:00Z\nnope\n", encoding="utf-8")
-    assert cli.main(["score", str(valid_run), str(malformed_csv)]) == 1
-    err = capsys.readouterr().err
-    assert "row 3" in err
-    assert "nope" in err
-
-    assert cli.main(["score", str(valid_run), str(tmp_path / "missing.json")]) == 1
-    assert "Findings file not found" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize(
-    "args",
-    [
-        ["--min-recall", "-0.1"],
-        ["--min-recall", "1.1"],
-        ["--min-precision", "-0.01"],
-        ["--min-precision", "1.01"],
-        ["--window-hours", "0"],
-        ["--window-hours", "-2"],
-    ],
-)
-def test_cli_out_of_range_arguments_exit_2(tmp_path: Path, args: list[str]) -> None:
-    run = _write_run(tmp_path, [_anomaly("a", _observed())])
-    findings = _json_rows(tmp_path, [{"timestamp": "2024-01-01T01:00:00Z"}])
-    with pytest.raises(SystemExit) as exc_info:
-        cli.main(["score", str(run), str(findings), *args])
-    assert exc_info.value.code == 2
-
-
-# ---------------------------------------------------------------------------
-# End-to-end on the saas_startup archetype
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture(scope="session")
-def saas_startup_run(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, list[dict[str, Any]]]:
-    """Run saas_startup once (ground truth only, including manifest)."""
-    output_dir = tmp_path_factory.mktemp("score_saas_startup")
-    scenario = load_scenario(str(SAAS_STARTUP))
-    director = FluxDirector(
-        scenario=scenario,
-        output_dir=output_dir,
-        scenario_path=str(SAAS_STARTUP),
-    )
-    observer = GroundTruthObserver(
-        output_dir=output_dir,
-        world_state=director.world,
-        pricing_loader=director.pricing_loader,
-        commitment_ledger=director.commitment_ledger,
-        payer_account_ids=resolve_payer_account_ids(scenario.simulation.accounts),
-    )
-    if scenario.anomalies:
-        observer.set_anomaly_definitions(scenario.anomalies)
-    director.add_observer(observer)
-    director.run()
-    anomalies = json.loads(
-        (output_dir / "ground_truth" / "anomalies.json").read_text(encoding="utf-8")
-    )
-    return output_dir, anomalies
-
-
-def _perfect_saas_findings(anomalies: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    for entry in anomalies:
-        observed = entry["observed"]
-        if observed["status"] not in {"fired", "unattributed"}:
-            continue
-        # What a CUR reader sees: the row's hour, not the second the change happened.
-        row: dict[str, Any] = {"timestamp": f"{observed['first_change_at'][:13]}:00:00Z"}
-        if observed["services"]:
-            row["service"] = observed["services"][0]
-        if observed["account_ids"]:
-            row["account_id"] = observed["account_ids"][0]
-        if observed["resource_ids"]:
-            row["resource_id"] = observed["resource_ids"][0]
-        rows.append(row)
-    return rows
-
-
-def test_score_saas_startup_end_to_end(
-    saas_startup_run: tuple[Path, list[dict[str, Any]]],
-    tmp_path: Path,
-) -> None:
-    run_dir, anomalies = saas_startup_run
-    fired = [entry for entry in anomalies if entry["observed"]["status"] == "fired"]
-    assert {entry["name"] for entry in fired} == {
-        "wrong_instance_type",
-        "forgotten_test_rds",
-    }
-    perfect_rows = _perfect_saas_findings(anomalies)
-    assert len(perfect_rows) == 2
-
-    perfect = _json_rows(tmp_path, perfect_rows, "perfect.json")
-    report = score_run(run_dir, perfect)
-    assert report.detected == 2
-    assert report.missed == 0
-    assert report.not_fired == 0
-    assert report.false_positives == 0
-    assert report.duplicates == 0
-    assert report.recall == pytest.approx(1.0)
-    assert report.precision == pytest.approx(1.0)
-    assert report.f1 == pytest.approx(1.0)
-    assert report.mean_hours_to_detect == pytest.approx(0.0)
-    assert [item.status for item in report.anomalies] == ["detected", "detected"]
-    assert [item.hours_to_detect for item in report.anomalies] == [0.0, 0.0]
-
-    partial = _json_rows(tmp_path, perfect_rows[:1], "partial.json")
-    report = score_run(run_dir, partial)
-    assert report.detected == 1
-    assert report.missed == 1
-    assert report.false_positives == 0
-    assert report.recall == pytest.approx(0.5)
-    assert report.precision == pytest.approx(1.0)
-    assert report.f1 == pytest.approx(2 * 0.5 * 1.0 / 1.5)
-    by_name = {item.name: item for item in report.anomalies}
-    detected_name = fired[0]["name"]
-    missed_name = fired[1]["name"]
-    assert by_name[detected_name].status == "detected"
-    assert by_name[detected_name].hours_to_detect == pytest.approx(0.0)
-    assert by_name[missed_name].status == "missed"
-    assert by_name[missed_name].hours_to_detect is None
-
-    noisy_rows = [*perfect_rows, {"timestamp": "2024-03-01T00:00:00Z"}]
-    noisy = _json_rows(tmp_path, noisy_rows, "noisy.json")
-    report = score_run(run_dir, noisy)
-    assert report.detected == 2
-    assert report.missed == 0
-    assert report.false_positives == 1
-    assert report.duplicates == 0
-    assert report.recall == pytest.approx(1.0)
-    assert report.precision == pytest.approx(2 / 3)
-    assert report.f1 == pytest.approx(0.8)
-    assert [item.status for item in report.anomalies] == ["detected", "detected"]
-    assert [item.hours_to_detect for item in report.anomalies] == [0.0, 0.0]
-
-
-# ---------------------------------------------------------------------------
-# Matching against what a CUR reader actually sees
-# ---------------------------------------------------------------------------
-
-
-def test_finding_stamped_with_the_cur_hour_matches_a_mid_hour_change(tmp_path: Path) -> None:
-    """CUR rows start on the hour, a little before a change made within that hour."""
-    run = _write_run(tmp_path, [_anomaly("a", _observed(first_change_at="2024-01-01T14:00:45Z"))])
-    findings = _json_rows(
-        tmp_path, [{"timestamp": "2024-01-01T14:00:00Z"}, {"timestamp": "2024-01-01T13:00:00Z"}]
-    )
-    report = score_run(run, findings)
-    assert (report.detected, report.false_positives) == (1, 1)
-    assert report.anomalies[0].hours_to_detect == 0.0
-
-
-def test_time_to_detect_uses_the_earliest_finding_whatever_the_file_order(tmp_path: Path) -> None:
-    run = _write_run(tmp_path, [_anomaly("a", _observed())])
-    rows = [{"timestamp": f"2024-01-01T{hour:02d}:00:00Z"} for hour in (9, 2, 5)]
-    for ordering in (rows, rows[::-1]):
-        report = score_run(run, _json_rows(tmp_path, ordering))
-        assert report.anomalies[0].hours_to_detect == 2.0
-        assert report.duplicates == 2
-
-
-def test_unattributed_anomaly_does_not_reject_details_it_never_recorded(tmp_path: Path) -> None:
-    observed = _observed(
-        status="unattributed",
-        first_change_at=None,
-        services=[],
-        product_codes=[],
-        account_ids=[],
-        resource_ids=[],
-    )
-    run = _write_run(tmp_path, [_anomaly("expiry", observed, expected_service="ec2")])
-    row = {"timestamp": "2024-01-01T01:00:00Z", "account_id": "1", "resource_id": "i-1"}
-    assert score_run(run, _json_rows(tmp_path, [{**row, "service": "AmazonEC2"}])).detected == 1
-    assert score_run(run, _json_rows(tmp_path, [{**row, "service": "s3"}])).detected == 0
+    before_any_anomaly = {"timestamp": "2024-03-01T00:00:00Z"}
+    report = score_run(run_dir, _write_findings(tmp_path, [*rows, before_any_anomaly]))
+    assert [(a.name, a.status, a.hours_to_detect) for a in report.anomalies] == [
+        ("wrong_instance_type", "detected", 0.0),
+        ("forgotten_test_rds", "detected", 0.0),
+    ]
+    assert (report.recall, report.false_positives, report.duplicates) == (1.0, 1, 0)

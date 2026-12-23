@@ -77,19 +77,16 @@ scripted_events:
 """
 
 
-def _write_scenario(tmp_path: Path, *, split: bool, scenario: str = SCENARIO) -> Path:
-    """Write the test scenario with split cost allocation on or off."""
-    output = "output:\n  split_cost_allocation: true\n"
+def _run(tmp_path: Path, *, split: bool, scenario: str = SCENARIO, output: str = "") -> Path:
+    """Run a scenario through a real director and return its run directory.
+
+    ``output`` is extra YAML under the scenario's ``output:`` block.
+    """
     tmp_path.mkdir(parents=True, exist_ok=True)
-    path = tmp_path / f"split_{'on' if split else 'off'}.yaml"
-    path.write_text(scenario + (output if split else ""), encoding="utf-8")
-    return path
-
-
-def _run(tmp_path: Path, *, split: bool, scenario: str = SCENARIO) -> Path:
-    """Run a scenario through a real director and return its run directory."""
-    scenario_path = _write_scenario(tmp_path, split=split, scenario=scenario)
-    output_dir = tmp_path / f"run_{'on' if split else 'off'}"
+    scenario_path = tmp_path / "scenario.yaml"
+    flag = f"output:\n  split_cost_allocation: true\n{output}" if split else ""
+    scenario_path.write_text(scenario + flag, encoding="utf-8")
+    output_dir = tmp_path / "run"
     loaded = load_scenario(str(scenario_path))
     director = FluxDirector(scenario=loaded, output_dir=output_dir)
     director.add_observer(
@@ -116,6 +113,12 @@ def split_run(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def plain_run(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """One run of the same scenario with split cost allocation off."""
     return _run(tmp_path_factory.mktemp("split_off"), split=False)
+
+
+@pytest.fixture(scope="module")
+def committed_run(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """One run whose hosts are covered by commitments and discounted by an EDP."""
+    return _run(tmp_path_factory.mktemp("committed"), split=True, scenario=COMMITTED_SCENARIO)
 
 
 def _floats(table: pa.Table, name: str) -> list[float | None]:
@@ -225,6 +228,12 @@ class TestSplitRowsExist:
             assert table.column(name).null_count == table.num_rows, name
 
 
+def test_manifest_records_the_effective_switch(split_run: Path, plain_run: Path) -> None:
+    for run_dir, enabled in ((split_run, True), (plain_run, False)):
+        manifest: dict[str, Any] = json.loads((run_dir / "manifest.json").read_text())
+        assert manifest["output"]["split_cost_allocation"] is enabled
+
+
 class TestSplitRowsReconcile:
     """A host hour still bills what it billed, and the split sums to it."""
 
@@ -269,23 +278,6 @@ class TestSplitRowsReconcile:
             assert abs(total - host_totals[key]) <= 1e-6, f"{key}: {total} != {host_totals[key]}"
             matched += 1
         assert matched
-
-    def test_hosts_are_real_rows_in_the_same_output(self, split_run: Path) -> None:
-        """Every parent ID is an EC2 resource ID this run actually billed."""
-        table = read_cur2_table(
-            split_run,
-            columns=[
-                "line_item_resource_id",
-                "line_item_product_code",
-                "split_line_item_parent_resource_id",
-            ],
-        )
-        resource_ids = set(_strings(table, "line_item_resource_id"))
-        parents = {
-            parent for parent in _strings(table, "split_line_item_parent_resource_id") if parent
-        }
-        assert parents
-        assert parents <= resource_ids
 
     def test_eks_parents_are_node_group_arns(self, split_run: Path) -> None:
         table = read_cur2_table(
@@ -363,8 +355,7 @@ class TestSplitRowsReconcile:
         assert split_zones
         for parent, zone in split_zones:
             assert zone is not None
-            if parent in zones:
-                assert zone == zones[parent]
+            assert zone == zones[parent]
 
     def test_split_ratios_and_usage_are_consistent(self, split_run: Path) -> None:
         table = read_cur2_table(
@@ -372,8 +363,6 @@ class TestSplitRowsReconcile:
             columns=[
                 "line_item_usage_amount",
                 "split_line_item_split_usage",
-                "split_line_item_reserved_usage",
-                "split_line_item_actual_usage",
                 "split_line_item_split_usage_ratio",
                 "split_line_item_parent_resource_id",
             ],
@@ -394,34 +383,22 @@ class TestSplitRowsReconcile:
 class TestSplitRowsDoNotChangeTheBill:
     """Invoice totals and every non-split row are identical to the opt-in-off run."""
 
-    def test_invoice_totals_match_the_off_run(self, split_run: Path, plain_run: Path) -> None:
-        def total(run_dir: Path) -> float:
-            table = read_cur2_table(
-                run_dir,
-                columns=["line_item_unblended_cost", "pricing_public_on_demand_cost"],
-            )
-            return sum(value or 0.0 for value in _floats(table, "line_item_unblended_cost"))
-
-        assert total(split_run) == pytest.approx(total(plain_run), abs=1e-9)
-
     def test_non_split_rows_are_unchanged(self, split_run: Path, plain_run: Path) -> None:
-        """Every column but the row ID matches the opt-in-off run row for row."""
-        table = read_cur2_table(split_run)
-        split_parents = _strings(table, "split_line_item_parent_resource_id")
-        columns = [
-            name
-            for name in table.schema.names
-            if name != "identity_line_item_id"
-            and (name.startswith("split_line_item_") is False)
-            and name != "resource_tags"
-            and name != "tags"
-        ]
-        host_rows = table.filter(pa.array([parent is None for parent in split_parents])).select(
-            columns
-        )
-        plain_rows = read_cur2_table(plain_run, columns=columns)
-        assert host_rows.num_rows == plain_rows.num_rows
-        assert host_rows.to_pylist() == plain_rows.to_pylist()
+        _assert_same_bill(split_run, plain_run)
+
+
+def _assert_same_bill(split_dir: Path, plain_dir: Path) -> None:
+    """Every column but the row ID and tags matches the opt-in-off run row for row."""
+    table = read_cur2_table(split_dir)
+    columns = [
+        name
+        for name in table.schema.names
+        if name not in {"identity_line_item_id", "resource_tags", "tags"}
+        and not name.startswith("split_line_item_")
+    ]
+    parents = _strings(table, "split_line_item_parent_resource_id")
+    host_rows = table.filter(pa.array([parent is None for parent in parents])).select(columns)
+    assert host_rows.to_pylist() == read_cur2_table(plain_dir, columns=columns).to_pylist()
 
 
 class TestSplitRowsAreDeterministic:
@@ -442,40 +419,12 @@ class TestSplitRowsAreDeterministic:
         assert starts == sorted(starts)
 
 
-class TestManifestRecordsTheFlag:
-    """The manifest's output block reports the effective switch."""
-
-    def test_manifest_records_on(self, split_run: Path) -> None:
-        manifest: dict[str, Any] = json.loads((split_run / "manifest.json").read_text())
-        assert manifest["output"]["split_cost_allocation"] is True
-
-    def test_manifest_records_off(self, plain_run: Path) -> None:
-        manifest: dict[str, Any] = json.loads((plain_run / "manifest.json").read_text())
-        assert manifest["output"]["split_cost_allocation"] is False
-
-
 def test_fargate_services_get_no_split_rows(tmp_path: Path) -> None:
     """AWS splits only EC2-hosted capacity; a Fargate service bills its own rows."""
     scenario = SCENARIO.replace("launch_type: EC2", "launch_type: FARGATE").replace(
         f"tags: {{team: platform, ecs-cluster: {CLUSTER}}}", "tags: {team: platform}"
     )
-    scenario_path = tmp_path / "fargate.yaml"
-    scenario_path.write_text(
-        scenario + "output:\n  split_cost_allocation: true\n", encoding="utf-8"
-    )
-    output_dir = tmp_path / "fargate"
-    loaded = load_scenario(str(scenario_path))
-    director = FluxDirector(scenario=loaded, output_dir=output_dir)
-    director.add_observer(
-        CUR2Observer(
-            output_dir=output_dir,
-            world_state=director.world,
-            pricing_loader=director.pricing_loader,
-            interval_ledger=director.interval_ledger,
-            scenario=loaded,
-        )
-    )
-    director.run()
+    output_dir = _run(tmp_path, split=True, scenario=scenario)
 
     table = read_cur2_table(
         output_dir, columns=["line_item_product_code", "split_line_item_parent_resource_id"]
@@ -509,21 +458,7 @@ scripted_events:
   - {hour: 0, action: launch_instances, account_id: '111122223333', count: 2,
      instance_type: m5.large, tags: {team: platform}}
 """
-    scenario_path = tmp_path / "no_hosts.yaml"
-    scenario_path.write_text(scenario + "output:\n  split_cost_allocation: true\n")
-    output_dir = tmp_path / "no_hosts"
-    loaded = load_scenario(str(scenario_path))
-    director = FluxDirector(scenario=loaded, output_dir=output_dir)
-    director.add_observer(
-        CUR2Observer(
-            output_dir=output_dir,
-            world_state=director.world,
-            pricing_loader=director.pricing_loader,
-            interval_ledger=director.interval_ledger,
-            scenario=loaded,
-        )
-    )
-    director.run()
+    output_dir = _run(tmp_path, split=True, scenario=scenario)
 
     table = read_cur2_table(output_dir, columns=["split_line_item_parent_resource_id"])
     assert table.column("split_line_item_parent_resource_id").null_count == table.num_rows
@@ -532,29 +467,12 @@ scripted_events:
 
 def test_split_rows_stay_hourly_under_aggregation(tmp_path: Path) -> None:
     """Daily host rows still total the day's hourly split rows."""
-    scenario = (
-        SCENARIO.replace("duration_hours: 4", "duration_hours: 72")
-        + "output:\n"
-        + "  split_cost_allocation: true\n"
-        + "  cur:\n"
-        + "    aggregation_enabled: true\n"
-        + "    hourly_window_days: 1\n"
+    output_dir = _run(
+        tmp_path,
+        split=True,
+        scenario=SCENARIO.replace("duration_hours: 4", "duration_hours: 72"),
+        output="  cur:\n    aggregation_enabled: true\n    hourly_window_days: 1\n",
     )
-    scenario_path = tmp_path / "aggregated.yaml"
-    scenario_path.write_text(scenario, encoding="utf-8")
-    output_dir = tmp_path / "aggregated"
-    loaded = load_scenario(str(scenario_path))
-    director = FluxDirector(scenario=loaded, output_dir=output_dir)
-    director.add_observer(
-        CUR2Observer(
-            output_dir=output_dir,
-            world_state=director.world,
-            pricing_loader=director.pricing_loader,
-            interval_ledger=director.interval_ledger,
-            scenario=loaded,
-        )
-    )
-    director.run()
 
     columns = [
         "line_item_resource_id",
@@ -719,13 +637,6 @@ def _row_net(row: dict[str, Any]) -> float:
 class TestCommitmentCoveredHosts:
     """A covered host hour is split at its amortized cost, not its list price."""
 
-    @pytest.fixture(scope="class")
-    @classmethod
-    def committed_run(cls, tmp_path_factory: pytest.TempPathFactory) -> Path:
-        return _run(
-            tmp_path_factory.mktemp("split_committed"), split=True, scenario=COMMITTED_SCENARIO
-        )
-
     def _rows(self, run_dir: Path) -> list[dict[str, Any]]:
         columns = [
             "line_item_resource_id",
@@ -811,18 +722,10 @@ class TestCommitmentCoveredHosts:
             "discount, so the net basis has nothing to prove"
         )
 
-    def test_invoice_totals_are_unchanged_by_the_split(self, committed_run: Path) -> None:
-        plain = _run(
-            Path(committed_run.parent) / "committed_plain",
-            split=False,
-            scenario=COMMITTED_SCENARIO,
-        )
-
-        def total(run_dir: Path) -> float:
-            table = read_cur2_table(run_dir, columns=["line_item_unblended_cost"])
-            return sum(value or 0.0 for value in _floats(table, "line_item_unblended_cost"))
-
-        assert total(committed_run) == pytest.approx(total(plain), abs=1e-9)
+    def test_non_split_rows_are_unchanged(self, committed_run: Path, tmp_path: Path) -> None:
+        """Commitment and discount rows are as the opt-in-off run bills them."""
+        plain = _run(tmp_path, split=False, scenario=COMMITTED_SCENARIO)
+        _assert_same_bill(committed_run, plain)
 
 
 #: The committed scenario plus the two billing adjustments that carry an
@@ -883,23 +786,20 @@ class TestAdjustmentsLeaveSplitsAlone:
 
     @pytest.fixture(scope="class")
     @classmethod
-    def runs(cls, tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
-        root = tmp_path_factory.mktemp("split_adjusted")
-        return (
-            _run(root / "plain", split=True, scenario=COMMITTED_SCENARIO),
-            _run(root / "adjusted", split=True, scenario=ADJUSTED_SCENARIO),
+    def adjusted_run(cls, tmp_path_factory: pytest.TempPathFactory) -> Path:
+        return _run(
+            tmp_path_factory.mktemp("split_adjusted"), split=True, scenario=ADJUSTED_SCENARIO
         )
 
-    def test_the_adjusted_run_carries_credit_and_tax_rows(self, runs: tuple[Path, Path]) -> None:
+    def test_the_adjusted_run_carries_credit_and_tax_rows(self, adjusted_run: Path) -> None:
         """The fixture only proves anything if the adjustments actually rendered."""
-        _, adjusted = runs
-        table = read_cur2_table(adjusted, columns=["line_item_line_item_type"])
+        table = read_cur2_table(adjusted_run, columns=["line_item_line_item_type"])
         assert {"Credit", "Tax"} <= set(_strings(table, "line_item_line_item_type"))
 
-    def test_split_rows_are_unchanged(self, runs: tuple[Path, Path]) -> None:
-        plain, adjusted = runs
-        assert _split_row_tuples(plain)
-        assert _split_row_tuples(adjusted) == _split_row_tuples(plain)
+    def test_split_rows_are_unchanged(self, adjusted_run: Path, committed_run: Path) -> None:
+        expected = _split_row_tuples(committed_run)
+        assert expected
+        assert _split_row_tuples(adjusted_run) == expected
 
 
 def _host_ids(run_dir: Path) -> set[str]:

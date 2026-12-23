@@ -1,4 +1,4 @@
-"""Tests for the unified hourly commitment allocation engine (WP-07).
+"""Tests for the unified hourly commitment allocation engine.
 
 Covers the composition of the Reserved Instance and Savings Plan allocators: the
 empty-ledger fast path that never touches the pricing provider, RI-then-SP-then-
@@ -828,134 +828,6 @@ def test_post_expiration_hours_fall_back_to_on_demand() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _conservation_rows(hours: int = 3) -> list[HourlyUsageRow]:
-    """Build mixed hourly rows (EC2, Fargate, Lambda, Spot, EBS)."""
-    rows: list[HourlyUsageRow] = []
-    for hour in range(hours):
-        start = ANCHOR + timedelta(hours=hour)
-        rows.extend(
-            [
-                _usage_row(
-                    usage_start=start,
-                    resource_id=f"i-{hour}",
-                    interval_idx=hour,
-                ),
-                _usage_row(
-                    usage_start=start,
-                    resource_id=f"fargate-{hour}",
-                    service="ecs",
-                    product_code="AmazonECS",
-                    usage_type="Fargate-vCPU-Hours:perCPU",
-                    operation="RunTasks",
-                    quantity=Decimal("2"),
-                    od_rate=Decimal("0.04048"),
-                    pricing_unit="vCPU-Hours",
-                    instance_type="",
-                    interval_idx=hour,
-                ),
-                _usage_row(
-                    usage_start=start,
-                    resource_id=f"lambda-{hour}",
-                    service="lambda",
-                    product_code="AWSLambda",
-                    usage_type="Lambda-GB-Second",
-                    operation="Invoke",
-                    quantity=Decimal("100"),
-                    od_rate=Decimal("0.0000166667"),
-                    pricing_unit="GB-Seconds",
-                    instance_type="",
-                    interval_idx=hour,
-                ),
-                _usage_row(
-                    usage_start=start,
-                    resource_id=f"spot-{hour}",
-                    quantity=Decimal("1"),
-                    od_rate=Decimal("0.05"),
-                    is_spot=True,
-                    interval_idx=hour,
-                ),
-                _usage_row(
-                    usage_start=start,
-                    resource_id=f"ebs-{hour}",
-                    service="ebs",
-                    product_code="AmazonEC2",
-                    usage_type="EBS:VolumeUsage.gp3",
-                    quantity=Decimal("1"),
-                    od_rate=Decimal("0.08"),
-                    pricing_unit="GB-Mo",
-                    instance_type="",
-                    availability_zone=None,
-                    interval_idx=hour,
-                ),
-            ]
-        )
-    return rows
-
-
-def test_conservation_identities_across_all_hours() -> None:
-    ledger = _ledger(
-        _ri(
-            commitment_id="ri-conserve",
-            count=1,
-            effective_rate=Decimal("0.10"),
-            start_time=ANCHOR - timedelta(hours=1),
-            end_time=ANCHOR + timedelta(days=1),
-        ),
-        _sp(
-            commitment_id="sp-conserve",
-            hourly_commitment=Decimal("0.50"),
-            start_time=ANCHOR - timedelta(hours=1),
-        ),
-    )
-
-    window = _allocate_span(_conservation_rows(), ledger, hours=3)
-
-    allocated_by_hour = _group_by_hour(window.allocated_rows, lambda row: row.usage_start)
-    tallies_by_hour = _group_by_hour(window.ri_tallies, lambda tally: tally.usage_start)
-    sp_fees_by_hour = _group_by_hour(window.sp_recurring_fee_rows, lambda fee: fee.usage_start)
-    upfront_by_hour = _group_by_hour(window.upfront_fee_rows, lambda fee: fee.usage_start)
-
-    for summary in window.hour_summaries:
-        hour = summary.usage_start
-        assert summary.total_on_demand_cost == _exact_add(
-            summary.ri_covered_od_cost,
-            summary.sp_covered_od_cost,
-            summary.uncovered_od_cost,
-        )
-        ri_fees = _exact_sum(
-            tally.total_recurring_fee + tally.total_amortized_upfront_fee
-            for tally in tallies_by_hour.get(hour, [])
-        )
-        sp_commitment = _exact_sum(
-            fee.sp_total_commitment_to_date or ZERO for fee in sp_fees_by_hour.get(hour, [])
-        )
-        assert summary.total_amortized_cost == _exact_add(
-            summary.uncovered_od_cost, ri_fees, sp_commitment
-        )
-        assert summary.commitment_savings == _exact_add(
-            summary.total_on_demand_cost, -summary.total_amortized_cost
-        )
-        assert summary.total_billed_cost == _exact_add(
-            _exact_sum(row.unblended_cost for row in allocated_by_hour.get(hour, [])),
-            _exact_sum(fee.unblended_cost for fee in sp_fees_by_hour.get(hour, [])),
-            _exact_sum(fee.unblended_cost for fee in upfront_by_hour.get(hour, [])),
-            _exact_sum(tally.total_recurring_fee for tally in tallies_by_hour.get(hour, [])),
-        )
-
-    assert _exact_sum(summary.total_amortized_cost for summary in window.hour_summaries) == (
-        _exact_add(
-            _exact_sum(summary.uncovered_od_cost for summary in window.hour_summaries),
-            _exact_sum(
-                tally.total_recurring_fee + tally.total_amortized_upfront_fee
-                for tally in window.ri_tallies
-            ),
-            _exact_sum(
-                fee.sp_total_commitment_to_date or ZERO for fee in window.sp_recurring_fee_rows
-            ),
-        )
-    )
-
-
 def test_underutilized_ri_produces_negative_savings() -> None:
     ri = _ri(commitment_id="ri-unused", count=4, effective_rate=Decimal("0.10"))
     row = _usage_row(resource_id="i-single", od_rate=Decimal("0.192"))
@@ -983,39 +855,28 @@ def test_idle_savings_plan_produces_negative_savings() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_allocate_hour_rejects_non_forward_hours() -> None:
-    ledger = CommitmentLedger()
-    provider = _exploding_provider()
+def test_hours_and_windows_must_run_forward() -> None:
+    ledger, provider = CommitmentLedger(), _exploding_provider()
+    backwards = ANCHOR - timedelta(hours=1)
 
-    with pytest.raises(ValueError):
-        allocate_hour(
-            [],
-            ledger,
-            hour_start=ANCHOR,
-            hour_end=ANCHOR,
-            payer_account_ids=PAYERS,
-            pricing_provider=provider,
-        )
-    with pytest.raises(ValueError):
-        allocate_hour(
-            [],
-            ledger,
-            hour_start=ANCHOR,
-            hour_end=ANCHOR - timedelta(hours=1),
-            payer_account_ids=PAYERS,
-            pricing_provider=provider,
-        )
-
-
-def test_allocate_window_rejects_a_backwards_window() -> None:
-    with pytest.raises(ValueError):
+    for hour_end in (ANCHOR, backwards):
+        with pytest.raises(ValueError, match="hour_end must be after"):
+            allocate_hour(
+                [],
+                ledger,
+                hour_start=ANCHOR,
+                hour_end=hour_end,
+                payer_account_ids=PAYERS,
+                pricing_provider=provider,
+            )
+    with pytest.raises(ValueError, match="window_end must not be before"):
         allocate_window(
             [],
-            CommitmentLedger(),
+            ledger,
             window_start=ANCHOR,
-            window_end=ANCHOR - timedelta(hours=1),
+            window_end=backwards,
             payer_account_ids=PAYERS,
-            pricing_provider=_exploding_provider(),
+            pricing_provider=provider,
         )
 
 
@@ -1272,6 +1133,16 @@ def test_property_summary_identities(
             summary.ri_covered_od_cost,
             summary.sp_covered_od_cost,
             summary.uncovered_od_cost,
+        )
+        assert summary.total_amortized_cost == _exact_add(
+            summary.uncovered_od_cost,
+            _exact_sum(
+                tally.total_recurring_fee + tally.total_amortized_upfront_fee
+                for tally in tallies_by_hour.get(hour, [])
+            ),
+            _exact_sum(
+                fee.sp_total_commitment_to_date or ZERO for fee in sp_fees_by_hour.get(hour, [])
+            ),
         )
         assert summary.commitment_savings == _exact_add(
             summary.total_on_demand_cost, -summary.total_amortized_cost

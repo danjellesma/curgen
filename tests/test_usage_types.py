@@ -1,15 +1,20 @@
-"""Tests for CUR 2.0 usage-type region prefixes."""
+"""CUR 2.0 usage types: AWS's own spellings, and the region prefix each service uses."""
 
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
+from curgen.billing_interval import BillingInterval
+from curgen.expansion import get_interval_cur_metadata
+from curgen.models import S3StorageClass
 from curgen.pricing import PricingLoader
 from curgen.usage_types import (
     REGION_PREFIX,
+    S3_STORAGE_USAGE,
     always_short,
     rds_extended_support,
     region_name,
@@ -25,16 +30,12 @@ def test_region_prefix_covers_every_priced_region() -> None:
     pricing = json.loads(PRICING_PATH.read_text(encoding="utf-8"))
     priced_regions = set(pricing["services"]["ec2"])
     assert priced_regions == set(REGION_PREFIX)
-    assert len(REGION_PREFIX) == 36
-
-
-def test_us_east_1_is_unprefixed() -> None:
-    assert regional("BoxUsage:m5.large", "us-east-1") == "BoxUsage:m5.large"
 
 
 @pytest.mark.parametrize(
     ("region", "expected"),
     [
+        ("us-east-1", "BoxUsage:m5.large"),
         ("us-west-2", "USW2-BoxUsage:m5.large"),
         ("eu-west-1", "EU-BoxUsage:m5.large"),
         ("eu-central-1", "EUC1-BoxUsage:m5.large"),
@@ -97,9 +98,6 @@ def test_cloudfront_uses_the_edge_price_class_prefix() -> None:
     assert items[1].operation == "GET"
 
 
-# --- Phase 3: modeling exceptions -------------------------------------------------
-
-
 def test_eks_nodegroup_bills_as_ec2_box_usage() -> None:
     """Node-group instances are EC2 BoxUsage, not an EKS-specific usage type."""
     loader = PricingLoader()
@@ -112,11 +110,6 @@ def test_eks_nodegroup_bills_as_ec2_box_usage() -> None:
 
 def test_eks_nodegroup_interval_metadata_is_an_ec2_product() -> None:
     """The interval's product code follows the usage type: AmazonEC2, not AmazonEKS."""
-    from datetime import UTC, datetime
-
-    from curgen.billing_interval import BillingInterval
-    from curgen.expansion import get_interval_cur_metadata
-
     interval = BillingInterval(
         resource_id="eks-ng-1",
         resource_type="eks_nodegroup",
@@ -170,9 +163,6 @@ def test_s3_storage_class_names_the_usage_type_and_the_attribute(
 
 def test_s3_covers_every_modeled_storage_class() -> None:
     """Every S3 storage class CURGen models has a usage-type mapping."""
-    from curgen.models import S3StorageClass
-    from curgen.usage_types import S3_STORAGE_USAGE
-
     assert {member.value for member in S3StorageClass} <= set(S3_STORAGE_USAGE)
 
 

@@ -1,7 +1,7 @@
-"""Tests for the ``observed`` block written into ``ground_truth/anomalies.json``.
+"""The ``observed`` block of ``ground_truth/anomalies.json``: what each anomaly really did.
 
-Covers the private anomaly metadata attached to compiled scripted events and the
-runtime attribution the ground-truth observer records for each declared anomaly.
+Covers the private anomaly index attached to compiled scripted events and the
+attribution the ground-truth observer records from it.
 """
 
 from __future__ import annotations
@@ -185,14 +185,11 @@ anomalies:
     assert len(config.scripted_events) == 3
     assert [event.hour for event in config.scripted_events] == [0, 1, 2]
     assert config.scripted_events[0]._anomaly_index is None
-    assert config.scripted_events[0]._anomaly_index is None
     assert config.scripted_events[1]._anomaly_index == 1
     assert config.scripted_events[2]._anomaly_index == 0
 
     for event in config.scripted_events:
-        dumped = event.model_dump()
-        assert "_anomaly_index" not in dumped
-        assert "_anomaly_index" not in dumped
+        assert "_anomaly_index" not in event.model_dump()
         assert "_anomaly_index" not in event.model_dump_json()
 
 
@@ -314,7 +311,8 @@ scripted_events:
     observed = run.by_name("short_spike")["observed"]
     assert observed["status"] == "fired"
     assert observed["cost_delta_per_hour"] == pytest.approx(0.096, rel=1e-6)
-    assert observed["first_change_at"] is not None
+    # The launch is billable once it boots, 30-90 seconds after the tick.
+    assert str(observed["first_change_at"]).startswith("2024-01-01T01:0")
     assert observed["ended_at"] == "2024-01-01T04:00:00Z"
     assert len(observed["resource_ids"]) == 1
     assert observed["product_codes"] == ["AmazonEC2"]
@@ -354,31 +352,33 @@ def test_unbound_direct_write_emits_observed_with_event_count(tmp_path: Path) ->
 # ---------------------------------------------------------------------------
 
 
-def test_shipped_observed_entries_have_exact_keys(anomaly_runs: dict[Path, AnomalyRun]) -> None:
-    for path in SCENARIO_PATHS:
-        run = anomaly_runs[path]
-        assert run.anomalies
-        for anomaly in run.anomalies:
-            assert list(anomaly)[-1] == "observed"
-            observed = anomaly["observed"]
-            assert list(observed) == OBSERVED_KEYS
-            assert observed["status"] in {"fired", "not_fired", "unattributed"}
-            for key in (
-                "events_scheduled",
-                "events_executed",
-                "zero_match_events",
-                "refused_actions",
-            ):
-                assert isinstance(observed[key], int)
-                assert observed[key] >= 0
-            for key in ("resource_ids", "product_codes", "services", "account_ids"):
-                assert observed[key] == sorted(observed[key])
+@pytest.mark.parametrize("path", SCENARIO_PATHS, ids=lambda path: path.stem)
+def test_shipped_entries_echo_the_scenario_and_fired(
+    anomaly_runs: dict[Path, AnomalyRun], path: Path
+) -> None:
+    """Every shipped anomaly is listed as declared, ran every event and hit a target."""
+    run = anomaly_runs[path]
+    assert [
+        (a["name"], a["sim_hour"], a["severity"], a["expected_detection"]) for a in run.anomalies
+    ] == [
+        (a.name, a.day * 24 + a.hour, a.severity, a.expected_detection.model_dump())
+        for a in run.scenario.anomalies
+    ]
+    for anomaly in run.anomalies:
+        observed = anomaly["observed"]
+        assert list(observed) == OBSERVED_KEYS
+        assert observed["events_executed"] == observed["events_scheduled"] > 0
+        assert observed["zero_match_events"] == observed["refused_actions"] == 0
+        # An expiring reservation changes coverage, not a resource.
+        expected = "unattributed" if anomaly["name"] == "ri_expiration_spike" else "fired"
+        assert observed["status"] == expected
+        for key in ("resource_ids", "product_codes", "services", "account_ids"):
+            assert observed[key] == sorted(observed[key])
 
 
 def test_saas_startup_observed(anomaly_runs: dict[Path, AnomalyRun]) -> None:
     run = anomaly_runs[ROOT / "scenarios" / "archetypes" / "saas_startup.yaml"]
     wrong = run.by_name("wrong_instance_type")["observed"]
-    assert wrong["status"] == "fired"
     assert wrong["cost_delta_per_hour"] == pytest.approx(1.008, rel=1e-6)
     assert wrong["ended_at"] is None
     assert len(wrong["resource_ids"]) == 2
@@ -390,7 +390,6 @@ def test_saas_startup_observed(anomaly_runs: dict[Path, AnomalyRun]) -> None:
     )
 
     rds = run.by_name("forgotten_test_rds")["observed"]
-    assert rds["status"] == "fired"
     assert rds["cost_delta_per_hour"] == pytest.approx(0.5063, rel=1e-3)
     assert rds["ended_at"] is None
     assert rds["product_codes"] == ["AmazonRDS"]
@@ -400,18 +399,15 @@ def test_saas_startup_observed(anomaly_runs: dict[Path, AnomalyRun]) -> None:
 def test_mid_size_saas_observed(anomaly_runs: dict[Path, AnomalyRun]) -> None:
     run = anomaly_runs[ROOT / "scenarios" / "archetypes" / "mid_size_saas.yaml"]
     gpu = run.by_name("fat_finger_gpu_instances")["observed"]
-    assert gpu["status"] == "fired"
     assert gpu["cost_delta_per_hour"] == pytest.approx(48.96, rel=1e-6)
     assert gpu["ended_at"] is None
     assert len(gpu["resource_ids"]) == 4
 
     qa = run.by_name("forgotten_qa_databases")["observed"]
-    assert qa["status"] == "fired"
     assert qa["cost_delta_per_hour"] == pytest.approx(1.509, rel=1e-3)
     assert qa["ended_at"] is None
 
     scaling = run.by_name("scaling_stuck_high")["observed"]
-    assert scaling["status"] == "fired"
     assert _checkpoint_delta_after(run, str(scaling["first_change_at"])) == pytest.approx(
         scaling["cost_delta_per_hour"], rel=1e-9, abs=1e-9
     )
@@ -421,20 +417,17 @@ def test_cost_spike_observed(anomaly_runs: dict[Path, AnomalyRun]) -> None:
     run = anomaly_runs[ROOT / "scenarios" / "presets" / "cost-spike.yaml"]
 
     nat = run.by_name("nat_traffic_loop")["observed"]
-    assert nat["status"] == "fired"
     assert nat["cost_delta_per_hour"] == pytest.approx(17.0, rel=1e-3)
     assert nat["ended_at"] == "2026-10-25T09:00:00Z"
     assert nat["product_codes"] == ["AmazonEC2"]
     assert nat["services"] == ["nat_gateway"]
 
     runaway = run.by_name("runaway_queue_workers")["observed"]
-    assert runaway["status"] == "fired"
     assert runaway["cost_delta_per_hour"] == pytest.approx(10.2, rel=1e-6)
     assert runaway["ended_at"] == "2026-10-19T03:00:00Z"
 
     for name in ("forgotten_load_test_fleet", "forgotten_qa_database"):
         observed = run.by_name(name)["observed"]
-        assert observed["status"] == "fired"
         assert _checkpoint_delta_after(run, str(observed["first_change_at"])) == pytest.approx(
             observed["cost_delta_per_hour"], rel=1e-9, abs=1e-9
         )
@@ -444,11 +437,6 @@ def test_commitment_anomalies_observed(anomaly_runs: dict[Path, AnomalyRun]) -> 
     run = anomaly_runs[ROOT / "scenarios" / "teaching" / "commitment_anomalies.yaml"]
 
     expiry = run.by_name("ri_expiration_spike")["observed"]
-    assert expiry["status"] == "unattributed"
-    assert expiry["events_scheduled"] == 1
-    assert expiry["events_executed"] == 1
-    assert expiry["zero_match_events"] == 0
-    assert expiry["refused_actions"] == 0
     assert expiry["cost_delta_per_hour"] is None
     assert expiry["first_change_at"] is None
     assert expiry["ended_at"] is None
@@ -458,7 +446,6 @@ def test_commitment_anomalies_observed(anomaly_runs: dict[Path, AnomalyRun]) -> 
     assert expiry["account_ids"] == []
 
     drift = run.by_name("instance_family_drift_misses_sp")["observed"]
-    assert drift["status"] == "fired"
     assert drift["cost_delta_per_hour"] == pytest.approx(0.252, rel=1e-6)
     assert drift["ended_at"] is None
     assert _checkpoint_delta_after(run, str(drift["first_change_at"])) == pytest.approx(
@@ -466,7 +453,6 @@ def test_commitment_anomalies_observed(anomaly_runs: dict[Path, AnomalyRun]) -> 
     )
 
     rightsizing = run.by_name("underutilized_ri_after_rightsizing")["observed"]
-    assert rightsizing["status"] == "fired"
     assert rightsizing["cost_delta_per_hour"] == pytest.approx(-0.51, rel=1e-6)
     assert rightsizing["ended_at"] is None, "a cost decrease has nothing to end"
 
@@ -475,14 +461,12 @@ def test_anomaly_testbed_observed(anomaly_runs: dict[Path, AnomalyRun]) -> None:
     run = anomaly_runs[ROOT / "scenarios" / "templates" / "anomaly_testbed.yaml"]
 
     weekend = run.by_name("weekend_load_test")["observed"]
-    assert weekend["status"] == "fired"
     assert weekend["cost_delta_per_hour"] == pytest.approx(4.08, rel=1e-6)
     assert weekend["ended_at"] == "2024-03-15T10:00:00Z"
     assert len(weekend["resource_ids"]) == 6
 
     for name in ("wrong_instance_type", "forgotten_test_db", "dynamodb_capacity_drift"):
         observed = run.by_name(name)["observed"]
-        assert observed["status"] == "fired"
         assert _checkpoint_delta_after(run, str(observed["first_change_at"])) == pytest.approx(
             observed["cost_delta_per_hour"], rel=1e-9, abs=1e-9
         )

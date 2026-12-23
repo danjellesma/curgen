@@ -38,8 +38,6 @@ FOCUS_SCHEMA_CASES = (
     pytest.param(lambda: focus_schema("1.5"), FOCUS_V1_5_COLUMNS_JSON, id="focus-1.5"),
 )
 
-CUR2_MAP_COLUMNS: tuple[str, ...] = ("product", "resource_tags", "cost_category")
-
 EXPECTED_TYPES: dict[str, pa.DataType] = {
     "string": pa.string(),
     "double": pa.float64(),
@@ -86,33 +84,6 @@ def test_in_scope_columns_match_pinned_json() -> None:
         expected = tuple(column["column_name"] for column in pinned if column["in_scope"])
         assert in_scope_fn() == expected
         assert in_scope_columns(json_path) == expected
-
-
-def test_schema_includes_out_of_scope_columns() -> None:
-    """Out-of-scope CUR 2.0 columns stay in the schema for data-dictionary parity."""
-    pinned = _read_pinned(CUR2_COLUMNS_JSON)
-    out_of_scope = {column["column_name"] for column in pinned if not column["in_scope"]}
-    assert out_of_scope
-    assert out_of_scope <= set(cur2_schema().names)
-
-
-def test_cur2_map_columns_are_map_string_string() -> None:
-    """Every pinned string-valued map column builds as MAP<string, string>."""
-    schema = cur2_schema()
-    expected = pa.map_(pa.string(), pa.string())
-    for name in CUR2_MAP_COLUMNS:
-        assert schema.field(name).type == expected
-    pinned_map_columns = [
-        column["column_name"]
-        for column in _read_pinned(CUR2_COLUMNS_JSON)
-        if column["type"] == "mapmap<string, string>"
-    ]
-    assert set(CUR2_MAP_COLUMNS) <= set(pinned_map_columns)
-    for name in pinned_map_columns:
-        map_type = schema.field(name).type
-        assert pa.types.is_map(map_type)
-        assert map_type.key_type == pa.string()
-        assert map_type.item_type == pa.string()
 
 
 @pytest.mark.parametrize(

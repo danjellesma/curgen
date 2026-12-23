@@ -11,17 +11,15 @@ and cover the import gate in ``scripts/import_pricing.py``.
 from __future__ import annotations
 
 import ast
-import contextlib
 import copy
 import hashlib
 import importlib.util
 import json
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import ModuleType
 from typing import Any
-from unittest import mock
 
 import jsonschema
 import pytest
@@ -29,6 +27,8 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PRICING_SOURCE = REPO_ROOT / "src" / "curgen" / "pricing.py"
 ARTIFACT = REPO_ROOT / "pricing" / "aws_pricing.json"
+#: The shipped data, parsed once. Copy before changing it.
+BUNDLED: dict[str, Any] = json.loads(ARTIFACT.read_text())
 
 # Marks the pricing snapshot tests, so they can be selected or skipped with -m.
 pytestmark = pytest.mark.pricing_snapshot
@@ -154,12 +154,6 @@ def test_schema_is_valid_json_schema() -> None:
     jsonschema.Draft202012Validator.check_schema(SCHEMA)
 
 
-def test_bundled_artifact_validates() -> None:
-    data = json.loads(ARTIFACT.read_text())
-    errors = list(jsonschema.Draft202012Validator(SCHEMA).iter_errors(data))
-    assert errors == [], [e.message for e in errors[:5]]
-
-
 def test_bundled_artifact_uses_the_platform_premium_table() -> None:
     """Schema 2.4.0 stores one Linux rate per type; Windows moved to platform_premiums.
 
@@ -167,10 +161,9 @@ def test_bundled_artifact_uses_the_platform_premium_table() -> None:
     reads it, so an artifact that still carries it would silently bill Windows at the
     Linux rate. This is the one check that catches a missing re-import.
     """
-    data = json.loads(ARTIFACT.read_text())
     stragglers = [
         f"ec2.{region}.{instance_type}"
-        for region, types in data["services"]["ec2"].items()
+        for region, types in BUNDLED["services"]["ec2"].items()
         for instance_type, entry in types.items()
         if "platforms" in entry
     ]
@@ -178,7 +171,7 @@ def test_bundled_artifact_uses_the_platform_premium_table() -> None:
         f"{len(stragglers)} ec2 entries still carry the removed `platforms` object; re-import "
         f"the schema-2.4.0 artifact (first: {stragglers[:3]})"
     )
-    assert data.get("platform_premiums", {}).get("ec2"), (
+    assert BUNDLED.get("platform_premiums", {}).get("ec2"), (
         "the bundled artifact carries no platform_premiums; re-import the schema-2.4.0 artifact"
     )
 
@@ -213,11 +206,6 @@ def test_every_top_level_lookup_is_declared_in_the_schema(
         f"pricing.py:{line} reads {'.'.join(s or '<var>' for s in segments)} from the artifact "
         "root, which pricing/aws_pricing.schema.json does not declare"
     )
-
-
-def test_the_platform_premium_lookup_is_root_level() -> None:
-    """Non-Linux EC2 rates are one premium per type, not a per-region rate."""
-    assert any(segments[0] == "platform_premiums" for _, segments in ROOT_LOOKUPS)
 
 
 def test_every_global_schema_leaf_is_read_by_the_loader() -> None:
@@ -255,7 +243,7 @@ def test_every_schema_leaf_is_read_by_the_loader(service: str) -> None:
 
 def test_deliberate_omissions_are_recorded_in_provenance() -> None:
     """Known data gaps stay visible in provenance instead of becoming fake prices."""
-    omitted = set(json.loads(ARTIFACT.read_text())["provenance"]["omitted"])
+    omitted = set(BUNDLED["provenance"]["omitted"])
     assert {
         "s3.*.storage.DEEP_ARCHIVE.per_gb_month",
         "ecs.*.fargate_spot.*",
@@ -265,92 +253,120 @@ def test_deliberate_omissions_are_recorded_in_provenance() -> None:
     } <= omitted
 
 
-def _strict_artifact() -> dict[str, Any]:
-    """A schema-2.1.0 artifact: the bundled one, already complete via ``omitted``.
+#: Regions and map entries the small artifact keeps. Everything else is the bundled data.
+SMALL_REGIONS = ("us-east-1", "eu-west-1", "eu-west-2")
+SMALL_TYPES = {"m5.large", "m5.xlarge", "db.r5.large", "db.r5.xlarge"}
 
-    The bundled artifact is now itself a strict delivery, so the tests below
-    mutate a copy of its real provenance instead of synthesising one. That keeps
-    the deliberately omitted keys (S3 Deep Archive, ECS Fargate Spot, the SQL
-    Server EE classes and the rest) in scope for the completeness check.
+
+def _small_artifact() -> dict[str, Any]:
+    """The bundled artifact cut to three regions and a few instance types.
+
+    It keeps the real provenance, services and key layout, so it passes the whole gate. The
+    full artifact takes seconds to validate; only the tests that are about it use it.
     """
-    data = copy.deepcopy(json.loads(ARTIFACT.read_text()))
-    data["version"] = "2.2.0"
-    provenance = data.setdefault("provenance", {})
-    provenance.setdefault("exported_services", SERVICES)
-    provenance.setdefault("preserved_services", [])
+    data = copy.deepcopy(BUNDLED)
+    services = data["services"]
+    for service, regions in services.items():
+        services[service] = {region: regions[region] for region in SMALL_REGIONS}
+    for region in SMALL_REGIONS:
+        services["ec2"][region] = _keep_small(services["ec2"][region])
+        services["rds"][region] = {
+            key: _keep_small(value) if isinstance(value, dict) and "db.r5.large" in value else value
+            for key, value in services["rds"][region].items()
+        }
+    for by_tenancy in data["platform_premiums"]["ec2"].values():
+        for tenancy, types in by_tenancy.items():
+            by_tenancy[tenancy] = _keep_small(types)
     return data
 
 
-def _validate(
-    tmp_path: Path,
-    data: dict[str, Any],
-    *,
-    denylist: Path | None = None,
-    json_schema: bool = True,
-) -> list[str]:
-    """Run the import gate (without scenarios) and return its errors.
+def _keep_small(types: dict[str, Any]) -> dict[str, Any]:
+    return {name: value for name, value in types.items() if name in SMALL_TYPES}
 
-    ``json_schema=False`` skips only :func:`check_schema`, which spends ~5s
-    validating the whole 5.7 MB artifact. Use it for rejection tests whose
-    expected error comes from a different check: they assert that error is
-    *present*, so a schema error alongside it could never fail them anyway.
-    Tests asserting an exact error list, or an error the schema raises, keep it.
-    """
-    path = tmp_path / "aws_pricing.json"
+
+def _write(path: Path, data: dict[str, Any]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, sort_keys=True, indent=2) + "\n")
-    with contextlib.ExitStack() as stack:
-        if not json_schema:
-            stack.enter_context(mock.patch.object(import_pricing, "check_schema", lambda *_: None))
-        report = import_pricing.validate(path, denylist=denylist, run_scenarios=False)
+    return path
+
+
+def _validate(tmp_path: Path, data: dict[str, Any], *, denylist: Path | None = None) -> list[str]:
+    """Every error the gate (without scenarios) finds, against an unmodified small artifact."""
+    current = _write(tmp_path / "current" / "aws_pricing.json", _small_artifact())
+    candidate = _write(tmp_path / "candidate" / "aws_pricing.json", data)
+    report = import_pricing.validate(
+        candidate, denylist=denylist, run_scenarios=False, current_path=current
+    )
     errors: list[str] = report.errors
     return errors
 
 
-def test_import_accepts_complete_strict_artifact(tmp_path: Path) -> None:
-    assert _validate(tmp_path, _strict_artifact()) == []
+def _only_error(tmp_path: Path, data: dict[str, Any], *, denylist: Path | None = None) -> str:
+    """The gate's single error, so a rejection cannot pass for an unrelated reason."""
+    (error,) = _validate(tmp_path, data, denylist=denylist)
+    return error
 
 
-def _premium_artifact() -> dict[str, Any]:
-    """A schema-2.4.0 artifact: the strict one with its per-type Windows premiums."""
-    data = _strict_artifact()
-    data["version"] = "2.4.0"
-    assert "m5.large" in data["platform_premiums"]["ec2"]["Windows"]["Shared"]
-    derived = data["provenance"]["derived"]
-    if "platform_premiums.ec2.*.*.*" not in derived:
-        derived.append("platform_premiums.ec2.*.*.*")
-    return data
+def test_import_accepts_the_bundled_artifact() -> None:
+    """The shipped data passes its own gate, schema and completeness included."""
+    report = import_pricing.validate(ARTIFACT, denylist=None, run_scenarios=False)
+    assert report.errors == []
 
 
-def test_import_accepts_platform_premiums(tmp_path: Path) -> None:
-    """Schema 2.4.0's optional top-level premium map passes the whole gate."""
-    assert _validate(tmp_path, _premium_artifact()) == []
+def test_import_accepts_an_unchanged_small_artifact(tmp_path: Path) -> None:
+    """The base the rejection tests below each break in one place."""
+    assert _validate(tmp_path, _small_artifact()) == []
 
 
-def test_import_rejects_a_premium_for_a_type_with_no_linux_rate(tmp_path: Path) -> None:
-    data = _premium_artifact()
+def _orphan_premium(data: dict[str, Any]) -> None:
     data["platform_premiums"]["ec2"]["Windows"]["Shared"]["z99.mega"] = 1.5
-    errors = _validate(tmp_path, data, json_schema=False)
-    assert any("platform_premiums names instance types" in e and "z99.mega" in e for e in errors), (
-        errors
-    )
 
 
-def test_import_requires_the_premium_derivation_in_provenance(tmp_path: Path) -> None:
-    data = _premium_artifact()
+def _underived_premium(data: dict[str, Any]) -> None:
     data["provenance"]["derived"].remove("platform_premiums.ec2.*.*.*")
-    errors = _validate(tmp_path, data, json_schema=False)
-    assert any("provenance.derived must list platform_premiums" in e for e in errors), errors
+
+
+def _unaccounted_service(data: dict[str, Any]) -> None:
+    data["provenance"]["exported_services"].remove("kms")
+
+
+def _twice_accounted_service(data: dict[str, Any]) -> None:
+    data["provenance"]["preserved_services"] = ["kms"]
+
+
+def _undated_offer(data: dict[str, Any]) -> None:
+    del data["provenance"]["offers"]["AWSDataTransfer"]
+
+
+@pytest.mark.parametrize(
+    ("breakage", "message"),
+    [
+        (_orphan_premium, "no Linux/Shared rate in services.ec2: ['z99.mega']"),
+        (_underived_premium, "provenance.derived must list platform_premiums"),
+        (_unaccounted_service, "unaccounted ['kms']"),
+        (_twice_accounted_service, "both exported and preserved: ['kms']"),
+        (_undated_offer, "s3's offer(s) ['AWSDataTransfer']"),
+    ],
+)
+def test_import_rejects_an_inconsistent_artifact(
+    tmp_path: Path, breakage: Callable[[dict[str, Any]], None], message: str
+) -> None:
+    data = _small_artifact()
+    breakage(data)
+    assert message in _only_error(tmp_path, data)
 
 
 def test_import_rejects_missing_key_not_listed_as_omitted(tmp_path: Path) -> None:
-    data = _strict_artifact()
+    """Both guards fire: the key is required, and it is a price the current file has."""
+    data = _small_artifact()
     del data["services"]["natgateway"]["us-east-1"]["data_processing_per_gb"]
-    errors = _validate(tmp_path, data, json_schema=False)
-    assert any("natgateway.us-east-1.data_processing_per_gb" in e for e in errors), errors
+    incomplete, removed = _validate(tmp_path, data)
+    assert "natgateway.us-east-1.data_processing_per_gb" in incomplete
+    assert "1 price(s) removed" in removed
 
 
 def test_import_accepts_missing_subtree_when_every_leaf_is_omitted(tmp_path: Path) -> None:
-    data = _strict_artifact()
+    data = _small_artifact()
     for region in data["services"]["dynamodb"].values():
         del region["on_demand"]
     data["provenance"]["omitted"].append("dynamodb.*.on_demand.*")
@@ -358,15 +374,9 @@ def test_import_accepts_missing_subtree_when_every_leaf_is_omitted(tmp_path: Pat
 
 
 def test_import_requires_provenance_from_2_1(tmp_path: Path) -> None:
-    data = _strict_artifact()
+    data = _small_artifact()
     del data["provenance"]
-    assert any("provenance" in e for e in _validate(tmp_path, data))
-
-
-def test_import_rejects_unaccounted_service(tmp_path: Path) -> None:
-    data = _strict_artifact()
-    data["provenance"]["exported_services"] = [s for s in SERVICES if s != "kms"]
-    assert any("unaccounted ['kms']" in e for e in _validate(tmp_path, data, json_schema=False))
+    assert "schema: <root>: 'provenance' is a required property" in _validate(tmp_path, data)
 
 
 @pytest.mark.parametrize(
@@ -375,88 +385,168 @@ def test_import_rejects_unaccounted_service(tmp_path: Path) -> None:
         "built from instance_pricing.csv",
         "cached at /home/someone/cache",
         r"saved to C:\\Users\\someone",
+        "exported by SecretProject",
     ],
 )
-def test_import_rejects_builtin_forbidden_content(tmp_path: Path, notes: str) -> None:
-    data = _strict_artifact()
-    data["provenance"]["curation_notes"] = notes
-    assert any("forbidden content" in e for e in _validate(tmp_path, data, json_schema=False))
-
-
-def test_import_rejects_denylisted_names(tmp_path: Path) -> None:
+def test_import_rejects_forbidden_content(tmp_path: Path, notes: str) -> None:
+    """Local paths, internal file names, and anything on the denylist, in any case."""
     denylist = tmp_path / "denylist"
     denylist.write_text("secretproject\n")
-    data = _strict_artifact()
-    data["provenance"]["curation_notes"] = "exported by SecretProject"
-    assert any(
-        "forbidden content" in e
-        for e in _validate(tmp_path, data, denylist=denylist, json_schema=False)
-    )
-
-
-def test_import_requires_a_date_for_every_exported_services_offer(tmp_path: Path) -> None:
-    data = _strict_artifact()
-    del data["provenance"]["offers"]["AWSDataTransfer"]
-    errors = _validate(tmp_path, data, json_schema=False)
-    assert any("s3's offer(s) ['AWSDataTransfer']" in e for e in errors), errors
+    data = _small_artifact()
+    data["provenance"]["curation_notes"] = notes
+    assert "forbidden content" in _only_error(tmp_path, data, denylist=denylist)
 
 
 @pytest.mark.parametrize("glob", ["ec2.*", "ec2.*.*", "rds.us-east-1.*"])
 def test_import_rejects_globs_that_cover_a_whole_region_block(tmp_path: Path, glob: str) -> None:
-    data = _strict_artifact()
+    data = _small_artifact()
     data["provenance"]["omitted"].append(glob)
-    assert any("provenance.omitted" in e for e in _validate(tmp_path, data))
+    assert "schema: provenance.omitted" in _only_error(tmp_path, data)
 
 
-def test_import_rejects_dropped_region(tmp_path: Path) -> None:
-    data = _strict_artifact()
+def test_import_rejects_a_dropped_service_region_or_global_key(tmp_path: Path) -> None:
+    """Even when provenance explains every price that went with it."""
+    data = _small_artifact()
     del data["services"]["kms"]["eu-west-1"]
-    assert any(
-        "kms: regions dropped: ['eu-west-1']" in e
-        for e in _validate(tmp_path, data, json_schema=False)
-    )
+    data["global"].pop(next(iter(data["global"])))
+    del data["services"]["secretsmanager"]
+    data["provenance"]["exported_services"].remove("secretsmanager")
+    errors = _validate(tmp_path, data)
+    assert "kms: regions dropped: ['eu-west-1']" in errors
+    assert "service dropped: secretsmanager" in errors
+    assert any(e.startswith("global: keys dropped:") for e in errors)
 
 
 def test_import_rejects_a_removed_price_until_it_is_accepted(tmp_path: Path) -> None:
-    """The gap that let two Oracle prices vanish: the service and region both survive."""
-    data = _strict_artifact()
+    """A removal inside a service and region that both survive."""
+    data = _small_artifact()
     for region in ("eu-west-1", "eu-west-2"):
         del data["services"]["rds"][region]["mysql"]["db.r5.large"]
-    errors = _validate(tmp_path, data, json_schema=False)
-    assert len(errors) == 1
-    assert "2 price(s) removed" in errors[0]
-    assert "'rds.*.mysql.db.r5.large.hourly_price' (2)" in errors[0]
+    error = _only_error(tmp_path, data)
+    assert "2 price(s) removed" in error
+    assert "'rds.*.mysql.db.r5.large.hourly_price' (2)" in error
     data["provenance"]["omitted"].append("rds.*.mysql.db.r5.large.*")
-    assert _validate(tmp_path, data, json_schema=False) == []
+    assert _validate(tmp_path, data) == []
 
 
 def test_import_rejects_a_large_price_move(tmp_path: Path) -> None:
-    data = _strict_artifact()
+    data = _small_artifact()
     data["services"]["ec2"]["us-east-1"]["m5.large"]["hourly_price"] *= 2
     data["services"]["ec2"]["us-east-1"]["m5.xlarge"]["hourly_price"] *= 1.05
     data["data_transfer"]["regional_per_gb"] *= 3
-    errors = _validate(tmp_path, data, json_schema=False)
-    assert len(errors) == 1
-    assert "2 price(s) moved by more than 10%" in errors[0]
-    assert "'ec2.*.m5.large.hourly_price'" in errors[0]
-    assert "'data_transfer.regional_per_gb'" in errors[0]
+    error = _only_error(tmp_path, data)
+    assert "2 price(s) moved by more than 10%" in error
+    assert "'ec2.*.m5.large.hourly_price'" in error
+    assert "'data_transfer.regional_per_gb'" in error
 
 
 def test_import_rejects_out_of_bounds_price(tmp_path: Path) -> None:
-    data = _strict_artifact()
+    data = _small_artifact()
     data["services"]["natgateway"]["us-east-1"]["hourly_price"] = 0
-    assert any("natgateway.us-east-1.hourly_price" in e for e in _validate(tmp_path, data))
+    assert any(
+        e.startswith("schema: services.natgateway.us-east-1.hourly_price")
+        for e in _validate(tmp_path, data)
+    )
 
 
-def test_import_checks_manifest_sha256(tmp_path: Path) -> None:
-    data = _strict_artifact()
+def test_import_rejects_a_file_that_is_not_json(tmp_path: Path) -> None:
     path = tmp_path / "aws_pricing.json"
-    path.write_text(json.dumps(data))
-    manifest = {"schema_version": data["version"], "sha256": hashlib.sha256(b"other").hexdigest()}
-    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
-    with mock.patch.object(import_pricing, "check_schema", lambda *_: None):
-        report = import_pricing.validate(path, denylist=None, run_scenarios=False)
-    assert any("sha256 mismatch" in e for e in report.errors)
+    path.write_text("{")
+    report = import_pricing.validate(path, denylist=None, run_scenarios=False)
+    assert len(report.errors) == 1
+    assert "not valid JSON" in report.errors[0]
+
+
+# --------------------------------------------------------------------------- the import itself
+
+
+@pytest.fixture
+def target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A stand-in for ``pricing/aws_pricing.json``, which ``main`` copies over."""
+    path = _write(tmp_path / "pricing" / "aws_pricing.json", _small_artifact())
+    monkeypatch.setattr(import_pricing, "TARGET_PATH", path)
+    # ``validate`` bound the real path as its default when the module loaded.
+    monkeypatch.setitem(import_pricing.validate.__kwdefaults__, "current_path", path)
+    return path
+
+
+def _handoff(root: Path, data: dict[str, Any], **manifest: str) -> Path:
+    """A delivery directory whose manifest describes ``data``, before ``manifest`` overrides."""
+    artifact = _write(root / "aws_pricing.json", data)
+    described = {
+        "schema_version": data["version"],
+        "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(),
+        "exporter_commit": "abc123",
+        "data_snapshot": "2026-12-17T0008Z",
+        **manifest,
+    }
+    (root / "manifest.json").write_text(json.dumps(described))
+    return root
+
+
+def _import(handoff: Path, *options: str) -> int:
+    argv = [str(handoff), "--skip-scenarios", "--denylist", "/nonexistent", *options]
+    code: int = import_pricing.main(argv)
+    return code
+
+
+def _changed_artifact() -> dict[str, Any]:
+    """A delivery that needs no sign-off, but differs from the current file."""
+    data = _small_artifact()
+    data["services"]["ec2"]["us-east-1"]["m5.large"]["hourly_price"] *= 1.05
+    return data
+
+
+def test_import_copies_the_artifact_and_locks_it(tmp_path: Path, target: Path) -> None:
+    handoff = _handoff(tmp_path / "handoff", _changed_artifact())
+    assert _import(handoff) == 0
+    assert target.read_bytes() == (handoff / "aws_pricing.json").read_bytes()
+    entry = json.loads((target.parent / "pricing.lock.json").read_text())["aws_pricing"]
+    assert entry["files"] == {"aws_pricing.json": hashlib.sha256(target.read_bytes()).hexdigest()}
+    assert entry["exporter_commit"] == "abc123"
+    assert entry["accepted_changes"] == {}
+
+
+@pytest.mark.parametrize(
+    ("manifest", "options", "code"),
+    [
+        pytest.param({}, ["--check-only"], 0, id="check-only"),
+        pytest.param({"sha256": "0" * 64}, [], 1, id="wrong-sha256"),
+        pytest.param({"schema_version": "0.0.1"}, [], 1, id="wrong-schema-version"),
+        pytest.param({"exporter_commit": "abc-dirty"}, [], 1, id="uncommitted-exporter"),
+    ],
+)
+def test_import_leaves_pricing_untouched(
+    tmp_path: Path, target: Path, manifest: dict[str, str], options: list[str], code: int
+) -> None:
+    before = target.read_bytes()
+    assert (
+        _import(_handoff(tmp_path / "handoff", _changed_artifact(), **manifest), *options) == code
+    )
+    assert target.read_bytes() == before
+    assert [path.name for path in target.parent.iterdir()] == ["aws_pricing.json"]
+
+
+def test_import_records_what_the_maintainer_signed_off(tmp_path: Path, target: Path) -> None:
+    """A 2x move is refused, then accepted by name and written to the lock file."""
+    data = _small_artifact()
+    data["services"]["ec2"]["us-east-1"]["m5.large"]["hourly_price"] *= 2
+    handoff = _handoff(tmp_path / "handoff", data)
+    before = target.read_bytes()
+    assert _import(handoff) == 1
+    assert target.read_bytes() == before
+    assert _import(handoff, "--allow-price-change", "ec2.*.m5.large.*") == 0
+    entry = json.loads((target.parent / "pricing.lock.json").read_text())["aws_pricing"]
+    assert entry["accepted_changes"] == {"price_change": ["ec2.*.m5.large.*"]}
+
+
+def test_import_without_an_artifact_is_a_usage_error(tmp_path: Path, target: Path) -> None:
+    before = target.read_bytes()
+    assert _import(tmp_path / "absent") == 2
+    assert target.read_bytes() == before
+
+
+# --------------------------------------------------------------------------- scenario fallbacks
 
 
 def test_fallback_comparison_covers_every_scenario_but_the_10k_scale_runs() -> None:
@@ -469,35 +559,50 @@ def test_fallback_comparison_covers_every_scenario_but_the_10k_scale_runs() -> N
 
 
 @pytest.mark.slow
+@pytest.mark.usefixtures("target")
 def test_import_rejects_exported_service_that_still_falls_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """End to end through the scenario runs. Remove a class a bundled scenario
-    uses; the gate must reject the resulting fallback unless it is omitted.
+    """A class a scenario uses is missing: the gate must reject the fallback unless omitted.
 
-    The gate runs each scenario through the CLI twice per validation (current and
-    candidate artifact). Only ``baseline_example`` is needed to exercise it: it is
-    the smallest scenario that launches a ``db.r5.xlarge`` postgres instance.
-    Running the full comparison set here took ~4 minutes for no extra coverage;
-    which scenarios the gate selects is checked by the test above.
+    The gate runs each scenario through the real CLI against both artifacts, so one tiny
+    scenario stands in for the bundled set (the test above checks which ones it selects).
     """
-    monkeypatch.setattr(
-        import_pricing,
-        "scenario_paths",
-        lambda: [REPO_ROOT / "scenarios" / "teaching" / "baseline_example.yaml"],
+    scenario = tmp_path / "one_database.yaml"
+    scenario.write_text(
+        json.dumps(
+            {
+                "company": "Test Corp",
+                "seed": 1,
+                "simulation": {
+                    "start_date": "2024-01-01T00:00:00",
+                    "duration_hours": 1,
+                    "accounts": [{"id": "123456789012", "name": "a", "regions": ["us-east-1"]}],
+                },
+                "baseline": {
+                    "resources": [
+                        {
+                            "service": "rds",
+                            "engine": "postgres",
+                            "db_instance_class": "db.r5.xlarge",
+                        }
+                    ]
+                },
+            }
+        )
     )
-    data = _strict_artifact()
+    monkeypatch.setattr(import_pricing, "scenario_paths", lambda: [scenario])
+    data = _small_artifact()
     for region in data["services"]["rds"].values():
-        region["postgres"].pop("db.r5.xlarge", None)
-    path = tmp_path / "aws_pricing.json"
-    path.write_text(json.dumps(data, sort_keys=True, indent=2) + "\n")
-    accept = ["rds.*.postgres.db.r5.xlarge.*"]
-    report = import_pricing.validate(path, denylist=None, run_scenarios=True, allow_removed=accept)
+        del region["postgres"]["db.r5.xlarge"]
+    glob = "rds.*.postgres.db.r5.xlarge.*"
+    path = _write(tmp_path / "candidate" / "aws_pricing.json", data)
+    report = import_pricing.validate(path, denylist=None, allow_removed=[glob])
     assert report.errors == [
         "exported service falls back: rds us-east-1 postgres.db.r5.xlarge.hourly_price "
         "(not in provenance.omitted)"
     ]
 
-    data["provenance"]["omitted"].append("rds.*.postgres.db.r5.xlarge.*")
-    path.write_text(json.dumps(data, sort_keys=True, indent=2) + "\n")
-    assert import_pricing.validate(path, denylist=None, run_scenarios=True).errors == []
+    data["provenance"]["omitted"].append(glob)
+    _write(path, data)
+    assert import_pricing.validate(path, denylist=None).errors == []

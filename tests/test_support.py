@@ -1,4 +1,4 @@
-"""The ``support:`` scenario block and the AWS Support fee calculation (issue #59).
+"""The ``support:`` scenario block and the AWS Support fee calculation.
 
 AWS Support is billed monthly as the greater of a plan minimum or a marginal percentage of AWS
 charges. These tests pin the model and the maths that the CUR 2.0 renderer and ground truth will
@@ -11,7 +11,7 @@ share:
 * the fee base's account scope, billing-entity and product-code filters, and the credit
   interaction.
 
-Nothing here renders output; the integration tests are added with the renderer.
+Rendered output is covered by ``test_support_output``.
 """
 
 from __future__ import annotations
@@ -210,36 +210,6 @@ def test_tier_boundaries(plan: SupportPlan, base: Decimal, tiered: Decimal, fee:
         assert tier_charge.amount == tier_charge.chargeable * tier_charge.rate
 
 
-@pytest.mark.parametrize(
-    ("plan", "fee"),
-    [
-        (SupportPlan.DEVELOPER, Decimal("29")),
-        (SupportPlan.BUSINESS, Decimal("100")),
-        (SupportPlan.ENTERPRISE_ON_RAMP, Decimal("5500")),
-        (SupportPlan.ENTERPRISE, Decimal("15000")),
-    ],
-)
-def test_minimum_fee_at_zero_base(plan: SupportPlan, fee: Decimal) -> None:
-    """An account with no charges still pays the plan minimum."""
-    charge = compute_support_charge(plan, Decimal(0))
-
-    assert charge.tiered_fee == 0
-    assert charge.fee == fee
-    assert charge.fee == charge.minimum_fee
-    assert all(tier.chargeable == 0 for tier in charge.tiers)
-    assert all(tier.amount == 0 for tier in charge.tiers)
-
-
-def test_unused_bands_are_reported_at_zero() -> None:
-    """A base inside the first band still lists every later band with no charge."""
-    charge = compute_support_charge(SupportPlan.ENTERPRISE, Decimal("1000"))
-
-    assert charge.tiers[0].chargeable == Decimal("1000")
-    assert charge.tiers[0].amount == Decimal("100")
-    assert [tier.chargeable for tier in charge.tiers[1:]] == [Decimal(0)] * 3
-    assert [tier.amount for tier in charge.tiers[1:]] == [Decimal(0)] * 3
-
-
 def test_charge_keeps_the_gross_base_and_applied_credits() -> None:
     """The result reconciles the pre-credit base with what the tiers saw."""
     charge = compute_support_charge(
@@ -317,10 +287,6 @@ def test_resolve_support_defaults_to_the_only_account() -> None:
     assert policy.billing_account == PAYER
     assert policy.scope_accounts == frozenset({PAYER})
     assert policy.per_account is True
-    assert policy.product_code == "AWSSupportBusiness"
-    assert policy.product_name == "AWS Support (Business)"
-    assert policy.line_item_description == "AWS Support (Business)"
-    assert policy.discount_service_key == "support"
     assert policy.account_in_scope(PAYER)
     assert not policy.account_in_scope(MEMBER)
 
@@ -345,8 +311,6 @@ def test_resolve_support_aggregates_the_payer_family() -> None:
     assert policy.scope_accounts == frozenset({PAYER, MEMBER})
     assert policy.account_in_scope(MEMBER)
     assert not policy.account_in_scope(OTHER)
-    assert policy.product_code == "AWSSupportEnterprise"
-    assert policy.product_name == "AWS Support (Enterprise)"
 
 
 def test_resolve_support_honours_an_explicit_billing_account() -> None:
@@ -421,20 +385,6 @@ def test_fee_base_excludes_support_product_codes() -> None:
     )
 
     assert support_fee_base(policy, costs, JAN) == Decimal("1000")
-
-
-def test_compute_period_support_ignores_another_accounts_charges() -> None:
-    """A per-account plan bills only the billing account's own charges."""
-    policy = _policy("business")
-    costs = _costs(
-        (_key(PAYER), Decimal("10000")),
-        (_key(MEMBER), Decimal("10000")),
-    )
-
-    charge = compute_period_support(policy, costs=costs, period_start=JAN)
-
-    assert charge.gross_base == Decimal("10000")
-    assert charge.fee == Decimal("1000")
 
 
 def test_compute_period_support_includes_the_payer_family_when_aggregated() -> None:

@@ -1,4 +1,4 @@
-"""Tests for the Savings Plans hourly allocator (WP-05).
+"""Tests for the Savings Plans hourly allocator.
 
 Covers: usage-component classification, plan scope matching (region, family,
 account-sharing tiers), the reading-order zero-commitment fast path, EC2
@@ -700,20 +700,27 @@ def _hourly_case(draw: st.DrawFn) -> tuple[list[HourlyUsageRow], list[SavingsPla
 
 
 @given(case=_hourly_case())
-def test_property_quantity_conservation(
+def test_property_each_resource_keeps_its_quantity(
     case: tuple[list[HourlyUsageRow], list[SavingsPlanCommitment]],
 ) -> None:
+    """Checked per resource: a total would hide coverage moved between resources."""
     rows, sps = case
 
     result = _allocate(rows, sps)
 
-    covered = _sum(row.quantity for row in _covered(result))
-    remaining = _sum(row.quantity for row in result.remaining_uncovered)
-    original = _sum(row.quantity for row in rows)
-    # Covered quantities come from an exact Decimal division of the budget, so
-    # the identity holds to far beyond any economic precision but not bit-exactly.
+    covered, remaining = _covered(result), result.remaining_uncovered
+    assert all(row.quantity > ZERO for row in [*covered, *remaining])
+    # Covered quantities come from dividing the budget by a rate, so the identity
+    # holds far beyond any economic precision but not bit-exactly.
     quantum = Decimal("1e-18")
-    assert _EXACT_CONTEXT.add(covered, remaining).quantize(quantum) == original.quantize(quantum)
+    for row in rows:
+        kept = _sum(
+            [
+                *(part.quantity for part in covered if part.resource_id == row.resource_id),
+                *(part.quantity for part in remaining if part.resource_id == row.resource_id),
+            ]
+        )
+        assert kept.quantize(quantum) == row.quantity.quantize(quantum)
 
 
 @given(case=_hourly_case())
@@ -735,17 +742,23 @@ def test_property_negation_cancels_exactly(
 def test_property_commitment_is_conserved(
     case: tuple[list[HourlyUsageRow], list[SavingsPlanCommitment]],
 ) -> None:
+    """Checked per plan: a total would hide one plan spending another's commitment."""
     rows, sps = case
 
     result = _allocate(rows, sps)
 
-    covered_effective = _sum(row.effective_cost for row in _covered(result))
-    used_by_fees = _sum(fee.sp_used_commitment or ZERO for fee in result.recurring_fee_rows)
-    assert covered_effective == result.total_used_commitment
-    assert used_by_fees == result.total_used_commitment
+    used_by_plan = {fee.commitment_id: fee.sp_used_commitment for fee in result.recurring_fee_rows}
+    assert used_by_plan.keys() == {sp.commitment_id for sp in sps}
+    for sp in sps:
+        used = used_by_plan[sp.commitment_id]
+        assert used is not None
+        assert ZERO <= used <= sp.hourly_commitment
+        assert used == _sum(
+            row.effective_cost for row in _covered(result) if row.commitment_id == sp.commitment_id
+        )
+    assert result.total_used_commitment == _sum(used or ZERO for used in used_by_plan.values())
     assert result.total_used_commitment + result.total_unused_commitment == result.total_commitment
     assert result.total_commitment == _sum(sp.hourly_commitment for sp in sps)
-    assert ZERO <= result.total_used_commitment <= result.total_commitment
 
 
 @given(case=_hourly_case(), seed=st.integers(min_value=0, max_value=2**32 - 1))

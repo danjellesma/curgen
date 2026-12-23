@@ -1,8 +1,7 @@
-"""CUR 2.0 and ground-truth output for the scenario's AWS Support plan (issue #59).
+"""CUR 2.0 and ground-truth output for the scenario's AWS Support plan.
 
-Stage 1 pinned the ``support:`` model and the monthly fee maths
-(``tests/test_support.py``). These tests pin what the renderers do with it, on
-the Parquet and JSONL a real :class:`~curgen.director.FluxDirector` run writes:
+``tests/test_support.py`` pins the ``support:`` model and the monthly fee maths.
+These tests pin what the renderers do with it, on the Parquet and JSONL a real :class:`~curgen.director.FluxDirector` run writes:
 
 * no ``support`` block, or ``plan: none``, emits no support row and no
   ``support_charge`` record;
@@ -69,6 +68,17 @@ def _accounts(*, family: bool = False) -> list[dict[str, Any]]:
     ]
 
 
+def _instance(account_id: str) -> dict[str, Any]:
+    """One running ``m5.large``: $0.096 an hour."""
+    return {
+        "service": "ec2",
+        "account_id": account_id,
+        "count": 1,
+        "instance_type": "m5.large",
+        "state": "running",
+    }
+
+
 def _scenario(
     *,
     support: dict[str, Any] | None = None,
@@ -93,19 +103,7 @@ def _scenario(
             "duration_hours": hours,
             "accounts": accounts if accounts is not None else _accounts(),
         },
-        "baseline": {
-            "resources": baseline
-            if baseline is not None
-            else [
-                {
-                    "service": "ec2",
-                    "account_id": PAYER,
-                    "count": 1,
-                    "instance_type": "m5.large",
-                    "state": "running",
-                }
-            ]
-        },
+        "baseline": {"resources": baseline if baseline is not None else [_instance(PAYER)]},
         "marketplace_subscriptions": marketplace or [],
         "credits": credits or [],
     }
@@ -190,7 +188,7 @@ def _one_support_charge(records: list[dict[str, Any]]) -> dict[str, Any]:
     ids=["no-block", "plan-none"],
 )
 def test_support_is_off_by_default(tmp_path: Path, support: dict[str, Any] | None) -> None:
-    """No block, or ``plan: none``, emits no support row and no answer key."""
+    """No block, or ``plan: none``, emits no support row and no ground-truth record."""
     table, records = _run(tmp_path, _scenario(support=support))
 
     assert _support_rows(table) == []
@@ -259,22 +257,7 @@ def test_enterprise_aggregates_the_payer_family(tmp_path: Path) -> None:
     scenario = _scenario(
         support={"plan": "enterprise"},
         accounts=_accounts(family=True),
-        baseline=[
-            {
-                "service": "ec2",
-                "account_id": PAYER,
-                "count": 1,
-                "instance_type": "m5.large",
-                "state": "running",
-            },
-            {
-                "service": "ec2",
-                "account_id": MEMBER,
-                "count": 1,
-                "instance_type": "m5.large",
-                "state": "running",
-            },
-        ],
+        baseline=[_instance(PAYER), _instance(MEMBER)],
     )
     table, records = _run(tmp_path, scenario)
 
@@ -296,22 +279,7 @@ def test_business_plan_bills_one_account_only(tmp_path: Path) -> None:
     scenario = _scenario(
         support={"plan": "business"},
         accounts=_accounts(family=True),
-        baseline=[
-            {
-                "service": "ec2",
-                "account_id": PAYER,
-                "count": 1,
-                "instance_type": "m5.large",
-                "state": "running",
-            },
-            {
-                "service": "ec2",
-                "account_id": MEMBER,
-                "count": 1,
-                "instance_type": "m5.large",
-                "state": "running",
-            },
-        ],
+        baseline=[_instance(PAYER), _instance(MEMBER)],
     )
     _, records = _run(tmp_path, scenario)
 
@@ -365,8 +333,8 @@ def test_credits_reduce_the_base_only_when_included(tmp_path: Path) -> None:
     assert ignored["credits_applied"] == 0.0
     assert ignored["fee_base"] == pytest.approx(ignored["gross_base"])
     assert applied["gross_base"] == pytest.approx(69.12)
-    assert applied["credits_applied"] > 0
-    assert applied["fee_base"] == pytest.approx(applied["gross_base"] - applied["credits_applied"])
+    assert applied["credits_applied"] == pytest.approx(5.0)
+    assert applied["fee_base"] == pytest.approx(64.12)
 
 
 def test_tier_breakdown_reconciles_the_teaching_scenario(tmp_path: Path) -> None:
