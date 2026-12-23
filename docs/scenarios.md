@@ -162,6 +162,13 @@ that matches no existing cluster, where the resource is still created and billed
 `terminate_instances`. See [`spot`](#spot) for the required pricing block and interruption
 semantics.
 
+A create action with an explicit name (`bucket_name`, `queue_name`, `topic_name`,
+`log_group_name`, `cluster_name`, `service_name`, `domain_name`, `endpoint_name`) uses that name
+verbatim when `count` is 1 or omitted. With `count` above 1 the name is treated as a base and
+each created resource gets a seeded hex suffix, so one batch can never collide with itself; for
+FIFO SQS queues and SNS topics the suffix goes before the trailing `.fifo`. Leaving the name out
+keeps the existing generated-name behaviour unchanged.
+
 Every action, with descriptions: [`reference/actions.md`](reference/actions.md).
 Every selector key: [`reference/selectors.md`](reference/selectors.md).
 

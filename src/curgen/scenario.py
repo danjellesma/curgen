@@ -274,7 +274,9 @@ class ScriptedEvent(BaseModel):
     count: int | None = Field(
         default=None,
         ge=1,
-        description="Number of resources affected. For terminate/delete with selector, defaults to all matching.",
+        description="Number of resources affected. For terminate/delete with selector, "
+        "defaults to all matching. A create action's explicit name is kept for count 1 "
+        "and suffixed per resource for count > 1.",
     )
     instance_type: str | None = Field(default=None, description="EC2 instance type")
     new_instance_type: str | None = Field(
@@ -308,7 +310,11 @@ class ScriptedEvent(BaseModel):
     )
 
     # EKS-specific fields
-    cluster_name: str | None = Field(default=None, description="EKS/ECS cluster name")
+    cluster_name: str | None = Field(
+        default=None,
+        description="EKS/ECS cluster name. Batch create actions suffix it per resource "
+        "when count > 1.",
+    )
     kubernetes_version: str | None = Field(default=None, description="Kubernetes version")
     nodegroup_name: str | None = Field(default=None, description="EKS node group name")
     desired_size: int | None = Field(default=None, ge=0, description="Desired node/task count")
@@ -317,13 +323,19 @@ class ScriptedEvent(BaseModel):
     ami_type: str | None = Field(default=None, description="AMI type for EKS nodes")
     disk_size: int | None = Field(default=None, ge=1, description="Node disk size in GB")
     # ECS-specific fields
-    service_name: str | None = Field(default=None, description="ECS service name")
+    service_name: str | None = Field(
+        default=None,
+        description="ECS service name. Batch creates suffix it per service when count > 1.",
+    )
     task_definition: str | None = Field(default=None, description="ECS task definition")
     launch_type: str | None = Field(default=None, description="ECS launch type (FARGATE, EC2)")
     cpu: str | None = Field(default=None, description="ECS task CPU units")
     memory: str | None = Field(default=None, description="ECS task memory in MB")
     # OpenSearch-specific fields
-    domain_name: str | None = Field(default=None, description="OpenSearch domain name")
+    domain_name: str | None = Field(
+        default=None,
+        description="OpenSearch domain name. Batch creates suffix it per domain when count > 1.",
+    )
     engine_version: str | None = Field(default=None, description="OpenSearch engine version")
     instance_count: int | None = Field(
         default=None, ge=1, description="Number of data node instances"
@@ -351,13 +363,20 @@ class ScriptedEvent(BaseModel):
         default=None, description="Instance types for EKS nodegroups"
     )
     # S3-specific fields
-    bucket_name: str | None = Field(default=None, description="S3 bucket name")
+    bucket_name: str | None = Field(
+        default=None,
+        description="S3 bucket name. Batch creates suffix it per bucket when count > 1.",
+    )
     storage_class: str | None = Field(default=None, description="S3 storage class")
     versioning_enabled: bool | None = Field(default=None, description="Enable S3 versioning")
     encryption_enabled: bool | None = Field(default=None, description="Enable S3 encryption")
     storage_gb: int | None = Field(default=None, ge=0, description="Storage size in GB")
     # SQS-specific fields
-    queue_name: str | None = Field(default=None, description="SQS queue name")
+    queue_name: str | None = Field(
+        default=None,
+        description="SQS queue name. Batch creates suffix it before any .fifo suffix when "
+        "count > 1.",
+    )
     fifo_queue: bool | None = Field(default=None, description="FIFO queue flag")
     message_retention_seconds: int | None = Field(
         default=None, ge=60, le=1209600, description="Message retention"
@@ -366,7 +385,11 @@ class ScriptedEvent(BaseModel):
         default=None, ge=0, le=43200, description="Visibility timeout"
     )
     # SNS-specific fields
-    topic_name: str | None = Field(default=None, description="SNS topic name")
+    topic_name: str | None = Field(
+        default=None,
+        description="SNS topic name. Batch creates suffix it before any .fifo suffix when "
+        "count > 1.",
+    )
     fifo_topic: bool | None = Field(default=None, description="FIFO topic flag")
     monthly_notifications: int | None = Field(
         default=None, ge=0, description="Monthly notification estimate"
@@ -376,7 +399,10 @@ class ScriptedEvent(BaseModel):
     allocation_id: str | None = Field(default=None, description="Elastic IP allocation ID")
     connectivity_type: str | None = Field(default=None, description="NAT Gateway connectivity type")
     # CloudWatch Logs-specific fields
-    log_group_name: str | None = Field(default=None, description="CloudWatch log group name")
+    log_group_name: str | None = Field(
+        default=None,
+        description="CloudWatch log group name. Batch creates suffix it per group when count > 1.",
+    )
     retention_days: int | None = Field(
         default=None,
         ge=1,
@@ -455,7 +481,10 @@ class ScriptedEvent(BaseModel):
         description="RDS Extended Support pricing year (yr1_yr2 for Year 1-2, yr3 for Year 3)",
     )
     # Amazon Bedrock-specific fields
-    endpoint_name: str | None = Field(default=None, description="Bedrock endpoint name")
+    endpoint_name: str | None = Field(
+        default=None,
+        description="Bedrock endpoint name. Batch creates suffix it per endpoint when count > 1.",
+    )
     provider: str | None = Field(default=None, description="Bedrock model provider")
     model_id: str | None = Field(default=None, description="Bedrock model ID")
     model: str | None = Field(default=None, description="Alias for model_id")
@@ -1545,7 +1574,12 @@ class PatternAction(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     action: str = Field(..., description="Action to perform")
-    count: int | None = Field(default=None, ge=1)
+    count: int | None = Field(
+        default=None,
+        ge=1,
+        description="Number of resources affected; batch creates suffix an explicit name "
+        "per resource when count > 1.",
+    )
     selector: str | None = None
     instance_type: str | None = None
     desired_size: int | None = None
