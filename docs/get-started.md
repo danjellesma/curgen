@@ -80,6 +80,18 @@ All CUR files in the run are one view called `cur2`. Column names are the real C
 as `line_item_unblended_cost`. The [schema reference](reference/schema.md) lists every column. For
 a longer query, keep it in a file and pass `--file analysis.sql` instead of the SQL string.
 
+## Explore it in your browser
+
+To look around a run instead of writing SQL, open it in [CURViz](https://github.com/danjellesma/curviz),
+CURGen's sister project. It is a local cost explorer, and nothing is uploaded:
+
+```bash
+uvx curviz <run_dir>
+```
+
+As with `curgen query`, point it at the run directory, not at `output/`. CURViz shows the
+`cur2/` data only, not `ground_truth/` or `focus/`.
+
 ## Next steps
 
 - [Run and customize a scenario](guides/running-scenarios.md), when no preset fits

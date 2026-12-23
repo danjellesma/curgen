@@ -43,13 +43,52 @@ Or run it without installing, using [uv](https://docs.astral.sh/uv/):
 `uvx curgen run --preset startup`.
 
 You get live progress, then a summary with timing, spend, top services, output size and the run
-directory. Query that directory with SQL:
+directory:
+
+```text
+$ curgen run --preset startup
+CURGen v0.6.0  startup (preset)
+  Period       2026-10-01 to 2026-10-31 (30 days)
+  Estate       3 accounts, 1 region
+  Seed         102
+  Output       output/startup_preset_20261220T144901Z
+
+   25%  day 8 11:00  141 resources  elapsed 0:00
+   50%  day 15 23:00  172 resources  elapsed 0:00
+   75%  day 23 11:00  209 resources  elapsed 0:00
+Writing output files (this can take a while)...
+
+Done in 1.3s  (setup 0.1s, simulate 0.5s, write 0.8s)
+  Resources    239
+  CUR rows     107,543  (2.7 MB on disk)
+  Spend        $12,794 total, about $12,972/month
+  Top services AmazonEC2 $6,336 (50%), AmazonRDS $2,064 (16%), AmazonCloudWatch $1,517 (12%)
+  Stochastic churn: 1 random removal found nothing eligible
+  Output       /home/user/curgen-demo/output/startup_preset_20261220T144901Z
+
+Try it:
+  curgen query /home/user/curgen-demo/output/startup_preset_20261220T144901Z 'SELECT product_servicecode, round(sum(line_item_unblended_cost), 2) AS cost FROM cur2 GROUP BY 1 ORDER BY cost DESC LIMIT 10'
+```
+
+Query that directory with SQL:
 
 ```bash
 curgen query <run_dir> \
     "SELECT line_item_product_code, ROUND(SUM(line_item_unblended_cost), 2) AS cost
      FROM cur2 GROUP BY 1 ORDER BY 2 DESC LIMIT 5"
 ```
+
+### Explore a run in your browser
+
+[CURViz](https://github.com/danjellesma/curviz), CURGen's sister project, opens a run in a local
+cost explorer with trends, breakdowns, tags, resources and commitments. Nothing is uploaded.
+
+```bash
+uvx curviz <run_dir>
+```
+
+Point it at a single run directory, not at `./output`, which holds every run. CURViz shows the
+CUR 2.0 data. It doesn't show the ground truth or FOCUS files.
 
 `curgen presets` lists the other presets, from `solo` to `enterprise`, plus workload presets such
 as `serverless`, `kubernetes` and `cost-spike`. When none fits, `curgen new`
