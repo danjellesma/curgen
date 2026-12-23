@@ -6,6 +6,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+Bug fixes that correct wrong bills. **Output changes** for scenarios that hit one of these cases,
+including some shipped presets; prices and schemas are unchanged.
+
+### Fixed
+
+- **Scaling up an ECS service now bills the extra tasks**, and ground truth records the increase.
+  They used to stay pending for the rest of the run. (#94)
+- **EKS node groups bill exactly `desired_size` nodes.** Groups with more instance types than nodes
+  were billed for too many, and an empty group was billed for one. Split cost allocation uses the
+  same count, and demand variation no longer restarts a node group or ECS service scaled to zero.
+  (#95)
+- **Create events apply the usage settings they accept**: `storage_gb` on S3 buckets,
+  `monthly_requests` on SQS queues, KMS keys and CloudFront distributions, `monthly_notifications`
+  on SNS topics, `data_transfer_gb` on NAT gateways, `lcu_hours` on load balancers and `iops` on RDS
+  instances. The `serverless` preset now bills its CloudFront requests, so its catalogued spend goes
+  from $14,000 to $17,000 a month. (#96)
+- **Also applied now:** `invocation_count` on `create_functions`, `ami_type` on
+  `create_eks_nodegroups`, `allocation_id` on `create_nat_gateways`, `ebs_volume_type` on
+  `update_opensearch_domains` and `rotation_enabled` on `update_secrets`. (#96)
+- **S3 storage updates write a ground truth `state_change` with their `cost_delta`.** (#97)
+- **Stochastic deletes of Lambda functions, EBS volumes, DynamoDB tables and RDS instances honour
+  their `selector`.** They could delete resources the scenario meant to protect. (#98)
+- **The `cluster_name` selector matches ECS services and tasks by exact name**, so `prod` no longer
+  selects `prod-east`. (#99)
+- **An explicit `0` is used instead of the default** where zero is valid, such as `desired_size` and
+  `monthly_requests`. Log `retention_days: 0` and out-of-range stochastic size and capacity ranges
+  are now load errors. (#101)
+- **`--days` and `--start` apply to bundled scenarios**, not only to local files. (#102)
+
 ## [0.8.0] - 2026-12-22
 
 This release makes a run easier to test against. `curgen score` grades an anomaly detector on what
