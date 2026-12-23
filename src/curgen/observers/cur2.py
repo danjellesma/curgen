@@ -101,7 +101,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import polars as pl
 import pyarrow as pa
@@ -162,7 +162,7 @@ from curgen.marketplace import (
 from curgen.observers.base import Observer
 from curgen.parallel import ordered_map, resolve_jobs
 from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, settings_for_compression, write_batches
-from curgen.pricing import nodes_per_instance_type
+from curgen.pricing import LineItem, nodes_per_instance_type
 from curgen.restated_bill import (
     snapshot_data_path,
     snapshot_schedule,
@@ -338,8 +338,7 @@ _INTERVAL_USAGE_DTYPE: dict[str, Any] = {
 }
 
 
-@dataclass(frozen=True)
-class _IntervalUsage:
+class _IntervalUsage(NamedTuple):
     """Resolved CUR 2.0 attributes and hourly cost for one billing interval.
 
     Attributes:
@@ -487,41 +486,57 @@ def customer_tags(resource: Resource | None) -> dict[str, str]:
     return filter_customer_tags(resource.tags)
 
 
-def _interval_usage_items(
+#: One priced line item's scalar fields, converted once for caching across intervals that
+#: share a billing key: ``(usage_type, operation, quantity, rate, pricing_unit, hourly_cost,
+#: public_on_demand_cost, public_on_demand_rate, is_spot)``.
+_LineItemScalars = tuple[str, str, float, float, str, float, float, float, bool]
+
+#: Per-billing-key values an interval's usage rows share: descriptive metadata, EC2/transfer
+#: context, discount rate and the converted line-item scalars.
+_IntervalUsageTemplate = tuple[
+    str,
+    str,
+    str,
+    str,
+    str,
+    str,
+    str,
+    str,
+    str | None,
+    str | None,
+    str | None,
+    str | None,
+    bool,
+    float,
+    tuple[_LineItemScalars, ...],
+]
+
+
+def _line_item_scalars(item: LineItem) -> _LineItemScalars:
+    """Convert one :class:`~curgen.pricing.LineItem` to the floats CUR 2.0 renders."""
+    return (
+        item.usage_type,
+        item.operation,
+        float(item.quantity),
+        float(item.rate),
+        item.unit,
+        float(item.cost),
+        float(item.public_on_demand_cost),
+        float(item.on_demand_rate),
+        (item.product_attributes.get("spot") == "True") or ("Spot" in item.usage_type),
+    )
+
+
+def _interval_template(
     interval: BillingInterval,
     pricing_loader: PricingLoader,
-    interval_idx: int,
-    discount: DiscountPolicy | None = None,
-) -> list[_IntervalUsage]:
-    """Resolve one CUR usage row per decomposed line item for a billing interval.
-
-    Combines two independent resolvers over the same interval:
-    :func:`~curgen.expansion.get_interval_cur_metadata` for the *descriptive*
-    attributes (product code, instance type, ...), which are constant across
-    an interval's line items, and
-    :func:`~curgen.expansion.get_interval_line_items` for the *priced* side
-    (real quantity/unit/rate per component, e.g. RDS instance + storage +
-    IOPS + backup). One :class:`_IntervalUsage` is emitted per line item, all
-    sharing this interval's descriptive metadata and ``interval_idx`` (so
-    they gather the same tags after expansion).
-
-    Args:
-        interval: The closed billing interval to resolve.
-        pricing_loader: Loader for AWS pricing data.
-        interval_idx: This interval's position in the finalize-time
-            ``intervals`` list, threaded through so hourly rows can be traced
-            back to the interval's tags after expansion.
-        discount: The scenario's resolved discount, if it declares one. Every
-            line item of the interval is an AWS (non-Marketplace) charge of the
-            interval's own service, so its rate comes from that service.
-
-    Returns:
-        One resolved per-interval usage record per line item, in UTC.
-    """
-    meta = get_interval_cur_metadata(interval, pricing_loader)
-    line_items = get_interval_line_items(interval, pricing_loader)
-    start_time = _ensure_utc(interval.start_time)
-    end_time = _ensure_utc(interval.end_time)
+    discount: DiscountPolicy | None,
+) -> _IntervalUsageTemplate:
+    """Resolve the values shared by every usage row of an interval's billing key."""
+    meta = get_interval_cur_metadata(interval, pricing_loader, include_pricing=False)
+    scalars = tuple(
+        _line_item_scalars(item) for item in get_interval_line_items(interval, pricing_loader)
+    )
     # EC2 billing keys carry the platform at slots 4 and 5 (WP-16). Every other
     # service's key is shorter, so its rows keep the neutral defaults; the
     # allocator only consults these for AmazonEC2 box usage.
@@ -536,47 +551,164 @@ def _interval_usage_items(
     discount_rate = (
         0.0 if discount is None else discount.rate_for(interval.resource_type, marketplace=False)
     )
+    return (
+        meta.product_code,
+        meta.instance_type,
+        meta.volume_type,
+        meta.memory_size,
+        meta.billing_mode,
+        meta.lb_type,
+        operating_system,
+        tenancy,
+        from_zone,
+        to_zone,
+        from_region,
+        to_region,
+        is_data_transfer,
+        discount_rate,
+        scalars,
+    )
+
+
+def _interval_usage_items(
+    interval: BillingInterval,
+    pricing_loader: PricingLoader,
+    interval_idx: int,
+    discount: DiscountPolicy | None = None,
+    *,
+    template_cache: dict[tuple[Any, ...], _IntervalUsageTemplate] | None = None,
+) -> list[_IntervalUsage]:
+    """Resolve one CUR usage row per decomposed line item for a billing interval.
+
+    Combines two independent resolvers over the same interval:
+    :func:`~curgen.expansion.get_interval_cur_metadata` for the *descriptive*
+    attributes (product code, instance type, ...), which are constant across
+    an interval's line items, and
+    :func:`~curgen.expansion.get_interval_line_items` for the *priced* side
+    (real quantity/unit/rate per component, e.g. RDS instance + storage +
+    IOPS + backup). One :class:`_IntervalUsage` is emitted per line item, all
+    sharing this interval's descriptive metadata and ``interval_idx`` (so
+    they gather the same tags after expansion).
+
+    Only the descriptive metadata is read here, so the metadata resolver is
+    asked to skip pricing: the priced side already comes from the line-item
+    resolver. Under hourly demand changes a resource has many intervals that
+    differ only in a metered quantity, and intervals of different resources can
+    share a billing key outright; the optional per-render template cache reuses
+    the parsed metadata, EC2/transfer context and converted line-item scalars
+    for an equal key. It is created inside :meth:`CUR2Observer.finalize` and
+    dropped with it.
+
+    Args:
+        interval: The closed billing interval to resolve.
+        pricing_loader: Loader for AWS pricing data.
+        interval_idx: This interval's position in the finalize-time
+            ``intervals`` list, threaded through so hourly rows can be traced
+            back to the interval's tags after expansion.
+        discount: The scenario's resolved discount, if it declares one. Every
+            line item of the interval is an AWS (non-Marketplace) charge of the
+            interval's own service, so its rate comes from that service.
+        template_cache: Optional per-render cache of :func:`_interval_template`
+            keyed by ``(resource_type, region, key, availability_zone)`` plus
+            the resource id for EC2 Spot intervals (whose zone lookup is
+            resource-specific).
+
+    Returns:
+        One resolved per-interval usage record per line item, in UTC.
+    """
+    template_key: tuple[Any, ...] = (
+        interval.resource_type,
+        interval.region,
+        interval.key,
+        interval.availability_zone,
+    )
+    if interval.resource_type == "ec2":
+        # Spot intervals resolve their zone from the resource id; keep those
+        # lookups per resource rather than sharing them by key alone.
+        template_key += (interval.resource_id,)
+    template = None if template_cache is None else template_cache.get(template_key)
+    if template is None:
+        template = _interval_template(interval, pricing_loader, discount)
+        if template_cache is not None:
+            template_cache[template_key] = template
+    (
+        product_code,
+        instance_type,
+        volume_type,
+        memory_size,
+        billing_mode,
+        lb_type,
+        operating_system,
+        tenancy,
+        from_zone,
+        to_zone,
+        from_region,
+        to_region,
+        is_data_transfer,
+        discount_rate,
+        scalars,
+    ) = template
+    start_time = _ensure_utc(interval.start_time)
+    end_time = _ensure_utc(interval.end_time)
+    resource_id = interval.resource_id
+    account_id = interval.account_id
+    region = interval.region
+    service = interval.resource_type
+    availability_zone_pin = interval.availability_zone
+    from_location_type = _DATA_TRANSFER_LOCATION_TYPE if is_data_transfer else None
     return [
-        _IntervalUsage(
-            resource_id=interval.resource_id,
-            account_id=interval.account_id,
-            region=interval.region,
-            start_time=start_time,
-            end_time=end_time,
-            product_code=meta.product_code,
-            usage_type=item.usage_type,
-            operation=item.operation,
-            quantity=float(item.quantity),
-            rate=float(item.rate),
-            pricing_unit=item.unit,
-            hourly_cost=float(item.cost),
-            instance_type=meta.instance_type,
-            operating_system=operating_system,
-            tenancy=tenancy,
-            volume_type=meta.volume_type,
-            memory_size=meta.memory_size,
-            billing_mode=meta.billing_mode,
-            lb_type=meta.lb_type,
-            interval_idx=interval_idx,
-            # Nothing is committed yet, so every line item is plain on-demand
-            # usage and the public on-demand cost/rate are the charged ones.
-            # Commitment allocation (later WPs) will override these per row.
-            line_item_type=_DEFAULT_LINE_ITEM_TYPE,
-            pricing_term=_DEFAULT_PRICING_TERM,
-            public_on_demand_cost=float(item.public_on_demand_cost),
-            public_on_demand_rate=float(item.on_demand_rate),
-            discount_rate=discount_rate,
-            service=interval.resource_type,
-            is_spot=(item.product_attributes.get("spot") == "True") or ("Spot" in item.usage_type),
-            availability_zone_pin=interval.availability_zone,
-            from_location=from_zone,
-            from_location_type=_DATA_TRANSFER_LOCATION_TYPE if is_data_transfer else None,
-            from_region_code=from_region,
-            to_location=to_zone,
-            to_location_type=_DATA_TRANSFER_LOCATION_TYPE if is_data_transfer else None,
-            to_region_code=to_region,
+        _IntervalUsage._make(
+            (
+                resource_id,
+                account_id,
+                region,
+                start_time,
+                end_time,
+                product_code,
+                usage_type,
+                operation,
+                quantity,
+                rate,
+                pricing_unit,
+                hourly_cost,
+                instance_type,
+                volume_type,
+                memory_size,
+                billing_mode,
+                lb_type,
+                interval_idx,
+                # Nothing is committed yet, so every line item is plain on-demand
+                # usage and the public on-demand cost/rate are the charged ones.
+                # Commitment allocation (later WPs) will override these per row.
+                _DEFAULT_LINE_ITEM_TYPE,
+                _DEFAULT_PRICING_TERM,
+                public_on_demand_cost,
+                public_on_demand_rate,
+                discount_rate,
+                service,
+                is_spot,
+                operating_system,
+                tenancy,
+                availability_zone_pin,
+                from_zone,
+                from_location_type,
+                from_region,
+                to_zone,
+                from_location_type,
+                to_region,
+            )
         )
-        for item in line_items
+        for (
+            usage_type,
+            operation,
+            quantity,
+            rate,
+            pricing_unit,
+            hourly_cost,
+            public_on_demand_cost,
+            public_on_demand_rate,
+            is_spot,
+        ) in scalars
     ]
 
 
@@ -963,10 +1095,15 @@ def _tags_per_interval_array(
     """
     size = (max(tags_by_interval) + 1) if tags_by_interval else 0
     dense: list[list[tuple[str, str]] | None] = [[]] * _TAG_SENTINEL_OFFSET + [None] * size
+    converted: dict[tuple[tuple[str, str], ...], list[tuple[str, str]]] = {}
     for idx, tags in tags_by_interval.items():
-        dense[idx + _TAG_SENTINEL_OFFSET] = (
-            [(f"{prefix}{key}", value) for key, value in tags] if tags else None
-        )
+        if not tags:
+            continue
+        formatted = converted.get(tags)
+        if formatted is None:
+            formatted = [(f"{prefix}{key}", value) for key, value in tags]
+            converted[tags] = formatted
+        dense[idx + _TAG_SENTINEL_OFFSET] = formatted
     return pa.array(dense, type=_TAG_LIST_STRUCT_TYPE)
 
 
@@ -3960,10 +4097,17 @@ class CUR2Observer(Observer):
         intervals = [
             interval for interval in self.interval_ledger.closed_intervals if interval.is_billable
         ]
+        usage_template_cache: dict[tuple[Any, ...], _IntervalUsageTemplate] = {}
         usage = [
             item
             for idx, interval in enumerate(intervals)
-            for item in _interval_usage_items(interval, self.pricing_loader, idx, self._discount)
+            for item in _interval_usage_items(
+                interval,
+                self.pricing_loader,
+                idx,
+                self._discount,
+                template_cache=usage_template_cache,
+            )
         ]
         # Tags come from the interval itself (the tags in force during that
         # interval), never from current world state -- a resource's tags can

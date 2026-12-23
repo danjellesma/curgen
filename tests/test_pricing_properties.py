@@ -158,6 +158,27 @@ def test_price_is_the_sum_of_its_line_items_cached_or_not(
     assert getattr(loader, f"get_{name}_hourly_price")(*args, **kwargs) == total
 
 
+def test_cached_lambda_price_matches_hourly_price_exactly() -> None:
+    """The demand-path Lambda cache must produce the bit-identical list-price total."""
+    loader = PricingLoader()
+    for memory_mb in (128, 256, 512, 1024, 3008):
+        for avg_duration_ms in (50, 100, 150, 400):
+            for invocations in (0, 1, 28, 12345, 999999):
+                expected = loader.get_lambda_hourly_price(
+                    memory_mb, "us-east-1", invocations, avg_duration_ms
+                )
+                cached = loader.get_lambda_hourly_price_cached(
+                    memory_mb, "us-east-1", invocations, avg_duration_ms
+                )
+                assert cached == expected
+                assert (
+                    loader.get_lambda_hourly_price_cached(
+                        memory_mb, "us-east-1", invocations, avg_duration_ms
+                    )
+                    == expected
+                )
+
+
 def test_nodegroup_cache_distinguishes_the_order_of_types() -> None:
     """The first type takes the remainder, so swapping two types is a different price."""
     loader = _FreshLoader()
