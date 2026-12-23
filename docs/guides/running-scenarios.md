@@ -15,7 +15,7 @@ curgen run --scenario scenarios/teaching/simple_lifecycle.yaml
 ```
 
 ```
-CURGen v0.7.0  Simple Lifecycle
+CURGen v0.8.0  Simple Lifecycle
   Period       2024-01-01 to 2024-01-08 (7 days)
   Estate       1 account, 1 region
   Seed         42

@@ -3,7 +3,17 @@
 Nothing here is scheduled. CURGen has one maintainer, so work is ordered by what makes the output
 more trustworthy and more useful rather than by a calendar.
 
-Recently finished, in 0.7.0:
+Recently finished, in 0.8.0:
+
+- **Detector scoring.** `curgen score` [grades an anomaly detector](guides/anomaly-detection.md#scoring-a-detector)
+  against what each scripted anomaly really did, and can fail a CI build below a threshold.
+- **Contract ground truth.** [`contract_truth.json`](OUTPUT_FORMAT_SPEC.md#contract-truth-contract_truthjson)
+  records the contract terms, each billing period's invoice total, and commitment utilization and
+  coverage.
+- **EC2 Spot instances.** Scenarios declare their own [Spot discount](scenarios.md#spot), with
+  daily price variation and interruptions.
+
+Earlier, in 0.7.0:
 
 - **Messy tags with an answer key.** A [`tagging_policy`](scenarios.md#tagging_policy) leaves
   resources untagged, drops or misspells keys and activates them late, while

@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-22
+
+This release makes a run easier to test against. `curgen score` grades an anomaly detector on what
+really happened, `contract_truth.json` records the contract terms and what each month was invoiced,
+and scenarios can run EC2 Spot instances. Nothing here is breaking: existing scenarios produce the
+same CUR and FOCUS output, and no price changed. The details are in the sections below.
+
 ### EC2 Spot instances
 
 - **EC2 launches and baselines take `purchase_option: spot`.** A new [`spot`](docs/scenarios.md#spot)
@@ -884,7 +891,8 @@ or quantities against a 0.5.0 run.
 - Teaching, attribution and scale scenarios.
 - Offline operation with bundled pricing data.
 
-[Unreleased]: https://github.com/danjellesma/curgen/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/danjellesma/curgen/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/danjellesma/curgen/releases/tag/v0.8.0
 [0.7.0]: https://github.com/danjellesma/curgen/releases/tag/v0.7.0
 [0.6.0]: https://github.com/danjellesma/curgen/releases/tag/v0.6.0
 [0.5.0]: https://github.com/danjellesma/curgen/releases/tag/v0.5.0
