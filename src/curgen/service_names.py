@@ -1,0 +1,55 @@
+"""How CURGen's short service names and resource types map to CUR 2.0 product codes."""
+
+from __future__ import annotations
+
+#: CURGen short service name to CUR 2.0 ``line_item_product_code``.
+SERVICE_PRODUCT_CODES: dict[str, str] = {
+    "ec2": "AmazonEC2",
+    "ebs": "AmazonEC2",
+    "nat_gateway": "AmazonEC2",
+    "data_transfer": "AmazonEC2",
+    "elb": "AWSELB",
+    "lambda": "AWSLambda",
+    "dynamodb": "AmazonDynamoDB",
+    "eks": "AmazonEKS",
+    "ecs": "AmazonECS",
+    "elasticache": "AmazonElastiCache",
+    "redshift": "AmazonRedshift",
+    "opensearch": "AmazonES",
+    "rds": "AmazonRDS",
+    "sqs": "AWSQueueService",
+    "sns": "AmazonSNS",
+    "s3": "AmazonS3",
+    "cloudwatch_logs": "AmazonCloudWatch",
+    "cloudfront": "AmazonCloudFront",
+    "kms": "AWSKMS",
+    "api_gateway": "AmazonApiGateway",
+    "secrets_manager": "AWSSecretsManager",
+    "bedrock": "AmazonBedrock",
+}
+
+#: Resource types whose name is not already the short service name.
+_RESOURCE_TYPE_SERVICES: dict[str, str] = {
+    "natgateway": "nat_gateway",
+    "cloudwatchlogs": "cloudwatch_logs",
+    "apigateway": "api_gateway",
+    "secretsmanager": "secrets_manager",
+    "eks_cluster": "eks",
+    "eks_nodegroup": "eks",
+    "ecs_cluster": "ecs",
+    "ecs_service": "ecs",
+    "ecs_task": "ecs",
+}
+
+
+def service_for_resource_type(resource_type: str) -> str:
+    """Return the short service name of a resource type."""
+    return _RESOURCE_TYPE_SERVICES.get(resource_type, resource_type)
+
+
+def product_code_for_resource_type(resource_type: str) -> str:
+    """Return the CUR 2.0 product code a resource type's usage bills under."""
+    if resource_type == "eks_nodegroup":
+        # Worker nodes are EC2 instances; only the control plane bills as EKS.
+        return "AmazonEC2"
+    return SERVICE_PRODUCT_CODES[service_for_resource_type(resource_type)]

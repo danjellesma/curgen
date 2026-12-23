@@ -485,16 +485,25 @@ anomalies:
 `events` lands on that one hour — an anomaly cannot span hours.
 
 Output goes to `ground_truth/anomalies.json`: a JSON array in declaration order, one object per
-anomaly, carrying `name`, `day`, `hour`, `sim_hour`, `description`, `severity` and — only if you
-declared it — `expected_detection`.
+anomaly, carrying `name`, `day`, `hour`, `sim_hour`, `description`, `severity`, and — only if you
+declared it — `expected_detection`, plus an `observed` object recording what actually happened:
+`status` (`fired`, `not_fired` or `unattributed`), event counts, `first_change_at`,
+`cost_delta_per_hour`, `ended_at`, `resource_ids`, `product_codes`, `services` and `account_ids`.
+The full schema is in [Anomalies](OUTPUT_FORMAT_SPEC.md#anomalies-anomaliesjson), and
+[Test anomaly detection](guides/anomaly-detection.md#scoring-a-detector) explains how `curgen
+score` uses it.
 
 ### Three traps
 
-1. **An anomaly is listed in `anomalies.json` whether or not its events did anything.** A run
-   now makes a no-op loud: a selector that matches nothing is a `zero_match_events` entry, and a
-   matched resource the action refuses (wrong type, wrong state, a `PAY_PER_REQUEST` table for
-   `update_table_capacity`) is a `refused_actions` entry. Both appear in `manifest.json`, and
-   `--strict` exits 3 on either. Run your scenario with `--strict`.
+1. **Check `observed.status`, not just presence in `anomalies.json`.** Every declared anomaly is
+   still listed, but `observed.status` says whether it `fired`, was `not_fired` (its events ran
+   but produced no attributed cost change), or is `unattributed` (no resource-level attribution,
+   such as a commitment purchase or expiry, or no events). `curgen score` lists `not_fired`
+   entries separately and never counts them as missed. A run still makes a no-op loud: a selector
+   that matches nothing is a `zero_match_events` entry, and a matched resource the action refuses
+   (wrong type, wrong state, a `PAY_PER_REQUEST` table for `update_table_capacity`) is a
+   `refused_actions` entry. Both appear in `manifest.json`, and `--strict` exits 3 on either. Run
+   your scenario with `--strict`.
 2. **`count` takes the lowest IDs among everything the selector matches.** Selection is scoped
    to the action's target type ([reference/actions.md](reference/actions.md)), but not beyond
    that. `update_table_capacity` with `selector: "tag:team=data"` and `count: 3` takes any three

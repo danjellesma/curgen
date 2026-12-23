@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import re
 import shlex
 import sys
@@ -49,6 +50,7 @@ from curgen.scenario import (
     resolve_payer_account_ids,
 )
 from curgen.schemas import SUPPORTED_FOCUS_VERSIONS
+from curgen.score import EXIT_SCORE_THRESHOLD, ScoreError, score_run
 from curgen.support import resolve_support
 from curgen.tagging import resolve_tagging_policy
 from curgen.templates import (
@@ -779,6 +781,74 @@ def run_query(
     return 0
 
 
+def run_score(
+    run_dir: str,
+    findings_file: str,
+    window_hours: float = 24.0,
+    as_json: bool = False,
+    min_recall: float | None = None,
+    min_precision: float | None = None,
+) -> int:
+    """Score a findings file against a completed run's ground truth.
+
+    Prints the report (text or JSON) to stdout, then checks any requested
+    minimum thresholds.
+
+    Args:
+        run_dir: Completed run output directory.
+        findings_file: Findings file in CSV or JSON format.
+        window_hours: Detection window length in hours after each anomaly start.
+        as_json: Print the report as JSON instead of text.
+        min_recall: Minimum required recall, or ``None`` to skip the check.
+        min_precision: Minimum required precision, or ``None`` to skip the check.
+
+    Returns:
+        0 on success, 1 for invalid input, or :data:`EXIT_SCORE_THRESHOLD` when
+        a requested threshold is not met.
+    """
+    try:
+        report = score_run(run_dir, findings_file, window_hours)
+    except ScoreError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    if as_json:
+        print(json.dumps(report.to_dict(), indent=2))
+    else:
+        print(report.format_text())
+
+    failed = False
+    if min_recall is not None:
+        if report.recall is None:
+            print(
+                f"Error: --min-recall {min_recall:g} cannot be met: recall is "
+                "undefined because there are no eligible anomalies",
+                file=sys.stderr,
+            )
+            failed = True
+        elif report.recall < min_recall:
+            print(
+                f"Error: recall {report.recall:.4f} is below --min-recall {min_recall:g}",
+                file=sys.stderr,
+            )
+            failed = True
+    if min_precision is not None:
+        if report.precision is None:
+            print(
+                f"Error: --min-precision {min_precision:g} cannot be met: precision is "
+                "undefined because there are no findings to evaluate",
+                file=sys.stderr,
+            )
+            failed = True
+        elif report.precision < min_precision:
+            print(
+                f"Error: precision {report.precision:.4f} is below "
+                f"--min-precision {min_precision:g}",
+                file=sys.stderr,
+            )
+            failed = True
+    return EXIT_SCORE_THRESHOLD if failed else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Construct the full ``curgen`` argument parser.
 
@@ -787,7 +857,8 @@ def build_parser() -> argparse.ArgumentParser:
     scraping source. ``docs/reference/cli.md`` is generated from this.
 
     Returns:
-        A parser with the top-level flags plus the ``run`` and ``query`` subcommands.
+        A parser with the top-level flags plus the ``run``, ``score``, ``query``,
+        ``presets`` and ``new`` subcommands.
     """
     parser = argparse.ArgumentParser(
         prog="curgen",
@@ -1056,6 +1127,51 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to a file containing the SQL query, as an alternative to passing SQL inline",
     )
 
+    # 'score' subcommand
+    score_parser = subparsers.add_parser(
+        "score",
+        help="Score a detector's findings against a run's ground truth",
+    )
+    score_parser.add_argument(
+        "run_dir",
+        type=str,
+        help="Path to a completed run output directory",
+    )
+    score_parser.add_argument(
+        "findings_file",
+        type=str,
+        help="Findings file (.csv or .json) with detector findings",
+    )
+    score_parser.add_argument(
+        "--window-hours",
+        type=float,
+        default=24.0,
+        help="Detection window after each anomaly start, in hours (default: 24)",
+    )
+    score_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Machine-readable output",
+    )
+    score_parser.add_argument(
+        "--min-recall",
+        type=float,
+        default=None,
+        help=(
+            f"Minimum recall (0-1); exit {EXIT_SCORE_THRESHOLD} when recall is null "
+            "or below this threshold"
+        ),
+    )
+    score_parser.add_argument(
+        "--min-precision",
+        type=float,
+        default=None,
+        help=(
+            f"Minimum precision (0-1); exit {EXIT_SCORE_THRESHOLD} when precision "
+            "is null or below this threshold"
+        ),
+    )
+
     return parser
 
 
@@ -1232,6 +1348,24 @@ def main(argv: list[str] | None = None) -> int:
         if args.json:
             parser.error("new: --json only applies when listing templates")
         return new_from_template(args.template, args.path, args.force)
+
+    if args.command == "score":
+        if not math.isfinite(args.window_hours) or args.window_hours <= 0:
+            parser.error(f"--window-hours must be greater than 0, got {args.window_hours}")
+        for flag, value in (
+            ("--min-recall", args.min_recall),
+            ("--min-precision", args.min_precision),
+        ):
+            if value is not None and (not math.isfinite(value) or not 0 <= value <= 1):
+                parser.error(f"{flag} must be between 0 and 1, got {value}")
+        return run_score(
+            args.run_dir,
+            args.findings_file,
+            args.window_hours,
+            args.json,
+            args.min_recall,
+            args.min_precision,
+        )
 
     if args.command == "query":
         return run_query(args.run_output_dir, args.sql, args.sql_file)

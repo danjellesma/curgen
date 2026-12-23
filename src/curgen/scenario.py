@@ -17,7 +17,15 @@ from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from curgen.adjustments import CreditConfig, RefundConfig, TaxConfig, resolve_adjustments
 from curgen.commitments.models import (
@@ -222,6 +230,9 @@ class ScriptedEvent(BaseModel):
     """
 
     model_config = ConfigDict(extra="allow")
+
+    # Set by anomaly compilation, never read from YAML or included in dumps.
+    _anomaly_index: int | None = PrivateAttr(default=None)
 
     hour: int = Field(..., ge=0, description="Simulation hour when event occurs")
     action: str = Field(..., description="Action to perform")
