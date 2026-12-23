@@ -14,10 +14,13 @@ from typing import Any
 
 import pytest
 
-from curgen.models import RDSResource
+from curgen.expansion import filter_rds_items_for_state
+from curgen.models import RDSResource, RDSState
 from curgen.pricing import PricingLoader
 from tests.priced_run_helpers import tagged
-from tests.service_helpers import ACCOUNT, REGION, ServiceRun, make_director, run_events
+from tests.service_helpers import ACCOUNT, REGION, ServiceRun, make_director, rates, run_events
+
+HOURS_PER_MONTH = 730
 
 
 @pytest.fixture
@@ -102,6 +105,27 @@ class TestExtendedSupportPricing:
         }
         assert surcharge.rate == Decimal(rates[tier, region])
         assert pricing_loader.fallbacks == []
+
+    def test_stopped_rds_filters_instance_and_extended_support_items(
+        self, pricing_loader: PricingLoader
+    ) -> None:
+        """Stopped instances drop instance hours and the regional Extended Support surcharge."""
+        items = pricing_loader.price_rds(
+            engine="postgres",
+            db_instance_class="db.m5.large",
+            allocated_storage=20,
+            storage_type="gp2",
+            engine_version="11",
+            extended_support=True,
+            region="eu-west-1",
+        )
+        assert any(item.usage_type == "EU-ExtendedSupport:Yr1-Yr2:PostgreSQL11" for item in items)
+        kept = filter_rds_items_for_state(items, RDSState.STOPPED)
+        assert [item.usage_type for item in kept] == [
+            "EU-RDS:GP2-Storage",
+            "EU-RDS:ChargedBackupUsage",
+        ]
+        assert filter_rds_items_for_state(items, "available") == items
 
     def test_extended_support_is_absent_by_default(self, pricing_loader: PricingLoader) -> None:
         """An old engine version alone does not turn the surcharge on."""
@@ -226,6 +250,57 @@ class TestExtendedSupportOutput:
             and "T03:" in record["timestamp"]
         ]
         assert deltas == pytest.approx([surcharge])
+
+
+def test_stopping_rds_drops_extended_support_surcharge_with_instance_hours(tmp_path: Path) -> None:
+    """Extended Support follows instance hours: absent while stopped, in the stop delta."""
+    on = {"selector": "tag:Svc=rds"}
+    run = run_events(
+        tmp_path,
+        [
+            {
+                "hour": 0,
+                "action": "create_rds_instances",
+                "count": 1,
+                "db_instance_class": "db.m5.large",
+                "engine": "postgres",
+                "engine_version": "11",
+                "extended_support": True,
+                "allocated_storage": 200,
+                "storage_type": "gp3",
+                "tags": {"Svc": "rds"},
+            },
+            {"hour": 2, "action": "stop_rds_instances", **on},
+        ],
+        hours=4,
+    )
+    (instance,) = tagged(run, "rds")
+    region = rates(run.director.pricing_loader, "rds")
+    instance_cost = float(region["postgres"]["db.m5.large"]["hourly_price"])
+    storage_cost = 200 * float(region["storage"]["gp3_per_gb_month"]) / HOURS_PER_MONTH
+    extended_cost = 2.0 * float(region["extended_support"]["postgres_yr1_yr2_per_vcpu_hour"])
+    full_cost = instance_cost + storage_cost + extended_cost
+
+    assert run.cost_by_hour() == pytest.approx({1: full_cost, 2: storage_cost, 3: storage_cost})
+    usage_by_hour: dict[int, set[str]] = {}
+    for row in run.cur_rows:
+        if row["line_item_resource_id"] == instance.id:
+            usage_by_hour.setdefault(row["line_item_usage_start_date"].hour, set()).add(
+                row["line_item_usage_type"]
+            )
+    assert usage_by_hour == {
+        1: {
+            "InstanceUsage:db.m5.large",
+            "RDS:GP3-Storage",
+            "ExtendedSupport:Yr1-Yr2:PostgreSQL11",
+        },
+        2: {"RDS:GP3-Storage"},
+        3: {"RDS:GP3-Storage"},
+    }
+    assert _surcharge_by_hour(run) == {
+        ("ExtendedSupport:Yr1-Yr2:PostgreSQL11", 1): (2.0, round(extended_cost, 9))
+    }
+    assert run.cost_deltas() == pytest.approx([full_cost, -(instance_cost + extended_cost)])
 
 
 def test_invalid_updates_are_refused_and_change_nothing(tmp_path: Path) -> None:

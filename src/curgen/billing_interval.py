@@ -443,6 +443,87 @@ def customer_tags_key(tags: Mapping[str, str]) -> tuple[tuple[str, str], ...]:
 _EBS_VOLUME_TYPES: frozenset[str] = frozenset(get_args(EBSVolumeType))
 _ELB_LB_TYPES: frozenset[str] = frozenset({"application", "network", "gateway"})
 
+#: RDS sub-states whose provisioned storage and IOPS (and any backup storage)
+#: still bill. Instance hours and RDS Extended Support bill only in AVAILABLE,
+#: so a stopped instance keeps paying for storage until it is deleted.
+_RDS_BILLABLE_SUBSTATES: frozenset[str] = frozenset(
+    state.value
+    for state in (
+        RDSState.AVAILABLE,
+        RDSState.STOPPING,
+        RDSState.STOPPED,
+        RDSState.STARTING,
+    )
+)
+_RDS_ALL_STATE_VALUES: frozenset[str] = frozenset(state.value for state in RDSState)
+#: Base ``ResourceState`` values that mean the RDS instance is gone or not yet
+#: alive, so even a billable ``rds_state`` must not bill. STOPPED/ACTIVE/PENDING
+#: remain billable because a real stop/start cycle moves the base state through
+#: them while provisioned storage continues to bill.
+_RDS_NON_BILLABLE_BASE_STATES: frozenset[str] = frozenset(
+    {
+        ResourceState.TERMINATED.value.lower(),
+        ResourceState.DELETING.value.lower(),
+        ResourceState.CREATING.value.lower(),
+        ResourceState.FAILED.value.lower(),
+    }
+)
+
+
+def _rds_state_value(rds_state: RDSState | str) -> str:
+    """Normalize an RDS state enum or its CUR string spelling to the lower value."""
+    if isinstance(rds_state, RDSState):
+        return rds_state.value
+    return str(rds_state).lower()
+
+
+def rds_instance_hours_billable(rds_state: RDSState | str) -> bool:
+    """Return whether RDS instance hours (and Extended Support) bill in this sub-state.
+
+    AWS stops billing the DB instance hour while an instance is stopping,
+    stopped or starting, but keeps charging for provisioned storage and
+    provisioned IOPS until deletion. Extended Support is a per-vCPU-hour
+    surcharge that follows instance hours, so it is dropped by the same rule.
+
+    Args:
+        rds_state: An :class:`RDSState` or its string value (case-insensitive).
+
+    Returns:
+        ``True`` only for ``AVAILABLE``.
+    """
+    return _rds_state_value(rds_state) == RDSState.AVAILABLE.value
+
+
+def _rds_billable(rds_state: RDSState | str, base_state: ResourceState | str) -> bool:
+    """Return whether an RDS resource/key bills any component at all."""
+    if _rds_state_value(rds_state) not in _RDS_BILLABLE_SUBSTATES:
+        return False
+    base_value = base_state.value if isinstance(base_state, ResourceState) else str(base_state)
+    return base_value.lower() not in _RDS_NON_BILLABLE_BASE_STATES
+
+
+def _is_rds_key(key: tuple[Any, ...]) -> bool:
+    """Recognize an RDS billing key without misrouting other services' keys.
+
+    Extracted keys always carry :class:`RDSState` at slot 1. A hand-built key
+    may spell the state as a string; RDS keys are 13 slots long, which no
+    other service's key is, so a length check disambiguates safely.
+
+    Args:
+        key: A billing key tuple.
+
+    Returns:
+        ``True`` if ``key`` is an RDS-shaped key.
+    """
+    if len(key) < 2:
+        return False
+    substate = key[1]
+    if isinstance(substate, RDSState):
+        return True
+    return (
+        len(key) == 13 and isinstance(substate, str) and substate.lower() in _RDS_ALL_STATE_VALUES
+    )
+
 
 def is_billable(
     resource: Resource | None = None,
@@ -456,7 +537,11 @@ def is_billable(
     - EBS: ResourceState.RUNNING and ebs_state in (AVAILABLE, IN_USE)
     - S3: ResourceState.ACTIVE and s3_state == ACTIVE
     - DynamoDB: ResourceState.ACTIVE or UPDATING
-    - RDS: ResourceState.ACTIVE and rds_state == AVAILABLE
+    - RDS: rds_state in (AVAILABLE, STOPPING, STOPPED, STARTING) and base
+      state not dead/deleting/creating (TERMINATED, DELETING, CREATING, FAILED).
+      A stopped instance still bills provisioned storage and IOPS; instance
+      hours and Extended Support bill only while rds_state == AVAILABLE
+      (see :func:`rds_instance_hours_billable`)
     - EKS NodeGroup: ResourceState.ACTIVE and nodegroup_state in (ACTIVE, UPDATING)
     - EKS Cluster: ResourceState.ACTIVE and eks_state == ACTIVE
     - ECS Service: ResourceState.ACTIVE and ecs_service_state == ACTIVE and running_count > 0
@@ -525,10 +610,7 @@ def is_billable(
             )
 
         if isinstance(resource, RDSResource):
-            return resource.state in (
-                ResourceState.ACTIVE,
-                "active",
-            ) and resource.rds_state in (RDSState.AVAILABLE, "available")
+            return _rds_billable(resource.rds_state, resource.state)
 
         if isinstance(resource, EKSNodeGroupResource):
             return resource.state in (
@@ -676,6 +758,18 @@ def is_billable(
 
     if key is not None and len(key) > 0:
         state = key[0]
+        substate = key[1] if len(key) > 1 else None
+
+        # RDS: (state, rds_state, account_id, region, engine, db_instance_class,
+        #       allocated_storage, storage_type, iops, multi_az, engine_version,
+        #       extended_support, extended_support_tier)
+        # Dispatch RDS before the universal top-level state gate: a stopping or
+        # starting instance leaves the base state ACTIVE, but a stopped or
+        # starting one moves it to STOPPED/PENDING while provisioned storage
+        # and IOPS keep billing.
+        if _is_rds_key(key):
+            return _rds_billable(key[1], state)
+
         # UPDATING is only ever a top-level state for DynamoDB (an in-place
         # capacity update, which keeps billing); services
         # with a sub-state are decided by it below.
@@ -701,7 +795,6 @@ def is_billable(
         # matching -- that is exactly the bug class this dispatch replaced
         # (it silently misrouted EKS Cluster keys into the ECS Cluster
         # branch, and its CloudWatch Logs length check was simply wrong).
-        substate = key[1] if len(key) > 1 else None
 
         # CloudFront: (state, cloudfront_state, enabled, account_id, region, monthly_requests, data_transfer_gb)
         if isinstance(substate, CloudFrontState):
@@ -716,12 +809,6 @@ def is_billable(
                 and isinstance(running_count, int)
                 and running_count > 0
             )
-
-        # RDS: (state, rds_state, account_id, region, engine, db_instance_class,
-        #       allocated_storage, storage_type, iops, multi_az, engine_version,
-        #       extended_support, extended_support_tier)
-        if isinstance(substate, RDSState):
-            return substate == RDSState.AVAILABLE
 
         # OpenSearch: (state, opensearch_state, ...)
         if isinstance(substate, OpenSearchState):

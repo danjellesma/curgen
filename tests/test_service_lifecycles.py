@@ -147,7 +147,6 @@ _PREREQUISITES: list[dict[str, Any]] = [
 # A resource restarted at hour 12 is still starting on that tick, so 12 is free too.
 _UNBILLED_WINDOWS: dict[str, range] = {
     "ec2": range(6, 13),
-    "rds": range(6, 13),
     "redshift": range(6, 13),
     "cloudfront": range(6, 12),
 }

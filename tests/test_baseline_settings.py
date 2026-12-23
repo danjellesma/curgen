@@ -86,6 +86,8 @@ def _rds_hourly(
     total += allocated_storage * float(storage[f"{storage_type}_per_gb_month"]) / HOURS_PER_MONTH
     if storage_type in ("io1", "io2") and iops is not None:
         total += iops * float(storage[f"{storage_type}_per_iops_month"]) / HOURS_PER_MONTH
+    elif storage_type == "gp3" and iops is not None and iops > 3000:
+        total += (iops - 3000) * float(storage["gp3_per_iops_month"]) / HOURS_PER_MONTH
     return total
 
 
@@ -377,7 +379,7 @@ def test_baseline_rds_iops_bills_provisioned_iops(tmp_path: Path) -> None:
     assert run.checkpoints()[0] == pytest.approx(expected_hourly)
 
 
-def test_baseline_rds_stopped_starts_stopped_and_does_not_bill(tmp_path: Path) -> None:
+def test_baseline_rds_stopped_bills_storage_and_iops_only(tmp_path: Path) -> None:
     run = run_events(
         tmp_path,
         [],
@@ -389,7 +391,8 @@ def test_baseline_rds_stopped_starts_stopped_and_does_not_bill(tmp_path: Path) -
                 "db_instance_class": "db.m5.large",
                 "engine": "postgres",
                 "allocated_storage": 200,
-                "storage_type": "gp3",
+                "storage_type": "io1",
+                "iops": 5000,
                 "state": "stopped",
                 "tags": {"Svc": "rds"},
             }
@@ -398,8 +401,30 @@ def test_baseline_rds_stopped_starts_stopped_and_does_not_bill(tmp_path: Path) -
     (instance,) = _tagged(run, "Svc", "rds")
     assert instance.state is ResourceState.STOPPED
     assert instance.rds_state is RDSState.STOPPED
-    assert {r["line_item_unblended_cost"] for r in run.cur_rows} <= {0}
-    assert run.checkpoints() == pytest.approx({0: 0.0, 1: 0.0})
+
+    region = rates(run.director.pricing_loader, "rds")
+    storage_rates = region["storage"]
+    storage_cost = 200 * float(storage_rates["io1_per_gb_month"]) / HOURS_PER_MONTH
+    iops_cost = 5000 * float(storage_rates["io1_per_iops_month"]) / HOURS_PER_MONTH
+    expected_hourly = storage_cost + iops_cost
+
+    for hour in (0, 1):
+        usage_types = {row["line_item_usage_type"] for row in _rows_for(run, instance.id, hour)}
+        assert usage_types == {"RDS:PIOPS-Storage", "RDS:PIOPS"}
+        storage_row = _single_row(run, instance.id, hour, "RDS:PIOPS-Storage")
+        assert float(storage_row["line_item_usage_amount"]) == pytest.approx(200 / HOURS_PER_MONTH)
+        assert float(storage_row["line_item_unblended_rate"]) == pytest.approx(
+            storage_rates["io1_per_gb_month"]
+        )
+        assert float(storage_row["line_item_unblended_cost"]) == pytest.approx(storage_cost)
+        iops_row = _single_row(run, instance.id, hour, "RDS:PIOPS")
+        assert float(iops_row["line_item_usage_amount"]) == pytest.approx(5000 / HOURS_PER_MONTH)
+        assert float(iops_row["line_item_unblended_rate"]) == pytest.approx(
+            storage_rates["io1_per_iops_month"]
+        )
+        assert float(iops_row["line_item_unblended_cost"]) == pytest.approx(iops_cost)
+        assert _resource_hour_cost(run, instance.id, hour) == pytest.approx(expected_hourly)
+    assert run.checkpoints() == pytest.approx({0: expected_hourly, 1: expected_hourly})
 
 
 def test_baseline_rds_stopped_can_be_started_and_bills_from_the_restart(tmp_path: Path) -> None:
@@ -421,6 +446,7 @@ def test_baseline_rds_stopped_can_be_started_and_bills_from_the_restart(tmp_path
                 "engine": "postgres",
                 "allocated_storage": 200,
                 "storage_type": "gp3",
+                "iops": 4000,
                 "state": "stopped",
                 "tags": {"Svc": "rds"},
             }
@@ -431,29 +457,55 @@ def test_baseline_rds_stopped_can_be_started_and_bills_from_the_restart(tmp_path
     assert instance.state is ResourceState.ACTIVE
     assert instance.rds_state is RDSState.AVAILABLE
 
-    expected_hourly = _rds_hourly(
-        run.director.pricing_loader, "postgres", "db.m5.large", 200, "gp3", None
-    )
-    assert run.cost_by_hour() == pytest.approx(
-        {3: expected_hourly, 4: expected_hourly, 5: expected_hourly}
-    )
-    checkpoints = run.checkpoints()
-    assert {0: checkpoints[0], 1: checkpoints[1], 2: checkpoints[2]} == pytest.approx(
-        {0: 0.0, 1: 0.0, 2: 0.0}
-    )
-    assert {hour: checkpoints[hour] for hour in (3, 4, 5)} == pytest.approx(
-        {3: expected_hourly, 4: expected_hourly, 5: expected_hourly}
-    )
-
     region = rates(run.director.pricing_loader, "rds")
     storage_rates = region["storage"]
     instance_cost = float(region["postgres"]["db.m5.large"]["hourly_price"])
     storage_cost = 200 * float(storage_rates["gp3_per_gb_month"]) / HOURS_PER_MONTH
+    iops_cost = 1000 * float(storage_rates["gp3_per_iops_month"]) / HOURS_PER_MONTH
+    storage_and_iops = storage_cost + iops_cost
+    expected_hourly = instance_cost + storage_and_iops
+
+    assert run.cost_by_hour() == pytest.approx(
+        {
+            0: storage_and_iops,
+            1: storage_and_iops,
+            2: storage_and_iops,
+            3: expected_hourly,
+            4: expected_hourly,
+            5: expected_hourly,
+        }
+    )
+    checkpoints = run.checkpoints()
+    assert {hour: checkpoints[hour] for hour in range(6)} == pytest.approx(
+        {
+            0: storage_and_iops,
+            1: storage_and_iops,
+            2: storage_and_iops,
+            3: expected_hourly,
+            4: expected_hourly,
+            5: expected_hourly,
+        }
+    )
+
+    for hour in (0, 1, 2):
+        usage_types = {row["line_item_usage_type"] for row in _rows_for(run, instance.id, hour)}
+        assert usage_types == {"RDS:GP3-Storage", "RDS:GP3-PIOPS"}
+
     compute_row = _single_row(run, instance.id, 3, "InstanceUsage:db.m5.large")
     assert float(compute_row["line_item_unblended_cost"]) == pytest.approx(instance_cost)
     storage_row = _single_row(run, instance.id, 3, "RDS:GP3-Storage")
     assert float(storage_row["line_item_usage_amount"]) == pytest.approx(200 / HOURS_PER_MONTH)
     assert float(storage_row["line_item_unblended_cost"]) == pytest.approx(storage_cost)
+    iops_row = _single_row(run, instance.id, 3, "RDS:GP3-PIOPS")
+    assert float(iops_row["line_item_usage_amount"]) == pytest.approx(1000 / HOURS_PER_MONTH)
+    assert float(iops_row["line_item_unblended_rate"]) == pytest.approx(
+        storage_rates["gp3_per_iops_month"]
+    )
+    assert float(iops_row["line_item_unblended_cost"]) == pytest.approx(iops_cost)
+
+    # Baseline priming starts ground truth at storage+IOPS, so the start event is
+    # free and only the AVAILABLE transition adds the instance hour.
+    assert run.cost_deltas() == pytest.approx([instance_cost])
 
 
 # --------------------------------------------------------------------------- explicit zero / defaults / bounds
