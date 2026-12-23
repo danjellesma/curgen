@@ -43,6 +43,9 @@ including some shipped presets; prices and schemas are unchanged.
   on AWS. Only instance hours and Extended Support stop; the whole instance used to bill $0. Ground
   truth records the smaller cost drop, and storage still bills while an instance stops or starts.
   (#110)
+- **A stopped RDS instance restarts by itself after seven days in a row**, as on AWS, and bills
+  instance hours again. A baseline instance with `state: stopped` counts from the start of the
+  simulation. (#112)
 - **S3 storage updates write a ground truth `state_change` with their `cost_delta`.** (#97)
 - **Stochastic deletes of Lambda functions, EBS volumes, DynamoDB tables and RDS instances honour
   their `selector`.** They could delete resources the scenario meant to protect. Presets that use

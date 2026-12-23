@@ -174,11 +174,14 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   extended support on with the `extended_support` event field (and RDS
   `extended_support_tier`); otherwise the instance or cluster keeps billing at the standard rate.
   Only the mysql and postgres engines offer RDS Extended Support; the model rejects the flag on
-  any other engine.
-- **A stopped RDS instance is not automatically restarted after seven days.** AWS restarts a
-  stopped DB instance automatically after seven days, but CURGen does not model that timer: the
-  instance stays stopped (billing provisioned storage and IOPS) until a `start_rds_instances`
-  event or deletion.
+  any other engine. The charge stops while an RDS instance is stopped, because AWS ends it "when
+  you shut down or delete an instance" ([RDS pricing](https://aws.amazon.com/rds/mysql/pricing/)).
+- **A baseline RDS instance with `state: stopped` starts its seven-day restart clock at
+  simulation start.** AWS restarts any DB instance left stopped for seven continuous days, which
+  CURGen models for both scripted stops and baseline stopped instances: after seven continuous
+  days the instance restarts automatically and bills instance hours again. For a baseline entry
+  the scenario does not say when it was stopped, so the seven days count from simulation start
+  rather than from the backdated `age_days` creation date.
 - **Commitment rates come from a separate dated pricing artifact (`pricing/commitments/`),
   with optional per-scenario `discount_rate` / `effective_rate` overrides.** The bundled
   files carry public AWS list rates for EC2, RDS, ElastiCache, OpenSearch and Redshift RIs plus

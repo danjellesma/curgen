@@ -24,12 +24,30 @@ from curgen.models import (
 if TYPE_CHECKING:
     from collections.abc import Generator
 
-from curgen.director.core import DirectorCoreMixin
+from curgen.director.core import SECONDS_PER_HOUR, DirectorCoreMixin
 
 logger = logging.getLogger(__name__)
 
+#: AWS restarts a DB instance left stopped for seven continuous days. The
+#: restart is unconditional, so every STOPPED transition schedules this timer.
+RDS_AUTOMATIC_RESTART_SECONDS = 7 * 24 * SECONDS_PER_HOUR
+
 
 class RDSDirectorMixin(DirectorCoreMixin):
+    #: Unique token of the current automatic-restart timer per instance ARN.
+    #: A timer only restarts the instance while its token is still current, so
+    #: a manual start, a delete or a later stop leaves older timers as no-ops
+    #: instead of cancelling anything in SimPy. Initialised lazily because this
+    #: mixin has no constructor of its own.
+    _rds_restart_tokens: dict[str, object]
+
+    def _rds_restart_token_map(self) -> dict[str, object]:
+        tokens: dict[str, object] | None = getattr(self, "_rds_restart_tokens", None)
+        if tokens is None:
+            tokens = {}
+            self._rds_restart_tokens = tokens
+        return tokens
+
     # ========== RDS Instance Methods ==========
 
     def _generate_rds_instance_identifier(self, base_name: str | None = None) -> str:
@@ -63,6 +81,25 @@ class RDSDirectorMixin(DirectorCoreMixin):
             The full instance ARN.
         """
         return f"arn:aws:rds:{region}:{account_id}:db:{db_instance_identifier}"
+
+    def _schedule_rds_automatic_restart(self, resource_id: str) -> None:
+        """Schedule AWS's seven-day automatic restart for a stopped instance.
+
+        Records a fresh token for the instance and starts a SimPy timer that
+        carries it, replacing any previous token so older timers become stale
+        no-ops. Draws no random numbers: only an actual restart later calls
+        :meth:`start_rds_instance`, which draws the start delay.
+
+        Args:
+            resource_id: The ID (ARN) of the instance that just reached STOPPED.
+        """
+        token = object()
+        self._rds_restart_token_map()[resource_id] = token
+        self.env.process(
+            self._transition_rds_automatic_restart(
+                resource_id, RDS_AUTOMATIC_RESTART_SECONDS, token
+            )
+        )
 
     def create_rds_instance(
         self,
@@ -184,7 +221,9 @@ class RDSDirectorMixin(DirectorCoreMixin):
         """Delete an RDS database instance.
 
         Transitions the instance from AVAILABLE to DELETING to DELETED states.
-        Only AVAILABLE or STOPPED instances can be deleted.
+        Only AVAILABLE or STOPPED instances can be deleted. Invalidates any
+        scheduled seven-day automatic-restart timer, so deleting a stopped
+        instance prevents the timer from restarting it later.
 
         Args:
             resource_id: The ID (ARN) of the instance to delete.
@@ -206,6 +245,10 @@ class RDSDirectorMixin(DirectorCoreMixin):
                 resource.rds_state,
             )
             return False
+
+        # Invalidate any pending automatic-restart timer: the instance is gone
+        # (or going), so an older timer must become a debug-only no-op.
+        self._rds_restart_token_map().pop(resource_id, None)
 
         current_time = self._get_simulation_time()
         old_state = resource.state
@@ -292,7 +335,12 @@ class RDSDirectorMixin(DirectorCoreMixin):
     def _transition_rds_to_stopped(
         self, resource_id: str, delay_seconds: int
     ) -> Generator[simpy.Event]:
-        """SimPy process to transition an RDS instance from STOPPING to STOPPED."""
+        """SimPy process to transition an RDS instance from STOPPING to STOPPED.
+
+        On reaching STOPPED this schedules AWS's automatic restart timer, which
+        starts the instance again after seven continuous days stopped (see
+        :meth:`_schedule_rds_automatic_restart`).
+        """
         yield self.env.timeout(delay_seconds)
 
         resource = self.world.get_resource(resource_id)
@@ -314,12 +362,56 @@ class RDSDirectorMixin(DirectorCoreMixin):
         )
 
         self._notify_state_change(resource, old_state, ResourceState.STOPPED, current_time)
+        self._schedule_rds_automatic_restart(resource_id)
+
+    def _transition_rds_automatic_restart(
+        self, resource_id: str, delay_seconds: int, token: object
+    ) -> Generator[simpy.Event]:
+        """SimPy process that restarts an RDS instance stopped for seven days.
+
+        The timer is stale -- a no-op logged at debug level -- unless its token
+        is still the instance's current restart token and the instance is still
+        STOPPED. Deleting a stopped instance or manually starting it invalidates
+        the token, so stale timers never warn or touch the resource. An actual
+        restart goes through :meth:`start_rds_instance`, so billing, CUR, FOCUS
+        and ground truth all follow the normal STOPPED -> STARTING -> AVAILABLE
+        transitions.
+        """
+        yield self.env.timeout(delay_seconds)
+
+        if self._rds_restart_token_map().get(resource_id) is not token:
+            logger.debug(
+                "Resource %s automatic-restart timer is stale: stop was cancelled or replaced",
+                resource_id,
+            )
+            return
+
+        resource = self.world.get_resource(resource_id)
+        if resource is None or not isinstance(resource, RDSResource):
+            logger.debug(
+                "Resource %s not found or wrong type for automatic RDS restart", resource_id
+            )
+            self._rds_restart_token_map().pop(resource_id, None)
+            return
+
+        if resource.rds_state != RDSState.STOPPED:
+            logger.debug(
+                "Resource %s in unexpected state %s for automatic RDS restart",
+                resource_id,
+                resource.rds_state,
+            )
+            return
+
+        if not self.start_rds_instance(resource_id):
+            logger.debug("Automatic RDS restart could not start %s", resource_id)
 
     def start_rds_instance(self, resource_id: str) -> bool:
         """Start a stopped RDS database instance.
 
         Transitions the instance from STOPPED to STARTING to AVAILABLE states.
-        Only STOPPED instances can be started.
+        Only STOPPED instances can be started. Invalidates any scheduled
+        seven-day automatic-restart timer so a manual start does not restart
+        again (and a later stop gets a fresh seven-day window).
 
         Args:
             resource_id: The ID (ARN) of the instance to start.
@@ -342,6 +434,10 @@ class RDSDirectorMixin(DirectorCoreMixin):
             )
             return False
 
+        # Invalidate the pending automatic-restart timer: this start fulfils it
+        # (or overrides it), and a later stop must schedule its own token.
+        self._rds_restart_token_map().pop(resource_id, None)
+
         current_time = self._get_simulation_time()
         old_state = resource.state
 
@@ -360,7 +456,10 @@ class RDSDirectorMixin(DirectorCoreMixin):
     def _transition_rds_start_complete(
         self, resource_id: str, delay_seconds: int
     ) -> Generator[simpy.Event]:
-        """SimPy process to transition an RDS instance from STARTING to AVAILABLE."""
+        """SimPy process to transition an RDS instance from STARTING to AVAILABLE.
+
+        Shared by manual starts and the seven-day automatic restart.
+        """
         yield self.env.timeout(delay_seconds)
 
         resource = self.world.get_resource(resource_id)
