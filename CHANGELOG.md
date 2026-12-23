@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Readable Marketplace names in the run summary
+
+- **The run summary's top services name AWS Marketplace products** (`Acme Observability Pro`)
+  instead of showing their opaque product code. The CUR itself is unchanged.
+
 ### Smaller commitment price refreshes
 
 - **Reserved Instance and Savings Plan rates are now CSV files in `pricing/commitments/`** instead of

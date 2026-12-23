@@ -208,7 +208,8 @@ def summarize_spend(output_dir: Path) -> dict[str, Any] | None:
 
     Returns:
         ``{"rows", "total", "top"}`` with ``top`` a list of ``(service, cost)``, or
-        ``None`` if the run wrote no CUR 2.0 files.
+        ``None`` if the run wrote no CUR 2.0 files. AWS Marketplace spend is listed
+        under the product name rather than the opaque product code.
     """
     files = cur2_parquet_files(output_dir)
     if not files:
@@ -223,8 +224,13 @@ def summarize_spend(output_dir: Path) -> dict[str, Any] | None:
         # Adjustment rows carry no service spend of their own: a credit or tax
         # line names the product code it corrects, so ranking services by them
         # would invent a winner. They still count in the net total above.
+        # Marketplace product codes are opaque listing IDs, so those rows are
+        # labelled with the listing's name instead.
         top = conn.execute(
-            f"SELECT coalesce(product_servicecode, line_item_product_code, 'unknown') AS svc, "
+            "SELECT coalesce("
+            "CASE WHEN bill_billing_entity = 'AWS Marketplace' "
+            "THEN nullif(product['product_name'], '') END, "
+            "product_servicecode, line_item_product_code, 'unknown') AS svc, "
             f"sum(line_item_unblended_cost) AS cost FROM {source} "
             "WHERE coalesce(line_item_line_item_type, '') NOT IN ('Credit', 'Refund', 'Tax') "
             "GROUP BY 1 ORDER BY 2 DESC LIMIT 3"
