@@ -159,6 +159,8 @@ class LambdaDirectorMixin(DirectorCoreMixin):
     def delete_function(self, resource_id: str) -> bool:
         """Delete a Lambda function.
 
+        Refuses an already-terminated function.
+
         Args:
             resource_id: The ID (ARN) of the function to delete.
 
@@ -172,10 +174,15 @@ class LambdaDirectorMixin(DirectorCoreMixin):
             )
             return False
 
-        if resource.lambda_state not in (LambdaState.ACTIVE, LambdaState.INACTIVE):
+        if resource.state == ResourceState.TERMINATED or resource.lambda_state not in (
+            LambdaState.ACTIVE,
+            LambdaState.INACTIVE,
+        ):
             logger.warning(
-                "delete_function: resource %s in state %s, expected ACTIVE or INACTIVE",
+                "delete_function: resource %s in state %s/%s, expected ACTIVE or INACTIVE"
+                " and not TERMINATED",
                 resource_id,
+                resource.state,
                 resource.lambda_state,
             )
             return False

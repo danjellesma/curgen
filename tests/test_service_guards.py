@@ -8,12 +8,16 @@ that depend on one service's own sub-states live in that service's module.
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
 from curgen.director import FluxDirector
+from curgen.models import Resource, ResourceState
+from curgen.observers.base import Observer
+from curgen.world import WorldState
 from tests.service_helpers import ACCOUNT, REGION, SECONDS_PER_HOUR, make_director
 
 _Create = Callable[[FluxDirector], str]
@@ -131,6 +135,58 @@ ACTIONS: dict[str, tuple[_Create, _Action]] = {
 
 #: ECS services are ACTIVE from creation and a pending task may be stopped, as in AWS.
 _ALLOWED_WHILE_CREATING = {"delete_ecs_service", "update_ecs_service", "stop_ecs_task"}
+
+
+class _CountingObserver(Observer):
+    """Counts the state-change notifications it receives."""
+
+    def __init__(self, output_dir: Path, world_state: WorldState) -> None:
+        super().__init__(output_dir, world_state)
+        self.state_changes = 0
+
+    def on_state_change(
+        self,
+        resource: Resource,  # noqa: ARG002
+        old_state: ResourceState,  # noqa: ARG002
+        new_state: ResourceState,  # noqa: ARG002
+        timestamp: datetime,  # noqa: ARG002
+    ) -> None:
+        self.state_changes += 1
+
+    def on_hour_boundary(self, hour: int, timestamp: datetime) -> None:
+        pass
+
+    def on_tag_change(
+        self,
+        resource: Resource,
+        old_tags: dict[str, str],
+        new_tags: dict[str, str],
+        timestamp: datetime,
+    ) -> None:
+        pass
+
+    def finalize(self) -> None:
+        pass
+
+
+def test_delete_function_refuses_an_already_terminated_function(tmp_path: Path) -> None:
+    """A second delete of a terminated function is refused without notifying again."""
+    director = make_director(tmp_path)
+    observer = _CountingObserver(tmp_path, director.world)
+    director.add_observer(observer)
+    function_id = _function(director)
+    director.env.run(until=SECONDS_PER_HOUR)
+    before_delete = observer.state_changes
+
+    assert director.delete_function(function_id) is True
+    assert observer.state_changes == before_delete + 1
+
+    resource = director.world.get_resource(function_id)
+    assert resource is not None
+    terminated = resource.model_copy(deep=True)
+    assert director.delete_function(function_id) is False
+    assert observer.state_changes == before_delete + 1
+    assert resource == terminated
 
 
 def _assert_refused(director: FluxDirector, action: _Action, resource_id: str) -> None:
