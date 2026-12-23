@@ -11,7 +11,7 @@ presets:
     team: "1-2 people"
     summary: "A tiny paid web app run by its founders: a few small servers, one database, a little waste."
     duration_days: 30
-    monthly_spend_usd: 430
+    monthly_spend_usd: 460
     resources: 99
   - name: startup
     file: startup.yaml

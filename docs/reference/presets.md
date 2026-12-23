@@ -8,7 +8,7 @@ created during the run, including short-lived instances.
 
 | Preset | Kind | Looks like | Monthly spend | Resources | What it is |
 |---|---|---|---|---|---|
-| `solo` | size | 1-2 people | $430 | 99 | A tiny paid web app run by its founders: a few small servers, one database, a little waste. |
+| `solo` | size | 1-2 people | $460 | 99 | A tiny paid web app run by its founders: a few small servers, one database, a little waste. |
 | `startup` | size | ~10 people | $13,000 | 239 | One product with prod and staging accounts, a real database tier, a CDN and a weekly rhythm. |
 | `small` | size | ~50 people | $35,000 | 672 | Three product teams in dev and prod accounts, with nightly batch and a database migration. |
 | `medium` | size | ~250 people | $180,000 | 2,048 | Six teams across six accounts and three regions, with a warehouse, log search and an EU expansion. |

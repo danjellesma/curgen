@@ -27,7 +27,8 @@ including some shipped presets; prices and schemas are unchanged.
   `update_opensearch_domains` and `rotation_enabled` on `update_secrets`. (#96)
 - **S3 storage updates write a ground truth `state_change` with their `cost_delta`.** (#97)
 - **Stochastic deletes of Lambda functions, EBS volumes, DynamoDB tables and RDS instances honour
-  their `selector`.** They could delete resources the scenario meant to protect. (#98)
+  their `selector`.** They could delete resources the scenario meant to protect. Presets that use
+  such a selector change slightly; `solo` goes from $430 to $460 a month. (#98)
 - **The `cluster_name` selector matches ECS services and tasks by exact name**, so `prod` no longer
   selects `prod-east`. (#99)
 - **An explicit `0` is used instead of the default** where zero is valid, such as `desired_size` and
