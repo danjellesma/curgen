@@ -47,6 +47,10 @@ including some shipped presets; prices and schemas are unchanged.
 
 ### Changed
 
+- **Pattern schedules do exactly what they say, or fail to load.** Day-name ranges such as
+  `mondays 09:00-17:00` now run their end actions, and an overnight range such as
+  `weekdays 22:00-06:00` closes on the next day. Trailing text (`daily 09:00-17:00 except fridays`),
+  out-of-range times and ranges with equal start and end are load errors. (#103)
 - **Unknown baseline and waste fields are now load errors.** `BaselineResource` and `WastePattern`
   use `extra="forbid"`, so a misspelled key fails with a message naming the field and its
   location instead of being accepted silently. Fields a baseline service or waste type accepts
