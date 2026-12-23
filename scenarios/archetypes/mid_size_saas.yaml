@@ -161,6 +161,7 @@ baseline:
     # S3 buckets (logs, artifacts, backups, etc.)
     - service: s3
       count: 8
+      storage_gb: 2000
       state: active
       age_days: 300
       tags: {team: devops, env: prod}

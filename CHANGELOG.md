@@ -11,6 +11,15 @@ including some shipped presets; prices and schemas are unchanged.
 
 ### Fixed
 
+- **Baseline resources apply the usage settings they accept**: `lcu_hours` on ELB, `iops` on RDS,
+  `storage_gb` and `storage_class` on S3 buckets, `bucket_name` on S3 (only when `count: 1`), and
+  `storage_gb` on DynamoDB as a synonym for `storage_gb_ddb`. `state: stopped` now starts a
+  baseline RDS instance stopped, and it can be started again with `start_rds_instances`. (#105)
+- **The shipped baseline S3 buckets declare a size** (`saas_startup`, `mid_size_saas`,
+  `organization` and `steady_estate`), so they bill storage instead of $0; their totals increase.
+- **`production_realistic_full` and `full_lifecycle_test` attach their node groups, services and
+  tasks to clusters that exist.** They named clusters the scenario never created. Resource names
+  change and totals move by about 0.1% or less.
 - **Scaling up an ECS service now bills the extra tasks**, and ground truth records the increase.
   They used to stay pending for the rest of the run. (#94)
 - **EKS node groups bill exactly `desired_size` nodes.** Groups with more instance types than nodes
@@ -35,6 +44,20 @@ including some shipped presets; prices and schemas are unchanged.
   `monthly_requests`. Log `retention_days: 0` and out-of-range stochastic size and capacity ranges
   are now load errors. (#101)
 - **`--days` and `--start` apply to bundled scenarios**, not only to local files. (#102)
+
+### Changed
+
+- **Unknown baseline and waste fields are now load errors.** `BaselineResource` and `WastePattern`
+  use `extra="forbid"`, so a misspelled key fails with a message naming the field and its
+  location instead of being accepted silently. Fields a baseline service or waste type accepts
+  but never reads (and the reserved `growth_curve` / `tech_mix` sections) are listed under
+  `diagnostics.ignored_fields`.
+- **`--strict` now fails on ignored fields and skipped events too.** `manifest.json` carries
+  `diagnostics.ignored_fields` and `diagnostics.event_warnings` (for `create_eks_nodegroups`,
+  `create_ecs_services` and `run_ecs_tasks` with no existing cluster, `modify_instance_type`
+  without `new_instance_type`, updates that set nothing, and skipped commitment actions), and `curgen run --strict` exits
+  `3` when either is non-empty. Without `--strict` those runs still exit `0` and bills are
+  unchanged.
 
 ## [0.8.0] - 2026-12-22
 

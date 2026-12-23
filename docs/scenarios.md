@@ -45,8 +45,13 @@ running them, changing a run from the command line, and the most common edits.
 | `tech_mix` | no | **Parsed and never read.** Reserved. |
 
 An **unknown top-level key is a hard load error** (`extra="forbid"`), so a typo like
-`base_line:` fails immediately. That is deliberate — but it does not extend to nested models,
-which vary (see the warning under [baseline](#baseline)).
+`base_line:` fails immediately. The same applies to unknown keys inside a `baseline.resources[]`
+or `baseline.waste[]` entry. A declared **scripted-event** field that its action never reads is
+different: it still loads (so annotations can live beside events), but it is reported in
+`manifest.json` under `diagnostics.ignored_fields`, warned about on stderr, and fails
+`--strict`. Fields a baseline service or waste type never reads are reported the same way, as are
+the reserved `growth_curve` and `tech_mix` sections. See [baseline](#baseline) and
+[scripted_events](#scripted_events).
 
 ---
 
@@ -140,8 +145,17 @@ Two rules are enforced **at load time**, both of which have caught real bugs:
 
 Beyond `hour` and `action`, a `ScriptedEvent` accepts roughly 90 service-specific fields
 (`count`, `instance_type`, `volume_type`, `desired_size`, `engine`, …). An unrecognised *field*
-is accepted and warned about rather than rejected, but an unrecognised *action* is a hard error
-— so a misspelled action can never silently do nothing.
+is accepted and warned about rather than rejected, and a declared field that the chosen action
+never reads is treated the same way. Both are recorded in `manifest.json` under
+`diagnostics.ignored_fields`, logged once per distinct action and field, and fail `--strict`;
+an unrecognised *action* is still a hard error — so a misspelled action can never silently do
+nothing.
+
+Scripted events that silently do nothing, or do something suspect without selecting a resource to
+refuse, are recorded under `diagnostics.event_warnings`: `create_eks_nodegroups`,
+`create_ecs_services` and `run_ecs_tasks` with no existing cluster (or an explicit `cluster_name`
+that matches no existing cluster, where the resource is still created and billed),
+`modify_instance_type` with no `new_instance_type`, and any update that sets none of its fields.
 
 `launch_instances` accepts `purchase_option: on_demand | spot` (default `on_demand`), and
 `interrupt_spot_instances` terminates running Spot instances using `count`/`selector` like
@@ -308,11 +322,19 @@ scripted events; only the baseline path is restricted.
 
 ### Three things that will surprise you
 
-1. **`state` is largely ignored.** Only EC2 reads it, and only the literal string `stopped` does
-   anything — every other value, including a typo, yields a *running* resource. For the other
-   seven services the director forces the final state and never reads `state` at all. Some
-   shipped scenarios carry `state: in-use` or `state: available` for readability; those values do
-   nothing. Set it for humans, not for behaviour.
+1. **`state` is only behaviour on EC2 and RDS.** The literal string `stopped` is real there —
+   for EC2 it creates a stopped instance, and for RDS the instance starts stopped (billing like
+   one stopped by `stop_rds_instances`) and can be started later with `start_rds_instances`.
+   On the other six services `stopped` does nothing and is reported as an ignored field. The
+   readability annotations `running`, `active`, `available` and `in-use` are accepted on any
+   service without being reported; any other value is a load error listing the valid values. Set
+   it for humans, not for behaviour.
+
+   Usage settings are honoured on baseline entries too: `lcu_hours` on ELB, `iops` on RDS, and
+   on S3 `storage_gb`, `storage_class` and `bucket_name` (`bucket_name` only when `count: 1`).
+   On DynamoDB `storage_gb` is a synonym for `storage_gb_ddb`; setting both to different values
+   is a load error. Any declared field a service never reads (for example `instance_type` on an
+   RDS entry) is reported in `diagnostics.ignored_fields` and fails `--strict`.
 
 2. **Baseline resources produce no ground-truth creation records.** They bill in CUR from hour 0
    with a creation date backdated by `age_days`, but they appear in `ground_truth/*.jsonl` only
@@ -321,7 +343,9 @@ scripted events; only the baseline path is restricted.
    conclude "this spend has no explanation in the event stream."
 
 3. **Misspelled keys under `baseline:` are a load error.** `resource:` instead of `resources:`,
-   or `wastes:` instead of `waste:`, fails with a message naming the key.
+   `wastes:` instead of `waste:`, or an unknown key inside a resource or waste entry, fails with
+   a message naming the key and its location. A field the service or waste type never reads is
+   instead recorded in `diagnostics.ignored_fields` and fails `--strict`.
 
 Missing per-service fields get a hardcoded fallback rather than an error: an EC2 baseline with
 no `instance_type` becomes `t3.micro`; RDS with no class becomes `db.t3.medium`; S3 buckets get
@@ -510,8 +534,8 @@ score` uses it.
    entries separately and never counts them as missed. A run still makes a no-op loud: a selector
    that matches nothing is a `zero_match_events` entry, and a matched resource the action refuses
    (wrong type, wrong state, a `PAY_PER_REQUEST` table for `update_table_capacity`) is a
-   `refused_actions` entry. Both appear in `manifest.json`, and `--strict` exits 3 on either. Run
-   your scenario with `--strict`.
+   `refused_actions` entry. Both appear in `manifest.json`, as do ignored fields and silent event
+   warnings, and `--strict` exits 3 on any of them. Run your scenario with `--strict`.
 2. **`count` takes the lowest IDs among everything the selector matches.** Selection is scoped
    to the action's target type ([reference/actions.md](reference/actions.md)), but not beyond
    that. `update_table_capacity` with `selector: "tag:team=data"` and `count: 3` takes any three

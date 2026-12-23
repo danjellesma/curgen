@@ -59,6 +59,8 @@
   "diagnostics": {
     "zero_match_events": [],
     "refused_actions": [],
+    "ignored_fields": [],
+    "event_warnings": [],
     "pricing_fallbacks": []
   }
 }

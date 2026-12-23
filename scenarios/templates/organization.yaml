@@ -85,6 +85,7 @@ baseline:
     - service: s3
       account_id: "540000000004"
       count: 5
+      storage_gb: 2000
       age_days: 500
       tags: {team: data, env: prod, project: lake}
     - service: dynamodb

@@ -47,6 +47,11 @@ from curgen.commitments.models import (
 from curgen.demand import DemandPolicy, effective_monthly_values
 from curgen.director.targets import ACTION_TARGET_TYPES
 from curgen.focus_files import focus_parquet_files
+from curgen.input_fields import (
+    collect_ignored_fields,
+    log_ignored_field_warnings,
+    missing_update_fields,
+)
 from curgen.models import (
     DynamoDBResource,
     EBSResource,
@@ -143,6 +148,13 @@ class DirectorCoreMixin:
         # Selected resources a service method declined to change (see
         # _record_refusal), e.g. a capacity update on a PAY_PER_REQUEST table.
         self.refused_actions: list[dict[str, Any]] = []
+        # Declared scenario fields the action/service never reads, collected once
+        # in deterministic scenario order (see curgen.input_fields).
+        self.ignored_fields: list[dict[str, str]] = collect_ignored_fields(scenario)
+        log_ignored_field_warnings(scenario)
+        # Scripted events that silently did nothing, or something suspect, with
+        # no selected resource to attach a refusal to (see _record_event_warning).
+        self.event_warnings: list[dict[str, Any]] = []
         # resource_id -> anomaly index whose scripted event last touched it, or
         # None for an ordinary scripted event or non-scripted creation.
         self._resource_origin: dict[str, int | None] = {}
@@ -719,6 +731,8 @@ class DirectorCoreMixin:
             "diagnostics": {
                 "zero_match_events": self.zero_match_events,
                 "refused_actions": self.refused_actions,
+                "ignored_fields": self.ignored_fields,
+                "event_warnings": self.event_warnings,
                 "pricing_fallbacks": [list(entry) for entry in self.pricing_loader.fallbacks],
             },
         }
@@ -907,6 +921,18 @@ class FluxDirector(
         if anomaly_stats is not None:
             anomaly_stats["refused_actions"] += 1
 
+    def _record_event_warning(self, event: ScriptedEvent, reason: str) -> None:
+        """Record a scripted event that silently did nothing or did something suspect.
+
+        Complements zero-match events and refusals: these paths return or skip
+        before any resource is selected, so the run would otherwise report
+        nothing.
+        """
+        self.event_warnings.append({"hour": event.hour, "action": event.action, "reason": reason})
+        logger.warning(
+            "Scripted event at hour %d (action=%s): %s", event.hour, event.action, reason
+        )
+
     def _run_scripted_event(self, event: ScriptedEvent) -> None:
         """Execute a single scripted event and attribute resources it touches.
 
@@ -968,6 +994,12 @@ class FluxDirector(
                     f"scripted event at hour {event.hour} (action={event.action}): {exc}"
                 ) from exc
 
+        missing = missing_update_fields(event)
+        if missing:
+            self._record_event_warning(
+                event, f"sets none of {', '.join(missing)}; nothing was changed"
+            )
+
         with self.world.pinned_availability_zone(zone):
             account_id = account.id
 
@@ -1027,6 +1059,10 @@ class FluxDirector(
                 count = event.count or 1
                 new_instance_type = event.new_instance_type
                 if new_instance_type is None:
+                    self._record_event_warning(
+                        event,
+                        "modify_instance_type has no new_instance_type; nothing was changed",
+                    )
                     return
                 selected = self._select_for_event(event, count)
                 for resource in selected:
@@ -1360,6 +1396,7 @@ class FluxDirector(
                 ami_type = getattr(event, "ami_type", None) or "AL2_x86_64"
                 tags = event.tags or {}
 
+                requested_cluster_name = cluster_name
                 # Find cluster if not specified
                 if not cluster_name:
                     eks_clusters = [
@@ -1371,6 +1408,15 @@ class FluxDirector(
                         cluster_name = eks_clusters[0].cluster_name
 
                 if cluster_name:
+                    if requested_cluster_name and not any(
+                        isinstance(r, EKSClusterResource) and r.cluster_name == cluster_name
+                        for r in self.world.resources.values()
+                    ):
+                        self._record_event_warning(
+                            event,
+                            f"cluster_name {requested_cluster_name!r} matches no existing EKS "
+                            "cluster; node group created anyway",
+                        )
                     for _ in range(count):
                         self.create_eks_nodegroup(
                             cluster_name=cluster_name,
@@ -1387,6 +1433,11 @@ class FluxDirector(
                             region=region,
                             tags=tags,
                         )
+                else:
+                    self._record_event_warning(
+                        event,
+                        "no cluster_name and no existing EKS cluster; no node group was created",
+                    )
 
             elif event.action == "delete_eks_nodegroups":
                 count = self._resolve_terminate_count(event)
@@ -1454,6 +1505,7 @@ class FluxDirector(
                 memory = getattr(event, "memory", None) or "512"
                 tags = event.tags or {}
 
+                requested_cluster_name = cluster_name
                 # Find cluster if not specified
                 if not cluster_name:
                     ecs_clusters = [
@@ -1465,6 +1517,15 @@ class FluxDirector(
                         cluster_name = ecs_clusters[0].cluster_name
 
                 if cluster_name:
+                    if requested_cluster_name and not any(
+                        isinstance(r, ECSClusterResource) and r.cluster_name == cluster_name
+                        for r in self.world.resources.values()
+                    ):
+                        self._record_event_warning(
+                            event,
+                            f"cluster_name {requested_cluster_name!r} matches no existing ECS "
+                            "cluster; service created anyway",
+                        )
                     for _ in range(count):
                         # A single explicit service_name is used as-is (the common
                         # case of naming one specific service). With count > 1 it is
@@ -1489,6 +1550,11 @@ class FluxDirector(
                             region=region,
                             tags=tags,
                         )
+                else:
+                    self._record_event_warning(
+                        event,
+                        "no cluster_name and no existing ECS cluster; no service was created",
+                    )
 
             elif event.action == "delete_ecs_services":
                 count = self._resolve_terminate_count(event)
@@ -1514,6 +1580,7 @@ class FluxDirector(
                 memory = getattr(event, "memory", None) or "512"
                 tags = event.tags or {}
 
+                requested_cluster_name = cluster_name
                 # Find cluster if not specified
                 if not cluster_name:
                     ecs_clusters = [
@@ -1525,6 +1592,15 @@ class FluxDirector(
                         cluster_name = ecs_clusters[0].cluster_name
 
                 if cluster_name:
+                    if requested_cluster_name and not any(
+                        isinstance(r, ECSClusterResource) and r.cluster_name == cluster_name
+                        for r in self.world.resources.values()
+                    ):
+                        self._record_event_warning(
+                            event,
+                            f"cluster_name {requested_cluster_name!r} matches no existing ECS "
+                            "cluster; task created anyway",
+                        )
                     for _ in range(count):
                         self.run_ecs_task(
                             cluster_name=cluster_name,
@@ -1536,6 +1612,11 @@ class FluxDirector(
                             region=region,
                             tags=tags,
                         )
+                else:
+                    self._record_event_warning(
+                        event,
+                        "no cluster_name and no existing ECS cluster; no task was created",
+                    )
 
             elif event.action == "stop_ecs_tasks":
                 count = event.count or 1
@@ -2131,9 +2212,9 @@ class FluxDirector(
 
             elif event.action == "purchase_savings_plan":
                 if event.hourly_commitment is None:
-                    logger.warning(
-                        "purchase_savings_plan at hour %d has no hourly_commitment; skipping",
-                        event.hour,
+                    self._record_event_warning(
+                        event,
+                        "purchase_savings_plan has no hourly_commitment; nothing was purchased",
                     )
                 else:
                     self.purchase_savings_plan(
@@ -2157,16 +2238,15 @@ class FluxDirector(
             elif event.action == "expire_commitment":
                 identifier = event.commitment_id or event.name
                 if identifier is None:
-                    logger.warning(
-                        "expire_commitment at hour %d has no commitment_id or name; skipping",
-                        event.hour,
+                    self._record_event_warning(
+                        event,
+                        "expire_commitment has no commitment_id or name; nothing was expired",
                     )
                 elif not self.expire_commitment(identifier, self._get_simulation_time()):
-                    logger.warning(
-                        "expire_commitment at hour %d could not expire %r: unknown identifier "
-                        "or timestamp outside its open interval",
-                        event.hour,
-                        identifier,
+                    self._record_event_warning(
+                        event,
+                        f"could not expire {identifier!r}: unknown identifier or timestamp "
+                        "outside its open interval",
                     )
 
             self.total_events_executed += 1
@@ -2657,12 +2737,14 @@ class FluxDirector(
                 self.world.update_resource_state(resource_id, ResourceState.RUNNING, created_at)
 
         elif service == "elb":
+            lcu_hours = config.lcu_hours if config.lcu_hours is not None else 0.0
             resource_id = self.create_load_balancer(
                 lb_type=config.lb_type or "application",
                 scheme=config.scheme or "internet-facing",
                 account_id=account.id,
                 region=region,
                 tags=tags,
+                lcu_hours=lcu_hours,
             )
             resource = self.world.get_resource(resource_id)
             if resource is not None and isinstance(resource, ELBResource):
@@ -2699,7 +2781,12 @@ class FluxDirector(
         elif service == "dynamodb":
             rcu = config.read_capacity_units if config.read_capacity_units is not None else 5
             wcu = config.write_capacity_units if config.write_capacity_units is not None else 5
-            storage_gb = config.storage_gb_ddb if config.storage_gb_ddb is not None else 1.0
+            if config.storage_gb_ddb is not None:
+                storage_gb = config.storage_gb_ddb
+            elif config.storage_gb is not None:
+                storage_gb = config.storage_gb
+            else:
+                storage_gb = 1.0
             resource_id = self.create_table(
                 table_name=friendly_name(self.world.random.randint(100000, 999999), "table"),
                 billing_mode=config.billing_mode or "PROVISIONED",
@@ -2730,6 +2817,7 @@ class FluxDirector(
                 engine_version=config.engine_version or "8.0",
                 allocated_storage=allocated_storage,
                 storage_type=config.storage_type or "gp2",
+                iops=config.iops,
                 multi_az=config.multi_az or False,
                 extended_support=config.extended_support or False,
                 extended_support_tier=config.extended_support_tier or "yr1_yr2",
@@ -2740,9 +2828,15 @@ class FluxDirector(
             resource = self.world.get_resource(resource_id)
             if resource is not None and isinstance(resource, RDSResource):
                 resource.created_at = created_at
-                # Set final state: rds_state=AVAILABLE, base state=ACTIVE
-                resource.rds_state = RDSState.AVAILABLE
-                self.world.update_resource_state(resource_id, ResourceState.ACTIVE, created_at)
+                if config.state == "stopped":
+                    # Match a scripted stop_rds_instance's settled state so a later
+                    # start_rds_instances event works on the baseline instance.
+                    resource.rds_state = RDSState.STOPPED
+                    self.world.update_resource_state(resource_id, ResourceState.STOPPED, created_at)
+                else:
+                    # Set final state: rds_state=AVAILABLE, base state=ACTIVE
+                    resource.rds_state = RDSState.AVAILABLE
+                    self.world.update_resource_state(resource_id, ResourceState.ACTIVE, created_at)
 
         elif service == "elasticache":
             num_cache_nodes = config.num_cache_nodes if config.num_cache_nodes is not None else 1
@@ -2763,7 +2857,7 @@ class FluxDirector(
                 self.world.update_resource_state(resource_id, ResourceState.ACTIVE, created_at)
 
         elif service == "s3":
-            bucket_name = getattr(config, "bucket_name", None) or friendly_name(
+            bucket_name = config.bucket_name or friendly_name(
                 self.world.random.randint(100000, 999999), "bucket"
             )
             resource_id = self.create_s3_bucket(
@@ -2771,6 +2865,8 @@ class FluxDirector(
                 account_id=account.id,
                 region=region,
                 tags=tags,
+                storage_class=config.storage_class or "STANDARD",
+                storage_gb=config.storage_gb,
             )
             resource = self.world.get_resource(resource_id)
             if resource is not None and isinstance(resource, S3BucketResource):
