@@ -169,7 +169,6 @@ scripted_events:
   - hour: 0
     action: create_eks_nodegroups
     count: 2
-    cluster_name: "eks-cluster-1"
     instance_types:
       - m5.xlarge
     desired_size: 5
@@ -195,7 +194,6 @@ scripted_events:
   - hour: 0
     action: create_ecs_services
     count: 1
-    cluster_name: "ecs-cluster-1"
     service_name: "api-service"
     task_definition: "api-task:1"
     launch_type: FARGATE
@@ -341,7 +339,6 @@ scripted_events:
   - hour: 96
     action: run_ecs_tasks
     count: 20
-    cluster_name: "ecs-cluster-1"
     task_definition: "batch-task:1"
     launch_type: FARGATE
     cpu: "2048"

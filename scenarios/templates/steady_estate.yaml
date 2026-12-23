@@ -19,9 +19,11 @@
 #                                                   unattached_ebs, unused_alb, idle_rds.
 #   5. scripted_events                            - add changes if you want drift later.
 #
-# Traps: `state:` on baseline resources is mostly ignored (only EC2 `stopped` works),
-# and misspelled keys under `baseline:` are silently dropped. Waste age_days defaults
-# to 30, unlike ordinary baseline resources (0).
+# Traps: `state:` does anything only for EC2 and RDS `stopped` (other valid values are
+# readability annotations; `stopped` elsewhere is reported as ignored), and misspelled
+# keys under `baseline:` are load errors. Fields a service never reads appear in
+# diagnostics.ignored_fields and fail --strict. Waste age_days defaults to 30, unlike
+# ordinary baseline resources (0).
 
 scenario_name: "Steady Estate"
 company: "Harborline Logistics"
@@ -93,6 +95,7 @@ baseline:
       tags: {team: data, env: prod, cost-center: cc-200}
     - service: s3
       count: 4
+      storage_gb: 1000
       age_days: 500
       tags: {team: data, env: prod, cost-center: cc-200}
 

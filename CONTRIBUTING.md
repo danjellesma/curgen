@@ -191,7 +191,9 @@ Do not "fix" these by assuming they work, and do not build on them:
   event's `hour` and `action` plus an `expected_delta_source` pointer. The authoritative deltas
   are timestamped per resource in `ground_truth/*.jsonl`. See the README's Known Limitations for
   why a per-event figure is not exactly computable.
-- **A silently degraded run still exits 0** unless you pass `--strict`.
+- **A silently degraded run still exits 0** unless you pass `--strict`. A degraded run is one
+  with a zero-match or silent scripted event (`diagnostics.event_warnings`), a refused action, an
+  ignored declared field (`diagnostics.ignored_fields`), or a pricing fallback.
 
 ---
 
@@ -254,9 +256,12 @@ A service touches these places, in order:
    existing service. Then add the mixin to `FluxDirector`'s base classes and add a dispatch
    branch in `_execute_scripted_event`.
 4. **`scenario.py`** — add the action names to `VALID_ACTIONS`, and any new per-service fields.
-   Note `ScriptedEvent` is `extra="allow"`, so an unlisted field is accepted silently: the
-   `VALID_ACTIONS` membership is the real gate. Add the service to `BaselineResource`'s
-   validator only if it can be a baseline resource.
+   `ScriptedEvent` is `extra="allow"`, so an unknown field still loads, but it is recorded as an
+   ignored field rather than silently dropped; `VALID_ACTIONS` membership is the real gate. Add
+   the action's fields to `ACTION_FIELDS` and, if the service has one,
+   `BASELINE_SERVICE_FIELDS` / `WASTE_TYPE_FIELDS` in `src/curgen/input_fields.py` — the
+   `tests/test_ignored_fields.py` AST drift test fails if the tables and dispatcher disagree.
+   Add the service to `BaselineResource`'s validator only if it can be a baseline resource.
 5. **`selector.py`** — import the resource class and add its selector keys to
    `VALID_SELECTOR_KEYS`.
 6. **Observers** — CUR line items (`observers/cur2.py`, and `observers/focus.py`) and

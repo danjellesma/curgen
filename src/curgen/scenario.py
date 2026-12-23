@@ -57,6 +57,19 @@ from curgen.tagging import TaggingPolicyConfig, resolve_tagging_policy
 
 logger = logging.getLogger(__name__)
 
+#: ``load_scenario`` suppresses the per-event unknown-field warning while it
+#: validates, because the director reports ignored fields once per distinct
+#: action/field (and in ``manifest.json``). Constructing a ``ScriptedEvent``
+#: directly still warns, so a library caller sees the mistake immediately.
+_suppress_unknown_field_warnings = False
+
+#: Valid values for a baseline resource's ``state`` annotation.
+BASELINE_RESOURCE_STATES: frozenset[str] = frozenset(
+    {"running", "active", "available", "in-use", "stopped"}
+)
+#: Harmless readability annotations accepted on any baseline service.
+BASELINE_STATE_ANNOTATIONS: frozenset[str] = frozenset({"running", "active", "available", "in-use"})
+
 # Every scripted-event action the simulation engine accepts. The single source of
 # truth for the action vocabulary: `ScriptedEvent.validate_action` gates on this,
 # `director.core.FluxDirector._execute_scripted_event` dispatches it, and
@@ -516,14 +529,15 @@ class ScriptedEvent(BaseModel):
         a misspelled ``account_id`` or ``instance_type`` would otherwise change
         nothing and report nothing.
         """
-        for key in self.model_extra or {}:
-            logger.warning(
-                "Scripted event at hour %d (action=%s) has unrecognized field %r. "
-                "It will be ignored. Check the spelling against the ScriptedEvent fields.",
-                self.hour,
-                self.action,
-                key,
-            )
+        if not _suppress_unknown_field_warnings:
+            for key in self.model_extra or {}:
+                logger.warning(
+                    "Scripted event at hour %d (action=%s) has unrecognized field %r. "
+                    "It will be ignored. Check the spelling against the ScriptedEvent fields.",
+                    self.hour,
+                    self.action,
+                    key,
+                )
         return self
 
     @field_validator("selector")
@@ -1703,7 +1717,7 @@ class BaselineResource(BaseModel):
     before the simulation window.
     """
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     service: str = Field(..., description="AWS service type (ec2, ebs, rds, lambda, etc.)")
     account_id: str | None = Field(
@@ -1775,11 +1789,28 @@ class BaselineResource(BaseModel):
     write_capacity_units: int | None = Field(default=None, ge=1, description="Write capacity units")
     table_class: str | None = Field(default=None, description="DynamoDB table class")
     storage_gb_ddb: float | None = Field(default=None, ge=0, description="DynamoDB storage in GB")
+    # S3 / DynamoDB
+    storage_gb: float | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Storage size in GB. Initial stored data on an S3 bucket; on a DynamoDB table, "
+            "a synonym for storage_gb_ddb"
+        ),
+    )
+    # S3-specific
+    bucket_name: str | None = Field(
+        default=None, description="S3 bucket name (only valid when count is 1)"
+    )
+    storage_class: str | None = Field(default=None, description="S3 storage class")
     # ELB-specific
     lb_type: str | None = Field(
         default=None, description="Load balancer type (application, network, gateway)"
     )
     scheme: str | None = Field(default=None, description="LB scheme (internet-facing, internal)")
+    lcu_hours: float | None = Field(
+        default=None, ge=0, description="Load Balancer Capacity Units consumed per hour"
+    )
     # EKS-specific
     cluster_name: str | None = Field(default=None, description="EKS/ECS cluster name")
     kubernetes_version: str | None = Field(default=None, description="Kubernetes version")
@@ -1834,6 +1865,17 @@ class BaselineResource(BaseModel):
             )
         return v
 
+    @field_validator("state")
+    @classmethod
+    def validate_state(cls, v: str) -> str:
+        """Reject a state outside the baseline annotation vocabulary."""
+        if v not in BASELINE_RESOURCE_STATES:
+            raise ValueError(
+                f"Invalid state {v!r}. Must be one of: "
+                f"{', '.join(sorted(BASELINE_RESOURCE_STATES))}"
+            )
+        return v
+
     @field_validator("operating_system")
     @classmethod
     def validate_operating_system(cls, v: str | None) -> str | None:
@@ -1860,6 +1902,28 @@ class BaselineResource(BaseModel):
             raise ValueError("purchase_option: spot is only valid for ec2 baseline resources")
         return self
 
+    @model_validator(mode="after")
+    def validate_dynamodb_storage_aliases(self) -> BaselineResource:
+        """Reject conflicting DynamoDB storage synonyms, and colliding S3 bucket names."""
+        if (
+            self.service == "dynamodb"
+            and self.storage_gb is not None
+            and self.storage_gb_ddb is not None
+            and self.storage_gb != self.storage_gb_ddb
+        ):
+            raise ValueError(
+                "storage_gb and storage_gb_ddb are synonyms for DynamoDB; "
+                f"got storage_gb={self.storage_gb} and storage_gb_ddb={self.storage_gb_ddb}. "
+                "Set only one or give them the same value."
+            )
+        if self.service == "s3" and self.bucket_name is not None and self.count > 1:
+            raise ValueError(
+                "bucket_name is only valid when count is 1: S3 bucket names must be "
+                f"unique, so count={self.count} with bucket_name={self.bucket_name!r} "
+                "would collide. Set count to 1 or omit bucket_name."
+            )
+        return self
+
 
 class WastePattern(BaseModel):
     """A waste pattern representing resources in suboptimal states.
@@ -1868,7 +1932,7 @@ class WastePattern(BaseModel):
     optimization opportunities (stopped instances, unattached volumes, etc.).
     """
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     type: str = Field(..., description="Waste pattern type")
     account_id: str | None = Field(
@@ -3087,47 +3151,53 @@ def load_scenario(path: str) -> ScenarioConfig:
             if "duration_days" in sim and "duration_hours" not in sim:
                 sim["duration_hours"] = sim.pop("duration_days") * 24
 
+    global _suppress_unknown_field_warnings
+    previous_suppression = _suppress_unknown_field_warnings
+    _suppress_unknown_field_warnings = True
     try:
-        config = ScenarioConfig.model_validate(raw_data)
-    except ValidationError as e:
-        # Extract meaningful error messages from Pydantic validation errors
-        errors: list[str] = []
-        for err in e.errors():
-            loc = ".".join(str(x) for x in err.get("loc", []))
-            msg = err.get("msg", str(err))
-            if loc:
-                errors.append(f"{loc}: {msg}")
-            else:
-                errors.append(msg)
-        raise ScenarioValidationError(path, errors) from e
-    except Exception as e:
-        raise ScenarioValidationError(path, [str(e)]) from e
+        try:
+            config = ScenarioConfig.model_validate(raw_data)
+        except ValidationError as e:
+            # Extract meaningful error messages from Pydantic validation errors
+            errors: list[str] = []
+            for err in e.errors():
+                loc = ".".join(str(x) for x in err.get("loc", []))
+                msg = err.get("msg", str(err))
+                if loc:
+                    errors.append(f"{loc}: {msg}")
+                else:
+                    errors.append(msg)
+            raise ScenarioValidationError(path, errors) from e
+        except Exception as e:
+            raise ScenarioValidationError(path, [str(e)]) from e
 
-    # Compile patterns and anomalies into scripted events
-    if config.patterns or config.anomalies:
-        from curgen.patterns import compile_anomalies, compile_patterns
+        # Compile patterns and anomalies into scripted events
+        if config.patterns or config.anomalies:
+            from curgen.patterns import compile_anomalies, compile_patterns
 
-        additional_events: list[ScriptedEvent] = []
+            additional_events: list[ScriptedEvent] = []
 
-        if config.patterns:
-            pattern_events = compile_patterns(
-                config.patterns,
-                config.simulation.start_date,
-                config.simulation.duration_hours,
-            )
-            additional_events.extend(pattern_events)
+            if config.patterns:
+                pattern_events = compile_patterns(
+                    config.patterns,
+                    config.simulation.start_date,
+                    config.simulation.duration_hours,
+                )
+                additional_events.extend(pattern_events)
 
-        if config.anomalies:
-            anomaly_events = compile_anomalies(
-                config.anomalies,
-                config.simulation.duration_hours,
-            )
-            additional_events.extend(anomaly_events)
+            if config.anomalies:
+                anomaly_events = compile_anomalies(
+                    config.anomalies,
+                    config.simulation.duration_hours,
+                )
+                additional_events.extend(anomaly_events)
 
-        if additional_events:
-            # Merge with existing scripted events and re-sort
-            all_events = list(config.scripted_events) + additional_events
-            all_events.sort(key=lambda e: e.hour)
-            config.scripted_events = all_events
+            if additional_events:
+                # Merge with existing scripted events and re-sort
+                all_events = list(config.scripted_events) + additional_events
+                all_events.sort(key=lambda e: e.hour)
+                config.scripted_events = all_events
+    finally:
+        _suppress_unknown_field_warnings = previous_suppression
 
     return config

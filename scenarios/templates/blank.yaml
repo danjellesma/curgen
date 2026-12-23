@@ -42,8 +42,9 @@ scripted_events:
 
 # ---------------------------------------------------------------------------
 # Pre-existing estate. Only ec2, ebs, elb, lambda, dynamodb, rds, elasticache and s3
-# are allowed here. A misspelled key under `baseline:` is silently ignored, so check
-# the spelling of `resources:` and `waste:` by hand.
+# are allowed here. A misspelled key under `baseline:` (including inside a resource or
+# waste entry) is a load error; a field the service never reads is reported under
+# diagnostics.ignored_fields and fails --strict.
 # ---------------------------------------------------------------------------
 # baseline:
 #   resources:

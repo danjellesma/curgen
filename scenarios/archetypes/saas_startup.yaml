@@ -126,6 +126,7 @@ baseline:
     # === S3 buckets (data lake + logs) ===
     - service: s3
       count: 3
+      storage_gb: 500
       state: active
       age_days: 200
       tags:

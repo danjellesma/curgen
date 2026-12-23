@@ -184,9 +184,10 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
 ## Correctness and reproducibility
 
 - **A run that silently degraded still exits `0`** unless you pass `--strict`. A scripted event
-  whose selector matched nothing, or a price that fell back to a default, is reported on stderr
-  and recorded under `diagnostics` in `manifest.json`, but doesn't fail the run. Use `--strict` in
-  CI.
+  whose selector matched nothing or silently did nothing, an action that refused a selected
+  resource, a declared field that its action or service never reads, and a price that fell back
+  to a default are reported on stderr and recorded under `diagnostics` in `manifest.json`, but
+  don't fail the run. Use `--strict` in CI.
 - **`manifest.json` has no expected costs, by design.** `expected_cost_changes[]` lists each
   scripted event's `hour` and `action`, plus a pointer to where the delta lives. The per-event
   delta can't be computed exactly at that point: `launch_instances` returns while instances are
@@ -207,7 +208,9 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   with 1.5 the default; `--focus-version` selects others and is repeatable. The columns for
   features CURGen does not model (split cost allocation, capacity reservations, contracts,
   corrections) are present but null, and FOCUS never carries the split cost allocation rows that
-  CUR 2.0 can emit, so its `Allocated*` columns stay null even when they are on. It emits no tax, credit, refund or adjustment rows. Service
+  CUR 2.0 can emit, so its `Allocated*` columns stay null even when they are on. Declared credits,
+  refunds and tax are emitted after each period's other rows as `Credit`, `Adjustment` (refund)
+  and `Tax` charge categories. Service
   names follow the AWS product code, so EBS, NAT Gateway and EKS node-group rows are all
   `Amazon Elastic Compute Cloud`, as in AWS's own FOCUS export. A declared discount shows up as
   reduced `BilledCost`/`ContractedCost`/`EffectiveCost` on the charge itself. See

@@ -236,7 +236,6 @@ scripted_events:
   - hour: 0
     action: create_eks_nodegroups
     count: 4
-    cluster_name: "eks-cluster-1"
     instance_types:
       - m5.2xlarge
     desired_size: 15
@@ -263,7 +262,6 @@ scripted_events:
   - hour: 0
     action: create_ecs_services
     count: 25
-    cluster_name: "ecs-cluster-1"
     service_name: "api-service"
     task_definition: "api-task:1"
     launch_type: FARGATE
@@ -429,7 +427,6 @@ scripted_events:
   - hour: 36
     action: run_ecs_tasks
     count: 100
-    cluster_name: "ecs-cluster-2"
     task_definition: "batch-task:1"
     launch_type: FARGATE
     cpu: "4096"
@@ -453,8 +450,7 @@ scripted_events:
     selector: "billing_mode=PROVISIONED"
     rcu: 300
     wcu: 150
-    tags:
-      OptimizationReason: cost-reduction
+    # OptimizationReason: cost-reduction  # update_table_capacity does not read tags
 
   # === HOUR 60: Weekend Scale-Down ===
 
@@ -588,7 +584,6 @@ scripted_events:
   - hour: 144
     action: run_ecs_tasks
     count: 50
-    cluster_name: "ecs-cluster-2"
     task_definition: "batch-task:1"
     launch_type: FARGATE
     cpu: "2048"

@@ -77,6 +77,8 @@ def test_event_that_matches_nothing(tmp_path: Path, flags: list[str], code: int)
             {"hour": 2, "action": "terminate_instances", "selector": "tag:team=data"}
         ],
         "refused_actions": [],
+        "ignored_fields": [],
+        "event_warnings": [],
         "pricing_fallbacks": [],
     }
 

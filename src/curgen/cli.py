@@ -37,6 +37,7 @@ from curgen.cur2_files import CUR2_DIRNAME, cur2_parquet_files
 from curgen.director import FluxDirector
 from curgen.discounts import resolve_discount
 from curgen.focus_files import focus_parquet_files, focus_versions_present
+from curgen.input_fields import log_ignored_field_warnings
 from curgen.marketplace import resolve_marketplace_subscriptions
 from curgen.observers.cur2 import CUR2Observer
 from curgen.observers.focus import FocusObserver
@@ -105,12 +106,18 @@ def collect_diagnostics(director: FluxDirector) -> dict[str, list[Any]]:
     Returns:
         ``zero_match_events``: scripted events whose selector matched nothing.
         ``refused_actions``: selected resources an action declined to change.
+        ``ignored_fields``: declared scenario fields the action or service never
+        reads, as ``{location, field}`` entries in scenario order.
+        ``event_warnings``: scripted events that silently did nothing or something
+        suspect, as ``{hour, action, reason}`` entries.
         ``pricing_fallbacks``: ``(service, region, key)`` lookups that fell back
         to a default price.
     """
     return {
         "zero_match_events": list(director.zero_match_events),
         "refused_actions": list(director.refused_actions),
+        "ignored_fields": list(director.ignored_fields),
+        "event_warnings": list(director.event_warnings),
         "pricing_fallbacks": list(director.pricing_loader.fallbacks),
     }
 
@@ -307,11 +314,19 @@ def print_completion(
 
     zero_match = len(diagnostics["zero_match_events"])
     refused = len(diagnostics["refused_actions"])
+    ignored = len(diagnostics["ignored_fields"])
+    event_warnings = len(diagnostics["event_warnings"])
     fallbacks = len(diagnostics["pricing_fallbacks"])
     if zero_match or refused:
         print(
             f"  Scripted events: {events_scheduled} scheduled, {events_executed} executed, "
             f"{zero_match} matched no resources, {refused} refused on a selected resource"
+        )
+    if ignored:
+        print(f"  Ignored fields: {ignored} (declared fields the action or service never reads)")
+    if event_warnings:
+        print(
+            f"  Event warnings: {event_warnings} (scripted events that did nothing or looked off)"
         )
     if fallbacks:
         print(f"  Pricing fallbacks: {fallbacks} (a price fell back to a default; see warnings)")
@@ -432,8 +447,9 @@ def run_simulation(
         progress: ``None`` (default) shows a live bar on a TTY and a few milestone lines
             otherwise; ``True`` forces plain progress lines on a non-TTY; ``False`` shows none.
         strict: Exit with :data:`EXIT_STRICT_DIAGNOSTICS` if any diagnostic
-            fired (a scripted event matched nothing, a price fell back to a
-            default). Output is still written.
+            fired (a scripted event matched nothing or did nothing, an ignored
+            field, a refused action, or a price fell back to a default). Output
+            is still written.
         ground_truth: Whether to emit the ground-truth JSONL answer key.
             ``True`` forces it on, ``False`` forces it off, and ``None``
             (the default) defers to the scenario's
@@ -535,6 +551,7 @@ def run_simulation(
 
     # Dry run mode - show configuration and exit
     if dry_run:
+        log_ignored_field_warnings(scenario)
         if not quiet:
             print_header(
                 scenario,
@@ -672,6 +689,8 @@ def run_simulation(
             "Error: --strict: run completed with diagnostics "
             f"({len(diagnostics['zero_match_events'])} zero-match events, "
             f"{len(diagnostics['refused_actions'])} refused actions, "
+            f"{len(diagnostics['ignored_fields'])} ignored fields, "
+            f"{len(diagnostics['event_warnings'])} event warnings, "
             f"{len(diagnostics['pricing_fallbacks'])} pricing fallbacks); "
             "see warnings above and manifest.json",
             file=sys.stderr,
@@ -969,8 +988,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             f"Exit {EXIT_STRICT_DIAGNOSTICS} if the run silently degraded: a scripted event "
-            "matched no resources, an action refused a resource it selected, or a price "
-            "fell back to a default"
+            "matched no resources or had no effect, an action refused a resource it selected, "
+            "a field was ignored, or a price fell back to a default"
         ),
     )
     run_parser.add_argument(
