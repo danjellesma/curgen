@@ -20,6 +20,9 @@ including some shipped presets; prices and schemas are unchanged.
 - **`production_realistic_full` and `full_lifecycle_test` attach their node groups, services and
   tasks to clusters that exist.** They named clusters the scenario never created. Resource names
   change and totals move by about 0.1% or less.
+- **Bare metal reserved instances use AWS's normalization factors.** Types such as `m5.metal` had
+  half the real value, so a size-flexible metal RI covered half the usage it should in other sizes,
+  and other sizes covered twice as much metal. (#100)
 - **Scaling up an ECS service now bills the extra tasks**, and ground truth records the increase.
   They used to stay pending for the rest of the run. (#94)
 - **EKS node groups bill exactly `desired_size` nodes.** Groups with more instance types than nodes

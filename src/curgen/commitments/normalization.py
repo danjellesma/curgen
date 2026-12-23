@@ -48,25 +48,27 @@ INSTANCE_SIZE_NORMALIZATION_FACTORS: dict[str, Decimal] = {
     "xlplus": Decimal("8"),
 }
 
-#: AWS NormalizationSizeFactor for metal instance types, keyed by instance type.
+#: AWS NormalizationSizeFactor for bare metal instance types, keyed by instance
+#: type. Each value is the full factor AWS publishes, equal to its equivalent
+#: virtualized size (for example ``m5.metal`` matches ``m5.24xlarge``).
 METAL_NORMALIZATION_FACTORS: dict[str, Decimal] = {
-    "c5.metal": Decimal("96"),
-    "m5.metal": Decimal("96"),
-    "r5.metal": Decimal("96"),
-    "c5n.metal": Decimal("72"),
-    "m5n.metal": Decimal("96"),
-    "r5n.metal": Decimal("96"),
-    "c6i.metal": Decimal("128"),
-    "m6i.metal": Decimal("128"),
-    "r6i.metal": Decimal("128"),
-    "c6g.metal": Decimal("64"),
-    "m6g.metal": Decimal("64"),
-    "r6g.metal": Decimal("64"),
-    "c7g.metal": Decimal("64"),
-    "m7g.metal": Decimal("64"),
-    "r7g.metal": Decimal("64"),
-    "i3.metal": Decimal("64"),
-    "i3en.metal": Decimal("96"),
+    "c5.metal": Decimal("192"),
+    "m5.metal": Decimal("192"),
+    "r5.metal": Decimal("192"),
+    "c5n.metal": Decimal("144"),
+    "m5n.metal": Decimal("192"),
+    "r5n.metal": Decimal("192"),
+    "c6i.metal": Decimal("256"),
+    "m6i.metal": Decimal("256"),
+    "r6i.metal": Decimal("256"),
+    "c6g.metal": Decimal("128"),
+    "m6g.metal": Decimal("128"),
+    "r6g.metal": Decimal("128"),
+    "c7g.metal": Decimal("128"),
+    "m7g.metal": Decimal("128"),
+    "r7g.metal": Decimal("128"),
+    "i3.metal": Decimal("128"),
+    "i3en.metal": Decimal("192"),
     "m7i.metal-24xl": Decimal("192"),
     "m7i.metal-48xl": Decimal("384"),
 }

@@ -15,6 +15,7 @@ import pytest
 
 from curgen.commitments import (
     INSTANCE_SIZE_NORMALIZATION_FACTORS,
+    METAL_NORMALIZATION_FACTORS,
     ReservedInstanceCommitment,
     RIScope,
     is_size_flexible,
@@ -24,6 +25,50 @@ from curgen.commitments import (
 )
 
 ANCHOR = datetime(2026, 1, 1, tzinfo=UTC)
+
+EXPECTED_METAL_NORMALIZATION_FACTORS: dict[str, Decimal] = {
+    "c5.metal": Decimal("192"),
+    "m5.metal": Decimal("192"),
+    "r5.metal": Decimal("192"),
+    "c5n.metal": Decimal("144"),
+    "m5n.metal": Decimal("192"),
+    "r5n.metal": Decimal("192"),
+    "c6i.metal": Decimal("256"),
+    "m6i.metal": Decimal("256"),
+    "r6i.metal": Decimal("256"),
+    "c6g.metal": Decimal("128"),
+    "m6g.metal": Decimal("128"),
+    "r6g.metal": Decimal("128"),
+    "c7g.metal": Decimal("128"),
+    "m7g.metal": Decimal("128"),
+    "r7g.metal": Decimal("128"),
+    "i3.metal": Decimal("128"),
+    "i3en.metal": Decimal("192"),
+    "m7i.metal-24xl": Decimal("192"),
+    "m7i.metal-48xl": Decimal("384"),
+}
+
+EQUIVALENT_VIRTUALIZED_SIZES: dict[str, str] = {
+    "c5.metal": "c5.24xlarge",
+    "m5.metal": "m5.24xlarge",
+    "r5.metal": "r5.24xlarge",
+    "c5n.metal": "c5n.18xlarge",
+    "m5n.metal": "m5n.24xlarge",
+    "r5n.metal": "r5n.24xlarge",
+    "c6i.metal": "c6i.32xlarge",
+    "m6i.metal": "m6i.32xlarge",
+    "r6i.metal": "r6i.32xlarge",
+    "c6g.metal": "c6g.16xlarge",
+    "m6g.metal": "m6g.16xlarge",
+    "r6g.metal": "r6g.16xlarge",
+    "c7g.metal": "c7g.16xlarge",
+    "m7g.metal": "m7g.16xlarge",
+    "r7g.metal": "r7g.16xlarge",
+    "i3.metal": "i3.16xlarge",
+    "i3en.metal": "i3en.24xlarge",
+    "m7i.metal-24xl": "m7i.24xlarge",
+    "m7i.metal-48xl": "m7i.48xlarge",
+}
 
 
 def _make_ri(**overrides: object) -> ReservedInstanceCommitment:
@@ -72,6 +117,24 @@ def test_xlarge_factors_scale_with_the_number_in_the_size() -> None:
         multiple = size.removesuffix("xlarge")
         if multiple.isdigit():
             assert factor == 8 * int(multiple), size
+
+
+def test_every_metal_factor_matches_the_published_value() -> None:
+    assert METAL_NORMALIZATION_FACTORS == EXPECTED_METAL_NORMALIZATION_FACTORS
+    for instance_type, expected in EXPECTED_METAL_NORMALIZATION_FACTORS.items():
+        assert normalization_factor(instance_type) == expected
+
+
+def test_every_metal_type_has_a_virtualized_equivalent() -> None:
+    assert set(EQUIVALENT_VIRTUALIZED_SIZES) == set(METAL_NORMALIZATION_FACTORS)
+
+
+@pytest.mark.parametrize(
+    ("metal", "virtualized"),
+    sorted(EQUIVALENT_VIRTUALIZED_SIZES.items()),
+)
+def test_metal_factor_equals_its_equivalent_virtualized_size(metal: str, virtualized: str) -> None:
+    assert normalization_factor(metal) == normalization_factor(virtualized)
 
 
 @pytest.mark.parametrize("instance_type", ["m5.gigantic", "x9.metal"])
