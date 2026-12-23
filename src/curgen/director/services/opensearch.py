@@ -260,17 +260,19 @@ class OpenSearchDirectorMixin(DirectorCoreMixin):
         instance_type: str | None = None,
         instance_count: int | None = None,
         ebs_volume_size: int | None = None,
+        ebs_volume_type: str | None = None,
     ) -> bool:
         """Update an OpenSearch domain configuration.
 
-        Changes the instance type, count, or EBS volume size for an existing domain.
-        The domain must be in ACTIVE state.
+        Changes the instance type, count, or EBS volume size/type for an existing
+        domain. The domain must be in ACTIVE state.
 
         Args:
             resource_id: The ID (ARN) of the domain to update.
             instance_type: New instance type for data nodes (optional).
             instance_count: New number of data node instances (optional).
             ebs_volume_size: New EBS volume size in GB (optional).
+            ebs_volume_type: New EBS volume type (optional).
 
         Returns:
             True if update was initiated, False otherwise.
@@ -304,6 +306,8 @@ class OpenSearchDirectorMixin(DirectorCoreMixin):
             resource.instance_count = instance_count
         if ebs_volume_size is not None:
             resource.ebs_volume_size = ebs_volume_size
+        if ebs_volume_type is not None:
+            resource.ebs_volume_type = ebs_volume_type
 
         # Transition to PROCESSING
         resource.opensearch_state = OpenSearchState.PROCESSING

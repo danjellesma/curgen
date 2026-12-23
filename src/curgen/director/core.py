@@ -1037,6 +1037,7 @@ class FluxDirector(
                 count = event.count or 1
                 lb_type = getattr(event, "lb_type", None) or "application"
                 scheme = getattr(event, "scheme", None) or "internet-facing"
+                lcu_hours = event.lcu_hours if event.lcu_hours is not None else 0.0
                 tags = event.tags or {}
 
                 for _ in range(count):
@@ -1046,6 +1047,7 @@ class FluxDirector(
                         account_id=account_id,
                         region=region,
                         tags=tags,
+                        lcu_hours=lcu_hours,
                     )
 
             elif event.action == "delete_load_balancers":
@@ -1065,7 +1067,9 @@ class FluxDirector(
             elif event.action == "create_volumes":
                 count = event.count or 1
                 volume_type: EBSVolumeType = getattr(event, "volume_type", None) or "gp3"
-                size_gb = getattr(event, "size_gb", None) or 100
+                size_gb = getattr(event, "size_gb", None)
+                if size_gb is None:
+                    size_gb = 100
                 iops = getattr(event, "iops", None)
                 throughput = getattr(event, "throughput", None)
                 tags = event.tags or {}
@@ -1116,7 +1120,9 @@ class FluxDirector(
 
             elif event.action == "modify_volumes":
                 count = event.count or 1
-                new_size_gb = getattr(event, "new_size_gb", None) or getattr(event, "size_gb", None)
+                new_size_gb = getattr(event, "new_size_gb", None)
+                if new_size_gb is None:
+                    new_size_gb = getattr(event, "size_gb", None)
                 new_iops = getattr(event, "iops", None)
                 new_throughput = getattr(event, "throughput", None)
                 selected = self._select_for_event(event, count)
@@ -1132,10 +1138,16 @@ class FluxDirector(
             elif event.action == "create_functions":
                 count = event.count or 1
                 runtime = getattr(event, "runtime", None) or "python3.12"
-                memory_mb = getattr(event, "memory_mb", None) or 128
-                timeout_seconds = getattr(event, "timeout_seconds", None) or 3
+                memory_mb = getattr(event, "memory_mb", None)
+                if memory_mb is None:
+                    memory_mb = 128
+                timeout_seconds = getattr(event, "timeout_seconds", None)
+                if timeout_seconds is None:
+                    timeout_seconds = 3
                 handler = getattr(event, "handler", None) or "index.handler"
                 invocations_per_hour = getattr(event, "invocations_per_hour", None)
+                if invocations_per_hour is None:
+                    invocations_per_hour = getattr(event, "invocation_count", None)
                 if invocations_per_hour is None:
                     invocations_per_hour = 1000
                 avg_duration_ms = getattr(event, "avg_duration_ms", None)
@@ -1183,10 +1195,16 @@ class FluxDirector(
             elif event.action == "create_tables":
                 count = event.count or 1
                 billing_mode = getattr(event, "billing_mode", None) or "PROVISIONED"
-                rcu = getattr(event, "rcu", None) or 5
-                wcu = getattr(event, "wcu", None) or 5
+                rcu = getattr(event, "rcu", None)
+                if rcu is None:
+                    rcu = 5
+                wcu = getattr(event, "wcu", None)
+                if wcu is None:
+                    wcu = 5
                 table_class = getattr(event, "table_class", None) or "STANDARD"
-                storage_gb = getattr(event, "storage_gb", None) or 1.0
+                storage_gb = getattr(event, "storage_gb", None)
+                if storage_gb is None:
+                    storage_gb = 1.0
                 tags = event.tags or {}
 
                 for _ in range(count):
@@ -1224,8 +1242,11 @@ class FluxDirector(
                 db_instance_class = getattr(event, "db_instance_class", None) or "db.t3.medium"
                 db_engine = getattr(event, "engine", None) or "mysql"
                 engine_version = getattr(event, "engine_version", None) or "8.0"
-                allocated_storage = getattr(event, "allocated_storage", None) or 20
+                allocated_storage = getattr(event, "allocated_storage", None)
+                if allocated_storage is None:
+                    allocated_storage = 20
                 storage_type = getattr(event, "storage_type", None) or "gp2"
+                iops = getattr(event, "iops", None)
                 multi_az = getattr(event, "multi_az", None) or False
                 extended_support = getattr(event, "extended_support", None) or False
                 extended_support_tier = cast(
@@ -1242,6 +1263,7 @@ class FluxDirector(
                         engine_version=engine_version,
                         allocated_storage=allocated_storage,
                         storage_type=storage_type,
+                        iops=iops,
                         multi_az=multi_az,
                         account_id=account_id,
                         region=region,
@@ -1320,11 +1342,22 @@ class FluxDirector(
                 count = event.count or 1
                 cluster_name = getattr(event, "cluster_name", None)
                 nodegroup_name = getattr(event, "nodegroup_name", None)
-                instance_types = getattr(event, "instance_types", None) or ["t3.medium"]
-                desired_size = getattr(event, "desired_size", None) or 2
-                min_size = getattr(event, "min_size", None) or 1
-                max_size = getattr(event, "max_size", None) or 3
-                disk_size = getattr(event, "disk_size", None) or 20
+                instance_types = getattr(event, "instance_types", None)
+                if instance_types is None:
+                    instance_types = ["t3.medium"]
+                desired_size = getattr(event, "desired_size", None)
+                if desired_size is None:
+                    desired_size = 2
+                min_size = getattr(event, "min_size", None)
+                if min_size is None:
+                    min_size = 1
+                max_size = getattr(event, "max_size", None)
+                if max_size is None:
+                    max_size = 3
+                disk_size = getattr(event, "disk_size", None)
+                if disk_size is None:
+                    disk_size = 20
+                ami_type = getattr(event, "ami_type", None) or "AL2_x86_64"
                 tags = event.tags or {}
 
                 # Find cluster if not specified
@@ -1349,6 +1382,7 @@ class FluxDirector(
                             min_size=min_size,
                             max_size=max_size,
                             disk_size=disk_size,
+                            ami_type=ami_type,
                             account_id=account_id,
                             region=region,
                             tags=tags,
@@ -1412,7 +1446,9 @@ class FluxDirector(
                 cluster_name = getattr(event, "cluster_name", None)
                 service_name = getattr(event, "service_name", None)
                 task_definition = getattr(event, "task_definition", None) or "app-task:1"
-                desired_count = getattr(event, "desired_size", None) or 1
+                desired_count = getattr(event, "desired_size", None)
+                if desired_count is None:
+                    desired_count = 1
                 launch_type = getattr(event, "launch_type", None) or "FARGATE"
                 cpu = getattr(event, "cpu", None) or "256"
                 memory = getattr(event, "memory", None) or "512"
@@ -1513,7 +1549,9 @@ class FluxDirector(
                 count = event.count or 1
                 engine = getattr(event, "engine", None) or "redis"
                 node_type = getattr(event, "node_type", None) or "cache.t3.micro"
-                num_cache_nodes = getattr(event, "num_cache_nodes", None) or 1
+                num_cache_nodes = getattr(event, "num_cache_nodes", None)
+                if num_cache_nodes is None:
+                    num_cache_nodes = 1
                 engine_version = getattr(event, "engine_version", None) or "7.0"
                 tags = event.tags or {}
 
@@ -1556,12 +1594,18 @@ class FluxDirector(
                 domain_name = getattr(event, "domain_name", None)
                 engine_version = getattr(event, "engine_version", None) or "OpenSearch_2.11"
                 instance_type = getattr(event, "instance_type", None) or "m5.large.search"
-                instance_count = getattr(event, "instance_count", None) or 2
-                ebs_volume_size = getattr(event, "ebs_volume_size", None) or 100
+                instance_count = getattr(event, "instance_count", None)
+                if instance_count is None:
+                    instance_count = 2
+                ebs_volume_size = getattr(event, "ebs_volume_size", None)
+                if ebs_volume_size is None:
+                    ebs_volume_size = 100
                 ebs_volume_type = getattr(event, "ebs_volume_type", None) or "gp3"
                 dedicated_master_enabled = getattr(event, "dedicated_master_enabled", None) or False
                 dedicated_master_type = getattr(event, "dedicated_master_type", None)
-                dedicated_master_count = getattr(event, "dedicated_master_count", None) or 0
+                dedicated_master_count = getattr(event, "dedicated_master_count", None)
+                if dedicated_master_count is None:
+                    dedicated_master_count = 0
                 tags = event.tags or {}
 
                 for _ in range(count):
@@ -1593,6 +1637,7 @@ class FluxDirector(
                 update_instance_type: str | None = getattr(event, "instance_type", None)
                 update_instance_count: int | None = getattr(event, "instance_count", None)
                 update_ebs_volume_size: int | None = getattr(event, "ebs_volume_size", None)
+                update_ebs_volume_type: str | None = getattr(event, "ebs_volume_type", None)
                 selected = self._select_for_event(event, count)
                 for resource in selected:
                     applied = self.update_opensearch_domain(
@@ -1600,6 +1645,7 @@ class FluxDirector(
                         instance_type=update_instance_type,
                         instance_count=update_instance_count,
                         ebs_volume_size=update_ebs_volume_size,
+                        ebs_volume_type=update_ebs_volume_type,
                     )
                     self._record_refusal(event, resource, applied)
 
@@ -1617,6 +1663,7 @@ class FluxDirector(
                         storage_class=event.storage_class or "STANDARD",
                         versioning_enabled=event.versioning_enabled or False,
                         encryption_enabled=event.encryption_enabled or False,
+                        storage_gb=event.storage_gb,
                     )
 
             elif event.action == "delete_s3_buckets":
@@ -1628,7 +1675,8 @@ class FluxDirector(
 
             elif event.action == "update_s3_bucket_storage":
                 count = event.count or 1
-                storage_bytes = (event.storage_gb or 100) * 1_073_741_824  # Convert GB to bytes
+                storage_gb = event.storage_gb if event.storage_gb is not None else 100
+                storage_bytes = storage_gb * 1_073_741_824  # Convert GB to bytes
                 selected = self._select_for_event(event, count)
                 for resource in selected:
                     applied = self.update_s3_bucket_storage(
@@ -1642,6 +1690,15 @@ class FluxDirector(
             elif event.action == "create_sqs_queues":
                 count = event.count or 1
                 account, region = self._resolve_placement(event.account_id)
+                message_retention_seconds = event.message_retention_seconds
+                if message_retention_seconds is None:
+                    message_retention_seconds = 345600
+                visibility_timeout = event.visibility_timeout
+                if visibility_timeout is None:
+                    visibility_timeout = 30
+                monthly_requests = event.monthly_requests
+                if monthly_requests is None:
+                    monthly_requests = 1000000
                 for _ in range(count):
                     self.create_sqs_queue(
                         queue_name=event.queue_name
@@ -1650,8 +1707,9 @@ class FluxDirector(
                         region=region,
                         tags=event.tags or {},
                         fifo_queue=event.fifo_queue or False,
-                        message_retention_seconds=event.message_retention_seconds or 345600,
-                        visibility_timeout_seconds=event.visibility_timeout or 30,
+                        message_retention_seconds=message_retention_seconds,
+                        visibility_timeout_seconds=visibility_timeout,
+                        monthly_requests=monthly_requests,
                     )
 
             elif event.action == "delete_sqs_queues":
@@ -1674,6 +1732,9 @@ class FluxDirector(
             elif event.action == "create_sns_topics":
                 count = event.count or 1
                 account, region = self._resolve_placement(event.account_id)
+                monthly_notifications = event.monthly_notifications
+                if monthly_notifications is None:
+                    monthly_notifications = 100000
                 for _ in range(count):
                     self.create_sns_topic(
                         topic_name=event.topic_name
@@ -1682,6 +1743,7 @@ class FluxDirector(
                         region=region,
                         tags=event.tags or {},
                         fifo_topic=event.fifo_topic or False,
+                        monthly_notifications=monthly_notifications,
                     )
 
             elif event.action == "delete_sns_topics":
@@ -1705,6 +1767,9 @@ class FluxDirector(
             elif event.action == "create_nat_gateways":
                 count = event.count or 1
                 account, region = self._resolve_placement(event.account_id)
+                data_transfer_gb = event.data_transfer_gb
+                if data_transfer_gb is None:
+                    data_transfer_gb = 0.0
                 for _ in range(count):
                     self.create_nat_gateway(
                         account_id=account.id,
@@ -1715,6 +1780,8 @@ class FluxDirector(
                             Literal["public", "private"], event.connectivity_type or "public"
                         ),
                         tags=event.tags or {},
+                        data_transfer_gb=data_transfer_gb,
+                        allocation_id=event.allocation_id,
                     )
 
             elif event.action == "delete_nat_gateways":
@@ -1737,6 +1804,12 @@ class FluxDirector(
             elif event.action == "create_log_groups":
                 count = event.count or 1
                 account, region = self._resolve_placement(event.account_id)
+                stored_bytes = event.stored_bytes if event.stored_bytes is not None else 0
+                ingested_bytes = (
+                    event.ingested_bytes_per_month
+                    if event.ingested_bytes_per_month is not None
+                    else 0
+                )
                 for _ in range(count):
                     self.create_log_group(
                         log_group_name=event.log_group_name
@@ -1745,8 +1818,8 @@ class FluxDirector(
                         region=region,
                         tags=event.tags or {},
                         retention_days=event.retention_days,
-                        stored_bytes=event.stored_bytes or 0,
-                        ingested_bytes_per_month=event.ingested_bytes_per_month or 0,
+                        stored_bytes=stored_bytes,
+                        ingested_bytes_per_month=ingested_bytes,
                     )
 
             elif event.action == "delete_log_groups":
@@ -1761,7 +1834,10 @@ class FluxDirector(
                 selected = self._select_for_event(event, count)
                 for resource in selected:
                     applied = self.update_log_group_retention(
-                        resource.id, retention_days=event.retention_days or 30
+                        resource.id,
+                        retention_days=(
+                            event.retention_days if event.retention_days is not None else 30
+                        ),
                     )
                     self._record_refusal(event, resource, applied)
 
@@ -1769,6 +1845,9 @@ class FluxDirector(
             elif event.action == "create_api_gateways":
                 count = event.count or 1
                 account, region = self._resolve_placement(event.account_id)
+                monthly_requests = event.monthly_requests
+                if monthly_requests is None:
+                    monthly_requests = 1000000
                 for _ in range(count):
                     self.create_api_gateway(
                         api_type=cast(
@@ -1783,7 +1862,7 @@ class FluxDirector(
                             Literal["REGIONAL", "EDGE", "PRIVATE"],
                             event.endpoint_type or "REGIONAL",
                         ),
-                        monthly_requests=event.monthly_requests or 1000000,
+                        monthly_requests=monthly_requests,
                     )
 
             elif event.action == "delete_api_gateways":
@@ -1807,6 +1886,12 @@ class FluxDirector(
             elif event.action == "create_cloudfront_distributions":
                 count = event.count or 1
                 account, region = self._resolve_placement(event.account_id)
+                monthly_requests = event.monthly_requests
+                if monthly_requests is None:
+                    monthly_requests = 1000000
+                data_transfer_gb = event.data_transfer_gb
+                if data_transfer_gb is None:
+                    data_transfer_gb = 100.0
                 for _ in range(count):
                     self.create_cloudfront_distribution(
                         account_id=account.id,
@@ -1817,7 +1902,8 @@ class FluxDirector(
                             Literal["PriceClass_All", "PriceClass_200", "PriceClass_100"],
                             event.price_class or "PriceClass_All",
                         ),
-                        data_transfer_gb=event.data_transfer_gb or 100.0,
+                        monthly_requests=monthly_requests,
+                        data_transfer_gb=data_transfer_gb,
                         tags=event.tags or {},
                     )
 
@@ -1839,6 +1925,9 @@ class FluxDirector(
             elif event.action == "create_secrets":
                 count = event.count or 1
                 account, region = self._resolve_placement(event.account_id)
+                monthly_api_calls = event.monthly_api_calls
+                if monthly_api_calls is None:
+                    monthly_api_calls = 10000
                 for _ in range(count):
                     self.create_secret(
                         secret_name=event.secret_name
@@ -1847,7 +1936,7 @@ class FluxDirector(
                         region=region,
                         tags=event.tags or {},
                         rotation_enabled=event.rotation_enabled or False,
-                        monthly_api_calls=event.monthly_api_calls or 10000,
+                        monthly_api_calls=monthly_api_calls,
                     )
 
             elif event.action == "delete_secrets":
@@ -1862,7 +1951,9 @@ class FluxDirector(
                 selected = self._select_for_event(event, count)
                 for resource in selected:
                     applied = self.update_secret(
-                        resource.id, monthly_api_calls=event.monthly_api_calls
+                        resource.id,
+                        monthly_api_calls=event.monthly_api_calls,
+                        rotation_enabled=event.rotation_enabled,
                     )
                     self._record_refusal(event, resource, applied)
 
@@ -1870,6 +1961,9 @@ class FluxDirector(
             elif event.action == "create_kms_keys":
                 count = event.count or 1
                 account, region = self._resolve_placement(event.account_id)
+                monthly_requests = event.monthly_requests
+                if monthly_requests is None:
+                    monthly_requests = 10000
                 for _ in range(count):
                     self.create_kms_key(
                         account_id=account.id,
@@ -1883,6 +1977,7 @@ class FluxDirector(
                             Literal["ENCRYPT_DECRYPT", "SIGN_VERIFY"],
                             event.key_usage or "ENCRYPT_DECRYPT",
                         ),
+                        monthly_requests=monthly_requests,
                     )
 
             elif event.action == "delete_kms_keys":
@@ -1890,7 +1985,12 @@ class FluxDirector(
                 selected = self._select_for_event(event, count)
                 for resource in selected:
                     applied = self.delete_kms_key(
-                        resource.id, pending_window_days=event.pending_window_days or 30
+                        resource.id,
+                        pending_window_days=(
+                            event.pending_window_days
+                            if event.pending_window_days is not None
+                            else 30
+                        ),
                     )
                     self._record_refusal(event, resource, applied)
 
@@ -1966,13 +2066,16 @@ class FluxDirector(
             elif event.action == "create_redshift_clusters":
                 count = event.count or 1
                 account, region = self._resolve_placement(event.account_id)
+                number_of_nodes = event.number_of_nodes
+                if number_of_nodes is None:
+                    number_of_nodes = 2
                 for _ in range(count):
                     self.create_redshift_cluster(
                         cluster_identifier=friendly_name(
                             self.world.random.randint(100000, 999999), "redshift"
                         ),
                         node_type=event.node_type or "dc2.large",
-                        number_of_nodes=event.number_of_nodes or 2,
+                        number_of_nodes=number_of_nodes,
                         account_id=account.id,
                         region=region,
                         tags=event.tags or {},
@@ -2220,12 +2323,13 @@ class FluxDirector(
             # ----- Lambda events -----
             elif event.action == "create_lambda":
                 region = event.region or default_region
+                memory_mb = event.memory_mb if event.memory_mb is not None else 128
                 self.create_function(
                     function_name=friendly_name(
                         self.world.random.randint(100000, 999999), "function"
                     ),
                     runtime=event.runtime or "python3.12",
-                    memory_mb=event.memory_mb or 128,
+                    memory_mb=memory_mb,
                     timeout_seconds=30,
                     account_id=account_id,
                     region=region,
@@ -2238,6 +2342,9 @@ class FluxDirector(
                     for r in self.world.resources.values()
                     if isinstance(r, LambdaResource) and r.state != ResourceState.TERMINATED
                 ]
+                lambda_candidates = self._filter_stochastic_candidates(
+                    lambda_candidates, event.selector
+                )
                 lambda_targets = self._filter_by_lifetime(
                     lambda_candidates, event.min_lifetime_hours
                 )
@@ -2256,9 +2363,10 @@ class FluxDirector(
             elif event.action == "create_ebs":
                 region = event.region or default_region
                 vol_type: EBSVolumeType = event.volume_type or "gp3"  # type: ignore[assignment]
+                size_gb = event.size_gb if event.size_gb is not None else 100
                 self.create_volume(
                     volume_type=vol_type,
-                    size_gb=event.size_gb or 100,
+                    size_gb=size_gb,
                     account_id=account_id,
                     region=region,
                     tags=event.tags,
@@ -2270,6 +2378,7 @@ class FluxDirector(
                     for r in self.world.resources.values()
                     if isinstance(r, EBSResource) and r.ebs_state == EBSState.AVAILABLE
                 ]
+                ebs_candidates = self._filter_stochastic_candidates(ebs_candidates, event.selector)
                 ebs_targets = self._filter_by_lifetime(ebs_candidates, event.min_lifetime_hours)
                 if not ebs_targets:
                     self.stochastic_skipped += 1
@@ -2286,14 +2395,16 @@ class FluxDirector(
             elif event.action == "create_dynamodb":
                 region = event.region or default_region
                 table_name = friendly_name(self.world.random.randint(100000, 999999), "table")
+                rcu = event.rcu if event.rcu is not None else 5
+                wcu = event.wcu if event.wcu is not None else 5
                 self.create_table(
                     table_name=table_name,
                     billing_mode=event.billing_mode or "PROVISIONED",
                     account_id=account_id,
                     region=region,
                     tags=event.tags,
-                    rcu=event.rcu or 5,
-                    wcu=event.wcu or 5,
+                    rcu=rcu,
+                    wcu=wcu,
                 )
 
             elif event.action == "delete_dynamodb":
@@ -2302,6 +2413,7 @@ class FluxDirector(
                     for r in self.world.resources.values()
                     if isinstance(r, DynamoDBResource) and r.state == ResourceState.ACTIVE
                 ]
+                ddb_candidates = self._filter_stochastic_candidates(ddb_candidates, event.selector)
                 ddb_targets = self._filter_by_lifetime(ddb_candidates, event.min_lifetime_hours)
                 if not ddb_targets:
                     self.stochastic_skipped += 1
@@ -2319,6 +2431,9 @@ class FluxDirector(
             elif event.action == "create_rds":
                 region = event.region or default_region
                 db_id = friendly_name(self.world.random.randint(100000, 999999), "database")
+                allocated_storage = (
+                    event.allocated_storage if event.allocated_storage is not None else 20
+                )
                 self.create_rds_instance(
                     db_instance_identifier=db_id,
                     db_instance_class=event.db_instance_class or "db.t3.micro",
@@ -2326,7 +2441,7 @@ class FluxDirector(
                     account_id=account_id,
                     region=region,
                     tags=event.tags,
-                    allocated_storage=event.allocated_storage or 20,
+                    allocated_storage=allocated_storage,
                 )
 
             elif event.action == "delete_rds":
@@ -2336,6 +2451,7 @@ class FluxDirector(
                     if isinstance(r, RDSResource)
                     and r.rds_state in (RDSState.AVAILABLE, RDSState.STOPPED)
                 ]
+                rds_candidates = self._filter_stochastic_candidates(rds_candidates, event.selector)
                 rds_targets = self._filter_by_lifetime(rds_candidates, event.min_lifetime_hours)
                 if not rds_targets:
                     self.stochastic_skipped += 1
@@ -2347,6 +2463,32 @@ class FluxDirector(
                 target = sorted(rds_targets, key=lambda r: r.id)[0]
                 self._release_origin(target.id)
                 self.delete_rds_instance(target.id)
+
+    def _filter_stochastic_candidates(
+        self, resources: list[Resource], selector: str | None
+    ) -> list[Resource]:
+        """Apply a stochastic event's selector to its pre-filtered candidates.
+
+        Stochastic delete branches build their candidate list from resource type
+        and state first. A selector must narrow that list the way a scripted
+        event's selector does, without disturbing the no-selector fast path:
+        when ``selector`` is ``None`` the original list is returned unchanged,
+        preserving its order and every random draw downstream of it.
+
+        Args:
+            resources: Candidates already filtered by service, state and type.
+            selector: The event's resource selector, or ``None`` for all.
+
+        Returns:
+            The candidates whose IDs the selector matches, in the original order.
+        """
+        if selector is None:
+            return resources
+        matching_ids = {
+            resource.id
+            for resource in select_resources(self.world, selector, count=len(self.world.resources))
+        }
+        return [resource for resource in resources if resource.id in matching_ids]
 
     def _filter_by_lifetime(
         self, resources: Sequence[Resource], min_lifetime_hours: int
@@ -2497,9 +2639,10 @@ class FluxDirector(
 
         elif service == "ebs":
             vol_type: EBSVolumeType = config.volume_type or "gp3"  # type: ignore[assignment]
+            size_gb = config.size_gb if config.size_gb is not None else 100
             resource_id = self.create_volume(
                 volume_type=vol_type,
-                size_gb=config.size_gb or 100,
+                size_gb=size_gb,
                 account_id=account.id,
                 region=region,
                 tags=tags,
@@ -2532,11 +2675,13 @@ class FluxDirector(
                 config.invocations_per_hour if config.invocations_per_hour is not None else 1000
             )
             avg_duration_ms = config.avg_duration_ms if config.avg_duration_ms is not None else 100
+            memory_mb = config.memory_mb if config.memory_mb is not None else 128
+            timeout_seconds = config.timeout_seconds if config.timeout_seconds is not None else 3
             resource_id = self.create_function(
                 function_name=friendly_name(self.world.random.randint(100000, 999999), "function"),
                 runtime=config.runtime or "python3.12",
-                memory_mb=config.memory_mb or 128,
-                timeout_seconds=config.timeout_seconds or 3,
+                memory_mb=memory_mb,
+                timeout_seconds=timeout_seconds,
                 account_id=account.id,
                 region=region,
                 tags=tags,
@@ -2552,13 +2697,16 @@ class FluxDirector(
                 self.world.update_resource_state(resource_id, ResourceState.ACTIVE, created_at)
 
         elif service == "dynamodb":
+            rcu = config.read_capacity_units if config.read_capacity_units is not None else 5
+            wcu = config.write_capacity_units if config.write_capacity_units is not None else 5
+            storage_gb = config.storage_gb_ddb if config.storage_gb_ddb is not None else 1.0
             resource_id = self.create_table(
                 table_name=friendly_name(self.world.random.randint(100000, 999999), "table"),
                 billing_mode=config.billing_mode or "PROVISIONED",
-                rcu=config.read_capacity_units or 5,
-                wcu=config.write_capacity_units or 5,
+                rcu=rcu,
+                wcu=wcu,
                 table_class=config.table_class or "STANDARD",
-                storage_gb=config.storage_gb_ddb or 1.0,
+                storage_gb=storage_gb,
                 account_id=account.id,
                 region=region,
                 tags=tags,
@@ -2570,6 +2718,9 @@ class FluxDirector(
                 self.world.update_resource_state(resource_id, ResourceState.ACTIVE, created_at)
 
         elif service == "rds":
+            allocated_storage = (
+                config.allocated_storage if config.allocated_storage is not None else 20
+            )
             resource_id = self.create_rds_instance(
                 db_instance_identifier=friendly_name(
                     self.world.random.randint(100000, 999999), "database"
@@ -2577,7 +2728,7 @@ class FluxDirector(
                 db_instance_class=config.db_instance_class or "db.t3.medium",
                 engine=config.engine or "mysql",
                 engine_version=config.engine_version or "8.0",
-                allocated_storage=config.allocated_storage or 20,
+                allocated_storage=allocated_storage,
                 storage_type=config.storage_type or "gp2",
                 multi_az=config.multi_az or False,
                 extended_support=config.extended_support or False,
@@ -2594,11 +2745,12 @@ class FluxDirector(
                 self.world.update_resource_state(resource_id, ResourceState.ACTIVE, created_at)
 
         elif service == "elasticache":
+            num_cache_nodes = config.num_cache_nodes if config.num_cache_nodes is not None else 1
             resource_id = self.create_elasticache_cluster(
                 cluster_id=friendly_name(self.world.random.randint(100000, 999999), "cache"),
                 engine=config.engine or "redis",
                 node_type=config.node_type or "cache.t3.micro",
-                num_cache_nodes=config.num_cache_nodes or 1,
+                num_cache_nodes=num_cache_nodes,
                 account_id=account.id,
                 region=region,
                 tags=tags,
@@ -2672,9 +2824,10 @@ class FluxDirector(
 
         elif waste_type == "unattached_ebs":
             waste_vol_type: EBSVolumeType = config.volume_type or "gp3"  # type: ignore[assignment]
+            waste_size_gb = config.size_gb if config.size_gb is not None else 500
             resource_id = self.create_volume(
                 volume_type=waste_vol_type,
-                size_gb=config.size_gb or 500,
+                size_gb=waste_size_gb,
                 account_id=account.id,
                 region=region,
                 tags=tags,

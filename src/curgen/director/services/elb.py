@@ -103,6 +103,7 @@ class ELBDirectorMixin(DirectorCoreMixin):
         region: str,
         tags: dict[str, str] | None = None,
         name: str | None = None,
+        lcu_hours: float = 0.0,
     ) -> str:
         """Create a new Elastic Load Balancer.
 
@@ -116,6 +117,7 @@ class ELBDirectorMixin(DirectorCoreMixin):
             region: AWS region for the load balancer.
             tags: Optional tags to apply to the load balancer.
             name: Optional name for the load balancer.
+            lcu_hours: Initial LCU-hours consumed per hour for usage-based billing.
 
         Returns:
             The resource ID of the newly created load balancer.
@@ -139,7 +141,7 @@ class ELBDirectorMixin(DirectorCoreMixin):
             load_balancer_name=lb_name,
             lb_type=lb_type,
             scheme=scheme,
-            lcu_hours=0.0,
+            lcu_hours=lcu_hours,
             dns_name=dns_name,
             target_groups=[],
             state_transitions=[

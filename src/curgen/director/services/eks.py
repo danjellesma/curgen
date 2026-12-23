@@ -332,6 +332,7 @@ class EKSDirectorMixin(DirectorCoreMixin):
         account_id: str,
         region: str,
         tags: dict[str, str] | None = None,
+        ami_type: str = "AL2_x86_64",
     ) -> str:
         """Create a new EKS node group.
 
@@ -346,6 +347,7 @@ class EKSDirectorMixin(DirectorCoreMixin):
             account_id: AWS account ID.
             region: AWS region.
             tags: Optional tags.
+            ami_type: AMI type for the node group.
 
         Returns:
             The resource ID (ARN) of the newly created node group.
@@ -372,6 +374,7 @@ class EKSDirectorMixin(DirectorCoreMixin):
             min_size=min_size,
             max_size=max_size,
             disk_size=disk_size,
+            ami_type=ami_type,
             node_role_arn=node_role_arn,
             nodegroup_state=EKSNodeGroupState.CREATING,
         )

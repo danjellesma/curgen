@@ -48,6 +48,7 @@ from curgen.scenario import (
     load_scenario,
     normalize_focus_versions,
     resolve_payer_account_ids,
+    resolve_scenario_path,
 )
 from curgen.schemas import SUPPORTED_FOCUS_VERSIONS
 from curgen.score import EXIT_SCORE_THRESHOLD, ScoreError, score_run
@@ -348,9 +349,7 @@ def apply_overrides(
     if days is None and start is None:
         return load_scenario(scenario_path), []
 
-    path = Path(scenario_path)
-    if not path.is_file():
-        return load_scenario(scenario_path), []  # raises the usual error
+    path = resolve_scenario_path(scenario_path)
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     except yaml.YAMLError as e:

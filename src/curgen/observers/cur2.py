@@ -162,6 +162,7 @@ from curgen.marketplace import (
 from curgen.observers.base import Observer
 from curgen.parallel import ordered_map, resolve_jobs
 from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, settings_for_compression, write_batches
+from curgen.pricing import nodes_per_instance_type
 from curgen.restated_bill import (
     snapshot_data_path,
     snapshot_schedule,
@@ -3504,11 +3505,8 @@ def _ecs_names_from_service_arn(resource_id: str) -> tuple[str, str]:
 def _node_group_capacity(instance_types: Sequence[str], desired_size: int) -> tuple[float, float]:
     """Total vCPU and memory of a node group, over pricing's node distribution.
 
-    :meth:`curgen.pricing.PricingLoader._price_eks_nodegroup_uncached` splits
-    ``desired_size`` evenly over the instance types, giving the remainder to the
-    first type and at least one node of each type. Capacity has to follow the
-    same distribution or the synthesized pods would not fit the nodes the bill
-    actually pays for.
+    Capacity follows :func:`curgen.pricing.nodes_per_instance_type`, the split the
+    bill uses, or the synthesized pods would not fit the nodes actually paid for.
 
     Args:
         instance_types: The node group's instance types.
@@ -3517,14 +3515,10 @@ def _node_group_capacity(instance_types: Sequence[str], desired_size: int) -> tu
     Returns:
         ``(vcpu, memory_gib)`` summed over all nodes.
     """
-    if not instance_types:
-        return 0.0, 0.0
-    per_type = max(1, desired_size // len(instance_types))
-    remainder = desired_size % len(instance_types)
     vcpu = 0.0
     memory_gib = 0.0
-    for index, instance_type in enumerate(instance_types):
-        nodes = per_type + (remainder if index == 0 else 0)
+    node_counts = nodes_per_instance_type(len(instance_types), desired_size)
+    for instance_type, nodes in zip(instance_types, node_counts, strict=True):
         spec = instance_spec(instance_type)
         vcpu += spec.vcpu * nodes
         memory_gib += spec.memory_gib * nodes

@@ -239,15 +239,22 @@ class SecretsManagerDirectorMixin(DirectorCoreMixin):
 
         self._notify_state_change(resource, old_state, ResourceState.TERMINATED, current_time)
 
-    def update_secret(self, resource_id: str, monthly_api_calls: int | None = None) -> bool:
+    def update_secret(
+        self,
+        resource_id: str,
+        monthly_api_calls: int | None = None,
+        rotation_enabled: bool | None = None,
+    ) -> bool:
         """Update a Secrets Manager secret's usage volume.
 
-        Changes the monthly API call volume that drives the secret's price,
-        without any state transition (Secrets Manager has no UPDATING state).
+        Changes the monthly API call volume that drives the secret's price
+        and/or whether automatic rotation is enabled, without any state
+        transition (Secrets Manager has no UPDATING state).
 
         Args:
             resource_id: The ID (ARN) of the secret to update.
             monthly_api_calls: New estimated monthly API calls for cost calculation.
+            rotation_enabled: New automatic rotation setting.
 
         Returns:
             True if the update was applied, False otherwise.
@@ -273,6 +280,8 @@ class SecretsManagerDirectorMixin(DirectorCoreMixin):
         if monthly_api_calls is not None:
             resource.monthly_api_calls = monthly_api_calls
             self._demand_rebase(resource, "monthly_api_calls")
+        if rotation_enabled is not None:
+            resource.rotation_enabled = rotation_enabled
         self._record_billing_change(resource, current_time)
 
         self._notify_state_change(
