@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
@@ -103,6 +104,7 @@ from curgen.models import (
 from curgen.observers.base import DemandChangeDetail, Observer
 from curgen.pricing import PricingLoader, sum_line_items
 from curgen.scenario import SimulationConfig
+from curgen.service_names import product_code_for_resource_type, service_for_resource_type
 from curgen.support import (
     SupportCharge,
     SupportPolicy,
@@ -129,6 +131,26 @@ _ZONAL_PRODUCT_CODES = frozenset(
 #: Commitment row types that are upfront cash purchases: billed, but never
 #: credit-eligible, unlike usage and recurring-fee rows.
 _UPFRONT_FEE_LINE_ITEM_TYPES = frozenset({"Fee", "SavingsPlanUpfrontFee"})
+
+#: Scripted actions whose cost effect is not a resource state change.
+_COMMITMENT_ACTIONS = frozenset(
+    {"expire_commitment", "purchase_reserved_instance", "purchase_savings_plan"}
+)
+
+
+@dataclass
+class _AnomalyObservation:
+    """Runtime attribution collected for one declared anomaly."""
+
+    fired: bool = False
+    first_change_at: datetime | None = None
+    cost_delta_per_hour: float = 0.0
+    ended_at: datetime | None = None
+    resource_ids: set[str] = field(default_factory=set)
+    # resource_id -> (resource_type, account_id), captured while it exists.
+    resource_meta: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # resource_id -> billed hourly cost the resource should return to.
+    raised: dict[str, float] = field(default_factory=dict)
 
 
 def _optional_float(value: Decimal | None) -> float | None:
@@ -247,6 +269,12 @@ class GroundTruthObserver(Observer):
         self.current_file: TextIO | None = None
         self._file_lock = threading.Lock()
         self._anomaly_definitions: Sequence[object] = []
+        self._resource_origin: Mapping[str, int | None] | None = None
+        self._anomaly_event_stats: Mapping[int, Mapping[str, int]] | None = None
+        self._anomaly_states: dict[int, _AnomalyObservation] = {}
+        # resource_id -> cost at its pre-event demand baseline attributes, captured
+        # just before a scripted anomaly rebases a demand-variable resource.
+        self._pending_anomaly_baseline: dict[str, float] = {}
         self._payer_account_ids = dict(payer_account_ids or {})
         self._commitment_pricing = commitment_pricing
         # commitment_id -> public on-demand rate of the reserved instance, so
@@ -853,6 +881,15 @@ class GroundTruthObserver(Observer):
         attributes = self._demand_attribute_state.get(resource.id)
         if attributes is None:
             return
+        if self._resource_origin is not None:
+            origin = self._resource_origin.get(resource.id)
+            if origin is not None:
+                observation = self._observation_for(origin)
+                if resource.id not in observation.raised:
+                    baselines = {name: values[0] for name, values in attributes.items()}
+                    self._pending_anomaly_baseline[resource.id] = self._interval_hourly_cost(
+                        resource, baselines
+                    )
         changed = False
         for name in attribute_names:
             if name not in attributes:
@@ -1407,6 +1444,8 @@ class GroundTruthObserver(Observer):
         self._ensure_file_for_date(timestamp)
 
         cost_delta = self._billed_cost_delta(resource, known_cost_now=known_cost_now)
+        if cause != "demand":
+            self._track_anomaly_state_change(resource, timestamp, cost_delta)
 
         record: dict[str, object] = {
             "timestamp": timestamp.isoformat(),
@@ -1714,6 +1753,16 @@ class GroundTruthObserver(Observer):
         self._refresh_demand_variation(resource)
         self._ensure_file_for_date(timestamp)
 
+        if self._resource_origin is not None:
+            origin = self._resource_origin.get(resource.id)
+            if origin is not None:
+                observation = self._observation_for(origin)
+                observation.resource_ids.add(resource.id)
+                observation.resource_meta[resource.id] = (
+                    resource.resource_type,
+                    resource.account_id,
+                )
+
         # Calculate tag changes
         added_tags: dict[str, str] = {}
         modified_tags: dict[str, str] = {}
@@ -1760,6 +1809,172 @@ class GroundTruthObserver(Observer):
         """
         self._anomaly_definitions = anomalies
 
+    def bind_anomaly_tracking(
+        self,
+        resource_origin: Mapping[str, int | None],
+        event_stats: Mapping[int, Mapping[str, int]],
+    ) -> None:
+        """Bind the director's live anomaly attribution maps.
+
+        The director calls this before running so state-change and tag-change
+        callbacks can attribute costs to the anomaly event that caused them.
+
+        Args:
+            resource_origin: Live ``resource_id -> anomaly index`` map (or
+                ``None`` for ordinary scripted events and stochastic resources).
+            event_stats: Live per-anomaly event counters keyed by anomaly index.
+        """
+        self._resource_origin = resource_origin
+        self._anomaly_event_stats = event_stats
+
+    def _observation_for(self, anomaly_index: int) -> _AnomalyObservation:
+        """Return the mutable observation state for one anomaly index."""
+        observation = self._anomaly_states.get(anomaly_index)
+        if observation is None:
+            observation = _AnomalyObservation()
+            self._anomaly_states[anomaly_index] = observation
+        return observation
+
+    def _track_anomaly_state_change(
+        self,
+        resource: Resource,
+        timestamp: datetime,
+        cost_delta: float,
+    ) -> None:
+        """Attribute a non-demand state change and refresh settlement tracking."""
+        if self._resource_origin is None:
+            return
+        origin = self._resource_origin.get(resource.id)
+        if origin is not None:
+            observation = self._observation_for(origin)
+            observation.resource_ids.add(resource.id)
+            observation.resource_meta[resource.id] = (
+                resource.resource_type,
+                resource.account_id,
+            )
+            observation.cost_delta_per_hour += cost_delta
+            if cost_delta != 0:
+                observation.fired = True
+                moment = self._ensure_utc(timestamp)
+                if observation.first_change_at is None or moment < observation.first_change_at:
+                    observation.first_change_at = moment
+                if cost_delta > 0 and resource.id not in observation.raised:
+                    override = self._pending_anomaly_baseline.pop(resource.id, None)
+                    if override is not None:
+                        observation.raised[resource.id] = override
+                    else:
+                        cost_now = self._billed_cost[resource.id]
+                        observation.raised[resource.id] = cost_now - cost_delta
+        for observation in self._anomaly_states.values():
+            if resource.id in observation.raised:
+                self._refresh_anomaly_ended(observation, timestamp)
+
+    def _refresh_anomaly_ended(
+        self,
+        observation: _AnomalyObservation,
+        timestamp: datetime,
+    ) -> None:
+        """Recompute whether all resources an anomaly raised are settled."""
+        if not observation.fired or not observation.raised:
+            observation.ended_at = None
+            return
+        resources = self.world_state.resources
+        all_settled = True
+        for resource_id, baseline_cost in observation.raised.items():
+            resource = resources.get(resource_id)
+            if resource is None or resource.state == ResourceState.TERMINATED:
+                continue
+            current_cost = self._billed_cost.get(resource_id)
+            if current_cost is None or abs(current_cost - baseline_cost) > 1e-9:
+                all_settled = False
+                break
+        if all_settled:
+            if observation.ended_at is None:
+                observation.ended_at = self._ensure_utc(timestamp)
+        else:
+            observation.ended_at = None
+
+    @classmethod
+    def _format_utc(cls, timestamp: datetime) -> str:
+        """Format a timestamp as an ISO UTC string ending in ``Z``."""
+        return cls._ensure_utc(timestamp).isoformat().replace("+00:00", "Z")
+
+    def _observed_entry(self, index: int, anomaly: object) -> dict[str, object]:
+        """Build the ``observed`` object for one anomaly definition."""
+        events = getattr(anomaly, "events", None) or []
+        actions = [getattr(action, "action", None) for action in events]
+
+        if self._anomaly_event_stats is not None:
+            stats = self._anomaly_event_stats.get(index)
+            events_scheduled = 0 if stats is None else int(stats.get("events_scheduled", 0))
+            events_executed = 0 if stats is None else int(stats.get("events_executed", 0))
+            zero_match_events = 0 if stats is None else int(stats.get("zero_match_events", 0))
+            refused_actions = 0 if stats is None else int(stats.get("refused_actions", 0))
+        else:
+            events_scheduled = len(events)
+            events_executed = 0
+            zero_match_events = 0
+            refused_actions = 0
+
+        observation = self._anomaly_states.get(index)
+        fired = observation is not None and observation.fired
+        if fired:
+            status = "fired"
+        elif not events or all(action in _COMMITMENT_ACTIONS for action in actions):
+            status = "unattributed"
+        else:
+            status = "not_fired"
+
+        if fired and observation is not None:
+            first_change_at: str | None = (
+                None
+                if observation.first_change_at is None
+                else self._format_utc(observation.first_change_at)
+            )
+            ended_at: str | None = (
+                None if observation.ended_at is None else self._format_utc(observation.ended_at)
+            )
+            cost_delta_per_hour: float | None = observation.cost_delta_per_hour
+            resource_ids = sorted(observation.resource_ids)
+            slices = [
+                observation.resource_meta[resource_id]
+                for resource_id in resource_ids
+                if resource_id in observation.resource_meta
+            ]
+        else:
+            first_change_at = None
+            ended_at = None
+            cost_delta_per_hour = None
+            resource_ids = sorted(observation.resource_ids) if observation is not None else []
+            slices = (
+                [
+                    observation.resource_meta[resource_id]
+                    for resource_id in resource_ids
+                    if resource_id in observation.resource_meta
+                ]
+                if observation is not None
+                else []
+            )
+
+        return {
+            "status": status,
+            "events_scheduled": events_scheduled,
+            "events_executed": events_executed,
+            "zero_match_events": zero_match_events,
+            "refused_actions": refused_actions,
+            "first_change_at": first_change_at,
+            "cost_delta_per_hour": cost_delta_per_hour,
+            "ended_at": ended_at,
+            "resource_ids": resource_ids,
+            "product_codes": sorted(
+                {product_code_for_resource_type(resource_type) for resource_type, _ in slices}
+            ),
+            "services": sorted(
+                {service_for_resource_type(resource_type) for resource_type, _ in slices}
+            ),
+            "account_ids": sorted({account_id for _, account_id in slices}),
+        }
+
     def write_anomaly_metadata(self, anomalies: Sequence[object]) -> None:
         """Write anomaly definitions to ground_truth/anomalies.json.
 
@@ -1774,7 +1989,7 @@ class GroundTruthObserver(Observer):
         anomalies_path.parent.mkdir(parents=True, exist_ok=True)
 
         metadata = []
-        for anomaly in anomalies:
+        for index, anomaly in enumerate(anomalies):
             entry: dict[str, object] = {
                 "name": getattr(anomaly, "name", ""),
                 "day": getattr(anomaly, "day", 0),
@@ -1791,6 +2006,7 @@ class GroundTruthObserver(Observer):
                     "affected_service": expected.affected_service,
                     "affected_team": expected.affected_team,
                 }
+            entry["observed"] = self._observed_entry(index, anomaly)
             metadata.append(entry)
 
         anomalies_path.write_text(json.dumps(metadata, indent=2))

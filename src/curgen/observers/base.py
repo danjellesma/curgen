@@ -128,6 +128,19 @@ class Observer(ABC):
         """
         ...
 
+    def bind_anomaly_tracking(  # noqa: B027 - optional hook, no-op by default
+        self,
+        resource_origin: Mapping[str, int | None],
+        event_stats: Mapping[int, Mapping[str, int]],
+    ) -> None:
+        """Receive the director's live anomaly attribution maps before the run starts.
+
+        Args:
+            resource_origin: ``resource_id -> anomaly index`` of the scripted event that last
+                touched the resource, or ``None`` when no anomaly did.
+            event_stats: Event counters per anomaly index.
+        """
+
     def on_demand_change(  # noqa: B027, ARG002 - optional hook, no-op by default
         self,
         resource: Resource,

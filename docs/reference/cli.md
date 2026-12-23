@@ -3,11 +3,12 @@
 # CLI Reference
 
 ```
-curgen presets [--json]                      # list the bundled presets
-curgen run    --preset <name> [options]      # simulate a bundled preset
-curgen run    --scenario <file> [options]    # simulate your own scenario
-curgen new    [<template> [<path>]]          # list templates, or copy one to edit
-curgen query  <run_dir> "<sql>"              # query a finished run with DuckDB
+curgen presets [--json]                            # list the bundled presets
+curgen run    --preset <name> [options]            # simulate a bundled preset
+curgen run    --scenario <file> [options]          # simulate your own scenario
+curgen score  <run_dir> <findings_file> [options]  # score detector findings against the answer key
+curgen new    [<template> [<path>]]                # list templates, or copy one to edit
+curgen query  <run_dir> "<sql>"                    # query a finished run with DuckDB
 ```
 
 Generated from the argparse parsers in `src/curgen/cli.py`, so this table cannot disagree with `curgen run --help` — which remains authoritative if the two ever appear to conflict.
@@ -69,11 +70,24 @@ Runs SQL over a finished run's output via DuckDB. The argument is a **run direct
 
 Every CUR 2.0 Parquet file under `cur2/` is registered as one view named `cur2`. When the run wrote FOCUS output (`curgen run --focus` or `--focus-version`, or `output.focus_enabled: true`), `focus` points at the highest version present and `focus_v1_4` / `focus_v1_5` views cover each file the run actually wrote.
 
+## `curgen score`
+
+Scores a detector's findings against a completed run's `ground_truth/anomalies.json`. Usage: `curgen score <run_dir> <findings_file> [--window-hours N] [--json] [--min-recall X] [--min-precision X]`. `<run_dir>` is the run directory containing `cur2/` and `ground_truth/`; `<findings_file>` is a `.json` array of objects or a `.csv` file with a header row. Each row needs `timestamp` and may supply `service`, `account_id` and `resource_id`. See [Test anomaly detection](../guides/anomaly-detection.md).
+
+| Flag | Default | Description |
+|---|---|---|
+| `-h`, `--help` | — | show this help message and exit |
+| `--window-hours` | `24.0` | Detection window after each anomaly start, in hours (default: 24) |
+| `--json` | off | Machine-readable output |
+| `--min-recall` | unset | Minimum recall (0-1); exit 4 when recall is null or below this threshold |
+| `--min-precision` | unset | Minimum precision (0-1); exit 4 when precision is null or below this threshold |
+
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | Bad scenario, unreadable pricing data, failed simulation, failed query, or `curgen new` could not write its file |
+| 1 | Bad scenario, unreadable pricing data, failed simulation, failed query, bad `curgen score` input (missing run, answer key or findings file, or malformed input), or `curgen new` could not write its file |
 | 2 | Bad command-line usage, or an unknown preset or template name |
 | 3 | `--strict` only: the run completed but a diagnostic fired (a scripted event matched nothing, or a price fell back to a default). Output is still written |
+| 4 | `curgen score` only: a `--min-recall` or `--min-precision` threshold was not met, or the ratio is null. The report is still printed |
