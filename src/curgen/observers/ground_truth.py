@@ -1397,7 +1397,11 @@ class GroundTruthObserver(Observer):
     ) -> None:
         """Handle a resource state change event.
 
-        Records the state change with cost delta to the JSONL output.
+        Records the state change with cost delta to the JSONL output. The
+        ``cause`` comes from the world state's per-resource record, which the
+        director sets from the active cause when the change was made:
+        ``"scripted_event"``, ``"stochastic_event"`` or ``"automatic_restart"``
+        (with delayed transitions inheriting the cause that started them).
 
         Args:
             resource: The resource that changed state.
@@ -1406,7 +1410,13 @@ class GroundTruthObserver(Observer):
             timestamp: The simulation time when the change occurred.
         """
         self._refresh_demand_variation(resource)
-        self._record_state_change(resource, old_state, new_state, timestamp, cause="scripted_event")
+        self._record_state_change(
+            resource,
+            old_state,
+            new_state,
+            timestamp,
+            cause=self.world_state.change_cause(resource.id),
+        )
 
     def on_spot_price_change(self, resource: Resource, timestamp: datetime) -> None:
         """Record a daily Spot re-pricing as a ``state_change`` with cause ``spot_price``.
@@ -1511,8 +1521,10 @@ class GroundTruthObserver(Observer):
             old_state: The state before the event.
             new_state: The state after the event.
             timestamp: The simulation time when the event occurred.
-            cause: Why this record exists: ``"scripted_event"`` for a lifecycle transition,
-                ``"demand"`` for a demand-driven re-pricing that left the state alone.
+            cause: Why this record exists: ``"scripted_event"`` for a scripted lifecycle
+                transition, ``"stochastic_event"`` for stochastic churn,
+                ``"automatic_restart"`` for an RDS seven-day automatic restart, ``"demand"``
+                for a demand-driven re-pricing, ``"spot_price"`` for a daily Spot re-pricing.
             demand: The ``demand`` object for a demand re-pricing, or ``None`` for other
                 causes.
             known_cost_now: The resource's already-computed hourly billed cost, when the
@@ -1823,7 +1835,9 @@ class GroundTruthObserver(Observer):
     ) -> None:
         """Handle a resource tag change event.
 
-        Records the tag change for cost attribution tracking purposes.
+        Records the tag change for cost attribution tracking purposes. The
+        ``cause`` comes from the world state's per-resource record, matching
+        :meth:`on_state_change`.
 
         Args:
             resource: The resource whose tags changed.
@@ -1868,7 +1882,7 @@ class GroundTruthObserver(Observer):
             "modified_tags": modified_tags,
             "removed_tags": removed_tags,
             "cost_delta": 0.0,  # Tag changes don't affect cost directly
-            "cause": "scripted_event",
+            "cause": self.world_state.change_cause(resource.id),
         }
 
         # Add instance_type for EC2 resources

@@ -30,6 +30,12 @@ class WorldState:
             or removing a commitment never shifts the resource stream: later
             resource IDs and their seed-derived Availability Zones stay
             byte-identical.
+
+    Each resource also remembers the cause last attributed to its state or tag
+    changes (``"scripted_event"``, ``"stochastic_event"``,
+    ``"automatic_restart"``, ...). :meth:`change_cause` reads it for changes
+    that complete later in a SimPy process with no active cause, falling back
+    to ``"scripted_event"`` when no cause was ever stored.
     """
 
     def __init__(self, seed: int) -> None:
@@ -50,6 +56,10 @@ class WorldState:
         # Zone pinned by an enclosing `pinned_availability_zone` block, applied to
         # resources added inside it that carry no zone of their own.
         self._pinned_availability_zone: str | None = None
+        # resource_id -> cause last attributed to that resource's state or tag
+        # changes. Used by delayed transitions that run in their own SimPy
+        # process after the cause's context has exited.
+        self._change_causes: dict[str, str] = {}
 
     @contextmanager
     def pinned_availability_zone(self, zone: str | None) -> Iterator[None]:
@@ -74,6 +84,37 @@ class WorldState:
             yield
         finally:
             self._pinned_availability_zone = previous
+
+    def set_change_cause(self, resource_id: str, cause: str) -> None:
+        """Record the cause last attributed to a resource's change.
+
+        Called by the director whenever a state or tag change runs with an
+        active cause. Delayed transitions for the same resource later read it
+        back through :meth:`change_cause`.
+
+        Args:
+            resource_id: The ID of the resource that changed.
+            cause: The cause to remember, e.g. ``"scripted_event"``,
+                ``"stochastic_event"`` or ``"automatic_restart"``.
+        """
+        self._change_causes[resource_id] = cause
+
+    def change_cause(self, resource_id: str) -> str:
+        """Return the cause attributed to a resource's latest change.
+
+        Delayed state transitions run in their own SimPy process, after the
+        context that started them has exited, so they inherit the cause stored
+        by the transition that began them. A resource with no stored cause
+        (for example baseline or directly driven resources) reports
+        ``"scripted_event"``.
+
+        Args:
+            resource_id: The ID of the resource to look up.
+
+        Returns:
+            The stored cause, or ``"scripted_event"`` when none was stored.
+        """
+        return self._change_causes.get(resource_id, "scripted_event")
 
     def add_resource(self, resource: Resource) -> None:
         """Add a resource to the world state.
