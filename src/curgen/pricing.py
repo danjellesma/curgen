@@ -354,6 +354,19 @@ def _ecs_fargate_line_items(
     ]
 
 
+def nodes_per_instance_type(type_count: int, desired_size: int) -> list[int]:
+    """Split a node group's nodes over its instance types.
+
+    Every type gets an even share and the first type also gets the remainder, so
+    the counts always total ``desired_size``. A type can have zero nodes. Pricing and
+    split cost allocation both use this, so allocated capacity matches billed nodes.
+    """
+    if type_count == 0:
+        return []
+    share, remainder = divmod(desired_size, type_count)
+    return [share + remainder] + [share] * (type_count - 1)
+
+
 class PricingLoader:
     """Loads and queries AWS pricing data from local JSON files.
 
@@ -1766,16 +1779,18 @@ class PricingLoader:
         Node groups are EC2 instances managed by EKS, so they price from the
         ``ec2`` offer. The artifact deliberately carries no ``eks.nodegroup``
         data; reading it would create a second, drift-prone copy of EC2 rates.
+        ``desired_size`` is split evenly across ``instance_types`` with the
+        remainder on the first type; billed nodes total ``desired_size``, and a
+        type with zero nodes emits no line item.
         """
         try:
-            nodes_per_type = max(1, desired_size // len(instance_types)) if instance_types else 0
-            remainder = desired_size % len(instance_types) if instance_types else 0
-
             items: list[LineItem] = []
             total_cost = 0.0
-            for idx, instance_type in enumerate(instance_types):
+            node_counts = nodes_per_instance_type(len(instance_types), desired_size)
+            for instance_type, node_count in zip(instance_types, node_counts, strict=True):
+                if node_count == 0:
+                    continue
                 rate = self.get_hourly_price("ec2", region, instance_type)
-                node_count = nodes_per_type + (remainder if idx == 0 else 0)
                 total_cost += rate * node_count
                 items.append(
                     LineItem(

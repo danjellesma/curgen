@@ -498,7 +498,9 @@ class DemandDirectorMixin(DirectorCoreMixin):
                 # combined factor keeps the same floor. Skipping the multiply at 1.0 keeps
                 # default runs bit-for-bit identical to before the feature existed.
                 factor = max(policy.min_factor, factor * long_term)
-            new_value = self._clamp(resource, row, baseline * factor)
+            # A resource scaled to zero has no demand to vary: the floor of one node or task
+            # applies to a running fleet and must not start a scaled-down one again.
+            new_value = self._clamp(resource, row, baseline * factor) if baseline else 0
             origin_baseline = baseline
         states[row.name] = DemandState(
             baseline=baseline,
