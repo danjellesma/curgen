@@ -321,7 +321,7 @@ anomalies:
         engine: postgres
         tags: {team: qa, env: test, purpose: load-test, sprint: sprint-47}
     expected_detection:
-      cost_delta_per_hour: 1.05
+      cost_delta_per_hour: 1.50945
       explanation: "3 test RDS instances created for sprint-47 load testing, still running"
       affected_service: rds
       affected_team: qa

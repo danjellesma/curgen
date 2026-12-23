@@ -17,6 +17,8 @@ including some shipped presets; prices and schemas are unchanged.
   baseline RDS instance stopped, and it can be started again with `start_rds_instances`. (#105)
 - **The shipped baseline S3 buckets declare a size** (`saas_startup`, `mid_size_saas`,
   `organization` and `steady_estate`), so they bill storage instead of $0; their totals increase.
+- **`mid_size_saas` declares the right cost for `forgotten_qa_databases`**: $1.50945 an hour, which
+  is what the scenario bills, instead of $1.05. The bill is unchanged. (#106)
 - **`production_realistic_full` and `full_lifecycle_test` attach their node groups, services and
   tasks to clusters that exist.** They named clusters the scenario never created. Resource names
   change and totals move by about 0.1% or less.

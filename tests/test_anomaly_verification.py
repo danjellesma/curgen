@@ -185,20 +185,7 @@ def _anomaly_cases() -> list[pytest.ParameterSet]:
     cases = []
     for scenario_path in (SAAS_STARTUP_SCENARIO, MID_SIZE_SAAS_SCENARIO):
         for anomaly in yaml.safe_load(scenario_path.read_text())["anomalies"]:
-            marks = []
-            if anomaly["name"] == "forgotten_qa_databases":
-                marks.append(
-                    pytest.mark.xfail(
-                        strict=True,
-                        reason=(
-                            "mid_size_saas.yaml annotates 1.05, but 3 db.r5.xlarge postgres at "
-                            "$0.50/hr plus storage cost 1.509. The scenario needs correcting"
-                        ),
-                    )
-                )
-            cases.append(
-                pytest.param(scenario_path, anomaly["name"], marks=marks, id=anomaly["name"])
-            )
+            cases.append(pytest.param(scenario_path, anomaly["name"], id=anomaly["name"]))
     return cases
 
 
