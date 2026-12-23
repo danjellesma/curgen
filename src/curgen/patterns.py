@@ -351,6 +351,12 @@ def _action_to_event(action: PatternAction, hour: int) -> ScriptedEvent:
         fields["desired_size"] = action.desired_size
     if action.tags is not None:
         fields["tags"] = action.tags
+    if action.operating_system is not None:
+        fields["operating_system"] = action.operating_system
+    if action.tenancy is not None:
+        fields["tenancy"] = action.tenancy
+    if action.purchase_option != "on_demand":
+        fields["purchase_option"] = action.purchase_option
     # Pass through any extra fields
     if action.model_extra:
         fields.update(action.model_extra)

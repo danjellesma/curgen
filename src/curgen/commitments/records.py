@@ -32,7 +32,9 @@ class HourlyUsageRow:
         usage_type: CUR usage type (e.g. ``BoxUsage:m5.large``).
         operation: CUR operation (e.g. ``RunInstances``).
         quantity: Usage amount for this hour (strictly positive).
-        od_rate: Public on-demand per-unit rate.
+        od_rate: Per-unit rate the uncovered row bills at, and the rate the
+            commitment allocators compare against. For on-demand usage this is
+            the public on-demand rate; for Spot usage it is the Spot rate.
         pricing_unit: Pricing unit (e.g. ``Hrs``, ``vCPU-Hours``).
         instance_type: Instance/node/DB class when applicable, else ``""``.
         operating_system: EC2 operating system (default ``"Linux"``), else ``""``.
@@ -43,6 +45,9 @@ class HourlyUsageRow:
         interval_idx: Source interval index in the finalize ledger (``-1`` if synthetic).
         usage_component: Optional pre-classified component (e.g. ``instance``,
             ``fargate_vcpu``, ``lambda_duration``).
+        public_on_demand_rate: Public on-demand rate reported on the rendered
+            row, when it differs from :attr:`od_rate` (EC2 Spot rows carry the
+            on-demand rate here while billing at the Spot rate).
     """
 
     usage_start: datetime
@@ -66,10 +71,20 @@ class HourlyUsageRow:
     is_spot: bool = False
     interval_idx: int = -1
     usage_component: str = ""
+    public_on_demand_rate: Decimal | None = None
+
+    @property
+    def on_demand_rate(self) -> Decimal:
+        """The public on-demand rate reported on the rendered row.
+
+        Equal to :attr:`od_rate` for on-demand usage; for Spot usage
+        ``od_rate`` is the Spot rate and this stays the on-demand rate.
+        """
+        return self.od_rate if self.public_on_demand_rate is None else self.public_on_demand_rate
 
     @property
     def od_cost(self) -> Decimal:
-        """Public on-demand cost for this row (``quantity * od_rate``)."""
+        """Billed cost of the uncovered row (``quantity * od_rate``)."""
         return self.quantity * self.od_rate
 
 
@@ -121,6 +136,7 @@ class AllocatedUsageRow:
     ri_recurring_fee_for_usage: Decimal | None = None
     sp_rate: Decimal | None = None
     sp_effective_cost: Decimal | None = None
+    is_spot: bool = False
 
 
 @dataclass(frozen=True)
@@ -221,7 +237,8 @@ def uncovered_to_allocated(row: HourlyUsageRow) -> AllocatedUsageRow:
         quantity=row.quantity,
         unblended_rate=row.od_rate,
         unblended_cost=od_cost,
-        public_on_demand_rate=row.od_rate,
-        public_on_demand_cost=od_cost,
+        public_on_demand_rate=row.on_demand_rate,
+        public_on_demand_cost=row.quantity * row.on_demand_rate,
         effective_cost=od_cost,
+        is_spot=row.is_spot,
     )

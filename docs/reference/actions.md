@@ -2,7 +2,7 @@
 
 # Scripted Event Actions
 
-Every action a `scripted_events` entry may use — **81 in total** across 21 services.
+Every action a `scripted_events` entry may use — **82 in total** across 21 services.
 
 Generated from `curgen.scenario.VALID_ACTIONS`, the same vocabulary the scenario loader validates against, so an action listed here cannot be rejected as invalid. Descriptions come from the docstring of the director method that implements the action. Every action here is asserted to have a dispatch branch in `FluxDirector._execute_scripted_event` by `tests/test_scenario_action_coverage.py`.
 
@@ -80,6 +80,7 @@ Which resources an action applies to is chosen by its `selector`; see [selectors
 
 | Action | Targets | Description |
 |---|---|---|
+| `interrupt_spot_instances` | EC2 | Terminate a running Spot instance as a Spot interruption. |
 | `launch_instances` | creates | Launch a new EC2 instance. |
 | `modify_instance_type` | EC2 | Modify an EC2 instance's instance type while stopped. |
 | `start_instances` | EC2 | Start a stopped EC2 instance. |

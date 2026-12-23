@@ -216,9 +216,14 @@ def _sum_by_month(output_dir: Path, expression: str, predicate: str = "TRUE") ->
 def _independent_metrics(output_dir: Path) -> dict[str, dict[str, float]]:
     """Compute each billing period's metrics from CUR 2.0 columns directly."""
     months = sorted(_cur_invoices(output_dir))
+    # EC2 Spot is ineligible for commitments and its unblended cost (the Spot
+    # rate) is what enters the coverage denominator, as Fargate Spot's does;
+    # its CUR public on-demand column is the higher on-demand rate.
     eligible = _sum_by_month(
         output_dir,
-        "sum(pricing_public_on_demand_cost)",
+        "sum(CASE WHEN line_item_product_code = 'AmazonEC2' "
+        "AND line_item_usage_type LIKE '%SpotUsage%' "
+        "THEN line_item_unblended_cost ELSE pricing_public_on_demand_cost END)",
         "bill_billing_entity = 'AWS' AND line_item_line_item_type IN "
         "('Usage', 'DiscountedUsage', 'SavingsPlanCoveredUsage') "
         "AND line_item_product_code NOT LIKE 'AWSSupport%'",
@@ -743,6 +748,19 @@ def test_savings_plans_document(scenario_runs: Any) -> None:
     assert period["reserved_instances"]["reserved_normalized_unit_hours"] == 0.0
     assert period["reserved_instances"]["coverage_pct"] == 0.0
     assert period["reserved_instances"]["utilization_pct"] is None
+
+
+def test_spot_instances_document(scenario_runs: Any) -> None:
+    run = scenario_runs("spot_instances")
+    document = run.document
+    _assert_document_reconciles(run)
+    period = document["billing_periods"][0]
+    savings = period["savings_plans"]
+    # The plan covers the on-demand baseline, is partly unused, and Spot spend
+    # still keeps coverage below 100%.
+    assert 0.0 < savings["coverage_pct"] < 100.0
+    assert 0.0 < savings["used_usd"] < savings["commitment_usd"]
+    assert period["eligible_on_demand_cost"] > savings["covered_on_demand_cost"]
 
 
 def test_daily_aggregation_and_jobs_give_same_document(scenario_runs: Any, tmp_path: Path) -> None:

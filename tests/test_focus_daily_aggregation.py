@@ -133,6 +133,7 @@ class TestDailyTotalsMatchHourly:
             "teaching/cost_change_detection.yaml",
             "teaching/reserved_instances.yaml",
             "teaching/marketplace.yaml",
+            "teaching/spot_instances.yaml",
         ],
     )
     def test_totals_equal_hourly_per_period_and_resource(
@@ -154,6 +155,7 @@ class TestDailyTotalsMatchHourly:
             "teaching/cost_change_detection.yaml",
             "teaching/reserved_instances.yaml",
             "teaching/marketplace.yaml",
+            "teaching/spot_instances.yaml",
         ],
     )
     def test_rolled_rows_cover_one_utc_day_and_pass_through_is_unchanged(

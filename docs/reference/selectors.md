@@ -2,7 +2,7 @@
 
 # Selector Keys
 
-Every non-tag selector key understood by `_matches_selector` — **79 in total**. A selector is a comma-separated list of `key=value` pairs; a resource must match every pair to be selected.
+Every non-tag selector key understood by `_matches_selector` — **80 in total**. A selector is a comma-separated list of `key=value` pairs; a resource must match every pair to be selected.
 
 ```
 selector: "instance_type=t3.micro,state=running"
@@ -66,6 +66,7 @@ Tag selectors use a separate `tag:<key>=<value>` form and are **not** in this vo
 | `origin_domain` | Cloud Front Distribution |
 | `price_class` | Cloud Front Distribution |
 | `provider` | Bedrock |
+| `purchase_option` | EC2 |
 | `queue_name` | SQS Queue |
 | `rds_state` | RDS |
 | `redshift_state` | Redshift |

@@ -165,6 +165,24 @@ class Observer(ABC):
         """
         ...
 
+    def on_spot_price_change(  # noqa: B027, ARG002 - optional hook, no-op by default
+        self,
+        resource: Resource,
+        timestamp: datetime,
+    ) -> None:
+        """Handle a daily EC2 Spot price re-pricing.
+
+        Called by the FluxDirector when a Spot instance's UTC-day multiplier
+        changes without any state change. CUR 2.0 and FOCUS render from the
+        interval ledger, which the same notification already split; ground
+        truth records a ``state_change`` with cause ``spot_price``.
+
+        Args:
+            resource: The Spot EC2 instance whose price was re-set.
+            timestamp: The simulation time of the UTC day boundary.
+        """
+        ...
+
     def on_demand_rebase(  # noqa: B027, ARG002 - optional hook, no-op by default
         self,
         resource: Resource,

@@ -33,6 +33,7 @@ running them, changing a run from the command line, and the most common edits.
 | `refunds` | no | Refunds billed back against an account and product code (see below) |
 | `tax` | no | Tax applied to the net charge base, per billing entity (see below) |
 | `discount` | no | An EDP or private-pricing discount off every service's public rate (see below) |
+| `spot` | no | Scenario-declared EC2 Spot pricing: discount off on-demand and optional daily variation (see below) |
 | `demand` | no | A realistic demand curve on every non-EC2 service's metered usage (see below) |
 | `support` | no | An AWS Support plan fee billed monthly on AWS charges (see below) |
 | `tagging_policy` | no | Deterministic, messy projection of canonical resource tags, plus tag ground truth (see below) |
@@ -141,6 +142,11 @@ Beyond `hour` and `action`, a `ScriptedEvent` accepts roughly 90 service-specifi
 (`count`, `instance_type`, `volume_type`, `desired_size`, `engine`, …). An unrecognised *field*
 is accepted and warned about rather than rejected, but an unrecognised *action* is a hard error
 — so a misspelled action can never silently do nothing.
+
+`launch_instances` accepts `purchase_option: on_demand | spot` (default `on_demand`), and
+`interrupt_spot_instances` terminates running Spot instances using `count`/`selector` like
+`terminate_instances`. See [`spot`](#spot) for the required pricing block and interruption
+semantics.
 
 Every action, with descriptions: [`reference/actions.md`](reference/actions.md).
 Every selector key: [`reference/selectors.md`](reference/selectors.md).
@@ -290,7 +296,9 @@ baseline:
 A group can pin `availability_zone: us-east-1c` to place all `count` resources in one zone; omit
 it and each resource's zone is derived from its ID (spread across the region, fixed by the seed).
 That key is how you make a zonal RI's zone line up with the estate it covers — see
-[Placement: Availability Zone](#placement-availability-zone).
+[Placement: Availability Zone](#placement-availability-zone). An EC2 group can also set
+`purchase_option: spot` (default `on_demand`; requires the [`spot`](#spot) block and Shared
+tenancy).
 
 ### Only 8 of the 21 services can be baseline resources
 
@@ -744,6 +752,40 @@ totals reconcile.
 A discount is declared, not scripted: no action changes it and it draws nothing from the
 scenario's random seed, so adding one never changes any other row. A discount whose every rate is
 zero is treated as no discount at all, so it produces no empty line items.
+
+## `spot`
+
+EC2 Spot usage is priced from a scenario declaration, **not** from real AWS Spot prices. CURGen's
+bundled price snapshot has no Spot price source, so a scenario that launches Spot instances must
+say how much cheaper than on-demand Spot is. A launch with `purchase_option: spot` and no `spot`
+block is a load error; there is no built-in default discount.
+
+```yaml
+spot:
+  discount_percent: 65            # required, 0 < x < 100, off the on-demand rate
+  instance_types: {m5.large: 70}  # optional per-type discount overrides
+  price_variation_percent: 10     # optional, 0-50, default 0
+```
+
+The Spot rate is the on-demand rate for the same instance type, region, operating system and
+tenancy, multiplied by `1 - discount`. `price_variation_percent` moves that rate once per UTC day
+by a deterministic factor in `[1 - v, 1 + v]` derived from a hash of the scenario seed, region,
+instance type and date. It never draws from the simulation random stream, is capped so Spot stays
+below on-demand, and splits the interval ledger at each UTC day boundary like a demand re-pricing.
+Unknown keys in the block are errors. Spot with `Dedicated` or `Host` tenancy is rejected.
+
+Use it on `launch_instances` events, EC2 `baseline.resources` groups, and pattern/anomaly actions
+with `purchase_option: spot`. Spot instances are never covered by a Reserved Instance or Savings
+Plan, though their spend stays in the coverage denominator (as Fargate Spot does). A declared
+[`discount`](#discount) applies to Spot like any other EC2 usage. `interrupt_spot_instances`
+terminates running Spot instances; selecting an on-demand instance is refused and recorded in
+`manifest.json` diagnostics. Ground-truth records for Spot carry `purchase_option: "spot"`, an
+interrupted instance's records carry `interrupted: true`, and daily re-pricing records use
+`cause: "spot_price"`. CUR uses `SpotUsage:<type>` with an approximate `:SVnnn` operation suffix
+and keeps the public on-demand columns at the on-demand rate; FOCUS uses `PricingCategory: Dynamic`
+at the Spot rate. Partial-hour interruption billing is not modelled: billing stops at the next hour
+boundary. EKS node groups and ECS capacity on Spot are not supported, and interruptions happen only
+through scripted `interrupt_spot_instances` events.
 
 ## `demand`
 
@@ -1205,6 +1247,7 @@ not examples.
 | `teaching/marketplace.yaml` | Hourly and monthly AWS Marketplace subscriptions that a Savings Plan never covers, across a month boundary |
 | `teaching/billing_adjustments.yaml` | Two credits (filtered, expiring, carried across a month), a refund, and AWS plus Marketplace tax |
 | `teaching/edp_discount.yaml` | An EDP discount with a per-service override, applied to usage and a Savings Plan fee but not to Marketplace |
+| `teaching/spot_instances.yaml` | On-demand baseline with a Savings Plan, a Spot fleet with daily price variation, and an interruption plus replacement launch |
 | `teaching/commitment_anomalies.yaml` | Three labelled commitment anomalies: RI expiry, underutilised RI after rightsizing, instance-family drift missing an EC2 Instance SP |
 | `teaching/support_plans.yaml` | Enterprise support on a payer family, with a 5% EDP that nets the support line but not the fee base |
 | `archetypes/saas_startup.yaml` | Baseline + waste + patterns + anomalies + stochastic, all together |

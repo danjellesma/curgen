@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.24
+**Version:** 3.25
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.25 | 2026-12-22 | EC2 Spot instances are simulated, priced from a scenario-declared `spot:` block (no built-in default). CUR 2.0 renders `SpotUsage:<type>` (`Usage`) with the region prefix, an approximate `:SVnnn` operation suffix, the Spot rate in unblended cost/rate and the on-demand rate in `pricing_public_on_demand_cost`/`rate`; `pricing_term` stays `On-Demand`, `pricing_purchase_option` stays null and no product market option is added (AWS's published queries identify Spot by usage type). FOCUS renders Spot with `PricingCategory="Dynamic"` and all cost columns at the Spot rate. Ground truth's EC2 Spot `state_change`/`tag_change` records add `purchase_option: "spot"`, interrupted instances add `interrupted: true`, and a daily Spot re-pricing is a `state_change` with `cause: "spot_price"` that never counts as an anomaly effect. A run without Spot is byte-identical. |
 | 3.24 | 2026-12-22 | Ground truth's `anomalies.json` gains an `observed` object on each anomaly recording what actually happened in the run: `status` (`fired`, `not_fired` or `unattributed`), event counts, `first_change_at`, the measured list-price `cost_delta_per_hour`, `ended_at`, and sorted `resource_ids`, `product_codes`, `services` and `account_ids`. The JSONL stream, CUR, FOCUS and `manifest.json` are unchanged. |
 | 3.23 | 2026-12-22 | Ground truth gains `ground_truth/contract_truth.json` when the run has a contract feature (a discount, credits, refunds, tax, support, Marketplace subscriptions or any commitment). It records the resolved contract objects, every commitment's pricing, and one entry per billing period with the final CUR invoice totals (`billed_invoice` and `billed_by_line_item_type`) and period-level Savings Plan and Reserved Instance utilization and coverage. Percentages are ratios of period sums; inapplicable values are `null` or `[]`. The JSONL stream, CUR, FOCUS and `manifest.json` are unchanged. |
 | 3.22 | 2026-12-19 | CUR 2.0 can replay an open billing period as a restated bill, opt-in via `output.cur.restated_bill.enabled` / `--restated-bill` (off by default). Each period is written as dated executions in AWS Data Exports' create-new delivery layout — `cur2/data/BILLING_PERIOD=YYYY-MM/<YYYYMMDDTHHMMSSZ>-<execution_id>/curgen-cur2-00001.<codec>.parquet` plus a matching manifest that adds `executionId`, `snapshotTime`, `final` and `invoiced`. Snapshots follow a deterministic calendar schedule starting strictly after `max(period_start, sim_start)` (nothing is written before simulation start, and the schedule start instant itself is not emitted), plus a close snapshot and a final snapshot after `post_close_days`; a usage row is visible once `line_item_usage_end_date + lag(product_code) <= snapshotTime` (a flat `late_arrival_lag_hours` of 0–8760 hours, with per-product-code `service_lag_hours` overrides also bounded 0–8760), period-tail rows (credits, refunds, tax and support) appear only from the close snapshot onward, and non-final snapshots carry a null `bill_invoice_id`. The top-level manifest is a latest pointer to the final execution; `cur2_parquet_files` decides per billing period — default-layout periods read as before, while a restated period uses only its latest pointer and raises a clear error instead of globbing snapshots if it is missing — so `curgen query` sees only the final version, which is row-for-row identical to default output. `manifest.json` gains `output.cur.restated_bill` only when enabled; default-off output is byte-identical, and FOCUS output and ground truth are unchanged. |
@@ -140,6 +141,12 @@ Off by default (`--fidelity full`). Turn it on with `--fidelity aggregated` or w
 The schema is **pinned as committed data** in `schemas/cur2_columns.json` and built by `curgen.schemas.cur2_schema()` — it is never hand-derived in code, so that file is the source of truth, not this document. Every column is written to the file, in pinned order; columns CURGen doesn't populate are still present, typed, and `null` (CUR 2.0 consumers expect the full data dictionary, not a subset).
 
 Which columns CURGen populates, and how many, is generated from that pinned file into the [schema reference](reference/schema.md): it lists every column with its type, its scope and its description, so a scope change shows up there rather than in a hand-maintained table here. In outline: cost, rate, usage, resource, pricing, commitment, discount and tag columns are populated; capacity reservations, cost categories, the bundled discount and the `product_fee_*` family are not, and stay typed nulls. The six `product_from_*` / `product_to_*` columns are in scope but carry values only on scenario-declared [inter-AZ transfer](scenarios.md#inter-az-data-transfer) rows. The eleven `split_line_item_*` columns are in scope but carry values only on the opt-in split cost rows, so a default run leaves them null (see [Split cost allocation](#split-cost-allocation-opt-in)).
+
+### EC2 Spot usage
+
+Spot instances use `line_item_usage_type` `SpotUsage:<instance-type>` (with the usual region prefix outside us-east-1) and `line_item_line_item_type` `Usage`. The operation carries AWS's documented `:SVnnn` suffix after the platform code, for example `RunInstances:0010:SV006`; the number is approximate, derived from the Availability Zone letter (`a` = 1). `line_item_unblended_cost` and `line_item_unblended_rate` are at the Spot rate; `pricing_public_on_demand_cost` and `pricing_public_on_demand_rate` stay at the on-demand rate for the same type, OS and tenancy. The description follows AWS's Spot wording (`$0.034 per Spot Linux m5.large Instance Hour`). A daily Spot price change closes one interval at each UTC midnight and opens the next, so CUR rows carry one rate per day and a daily rollup splits on that rate.
+
+`pricing_term` remains `On-Demand`, `pricing_purchase_option` remains null and no product market option is added. AWS's published CUR queries identify Spot from `line_item_usage_type` (`%SpotUsage%` or `%Spot%`), `line_item_product_code = 'AmazonEC2'` and `line_item_line_item_type = 'Usage'`, and compute savings from `pricing_public_on_demand_cost`; none reads `pricing_term`, `pricing_purchase_option` or a product market option for Spot. AWS's documentation does not confirm a Spot value for those fields (see [Limitations](limitations.md#cost-model)). Spot rows are never covered by a Reserved Instance or Savings Plan.
 
 ### Commitment line items
 
@@ -466,6 +473,10 @@ One difference from CUR remains:
 
 - **Granularity is independent.** FOCUS ignores `--fidelity` / `output.cur.aggregation_enabled`. With the default `hourly` granularity every row is one hour. With `daily`, every row whose charge period is one hour is rolled up to its UTC day, including commitment-covered, unused-commitment, hourly recurring-fee and hourly Marketplace rows; rows that are already one-off or longer than an hour pass through unchanged, and a one-time purchase stays one row. Daily totals equal the hourly totals exactly; only the row shape changes.
 
+### Spot pricing
+
+EC2 Spot usage rows carry `PricingCategory="Dynamic"`. The Spot rate is the published market price for this dataset, so `ListUnitPrice`, `ListCost`, `ContractedUnitPrice`, `ContractedCost`, `BilledCost` and `EffectiveCost` are all at the Spot rate (and the `PricingCurrency*` twins match). Spot rows are never covered by a commitment, so their seven `CommitmentDiscount*` columns stay null. A declared discount still nets the billed, contracted and effective figures while `ListCost` stays at the Spot rate.
+
 ### Commitment charges
 
 A commitment-aware run renders up to four row shapes from the same ledger CUR uses:
@@ -660,6 +671,16 @@ adds a `demand` object explaining the re-pricing:
 continue to integrate with the hourly checkpoints. A scripted `update_*` event rebases the
 baseline to its new value; its own `state_change` keeps `cause: "scripted_event"`.
 
+**Spot Price Change Event:** a Spot instance's daily multiplier is re-priced with a
+`state_change` whose state is repeated on both sides and whose `cause` is `"spot_price"`, with the
+new hourly cost delta. It is a normal `state_change` record, never counts as an anomaly effect,
+and carries the Spot keys below.
+
+**EC2 Spot fields:** an EC2 `state_change` or `tag_change` record for a Spot instance adds
+`purchase_option: "spot"`. When the instance was terminated by `interrupt_spot_instances`, its
+`state_change` records also carry `interrupted: true`. Neither key appears on an on-demand
+resource's records, and `interrupted` is absent on a Spot instance terminated normally.
+
 **Hourly Checkpoint:**
 ```json
 {
@@ -710,6 +731,7 @@ Checkpoint totals are pre-discount, pre-adjustment and pre-support. The table sh
 | Charge | `total_on_demand_cost` | `total_amortized_cost` / `total_expected_cost` | `total_billed_cost` |
 |---|---|---|---|
 | On-demand usage | Included at public On-Demand | Included at effective cost | Included |
+| EC2 Spot usage | Included at the Spot rate (same as Fargate Spot) | Included at the Spot rate | Included |
 | RI-covered usage | Included at public On-Demand | Included at amortized effective cost | Excluded (covered rows have no cash) |
 | Savings Plan covered usage | Included at public On-Demand | Included at effective cost | Excluded (covered and negation rows cancel) |
 | RI recurring fee | Excluded | Unused part only (the used part is in the covered usage above) | Included (accrues hourly, billed monthly as `RIFee`) |
@@ -791,7 +813,7 @@ step on the bill.
 | `term` | Committed term, for example `1yr` or `3yr` |
 | `payment_option` | `All Upfront`, `Partial Upfront` or `No Upfront` |
 | `start_time` / `end_time` | ISO 8601 (no `Z`) term bounds |
-| `cause` | Always `scripted_event` for a lifecycle record |
+| `cause` | Always `scripted_event` for a commitment lifecycle record |
 
 Reserved Instance records add `service`, `region`, `instance_type`, `count`, `scope` and
 `offering_class` (`scope` is `Region` or `Availability Zone`; `offering_class` is `standard` or

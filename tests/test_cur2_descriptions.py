@@ -46,6 +46,7 @@ SCENARIOS: tuple[tuple[str, Path], ...] = (
     ("plain", SCENARIO_DIR / "cost_change_detection.yaml"),
     ("reserved_instances", SCENARIO_DIR / "reserved_instances.yaml"),
     ("savings_plans", SCENARIO_DIR / "savings_plans.yaml"),
+    ("spot_instances", SCENARIO_DIR / "spot_instances.yaml"),
 )
 
 #: The generated wording for the unit-test row, pinned so a wording change is

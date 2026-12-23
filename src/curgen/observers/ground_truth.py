@@ -454,6 +454,23 @@ class GroundTruthObserver(Observer):
                 )
             )
         if isinstance(resource, EC2Resource):
+            if resource.purchase_option == "spot":
+                if resource.spot_price_multiplier is None:
+                    return 0.0
+                return sum_line_items(
+                    self.pricing_loader.price_ec2(
+                        service="ec2",
+                        region=resource.region,
+                        instance_type=resource.instance_type,
+                        operating_system=resource.operating_system,
+                        tenancy=resource.tenancy,
+                        purchase_option="spot",
+                        spot_price_multiplier=resource.spot_price_multiplier,
+                        availability_zone=resolve_availability_zone(
+                            resource.id, resource.region, resource.availability_zone
+                        ),
+                    )
+                )
             return sum_line_items(
                 self.pricing_loader.price_ec2(
                     service="ec2",
@@ -1075,6 +1092,7 @@ class GroundTruthObserver(Observer):
                         is_spot=(item.product_attributes.get("spot") == "True")
                         or ("Spot" in item.usage_type),
                         interval_idx=-1,
+                        public_on_demand_rate=Decimal(str(item.on_demand_rate)),
                     )
                 )
         return rows
@@ -1350,6 +1368,25 @@ class GroundTruthObserver(Observer):
         self._refresh_demand_variation(resource)
         self._record_state_change(resource, old_state, new_state, timestamp, cause="scripted_event")
 
+    def on_spot_price_change(self, resource: Resource, timestamp: datetime) -> None:
+        """Record a daily Spot re-pricing as a ``state_change`` with cause ``spot_price``.
+
+        The resource's state did not change; only its hourly rate moved. The
+        record keeps the delta stream reconcilable with the hourly checkpoints
+        and is never treated as an anomaly effect.
+
+        Args:
+            resource: The Spot EC2 instance whose rate multiplier changed.
+            timestamp: The UTC day boundary timestamp.
+        """
+        self._record_state_change(
+            resource,
+            resource.state,
+            resource.state,
+            timestamp,
+            cause="spot_price",
+        )
+
     def on_demand_change(
         self,
         resource: Resource,
@@ -1444,7 +1481,7 @@ class GroundTruthObserver(Observer):
         self._ensure_file_for_date(timestamp)
 
         cost_delta = self._billed_cost_delta(resource, known_cost_now=known_cost_now)
-        if cause != "demand":
+        if cause not in ("demand", "spot_price"):
             self._track_anomaly_state_change(resource, timestamp, cost_delta)
 
         record: dict[str, object] = {
@@ -1461,6 +1498,10 @@ class GroundTruthObserver(Observer):
         # Add instance_type for EC2 resources
         if isinstance(resource, EC2Resource):
             record["instance_type"] = resource.instance_type
+            if resource.purchase_option == "spot":
+                record["purchase_option"] = "spot"
+                if resource.interrupted:
+                    record["interrupted"] = True
 
         # Add lb_type for ELB resources
         if isinstance(resource, ELBResource):
@@ -1793,6 +1834,8 @@ class GroundTruthObserver(Observer):
         # Add instance_type for EC2 resources
         if isinstance(resource, EC2Resource):
             record["instance_type"] = resource.instance_type
+            if resource.purchase_option == "spot":
+                record["purchase_option"] = "spot"
 
         self._write_record(record)
         self.changes_this_hour += 1

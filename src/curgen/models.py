@@ -5,6 +5,7 @@ simulation engine. All models use Pydantic v2 for validation and serialization.
 """
 
 from datetime import datetime
+from decimal import Decimal
 from enum import StrEnum
 from typing import Literal, Self
 
@@ -163,6 +164,25 @@ class EC2Resource(Resource):
     tenancy: str = Field(
         default="Shared",
         description="EC2 tenancy (Shared, Dedicated, Host)",
+    )
+    purchase_option: str = Field(
+        default="on_demand",
+        description="EC2 purchase option (on_demand or spot)",
+    )
+    spot_price_multiplier: Decimal | None = Field(
+        default=None,
+        description=(
+            "Spot rate multiplier applied to the on-demand rate, fixed for one UTC day. "
+            "None for on-demand instances."
+        ),
+    )
+    spot_price_day: str | None = Field(
+        default=None,
+        description="UTC date (YYYY-MM-DD) spot_price_multiplier was computed for",
+    )
+    interrupted: bool = Field(
+        default=False,
+        description="True once a Spot instance was terminated by an interruption event",
     )
     launch_time: datetime = Field(..., description="Instance launch timestamp")
     state_transitions: list[StateTransition] = Field(

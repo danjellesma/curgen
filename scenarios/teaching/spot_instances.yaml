@@ -1,0 +1,93 @@
+# EC2 Spot Teaching Scenario
+#
+# Purpose: show EC2 Spot instances alongside an on-demand baseline and a
+# Savings Plan -- SpotUsage line items, the on-demand rate kept in the CUR
+# public-cost columns, deterministic daily Spot price movement, and an
+# interruption followed by a replacement launch.
+#
+# The Spot discount is declared by this scenario, not read from an AWS price
+# list: CURGen has no published Spot price source. `price_variation_percent`
+# moves the Spot rate once per UTC day, so hours 24 and 48 show new rates.
+#
+# What this scenario teaches:
+#   1. Spot usage bills under `SpotUsage:m5.large` at the declared discount
+#      (70% off m5.large, 65% otherwise) while public on-demand columns stay
+#      at the on-demand rate.
+#   2. The Savings Plan covers the on-demand baseline only; Spot rows are never
+#      eligible for a Reserved Instance or Savings Plan. Spot spend still
+#      counts in the coverage denominator, as it does for Fargate Spot.
+#   3. An interruption (`interrupt_spot_instances`) terminates two running Spot
+#      instances; two replacements launch later. The answer key marks the
+#      interrupted records `interrupted: true` and every Spot record
+#      `purchase_option: "spot"`.
+#   4. Partial-hour interruption billing is not modelled: billing stops at the
+#      next hour boundary like any other termination.
+#
+# On-demand reference in us-east-1: m5.large = $0.096/hr.
+
+scenario_name: "EC2 Spot Instances"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 72  # 3 days
+  accounts:
+    - id: "123456789012"
+      name: "Production"
+      regions:
+        - "us-east-1"
+
+spot:
+  discount_percent: 65
+  instance_types:
+    m5.large: 70
+  price_variation_percent: 10
+
+baseline:
+  resources:
+    - service: ec2
+      count: 2
+      instance_type: m5.large
+      operating_system: Linux
+      tenancy: Shared
+      purchase_option: on_demand
+      tags:
+        role: baseline
+
+commitments:
+  - type: savings_plan
+    name: "baseline-compute-sp"
+    offering_type: "ComputeSavingsPlans"
+    hourly_commitment: "0.25"
+    term: "1yr"
+    payment_option: "No Upfront"
+    owner_account_id: "123456789012"
+    discount_rate: "0.30"
+    tags:
+      Commitment: "baseline-sp"
+
+scripted_events:
+  # Launch a six-instance Spot fleet; its rates move at each UTC day boundary.
+  - hour: 0
+    action: launch_instances
+    count: 6
+    instance_type: m5.large
+    purchase_option: spot
+    tags:
+      role: spot
+
+  # Interrupt two running Spot instances and replace them six hours later.
+  - hour: 30
+    action: interrupt_spot_instances
+    count: 2
+    selector: "tag:role=spot"
+
+  - hour: 36
+    action: launch_instances
+    count: 2
+    instance_type: m5.large
+    purchase_option: spot
+    tags:
+      role: spot-replacement

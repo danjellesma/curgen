@@ -195,6 +195,8 @@ _DEFAULT_SERVICE_PROVIDER = "AWS"
 _DEFAULT_HOST_PROVIDER = _DEFAULT_SERVICE_PROVIDER
 #: FOCUS ``PricingCategory`` for on-demand list pricing.
 _DEFAULT_PRICING_CATEGORY = "Standard"
+#: FOCUS ``PricingCategory`` for Spot pricing (the published market price).
+_PRICING_CATEGORY_DYNAMIC = "Dynamic"
 #: FOCUS ``SubAccountType`` display value. CURGen's sub accounts are AWS
 #: accounts, not projects or folders, so one consistent label is correct.
 _DEFAULT_SUB_ACCOUNT_TYPE = "Account"
@@ -489,6 +491,7 @@ _INTERVAL_USAGE_DTYPE: dict[str, Any] = {
     "sku_price_id": pl.String,
     "sku_details": pl.String,
     "interval_idx": pl.Int64,
+    "is_spot": pl.Boolean,
 }
 
 
@@ -557,6 +560,7 @@ class _IntervalUsage:
     sku_details: str
     interval_idx: int
     availability_zone_pin: str | None = None
+    is_spot: bool = False
 
 
 def _ensure_utc(timestamp: datetime) -> datetime:
@@ -783,6 +787,10 @@ def _interval_usage_items(
                 sku_details=_sku_price_details(sku_meter, item.product_attributes),
                 interval_idx=interval_idx,
                 availability_zone_pin=interval.availability_zone,
+                is_spot=(
+                    meta.product_code == "AmazonEC2"
+                    and item.product_attributes.get("spot") == "True"
+                ),
             )
         )
     return items
@@ -1055,7 +1063,10 @@ def _build_focus_table(
         "InvoiceIssuerName": [_DEFAULT_INVOICE_ISSUER] * n,
         "ListCost": costs,
         "ListUnitPrice": rates,
-        "PricingCategory": [_DEFAULT_PRICING_CATEGORY] * n,
+        "PricingCategory": [
+            _PRICING_CATEGORY_DYNAMIC if is_spot else _DEFAULT_PRICING_CATEGORY
+            for is_spot in hourly["is_spot"].to_list()
+        ],
         "PricingCurrency": [_DEFAULT_CURRENCY] * n,
         "PricingCurrencyContractedUnitPrice": rates,
         "PricingCurrencyEffectiveCost": costs,
@@ -1845,9 +1856,14 @@ def _usage_row_values(
     service = focus_service_info(row.product_code)
     region = row.region or None
     unit = focus_unit(row.pricing_unit)
-    identity = context.sku_identity(row.interval_idx, unit, row.public_on_demand_rate)
+    ec2_spot = row.is_spot and row.product_code == "AmazonEC2"
+    # Spot's published market price is its own rate; every cost metric is at
+    # that price. Other rows keep the public on-demand rate on List/Contracted.
+    list_rate = row.unblended_rate if ec2_spot else row.public_on_demand_rate
+    list_cost = row.unblended_cost if ec2_spot else row.public_on_demand_cost
+    identity = context.sku_identity(row.interval_idx, unit, list_rate)
     sku = (
-        _sku_columns(identity, region=region, unit=unit, rate=row.public_on_demand_rate)
+        _sku_columns(identity, region=region, unit=unit, rate=list_rate)
         if identity is not None
         else {"SkuId": None, "SkuMeter": None, "SkuPriceDetails": None, "SkuPriceId": None}
     )
@@ -1888,17 +1904,19 @@ def _usage_row_values(
         "ConsumedQuantity": _quantize(row.quantity),
         "PricingCurrencyEffectiveCost": _quantize(row.effective_cost),
         "EffectiveCost": _quantize(row.effective_cost),
-        "PricingCurrencyListUnitPrice": _quantize(row.public_on_demand_rate),
-        "ListUnitPrice": _quantize(row.public_on_demand_rate),
-        "ListCost": _quantize(row.public_on_demand_cost),
-        "PricingCurrencyContractedUnitPrice": _quantize(row.public_on_demand_rate),
-        "ContractedUnitPrice": _quantize(row.public_on_demand_rate),
-        "ContractedCost": _quantize(row.public_on_demand_cost),
+        "PricingCurrencyListUnitPrice": _quantize(list_rate),
+        "ListUnitPrice": _quantize(list_rate),
+        "ListCost": _quantize(list_cost),
+        "PricingCurrencyContractedUnitPrice": _quantize(list_rate),
+        "ContractedUnitPrice": _quantize(list_rate),
+        "ContractedCost": _quantize(list_cost),
         "BilledCost": _ZERO_COST,
     }
     if not covered:
         # Uncovered usage is billed at the public rate: every metric agrees.
-        values["PricingCategory"] = _DEFAULT_PRICING_CATEGORY
+        values["PricingCategory"] = (
+            _PRICING_CATEGORY_DYNAMIC if ec2_spot else _DEFAULT_PRICING_CATEGORY
+        )
         values["BilledCost"] = _quantize(row.unblended_cost)
         return values
 

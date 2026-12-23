@@ -244,7 +244,9 @@ def _build_summary(
         if row.line_item_type == "SavingsPlanCoveredUsage"
     )
     uncovered = _add(
-        row.public_on_demand_cost for row in allocated_rows if row.line_item_type == "Usage"
+        row.unblended_cost if row.is_spot else row.public_on_demand_cost
+        for row in allocated_rows
+        if row.line_item_type == "Usage"
     )
 
     unused_ri_fees = _add(

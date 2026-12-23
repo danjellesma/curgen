@@ -268,6 +268,7 @@ def _row_from_meta(
         multi_az=multi_az,
         is_spot=(item.product_attributes.get("spot") == "True") or ("Spot" in item.usage_type),
         interval_idx=interval_idx,
+        public_on_demand_rate=_as_float_decimal(item.on_demand_rate),
     )
 
 

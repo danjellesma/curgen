@@ -10,14 +10,17 @@ etc.) set up in FluxDirector.__init__.
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 import simpy
 
+from curgen.billing_interval import is_billable
 from curgen.models import (
     EC2Resource,
     ResourceState,
 )
+from curgen.spot import utc_date
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -46,6 +49,7 @@ class EC2DirectorMixin(DirectorCoreMixin):
         tags: dict[str, str] | None = None,
         operating_system: str = "Linux",
         tenancy: str = "Shared",
+        purchase_option: str = "on_demand",
     ) -> str:
         """Launch a new EC2 instance.
 
@@ -59,12 +63,34 @@ class EC2DirectorMixin(DirectorCoreMixin):
             tags: Optional tags to apply to the instance.
             operating_system: EC2 operating system (Linux, Windows, RHEL, SUSE).
             tenancy: EC2 tenancy (Shared, Dedicated, Host).
+            purchase_option: ``on_demand`` (default) or ``spot``. Spot needs a
+                top-level ``spot:`` block and Shared tenancy.
 
         Returns:
             The resource ID of the newly launched instance.
         """
+        if purchase_option not in ("on_demand", "spot"):
+            raise ValueError(
+                f"Invalid purchase_option {purchase_option!r}; expected 'on_demand' or 'spot'"
+            )
         resource_id = self._generate_resource_id()
         current_time = self._get_simulation_time()
+        spot_day: str | None = None
+        spot_multiplier = None
+        if purchase_option == "spot":
+            if self.scenario.spot is None:
+                raise ValueError(
+                    "Spot EC2 usage requires a top-level spot block declaring its discount"
+                )
+            if tenancy != "Shared":
+                raise ValueError(
+                    f"Spot instances require Shared tenancy; {tenancy!r} is not supported"
+                )
+            day = utc_date(current_time)
+            spot_day = day.isoformat()
+            spot_multiplier = self.scenario.spot.price_multiplier(
+                self.scenario.seed, region, instance_type, day
+            )
 
         # Create the instance in PENDING state
         resource = EC2Resource(
@@ -78,6 +104,9 @@ class EC2DirectorMixin(DirectorCoreMixin):
             instance_type=instance_type,
             operating_system=operating_system,
             tenancy=tenancy,
+            purchase_option=purchase_option,
+            spot_price_multiplier=spot_multiplier,
+            spot_price_day=spot_day,
             launch_time=current_time,
         )
 
@@ -130,6 +159,86 @@ class EC2DirectorMixin(DirectorCoreMixin):
 
         self.world.update_resource_state(resource_id, ResourceState.RUNNING, current_time)
         self._notify_state_change(resource, old_state, ResourceState.RUNNING, current_time)
+
+    def interrupt_spot_instance(self, resource_id: str) -> bool:
+        """Terminate a running Spot instance as a Spot interruption.
+
+        Only running Spot instances can be interrupted; an on-demand instance,
+        a non-running Spot instance or an unknown ID is refused (returns
+        ``False``). AWS's partial-hour billing rules for interruptions are not
+        modelled: billing stops at the next hour boundary like any other
+        termination.
+
+        Args:
+            resource_id: The ID of the instance to interrupt.
+
+        Returns:
+            True if interruption was initiated, False otherwise.
+        """
+        resource = self.world.get_resource(resource_id)
+        if resource is None:
+            logger.warning("interrupt_spot_instance: resource %s not found", resource_id)
+            return False
+        if not isinstance(resource, EC2Resource):
+            logger.warning(
+                "interrupt_spot_instance: resource %s is %s, expected EC2Resource",
+                resource_id,
+                type(resource).__name__,
+            )
+            return False
+        if resource.purchase_option != "spot":
+            logger.warning(
+                "interrupt_spot_instance: resource %s is not a Spot instance", resource_id
+            )
+            return False
+        if resource.state != ResourceState.RUNNING:
+            logger.warning(
+                "interrupt_spot_instance: resource %s in state %s, expected RUNNING",
+                resource_id,
+                resource.state,
+            )
+            return False
+        resource.interrupted = True
+        return self.terminate_instance(resource_id)
+
+    def _apply_spot_prices(self, timestamp: datetime) -> None:
+        """Re-price every Spot instance for the UTC day containing ``timestamp``.
+
+        Runs every hour tick but does its work once per UTC day; an instance
+        launched later that day is priced for it at launch. A changed billable rate splits the interval ledger and emits
+        a ground-truth re-pricing with cause ``spot_price``; a non-billable
+        instance's new multiplier is stored silently for when it next runs.
+
+        Args:
+            timestamp: The current simulation time.
+        """
+        if self.scenario.spot is None:
+            return
+        day = utc_date(timestamp)
+        day_key = day.isoformat()
+        if self._spot_price_day == day_key:
+            return
+        self._spot_price_day = day_key
+        for resource_id in sorted(self.world.resources):
+            resource = self.world.resources[resource_id]
+            if not isinstance(resource, EC2Resource):
+                continue
+            if resource.purchase_option != "spot":
+                continue
+            if resource.spot_price_day == day_key:
+                continue
+            multiplier = self.scenario.spot.price_multiplier(
+                self.scenario.seed, resource.region, resource.instance_type, day
+            )
+            previous = resource.spot_price_multiplier
+            resource.spot_price_multiplier = multiplier
+            resource.spot_price_day = day_key
+            if (
+                previous != multiplier
+                and is_billable(resource=resource)
+                and not self._suppress_notifications
+            ):
+                self._notify_spot_price_change(resource, timestamp)
 
     def terminate_instance(self, resource_id: str) -> bool:
         """Terminate an EC2 instance.
@@ -315,6 +424,13 @@ class EC2DirectorMixin(DirectorCoreMixin):
 
         # Update instance type
         resource.instance_type = new_instance_type
+        if resource.purchase_option == "spot" and self.scenario.spot is not None:
+            # The discount and the day's price both depend on the type.
+            day = utc_date(current_time)
+            resource.spot_price_multiplier = self.scenario.spot.price_multiplier(
+                self.scenario.seed, resource.region, new_instance_type, day
+            )
+            resource.spot_price_day = day.isoformat()
         self._record_billing_change(resource, current_time)
 
         # Notify observers of the modification (STOPPED -> STOPPED transition)

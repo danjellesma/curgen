@@ -47,6 +47,7 @@ VALID_SELECTOR_KEYS: frozenset[str] = frozenset(
         "instance_type",
         "operating_system",
         "tenancy",
+        "purchase_option",
         "state",
         "resource_type",
         # ELB
@@ -244,6 +245,11 @@ def _matches_selector(resource: Resource, selector_key: str, selector_value: str
     if selector_key == "tenancy":
         if isinstance(resource, EC2Resource):
             return resource.tenancy == selector_value
+        return False
+
+    if selector_key == "purchase_option":
+        if isinstance(resource, EC2Resource):
+            return resource.purchase_option == selector_value
         return False
 
     if selector_key == "state":

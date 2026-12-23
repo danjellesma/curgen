@@ -94,6 +94,20 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
         )
 
     if isinstance(resource, EC2Resource):
+        if resource.purchase_option == "spot":
+            # Spot keys append the purchase option and the day's rate
+            # multiplier, so a daily price change splits the interval exactly
+            # like a demand re-pricing. On-demand keys keep their six slots.
+            return (
+                resource.state,
+                resource.account_id,
+                resource.region,
+                resource.instance_type,
+                resource.operating_system,
+                resource.tenancy,
+                "spot",
+                str(resource.spot_price_multiplier),
+            )
         return (
             resource.state,
             resource.account_id,

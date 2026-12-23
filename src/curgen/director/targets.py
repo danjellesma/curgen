@@ -47,6 +47,7 @@ ACTION_TARGET_TYPES: dict[str, type[Resource] | None] = {
     "modify_tags": None,
     # EC2
     "terminate_instances": EC2Resource,
+    "interrupt_spot_instances": EC2Resource,
     "stop_instances": EC2Resource,
     "start_instances": EC2Resource,
     "modify_instance_type": EC2Resource,

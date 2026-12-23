@@ -562,8 +562,8 @@ def _interval_usage_items(
             # Commitment allocation (later WPs) will override these per row.
             line_item_type=_DEFAULT_LINE_ITEM_TYPE,
             pricing_term=_DEFAULT_PRICING_TERM,
-            public_on_demand_cost=float(item.cost),
-            public_on_demand_rate=float(item.rate),
+            public_on_demand_cost=float(item.public_on_demand_cost),
+            public_on_demand_rate=float(item.on_demand_rate),
             discount_rate=discount_rate,
             service=interval.resource_type,
             is_spot=(item.product_attributes.get("spot") == "True") or ("Spot" in item.usage_type),
@@ -2563,7 +2563,7 @@ def _allocated_row_dict(row: AllocatedUsageRow, meta: _ProductMeta) -> dict[str,
         "public_on_demand_cost": float(row.public_on_demand_cost),
         "public_on_demand_rate": float(row.public_on_demand_rate),
         "service": row.service,
-        "is_spot": False,
+        "is_spot": row.is_spot,
         "usage_start": row.usage_start,
         "usage_end": row.usage_end,
         "availability_zone": row.availability_zone,
@@ -3057,7 +3057,7 @@ def _hourly_usage_rows(
                 usage_type=record["usage_type"],
                 operation=record["operation"],
                 quantity=Decimal(str(record["quantity"])),
-                od_rate=Decimal(str(record["public_on_demand_rate"])),
+                od_rate=Decimal(str(record["rate"])),
                 pricing_unit=record["pricing_unit"],
                 instance_type=instance_type_from_usage_type(
                     service, record["usage_type"], record["instance_type"]
@@ -3068,6 +3068,7 @@ def _hourly_usage_rows(
                 multi_az=multi_az_by_interval.get(interval_idx, False),
                 is_spot=is_spot_by_interval.get(interval_idx, False),
                 interval_idx=interval_idx,
+                public_on_demand_rate=Decimal(str(record["public_on_demand_rate"])),
             )
         )
     return rows

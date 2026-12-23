@@ -247,9 +247,13 @@ _API_GATEWAY_WORDINGS: Final[dict[str, tuple[int, str]]] = {
 }
 
 
+_SPOT_OPERATION_SUFFIX: Final[re.Pattern[str]] = re.compile(r":SV\d{3}$")
+
+
 def _ec2_os(operation: str) -> str:
     """Return the operating system name for an EC2 instance-hour operation."""
-    return _EC2_OS_NAMES.get(operation, "Linux")
+    base = _SPOT_OPERATION_SUFFIX.sub("", operation)
+    return _EC2_OS_NAMES.get(base, "Linux")
 
 
 def _ebs_volume_type(base: str, prefix: str) -> str | None:

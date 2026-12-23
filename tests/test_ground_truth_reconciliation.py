@@ -88,6 +88,7 @@ SCENARIOS = [
     "teaching/multi_region.yaml",
     "teaching/short_lived_resources.yaml",
     "teaching/simple_lifecycle.yaml",
+    "teaching/spot_instances.yaml",
     "teaching/stochastic_ec2.yaml",
     "teaching/stochastic_simple.yaml",
     "scale/large_multi_service.yaml",
