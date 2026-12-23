@@ -35,6 +35,11 @@ from curgen.director.core import DirectorCoreMixin
 
 logger = logging.getLogger(__name__)
 
+#: Seconds between a scripted ECS service scale-up and the pending tasks starting.
+#: Fixed on purpose: drawing from ``self.world.random`` here would shift the
+#: scenario's random stream and change unrelated output.
+_ECS_SCALE_UP_DELAY_SECONDS = 20
+
 
 class ECSDirectorMixin(DirectorCoreMixin):
     # ========== ECS Cluster Methods ==========
@@ -288,7 +293,11 @@ class ECSDirectorMixin(DirectorCoreMixin):
         return service_arn
 
     def _transition_ecs_service_tasks_running(
-        self, resource_id: str, delay_seconds: int
+        self,
+        resource_id: str,
+        delay_seconds: int,
+        *,
+        rebase_running_count: bool = False,
     ) -> Generator[simpy.Event]:
         """SimPy process to mark ECS service tasks as running."""
         yield self.env.timeout(delay_seconds)
@@ -301,9 +310,21 @@ class ECSDirectorMixin(DirectorCoreMixin):
             return
 
         if resource.ecs_service_state != ECSServiceState.ACTIVE:
-            logger.warning(
-                "Resource %s in unexpected state %s", resource_id, resource.ecs_service_state
+            # A delete or a previous lifecycle transition can land while tasks are
+            # still pending; nothing is left to promote and this is a normal race,
+            # not an unexpected state worth a warning.
+            logger.debug(
+                "Resource %s in state %s, skipping task promotion",
+                resource_id,
+                resource.ecs_service_state,
             )
+            return
+
+        if resource.running_count >= resource.desired_count:
+            # A stale timer: an earlier timer, a scale-down or a scripted update
+            # already left nothing pending. Do not emit a duplicate billing
+            # change or a spurious observer notification.
+            resource.pending_count = 0
             return
 
         current_time = self._get_simulation_time()
@@ -316,6 +337,11 @@ class ECSDirectorMixin(DirectorCoreMixin):
         # the entire unreconciled cost in production_realistic_full.
         resource.running_count = resource.desired_count
         resource.pending_count = 0
+        if rebase_running_count:
+            # A scale-up promoted running_count to the new desired_count. The
+            # demand process must adopt that as the new running baseline or it
+            # would pull the service back toward the pre-scale size.
+            self._demand_rebase(resource, "running_count")
         self._record_billing_change(resource, current_time)
         self._notify_state_change(resource, old_state, old_state, current_time)
 
@@ -406,15 +432,19 @@ class ECSDirectorMixin(DirectorCoreMixin):
 
         if desired_count is not None:
             old_count = resource.desired_count
+            scaled_up = desired_count > old_count
             resource.desired_count = desired_count
-            if desired_count > old_count:
-                resource.pending_count = desired_count - resource.running_count
+            if scaled_up:
+                resource.pending_count = max(desired_count - resource.running_count, 0)
             else:
                 resource.running_count = min(resource.running_count, desired_count)
+                resource.pending_count = max(desired_count - resource.running_count, 0)
             rebased = ["desired_count"]
             if resource.running_count == desired_count:
                 rebased.append("running_count")
             self._demand_rebase(resource, *rebased)
+        else:
+            scaled_up = False
 
         self._record_billing_change(resource, current_time)
 
@@ -427,6 +457,16 @@ class ECSDirectorMixin(DirectorCoreMixin):
 
         old_tags = dict(resource.tags)
         self._notify_tag_change(resource, old_tags, resource.tags, current_time)
+
+        if scaled_up:
+            # Start scaling the extra pending tasks immediately, but let them come
+            # up after a short fixed delay. Using a fixed delay (rather than
+            # world.random) keeps the scenario's random stream unchanged.
+            self.env.process(
+                self._transition_ecs_service_tasks_running(
+                    resource_id, _ECS_SCALE_UP_DELAY_SECONDS, rebase_running_count=True
+                )
+            )
 
         return True
 
