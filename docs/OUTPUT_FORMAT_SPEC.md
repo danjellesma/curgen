@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.22
+**Version:** 3.23
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.23 | 2026-12-22 | Ground truth gains `ground_truth/contract_truth.json` when the run has a contract feature (a discount, credits, refunds, tax, support, Marketplace subscriptions or any commitment). It records the resolved contract objects, every commitment's pricing, and one entry per billing period with the final CUR invoice totals (`billed_invoice` and `billed_by_line_item_type`) and period-level Savings Plan and Reserved Instance utilization and coverage. Percentages are ratios of period sums; inapplicable values are `null` or `[]`. The JSONL stream, CUR, FOCUS and `manifest.json` are unchanged. |
 | 3.22 | 2026-12-19 | CUR 2.0 can replay an open billing period as a restated bill, opt-in via `output.cur.restated_bill.enabled` / `--restated-bill` (off by default). Each period is written as dated executions in AWS Data Exports' create-new delivery layout — `cur2/data/BILLING_PERIOD=YYYY-MM/<YYYYMMDDTHHMMSSZ>-<execution_id>/curgen-cur2-00001.<codec>.parquet` plus a matching manifest that adds `executionId`, `snapshotTime`, `final` and `invoiced`. Snapshots follow a deterministic calendar schedule starting strictly after `max(period_start, sim_start)` (nothing is written before simulation start, and the schedule start instant itself is not emitted), plus a close snapshot and a final snapshot after `post_close_days`; a usage row is visible once `line_item_usage_end_date + lag(product_code) <= snapshotTime` (a flat `late_arrival_lag_hours` of 0–8760 hours, with per-product-code `service_lag_hours` overrides also bounded 0–8760), period-tail rows (credits, refunds, tax and support) appear only from the close snapshot onward, and non-final snapshots carry a null `bill_invoice_id`. The top-level manifest is a latest pointer to the final execution; `cur2_parquet_files` decides per billing period — default-layout periods read as before, while a restated period uses only its latest pointer and raises a clear error instead of globbing snapshots if it is missing — so `curgen query` sees only the final version, which is row-for-row identical to default output. `manifest.json` gains `output.cur.restated_bill` only when enabled; default-off output is byte-identical, and FOCUS output and ground truth are unchanged. |
 | 3.21 | 2026-12-16 | Ground truth distinguishes normal demand variation from real cost changes. A `state_change` record with `cause: "demand"` now carries a `demand` object (the applied multiplier, each metered attribute's baseline and value, and the resource's hourly list cost at baseline versus current attributes). Every `hourly_checkpoint` gains `demand_variation_cost`, the sum across billable resources of the current-minus-baseline list cost, so `total_expected_cost - demand_variation_cost` is the baseline-demand bill. It is `0.0` when demand is disabled or nothing varies. Existing fields and record order are unchanged. |
 | 3.20 | 2026-12-13 | AWS Support plan fees are simulated, opt-in via a scenario `support:` block. CUR 2.0 emits one `Usage` line per billing period (`AWSSupportDeveloper` / `AWSSupportBusiness` / `AWSSupportEnterprise`, usage type `Dollar`), computed from the period's gross AWS charges with the plan minimum; a declared EDP or private-rate discount nets the support line without changing the fee base. Ground truth adds the `support_charge` record type. FOCUS output is unchanged and does not include support. A run without a `support:` block is byte-identical. |
@@ -64,7 +65,8 @@ so successive runs accumulate side by side. Every path in this document, and the
 ├── ground_truth/                      # unless --no-ground-truth
 │   ├── ground_truth_{YYYY-MM-DD}.jsonl
 │   ├── anomalies.json                 # only when the scenario defines `anomalies`
-│   └── tag_truth.json                 # only when the scenario declares tagging_policy
+│   ├── tag_truth.json                 # only when the scenario declares tagging_policy
+│   └── contract_truth.json            # only when the run has a contract feature
 └── manifest.json                      # always written
 ```
 
@@ -702,6 +704,32 @@ When the commitment ledger is non-empty, a checkpoint gains eight cost and cover
 
 In that case `total_expected_cost == total_amortized_cost`, and `cost_delta_from_previous_hour` is an amortized-cost delta rather than a change in list price. With no commitments the six original fields and the plain On-Demand total are unchanged.
 
+Checkpoint totals are pre-discount, pre-adjustment and pre-support. The table shows which charges each cost total includes; `total_on_demand_cost`, `total_amortized_cost` and `total_billed_cost` exist only when the commitment ledger is non-empty, while `total_expected_cost` and `marketplace_cost` exist in both paths. They are not invoice totals: use `billing_periods[].billed_invoice` in [`contract_truth.json`](#contract-truth-contract_truthjson) for the invoice.
+
+| Charge | `total_on_demand_cost` | `total_amortized_cost` / `total_expected_cost` | `total_billed_cost` |
+|---|---|---|---|
+| On-demand usage | Included at public On-Demand | Included at effective cost | Included |
+| RI-covered usage | Included at public On-Demand | Included at amortized effective cost | Excluded (covered rows have no cash) |
+| Savings Plan covered usage | Included at public On-Demand | Included at effective cost | Excluded (covered and negation rows cancel) |
+| RI recurring fee | Excluded | Unused part only (the used part is in the covered usage above) | Included (accrues hourly, billed monthly as `RIFee`) |
+| Savings Plan recurring fee | Excluded | Unused part only (the used part is in the covered usage above) | Included (hourly recurring cash; an upfront portion is billed only as the purchase fee) |
+| Amortized upfront fees | Excluded | Unused part only (the used part is in the covered usage above) | Excluded |
+| One-off upfront purchase fees (`Fee`, `SavingsPlanUpfrontFee`) | Excluded | Excluded (their amortization is included) | Included in the purchase hour |
+| Marketplace hourly fees | Included | Included | Included |
+| Marketplace monthly fees | Excluded | Excluded | Excluded (emitted as a `marketplace_charge` event and a CUR `Fee` row) |
+| EDP / private-pricing discount | Excluded (pre-discount) | Excluded (pre-discount) | Excluded (pre-discount) |
+| Credits, refunds and tax | Excluded | Excluded | Excluded |
+| AWS Support plan fee | Excluded | Excluded | Excluded |
+
+Hour 0 can be a pre-usage snapshot when resources are created by scripted events at hour 0
+(for example `consolidated_billing`): `active_resources` counts them, cost is `0.0`, and the first
+billable hour is hour 1. Baseline resources bill from hour 0.
+
+`commitment_savings` can be negative in a Savings Plan's first hour: the amortized commitment
+(unused commitment and any upfront amortization) can exceed the public On-Demand cost the plan
+covered in that hour. It is still `total_on_demand_cost - total_amortized_cost`, and the
+Marketplace hourly fee cancels out of both sides.
+
 A checkpoint at hour *H* reports the delta of the hour that just closed, so an event scripted at
 hour *H-1* first appears in the checkpoint at *H*. `cost_delta` on a state change is non-zero
 only when the transition crosses the billable boundary (non-billable → billable, or the reverse);
@@ -935,6 +963,132 @@ mid-run is reflected in the final `canonical_tags`. When the bill's tags differ 
 `true_allocation`, `projected` records whether the cause was an untagged resource, a dropped required
 key, a variant spelling or a case change.
 
+### Contract truth (`contract_truth.json`)
+
+When ground truth is enabled and the run has at least one contract feature — a `discount`, `credits`, `refunds`, `tax`, a `support` plan, `marketplace_subscriptions`, or any commitment in the ledger (including one purchased by a scripted event) — `GroundTruthObserver.finalize()` writes `ground_truth/contract_truth.json`. Otherwise none is written. With `--no-ground-truth` or `output.ground_truth_enabled: false` no observer runs, so the file is not written. The JSONL stream, CUR 2.0, FOCUS and `manifest.json` are unchanged.
+
+**Path Pattern**
+```
+ground_truth/contract_truth.json
+```
+
+**File Format**
+- **Format:** JSON (UTF-8, two-space indent)
+- **Compression:** None
+
+The file is a factual record, deterministic for the same scenario and seed. Timestamps are UTC ISO 8601 with a trailing `Z`. Every top-level key is always present; an inapplicable value is `null` or `[]`. It never contains savings estimates or recommendations.
+
+```json
+{
+  "schema_version": 1,
+  "currency": "USD",
+  "discount": {
+    "kind": "edp",
+    "line_item_type": "EdpDiscount",
+    "description": "Enterprise Discount Program discount",
+    "default_rate": 0.06,
+    "service_rates": {"ebs": 0.0, "ec2": 0.1},
+    "include_marketplace": false,
+    "exempt_line_item_types": ["SavingsPlanCoveredUsage", "SavingsPlanNegation"]
+  },
+  "commitments": [
+    {
+      "kind": "savings_plan",
+      "commitment_id": "280bcfdc-cc31-a053-d342-cd4c9603777d",
+      "arn": "arn:aws:savingsplans::200000000000:savingsplan/280bcfdc-cc31-a053-d342-cd4c9603777d",
+      "name": "sp-compute",
+      "owner_account_id": "200000000000",
+      "service": null,
+      "offering_type": "ComputeSavingsPlans",
+      "offering_class": null,
+      "term": "1yr",
+      "payment_option": "No Upfront",
+      "start": "2023-12-31T06:00:00Z",
+      "end": "2024-12-30T06:00:00Z",
+      "sharing_enabled": true,
+      "purchased_during_run": false,
+      "region": null,
+      "availability_zone": null,
+      "instance_type": null,
+      "instance_type_family": null,
+      "operating_system": null,
+      "tenancy": null,
+      "engine": null,
+      "deployment_option": null,
+      "scope": null,
+      "count": null,
+      "hourly_commitment": 0.05,
+      "upfront_amount": 0.0,
+      "recurring_hourly_amount": 0.05,
+      "discount_rate": 0.28,
+      "effective_rate": null
+    }
+  ],
+  "credits": [],
+  "refunds": [],
+  "tax": [],
+  "marketplace_subscriptions": [],
+  "support": null,
+  "billing_periods": [
+    {
+      "billing_period": "2024-01",
+      "start": "2024-01-30T06:00:00Z",
+      "end": "2024-02-01T00:00:00Z",
+      "billed_by_line_item_type": {
+        "EdpDiscount": -0.6284778,
+        "SavingsPlanCoveredUsage": 2.8472222,
+        "SavingsPlanNegation": -2.8472222,
+        "SavingsPlanRecurringFee": 2.1,
+        "Usage": 37.4234079
+      },
+      "billed_invoice": 38.8949301,
+      "savings_plans": {
+        "commitment_usd": 2.1,
+        "used_usd": 2.05,
+        "utilization_pct": 97.61904761904762,
+        "covered_on_demand_cost": 2.8472222222222223,
+        "coverage_pct": 32.463143214936245
+      },
+      "reserved_instances": {
+        "reserved_normalized_unit_hours": 0.0,
+        "used_normalized_unit_hours": 0.0,
+        "utilization_pct": null,
+        "covered_on_demand_cost": 0.0,
+        "coverage_pct": 0.0
+      },
+      "eligible_on_demand_cost": 8.770630136986302
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `schema_version` | Always `1` |
+| `currency` | Always `"USD"` |
+| `discount` | The resolved discount policy, or `null`; `exempt_line_item_types` is the list CURGen never discounts |
+| `commitments` | Every commitment in the ledger at the end of the run, sorted by `start` then `commitment_id` |
+| `credits`, `refunds`, `tax` | The resolved entries in declaration order: `ResolvedCredit`, `ResolvedRefund` and `ResolvedTax` fields, with dates as `YYYY-MM-DD`, timestamps in UTC `Z` form and filter sets sorted or `null` |
+| `marketplace_subscriptions` | The resolved subscriptions in declaration order: `agreement_id`, `name`, `product_name`, `seller`, `product_code`, `account_id`, `region`, `pricing`, `fee`, `usage_type`, `start_time`, `end_time`, `tags` |
+| `support` | The resolved support policy, or `null`: `plan`, `billing_account`, `include_marketplace`, `include_credits`, sorted `scope_accounts`, and the plan `schedule` (`minimum_fee`, `aggregated`, `product_code`, `product_name` and every tier's `lower`, `upper`, `rate`) |
+| `billing_periods` | One entry per CUR billing period, in calendar order |
+
+A commitment entry shares one key set for both kinds, with `null` where a key does not apply. `kind` is `savings_plan` or `reserved_instance`. `purchased_during_run` is `true` for a commitment that is not a baseline commitment. `service`, `region`, `availability_zone`, `instance_type`, `instance_type_family`, `operating_system`, `tenancy`, `engine`, `deployment_option`, `scope`, `count` and `hourly_commitment` are the kind's scope attributes; `offering_type` is set on Savings Plans and `offering_class` on Reserved Instances. `upfront_amount` and `recurring_hourly_amount` are the gross values the commitment pricing resolves, matching the CUR fee rows before any discount: the whole-term upfront fee (multiplied by `count` for a reservation) and the hourly recurring fee. `discount_rate` and `effective_rate` echo the scenario's declared overrides, or `null`.
+
+Each entry in `billing_periods`:
+
+| Field | Meaning |
+|---|---|
+| `billing_period` | `YYYY-MM` |
+| `start`, `end` | The simulated part of the month, clamped to the run window, UTC with `Z` |
+| `billed_by_line_item_type` | Sum of `line_item_unblended_cost` per `line_item_line_item_type` over the final CUR 2.0 rows of the period, keys sorted; `null` when the run wrote no CUR 2.0 files |
+| `billed_invoice` | Sum of `line_item_unblended_cost` over all line types in the final CUR 2.0 rows; the invoice total; `null` when the run wrote no CUR 2.0 files |
+| `savings_plans` | `commitment_usd` (Σ hourly commitments over the period), `used_usd` (commitment spent), `utilization_pct` (`used_usd / commitment_usd × 100`), `covered_on_demand_cost` (public On-Demand cost the plans covered), `coverage_pct` (`covered_on_demand_cost / eligible_on_demand_cost × 100`) |
+| `reserved_instances` | `reserved_normalized_unit_hours`, `used_normalized_unit_hours`, `utilization_pct` (`used / reserved × 100`), `covered_on_demand_cost`, `coverage_pct` (`covered_on_demand_cost / eligible_on_demand_cost × 100`) |
+| `eligible_on_demand_cost` | The coverage denominator: the commitment engine's `total_on_demand_cost` summed over the period, excluding Marketplace |
+
+Every percentage is a ratio of the period's sums, never a mean of hourly percentages, and is `null` when its denominator is zero. From the final CUR 2.0 files, a period's invoice totals include every line-item type — usage, commitment fees, Marketplace, discounts and the `Credit`, `Refund` and `Tax` adjustments and support fee — and for a restated bill they read the latest pointer's final execution. `billed_by_line_item_type` keys are the period's line-item types; `billed_invoice` is their sum. Those two sums are rounded to seven decimal places so hourly and daily CUR layouts produce the same document.
+
 ### Service-Specific Fields
 
 State-change and tag-change records for non-EC2 resources carry **additional fields describing
@@ -1072,7 +1226,7 @@ A valid CURGen output directory must have:
 
 - [ ] `manifest.json` exists and is valid JSON
 - [ ] `cur2/` has the default layout — `cur2/data/BILLING_PERIOD=YYYY-MM/curgen-cur2-00001.<codec>.parquet` exists and is valid Parquet for every calendar month the run overlaps, where `<codec>` is the run's `output.cur.compression` (default `zstd`), with a matching `cur2/metadata/BILLING_PERIOD=YYYY-MM/curgen-cur2-Manifest.json` (the only CUR output; always present) — or, when the restated bill is enabled, the alternate create-new layout: there is **no** bare data file at the default path above, each execution folder `cur2/data/BILLING_PERIOD=YYYY-MM/<YYYYMMDDTHHMMSSZ>-<execution_id>/` holds its valid `curgen-cur2-00001.<codec>.parquet` with a matching manifest under `cur2/metadata/BILLING_PERIOD=YYYY-MM/<YYYYMMDDTHHMMSSZ>-<execution_id>/curgen-cur2-Manifest.json`, and the latest pointer at the old manifest path `cur2/metadata/BILLING_PERIOD=YYYY-MM/curgen-cur2-Manifest.json` points at the final execution's files
-- [ ] `ground_truth/ground_truth_*.jsonl` exists (always present); `ground_truth/anomalies.json` if the scenario defines `anomalies`; `ground_truth/tag_truth.json` when the scenario declares `tagging_policy`
+- [ ] `ground_truth/ground_truth_*.jsonl` exists (always present); `ground_truth/anomalies.json` if the scenario defines `anomalies`; `ground_truth/tag_truth.json` when the scenario declares `tagging_policy`; `ground_truth/contract_truth.json` when the run has a discount, credits, refunds, tax, support, Marketplace subscriptions or a commitment
 - [ ] each CUR data file conforms to `schemas/cur2_columns.json` (131 columns, in pinned order)
 
 ---

@@ -57,6 +57,12 @@ from curgen.commitments.pricing import CommitmentPricingProvider
 from curgen.commitments.records import HourlyUsageRow
 from curgen.commitments.ri_allocator import product_code_for_service
 from curgen.commitments.sp_allocator import SAVINGS_PLAN_FEE_SERVICE
+from curgen.contract_truth import (
+    ContractTruthTracker,
+    billing_periods_for_run,
+    build_contract_truth_document,
+    has_contract_feature,
+)
 from curgen.discounts import DISCOUNT_EXEMPT_LINE_ITEM_TYPES, DiscountPolicy
 from curgen.expansion import get_interval_cur_metadata, get_interval_line_items
 from curgen.marketplace import (
@@ -288,6 +294,9 @@ class GroundTruthObserver(Observer):
         #: The scenario's resolved tagging projector, or ``None``. Controls only
         #: ``ground_truth/tag_truth.json``; the JSONL event stream is unchanged.
         self._tagging_policy = tagging_policy
+        #: Per-billing-period commitment metrics folded from each hour's
+        #: allocation, for ``ground_truth/contract_truth.json``.
+        self._contract_tracker = ContractTruthTracker()
         if (not adjustments.is_empty or support is not None) and simulation is None:
             raise ValueError(
                 "GroundTruthObserver needs the simulation configuration to bill credits, "
@@ -1479,7 +1488,9 @@ class GroundTruthObserver(Observer):
 
         if self.commitment_ledger.is_empty:
             self._accumulate_resources(hour_start, hour_end)
-            total_expected_cost = self._calculate_total_expected_cost() + marketplace_cost
+            plain_cost = self._calculate_total_expected_cost()
+            self._contract_tracker.record_plain_hour(hour_start, hour_end, plain_cost)
+            total_expected_cost = plain_cost + marketplace_cost
             cost_delta_from_previous = total_expected_cost - self.previous_hour_cost
             active_resources = len(self.world_state.get_active_resources())
 
@@ -1515,6 +1526,7 @@ class GroundTruthObserver(Observer):
 
         allocation = self._commitment_aware_allocation(hour_start, hour_end)
         summary = allocation.summary
+        self._contract_tracker.record_allocation(allocation)
         self._accumulate_resources(hour_start, hour_end, allocation=allocation)
         # Marketplace charges never touch a commitment, so they add to every
         # total alike and leave the savings, utilization and coverage alone.
@@ -1797,6 +1809,49 @@ class GroundTruthObserver(Observer):
         document = self._tagging_policy.tag_truth_document(self.world_state.get_all_resources())
         path.write_text(json.dumps(document, indent=2))
 
+    def write_contract_truth(self) -> None:
+        """Write the contract ground truth to ``ground_truth/contract_truth.json``.
+
+        Records the resolved discount, commitments, credits, refunds, tax, support
+        and Marketplace subscriptions, plus each billing period's CUR invoice
+        totals and commitment utilisation and coverage. Does nothing when the run
+        has no contract feature.
+        """
+        commitments = self.commitment_ledger.commitments
+        if not has_contract_feature(
+            discount=self._discount,
+            adjustments=self._adjustments,
+            support=self._support,
+            marketplace=self._marketplace,
+            commitments=commitments,
+        ):
+            return
+        run_start = self._sim_start or self._contract_tracker.observed_start
+        run_end = self._sim_end or self._contract_tracker.observed_end
+        periods = billing_periods_for_run(self._contract_tracker, self._billing_periods)
+        ri_od_rates = (
+            resolve_ri_on_demand_rates(self.commitment_ledger, self.pricing_loader)
+            if commitments
+            else {}
+        )
+        document = build_contract_truth_document(
+            output_dir=self.output_dir,
+            discount=self._discount,
+            commitments=commitments,
+            commitment_pricing=self._commitment_pricing,
+            ri_od_rates=ri_od_rates,
+            adjustments=self._adjustments,
+            support=self._support,
+            marketplace=self._marketplace,
+            periods=periods,
+            run_start=run_start,
+            run_end=run_end,
+            tracker=self._contract_tracker,
+        )
+        path = self.output_dir / "ground_truth" / "contract_truth.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(document, indent=2))
+
     def _adjustment_record(self, record: AdjustmentRecord) -> dict[str, object]:
         """Build the JSONL record for one credit, refund or tax line item.
 
@@ -2004,6 +2059,8 @@ class GroundTruthObserver(Observer):
 
         if not self._adjustments.is_empty or self._support is not None:
             self._write_billing_records()
+
+        self.write_contract_truth()
 
         with self._file_lock:
             if self.current_file is not None:
