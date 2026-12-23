@@ -54,6 +54,8 @@ including some shipped presets; prices and schemas are unchanged.
 - **An explicit `0` is used instead of the default** where zero is valid, such as `desired_size` and
   `monthly_requests`. Log `retention_days: 0` and out-of-range stochastic size and capacity ranges
   are now load errors. (#101)
+- **Deleting a Lambda function twice is refused** the second time when calling the director directly.
+  Scenario runs are unchanged. (#117)
 - **`--days` and `--start` apply to bundled scenarios**, not only to local files. (#102)
 
 ### Changed
