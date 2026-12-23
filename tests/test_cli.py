@@ -48,6 +48,7 @@ class TestUsageErrors:
             (["run", "--scenario", "x", "--start", "2024-02-30"], "--start must be a date"),
             (["run", "--scenario", "x", "--jobs", "0"], "--jobs: worker count must be"),
             (["run", "--scenario", "x", "--fidelity", "daily"], "invalid choice"),
+            (["run", "--scenario", "x", "--cur-granularity", "weekly"], "invalid choice"),
             (["run", "--scenario", "x", "--focus-version", "1.3"], "invalid choice"),
             (["run", "--scenario", "x", "--cadence", "office"], "invalid choice"),
             (["run", "--preset", "strtup"], "Did you mean 'startup'"),
@@ -98,6 +99,7 @@ class TestDryRun:
             ([], ["2024-01-01 to 2024-01-08 (7 days)"], ["Fidelity", "FOCUS", "Ground truth"]),
             (["--fidelity", "full"], [], ["Fidelity"]),
             (["--fidelity", "aggregated"], ["Fidelity", "before the last 7 days"], []),
+            (["--cur-granularity", "daily"], ["Fidelity", "daily rows throughout"], []),
             (["--no-ground-truth"], ["Ground truth off"], []),
             (["--focus-version", "1.5", "--focus-version", "1.4"], ["v1.4, v1.5"], ["daily"]),
             (["--focus-granularity", "daily"], ["v1.5", "daily rows"], []),
@@ -125,6 +127,7 @@ _DEFAULT_OUTPUT: dict[str, Any] = {
     "split_cost_allocation": False,
 }
 _AGGREGATED = {"cur": _DEFAULT_OUTPUT["cur"] | {"aggregation_enabled": True}}
+_DAILY = {"cur": _DEFAULT_OUTPUT["cur"] | {"granularity": "daily"}}
 _FOCUS = {"focus_enabled": True, "focus_versions": ["1.5"], "focus_granularity": "hourly"}
 _EVERYTHING_ON = {
     "ground_truth_enabled": False,
@@ -142,6 +145,12 @@ _EVERYTHING_ON = {
         ({}, "", {}),
         ({}, "--no-ground-truth", {"ground_truth_enabled": False}),
         ({}, "--fidelity aggregated", _AGGREGATED),
+        ({}, "--cur-granularity daily", _DAILY),
+        (
+            {"cur": {"granularity": "daily"}},
+            "--cur-granularity hourly",
+            {},
+        ),
         ({}, "--split-cost-allocation", {"split_cost_allocation": True}),
         ({}, "--focus", _FOCUS),
         ({}, "--focus-granularity daily", _FOCUS | {"focus_granularity": "daily"}),

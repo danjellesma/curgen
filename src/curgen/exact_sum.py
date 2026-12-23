@@ -36,7 +36,7 @@ __all__ = ["EXACT_SCALE", "exact_sum"]
 EXACT_SCALE = 12
 
 
-def exact_sum(expr: pl.Expr, *, scale: int = EXACT_SCALE) -> pl.Expr:
+def exact_sum(expr: pl.Expr, *, scale: int = EXACT_SCALE, preserve_nulls: bool = False) -> pl.Expr:
     """Sum ``expr`` exactly in fixed-point and return the total as ``Float64``.
 
     Use this instead of ``expr.sum()`` for every ``group_by(...).agg(...)`` that
@@ -45,6 +45,11 @@ def exact_sum(expr: pl.Expr, *, scale: int = EXACT_SCALE) -> pl.Expr:
     unequal (which a demand curve makes them). Decimal addition is exact, so the
     result is identical in any order.
 
+    Polars sums an all-null group to ``0.0``. With ``preserve_nulls=True`` an
+    all-null group yields ``null`` instead, matching the hourly rows it rolls up
+    (the daily granularity path needs this). The default keeps the historical
+    ``0.0`` result so existing aggregated output stays byte-identical.
+
     Args:
         expr: The per-row value to total, typically a per-row product such as
             ``pl.col("hourly_cost") * pl.col("hours")``.
@@ -52,9 +57,13 @@ def exact_sum(expr: pl.Expr, *, scale: int = EXACT_SCALE) -> pl.Expr:
             the values the hourly path produces; only change it with a reason
             that also rules out overflow, since ``Decimal(38, scale)`` holds
             ``38 - scale`` integer digits.
+        preserve_nulls: Return ``null`` when every value in the group is null.
 
     Returns:
         An expression evaluating to the total as ``Float64``, the dtype the
         output schema expects.
     """
-    return expr.cast(pl.Decimal(38, scale)).sum().cast(pl.Float64)
+    total = expr.cast(pl.Decimal(38, scale)).sum().cast(pl.Float64)
+    if not preserve_nulls:
+        return total
+    return pl.when(expr.count() > 0).then(total).otherwise(pl.lit(None, dtype=pl.Float64))

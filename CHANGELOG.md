@@ -9,6 +9,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Bug fixes that correct wrong bills. **Output changes** for scenarios that hit one of these cases,
 including some shipped presets; prices and schemas are unchanged.
 
+### Added
+
+- **`--cur-granularity daily`** (or `output.cur.granularity: daily`) writes the whole CUR 2.0 export
+  with one row per UTC day, as an AWS daily export does. It covers commitment and split cost
+  allocation rows, and its totals match the hourly run. The default stays hourly, and
+  `--fidelity aggregated` still mixes daily and hourly rows unless you add it. (#28)
+
 ### Fixed
 
 - **Baseline resources apply the usage settings they accept**: `lcu_hours` on ELB, `iops` on RDS,

@@ -205,8 +205,11 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
 
 ## Output
 
-- **Aggregated output mixes daily and hourly rows in one file.** AWS exports use one granularity.
-  See [Daily aggregation](OUTPUT_FORMAT_SPEC.md#daily-aggregation).
+- **`--fidelity aggregated` mixes daily and hourly rows in one file.** AWS exports use one
+  granularity. Use `--fidelity full` for hourly throughout or `--cur-granularity daily` to roll
+  every row up to its UTC day. See
+  [Daily aggregation](OUTPUT_FORMAT_SPEC.md#daily-aggregation) and
+  [Uniform daily output](OUTPUT_FORMAT_SPEC.md#uniform-daily-output).
 - **FOCUS is opt-in and hourly by default.** It has its own `--focus-granularity daily`
   (`output.focus_granularity`) and never follows `--fidelity aggregated`; the two are independent.
   Daily rolls each one-hour charge period up to its UTC day and leaves one-off or longer rows

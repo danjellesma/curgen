@@ -140,8 +140,10 @@ def _make_run_dir_name(scenario_name: str | None) -> str:
 
 
 def _fidelity_lines(scenario: ScenarioConfig) -> list[str]:
-    """Header lines for a non-default CUR granularity (nothing for the default, full)."""
+    """Header lines for a non-default CUR granularity (nothing for the default, hourly)."""
     cur = scenario.output.cur
+    if cur.granularity == "daily":
+        return ["daily rows throughout (output.cur.granularity: daily)"]
     if not cur.aggregation_enabled:
         return []
     return [f"aggregated (daily rows before the last {cur.hourly_window_days} days, hourly after)"]
@@ -420,6 +422,7 @@ def run_simulation(
     focus: bool | None = None,
     focus_versions: Sequence[str] | None = None,
     focus_granularity: str | None = None,
+    cur_granularity: str | None = None,
     split_cost_allocation: bool | None = None,
     restated_bill: bool | None = None,
     *,
@@ -466,6 +469,11 @@ def run_simulation(
             (the default) keeps ``output.focus_granularity``. A non-``None``
             value overrides it and, when ``focus`` is also ``None``, implies
             FOCUS output. An explicit ``--no-focus`` still wins.
+        cur_granularity: ``"hourly"`` or ``"daily"`` CUR 2.0 rows. ``None``
+            (the default) keeps ``output.cur.granularity``, which is
+            ``"hourly"`` unless set. A non-``None`` value overrides it;
+            ``"daily"`` rolls every hourly row up to its UTC day in every
+            period and wins over ``fidelity``.
         split_cost_allocation: Whether to render CUR 2.0 split cost allocation
             rows for EKS and ECS container hosts. ``None`` (the default) keeps
             ``output.split_cost_allocation``, which defaults to off. ``True``
@@ -539,6 +547,13 @@ def run_simulation(
             scenario.output.focus_enabled = True
     if focus is not None:
         scenario.output.focus_enabled = focus
+
+    if cur_granularity is not None:
+        if cur_granularity not in ("hourly", "daily"):
+            raise ValueError(
+                f"Unknown CUR granularity {cur_granularity!r}; supported: hourly, daily"
+            )
+        scenario.output.cur.granularity = "daily" if cur_granularity == "daily" else "hourly"
 
     if split_cost_allocation is not None:
         scenario.output.split_cost_allocation = split_cost_allocation
@@ -1044,6 +1059,18 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     run_parser.add_argument(
+        "--cur-granularity",
+        choices=("hourly", "daily"),
+        default=None,
+        help=(
+            "CUR 2.0 row granularity. daily rolls every one-hour row up to its UTC day in "
+            "every period, including commitment-covered and split cost allocation rows, and "
+            "takes precedence over --fidelity aggregated and output.cur.hourly_window_days. "
+            "One-off and longer rows are unchanged. Default: the scenario's "
+            "output.cur.granularity, which is hourly unless set"
+        ),
+    )
+    run_parser.add_argument(
         "--split-cost-allocation",
         action=argparse.BooleanOptionalAction,
         default=None,
@@ -1348,6 +1375,7 @@ def main(argv: list[str] | None = None) -> int:
             focus=args.focus,
             focus_versions=args.focus_versions,
             focus_granularity=args.focus_granularity,
+            cur_granularity=args.cur_granularity,
             split_cost_allocation=args.split_cost_allocation,
             restated_bill=args.restated_bill,
             quiet=args.quiet,
