@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-22
+
+This release makes bills messier in the ways real ones are: tags can be missing, misspelled or
+activated late, with an answer key for the true allocation, and an open month can be delivered as a
+series of restated bills. Both are opt-in. Bundled prices are now audited on every import, and no
+price changed. The details are in the sections below.
+
+### Breaking
+
+- **`CommitmentPricingProvider` takes `rates_dir` instead of `parquet_path`**, and `curgen.data` has
+  `COMMITMENTS_RATES_DIR` instead of `COMMITMENTS_PRICING_PARQUET` (see
+  [Smaller commitment price refreshes](#smaller-commitment-price-refreshes)). The CLI is unaffected.
+- **A scenario that already declared `tagging_policy` now gets different tags.** The block used to be
+  parsed and ignored. Among the shipped scenarios this affects only
+  `scenarios/production_realistic_full.yaml`, whose resources now also show its default tags.
+  Scenarios without the block are unchanged.
+
 ### Readable Marketplace names in the run summary
 
 - **The run summary's top services name AWS Marketplace products** (`Acme Observability Pro`)
@@ -816,7 +833,8 @@ or quantities against a 0.5.0 run.
 - Teaching, attribution and scale scenarios.
 - Offline operation with bundled pricing data.
 
-[Unreleased]: https://github.com/danjellesma/curgen/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/danjellesma/curgen/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/danjellesma/curgen/releases/tag/v0.7.0
 [0.6.0]: https://github.com/danjellesma/curgen/releases/tag/v0.6.0
 [0.5.0]: https://github.com/danjellesma/curgen/releases/tag/v0.5.0
 [0.4.0]: https://github.com/danjellesma/curgen/releases/tag/v0.4.0
