@@ -38,6 +38,8 @@ including some shipped presets; prices and schemas are unchanged.
 - **Stochastic deletes of Lambda functions, EBS volumes, DynamoDB tables and RDS instances honour
   their `selector`.** They could delete resources the scenario meant to protect. Presets that use
   such a selector change slightly; `solo` goes from $430 to $460 a month. (#98)
+- **Cancelling a KMS key deletion cancels its timer.** A key whose deletion was cancelled and
+  scheduled again was deleted when the first window ended; now only the latest schedule counts. (#104)
 - **The `cluster_name` selector matches ECS services and tasks by exact name**, so `prod` no longer
   selects `prod-east`. (#99)
 - **An explicit `0` is used instead of the default** where zero is valid, such as `desired_size` and

@@ -6,6 +6,7 @@ shared by every service and attribute bounds are in test_service_guards.py.
 
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 from pathlib import Path
 
@@ -87,6 +88,44 @@ def test_deletion_waits_for_the_pending_window(
     assert key.kms_state is KMSKeyState.PENDING_DELETION
     director.env.run(until=deleted_at + 1)
     assert key.kms_state is KMSKeyState.DELETED
+
+
+def test_only_the_latest_deletion_schedule_deletes(
+    enabled_key: tuple[FluxDirector, KMSKeyResource],
+) -> None:
+    """A cancelled 7-day timer must not delete a key rescheduled for 30 days."""
+    director, key = enabled_key
+    assert director.delete_kms_key(key.id, pending_window_days=7)
+    assert director.cancel_kms_key_deletion(key.id)
+    assert director.delete_kms_key(key.id, pending_window_days=30)
+
+    director.env.run(until=(1 + 7) * SECONDS_PER_HOUR + 1)
+    assert (key.kms_state, key.state) == (KMSKeyState.PENDING_DELETION, ResourceState.DELETING)
+
+    second_deadline = (1 + 30) * SECONDS_PER_HOUR
+    director.env.run(until=second_deadline - 1)
+    assert key.kms_state is KMSKeyState.PENDING_DELETION
+    director.env.run(until=second_deadline + 1)
+    assert key.kms_state is KMSKeyState.DELETED
+
+
+def test_rescheduling_in_the_same_hour_with_the_same_window_deletes_once(
+    enabled_key: tuple[FluxDirector, KMSKeyResource], caplog: pytest.LogCaptureFixture
+) -> None:
+    """Two requests can share a deletion_date, so the timer token must be unique."""
+    director, key = enabled_key
+    assert director.delete_kms_key(key.id, pending_window_days=7)
+    assert director.cancel_kms_key_deletion(key.id)
+    assert director.delete_kms_key(key.id, pending_window_days=7)
+
+    with caplog.at_level(logging.DEBUG, logger="curgen.director.services.kms"):
+        director.env.run(until=(1 + 7) * SECONDS_PER_HOUR + 1)
+
+    assert key.kms_state is KMSKeyState.DELETED
+    assert [transition.state for transition in key.state_transitions].count(
+        KMSKeyState.DELETED
+    ) == 1
+    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
 
 
 def test_cancelled_deletion_leaves_a_disabled_key(

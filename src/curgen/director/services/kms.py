@@ -28,6 +28,19 @@ logger = logging.getLogger(__name__)
 
 
 class KMSDirectorMixin(DirectorCoreMixin):
+    #: Latest deletion-schedule token per key ARN. A timer carries the token
+    #: its request was scheduled with and only deletes the key while that token
+    #: is still current, so cancelling or rescheduling invalidates older timers.
+    #: Initialised lazily because this mixin has no constructor of its own.
+    _kms_deletion_tokens: dict[str, object]
+
+    def _kms_deletion_token_map(self) -> dict[str, object]:
+        tokens: dict[str, object] | None = getattr(self, "_kms_deletion_tokens", None)
+        if tokens is None:
+            tokens = {}
+            self._kms_deletion_tokens = tokens
+        return tokens
+
     # ========== KMS Key Methods ==========
 
     def _generate_kms_key_id(self) -> str:
@@ -289,14 +302,16 @@ class KMSDirectorMixin(DirectorCoreMixin):
         self._notify_state_change(resource, old_state, ResourceState.DELETING, current_time)
 
         # Schedule actual deletion (in simulation, we use a shorter time - 1 hour per day)
-        # For a 30-day window, this would be 30 hours in simulation time
+        # For a 30-day window, this would be 30 hours in simulation time.
         delay_seconds = pending_window_days * SECONDS_PER_HOUR
-        self.env.process(self._transition_kms_to_deleted(resource_id, delay_seconds))
+        token = object()
+        self._kms_deletion_token_map()[resource_id] = token
+        self.env.process(self._transition_kms_to_deleted(resource_id, delay_seconds, token))
 
         return True
 
     def _transition_kms_to_deleted(
-        self, resource_id: str, delay_seconds: int
+        self, resource_id: str, delay_seconds: int, token: object
     ) -> Generator[simpy.Event]:
         """SimPy process to transition a KMS key from PENDING_DELETION to DELETED."""
         from curgen.models import KMSKeyResource, KMSKeyState, KMSStateTransition
@@ -306,6 +321,13 @@ class KMSDirectorMixin(DirectorCoreMixin):
         resource = self.world.get_resource(resource_id)
         if resource is None or not isinstance(resource, KMSKeyResource):
             logger.warning("Resource %s not found or wrong type for KMSKey transition", resource_id)
+            return
+
+        if self._kms_deletion_token_map().get(resource_id) is not token:
+            logger.debug(
+                "Resource %s deletion timer is stale: schedule was cancelled or replaced",
+                resource_id,
+            )
             return
 
         if resource.kms_state != KMSKeyState.PENDING_DELETION:
@@ -320,6 +342,7 @@ class KMSDirectorMixin(DirectorCoreMixin):
         resource.state_transitions.append(
             KMSStateTransition(state=KMSKeyState.DELETED, timestamp=current_time)
         )
+        self._kms_deletion_token_map().pop(resource_id, None)
 
         self._notify_state_change(resource, old_state, ResourceState.TERMINATED, current_time)
 
@@ -358,6 +381,7 @@ class KMSDirectorMixin(DirectorCoreMixin):
         resource.kms_state = KMSKeyState.DISABLED
         self.world.update_resource_state(resource.id, ResourceState.STOPPED, current_time)
         resource.deletion_date = None
+        self._kms_deletion_token_map().pop(resource_id, None)
         resource.state_transitions.append(
             KMSStateTransition(state=KMSKeyState.DISABLED, timestamp=current_time)
         )
