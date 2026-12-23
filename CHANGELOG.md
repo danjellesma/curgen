@@ -33,6 +33,10 @@ including some shipped presets; prices and schemas are unchanged.
 - **`production_realistic_full` and `full_lifecycle_test` attach their node groups, services and
   tasks to clusters that exist.** They named clusters the scenario never created. Resource names
   change and totals move by about 0.1% or less.
+- **Ground truth records what actually caused a change.** `cause` was `scripted_event` on every
+  lifecycle record. Changes from stochastic events now say `stochastic_event`, and an RDS instance
+  that restarts by itself says `automatic_restart`. A change that completes later keeps the cause
+  that started it. Costs, deltas and anomaly results are unchanged. (#119)
 - **Bare metal reserved instances use AWS's normalization factors.** Types such as `m5.metal` had
   half the real value, so a size-flexible metal RI covered half the usage it should in other sizes,
   and other sizes covered twice as much metal. (#100)

@@ -375,7 +375,9 @@ class RDSDirectorMixin(DirectorCoreMixin):
         the token, so stale timers never warn or touch the resource. An actual
         restart goes through :meth:`start_rds_instance`, so billing, CUR, FOCUS
         and ground truth all follow the normal STOPPED -> STARTING -> AVAILABLE
-        transitions.
+        transitions. The start runs under the ``"automatic_restart"`` change
+        cause, which ground truth records for both STOPPED -> PENDING and the
+        delayed PENDING -> ACTIVE transition that inherits it.
         """
         yield self.env.timeout(delay_seconds)
 
@@ -402,8 +404,9 @@ class RDSDirectorMixin(DirectorCoreMixin):
             )
             return
 
-        if not self.start_rds_instance(resource_id):
-            logger.debug("Automatic RDS restart could not start %s", resource_id)
+        with self._change_cause("automatic_restart"):
+            if not self.start_rds_instance(resource_id):
+                logger.debug("Automatic RDS restart could not start %s", resource_id)
 
     def start_rds_instance(self, resource_id: str) -> bool:
         """Start a stopped RDS database instance.

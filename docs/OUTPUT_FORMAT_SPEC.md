@@ -11,6 +11,7 @@ This document defines the contract for CURGen's output directory structure and f
 | Version | Date | Changes |
 |---------|------|---------|
 | 3.27 | 2026-12-23 | CUR 2.0 can use one time granularity throughout via `output.cur.granularity` / `--cur-granularity hourly\|daily` (default `hourly`). `daily` rolls every hourly row, including commitment-covered and split cost allocation rows, up to its UTC day in every billing period, and wins over `output.cur.aggregation_enabled` / `--fidelity aggregated` (`hourly_window_days` then has no effect). Hourly stays the default and keeps earlier output byte-for-byte, including the mixed `--fidelity aggregated` file. Split cost allocation rows roll up with their host rows in `daily` mode, with `split_line_item_split_usage_ratio` recomputed for the day; rows that are not hourly (`Fee`, `SavingsPlanUpfrontFee`, `RIFee`, credits, refunds, tax, support and monthly Marketplace fees) pass through unchanged. `manifest.json` records `output.cur.granularity` only when it is `daily`. |
+| 3.26 | 2026-12-23 | Ground truth's `state_change` and `tag_change` records report the change's actual `cause` instead of always `scripted_event`: `stochastic_event` for events on the `stochastic_events` timeline and their delayed transitions, `automatic_restart` for the RDS seven-day automatic restart and its delayed completion, and `scripted_event` for scenario `scripted_events`, scenario-declared traffic flows or direct calls. Delayed transitions inherit the cause that started them. Existing `demand`/`spot_price` causes, commitment lifecycle, Marketplace and support causes, costs and deltas are unchanged. |
 | 3.25 | 2026-12-22 | EC2 Spot instances are simulated, priced from a scenario-declared `spot:` block (no built-in default). CUR 2.0 renders `SpotUsage:<type>` (`Usage`) with the region prefix, an approximate `:SVnnn` operation suffix, the Spot rate in unblended cost/rate and the on-demand rate in `pricing_public_on_demand_cost`/`rate`; `pricing_term` stays `On-Demand`, `pricing_purchase_option` stays null and no product market option is added (AWS's published queries identify Spot by usage type). FOCUS renders Spot with `PricingCategory="Dynamic"` and all cost columns at the Spot rate. Ground truth's EC2 Spot `state_change`/`tag_change` records add `purchase_option: "spot"`, interrupted instances add `interrupted: true`, and a daily Spot re-pricing is a `state_change` with `cause: "spot_price"` that never counts as an anomaly effect. A run without Spot is byte-identical. |
 | 3.24 | 2026-12-22 | Ground truth's `anomalies.json` gains an `observed` object on each anomaly recording what actually happened in the run: `status` (`fired`, `not_fired` or `unattributed`), event counts, `first_change_at`, the measured list-price `cost_delta_per_hour`, `ended_at`, and sorted `resource_ids`, `product_codes`, `services` and `account_ids`. The JSONL stream, CUR, FOCUS and `manifest.json` are unchanged. |
 | 3.23 | 2026-12-22 | Ground truth gains `ground_truth/contract_truth.json` when the run has a contract feature (a discount, credits, refunds, tax, support, Marketplace subscriptions or any commitment). It records the resolved contract objects, every commitment's pricing, and one entry per billing period with the final CUR invoice totals (`billed_invoice` and `billed_by_line_item_type`) and period-level Savings Plan and Reserved Instance utilization and coverage. Percentages are ratios of period sums; inapplicable values are `null` or `[]`. The JSONL stream, CUR, FOCUS and `manifest.json` are unchanged. |
@@ -625,6 +626,20 @@ Every record except the commitment lifecycle records (`commitment_purchase`, `co
 `"ebs"`, `"lambda"`, `"elb"`, `"rds"`, `"s3"` — *not* a per-resource model name. There is no
 `"ec2_instance"`; match on `"ec2"`.
 
+**`cause` values.** On a `state_change` or `tag_change` record, `cause` names what triggered the change:
+
+| `cause` | Meaning |
+|---|---|
+| `scripted_event` | A scenario `scripted_events` action, a direct director call, or a scenario-declared inter-AZ traffic flow. Also the fallback when no cause was recorded. |
+| `stochastic_event` | An event executed from the scenario's `stochastic_events` timeline. A later scripted change to the same resource reports `scripted_event` again. |
+| `automatic_restart` | The RDS seven-day automatic restart of a stopped instance. |
+| `demand` | Demand-driven re-pricing, written as a `state_change` with the state repeated (see Demand Change Event below). |
+| `spot_price` | Daily EC2 Spot re-pricing, written as a `state_change` with the state repeated (see Spot Price Change Event below). |
+
+A delayed transition inherits the `cause` that started it. That covers the delayed `PENDING` → `ACTIVE` completion of an RDS `automatic_restart`, a KMS key deletion scheduled by a scripted `delete_kms_keys` event, and the delayed completion of scripted create, stop, delete or update transitions: the first is `automatic_restart`, and the rest are `scripted_event`; delayed transitions of a `stochastic_event` are `stochastic_event`.
+
+Other record types keep their existing causes: commitment lifecycle records are always `scripted_event`, Marketplace records use `marketplace_subscription`, and support charges use `support_plan`.
+
 Individual record types then add their own fields:
 
 **State Change Event:**
@@ -641,6 +656,9 @@ Individual record types then add their own fields:
   "instance_type": "m5.large"
 }
 ```
+
+`cause` is the trigger that produced this change, not always `scripted_event`; see the
+`cause` values table above.
 
 **Demand Change Event:** the demand process (see [`demand`](scenarios.md#demand) in the scenario
 reference) re-prices metered attributes on a schedule without changing a resource's state. It
@@ -789,6 +807,10 @@ step on the bill.
   "instance_type": "m5.large"
 }
 ```
+
+`cause` carries the change's actual cause, resolved the same way as for a `state_change`
+record; scripted tag modifications are the reachable source today, so it is `scripted_event` in
+practice.
 
 **Commitment Event:**
 ```json

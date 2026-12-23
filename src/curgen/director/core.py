@@ -27,7 +27,8 @@ import json
 import logging
 import random
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -160,6 +161,11 @@ class DirectorCoreMixin:
         self._resource_origin: dict[str, int | None] = {}
         self._active_event_origin: int | None = None
         self._in_scripted_event: bool = False
+        # Cause attributed to state/tag changes made inside the active
+        # `_change_cause` block, e.g. "scripted_event", "stochastic_event" or
+        # "automatic_restart". None outside those blocks, so delayed transitions
+        # inherit the cause stored on WorldState for their resource.
+        self._active_change_cause: str | None = None
         # Per-anomaly event counters, keyed by the anomaly's declaration index.
         self._anomaly_event_stats: dict[int, dict[str, int]] = {}
         for event in scenario.scripted_events:
@@ -300,6 +306,31 @@ class DirectorCoreMixin:
         if observer in self.observers:
             self.observers.remove(observer)
 
+    @contextmanager
+    def _change_cause(self, cause: str) -> Iterator[None]:
+        """Attribute the state/tag changes in this block to ``cause``.
+
+        The cause is recorded on ``WorldState`` per resource by
+        :meth:`_notify_state_change` and :meth:`_notify_tag_change`, so a
+        transition that completes later in a SimPy process inherits it.
+
+        Must never be held across a SimPy ``yield``: an active cause applies
+        only to synchronous mutations made inside the block.
+
+        Args:
+            cause: The cause to attribute, e.g. ``"scripted_event"``,
+                ``"stochastic_event"`` or ``"automatic_restart"``.
+
+        Yields:
+            None. The cause applies for the duration of the ``with`` block.
+        """
+        previous = self._active_change_cause
+        self._active_change_cause = cause
+        try:
+            yield
+        finally:
+            self._active_change_cause = previous
+
     def _notify_state_change(
         self,
         resource: Resource,
@@ -309,6 +340,10 @@ class DirectorCoreMixin:
     ) -> None:
         """Notify all observers of a resource state change.
 
+        When a change cause is active (see :meth:`_change_cause`) it is stored
+        on ``WorldState`` for ``resource.id`` before observers run, so delayed
+        transitions and ground truth read the same cause.
+
         Args:
             resource: The resource that changed state.
             old_state: The previous state.
@@ -317,6 +352,8 @@ class DirectorCoreMixin:
         """
         if self._in_scripted_event:
             self._resource_origin[resource.id] = self._active_event_origin
+        if self._active_change_cause is not None:
+            self.world.set_change_cause(resource.id, self._active_change_cause)
         self._record_billing_change(resource, timestamp)
         if self._suppress_notifications:
             return
@@ -349,6 +386,9 @@ class DirectorCoreMixin:
         time. Internal (underscore-prefixed) tags are filtered by
         the ledger itself and never trigger a split.
 
+        When a change cause is active (see :meth:`_change_cause`) it is stored
+        on ``WorldState`` for ``resource.id`` before observers run.
+
         Args:
             resource: The resource whose tags changed.
             old_tags: The previous tags.
@@ -359,6 +399,8 @@ class DirectorCoreMixin:
             return
         if self._in_scripted_event:
             self._resource_origin[resource.id] = self._active_event_origin
+        if self._active_change_cause is not None:
+            self.world.set_change_cause(resource.id, self._active_change_cause)
         self._interval_ledger.record_change(resource, timestamp)
         for observer in self.observers:
             observer.on_tag_change(resource, old_tags, new_tags, timestamp)
@@ -953,6 +995,10 @@ class FluxDirector(
         resource added to the world during the event inherits that origin too, for
         transitions that complete after the event returns.
 
+        State and tag changes made during execution run under the
+        ``"scripted_event"`` change cause, recorded per resource on
+        ``WorldState`` so delayed transitions inherit it.
+
         Args:
             event: The scripted event to execute.
 
@@ -961,7 +1007,8 @@ class FluxDirector(
                 region.
         """
         if not self._anomaly_event_stats:
-            self._execute_scripted_event(event)
+            with self._change_cause("scripted_event"):
+                self._execute_scripted_event(event)
             return
         previous_origin = self._active_event_origin
         previous_in_event = self._in_scripted_event
@@ -970,7 +1017,8 @@ class FluxDirector(
         self._in_scripted_event = True
         resources_before = set(self.world.resources)
         try:
-            self._execute_scripted_event(event)
+            with self._change_cause("scripted_event"):
+                self._execute_scripted_event(event)
         finally:
             for resource_id in self.world.resources:
                 if resource_id not in resources_before:
@@ -2362,6 +2410,11 @@ class FluxDirector(
         time using the current world state. Events are skipped and counted
         in ``stochastic_skipped`` if no eligible targets exist.
 
+        Each executed event runs under the ``"stochastic_event"`` change cause,
+        entered after the event's timeout and exited before the loop continues
+        (including on every skip/``continue`` path), so the cause is never held
+        across a yield and delayed transitions inherit it from ``WorldState``.
+
         Args:
             timeline: Sorted list of StochasticEvent to execute.
 
@@ -2378,207 +2431,214 @@ class FluxDirector(
                 yield self.env.timeout(delay)
             last_time = event.sim_seconds
 
-            # ----- EC2 events -----
-            if event.action == "launch":
-                region = event.region or default_region
-                self.launch_instance(
-                    instance_type=event.instance_type or "t3.micro",
-                    account_id=account_id,
-                    region=region,
-                    tags=event.tags,
-                )
-
-            elif event.action in ("terminate", "stop", "start"):
-                # Select eligible resources at execution time
-                candidates = select_resources(self.world, event.selector, count=999)
-                # Filter by min_lifetime_hours
-                if event.min_lifetime_hours > 0:
-                    current_time = self._get_simulation_time()
-                    filtered = []
-                    for r in candidates:
-                        if hasattr(r, "launch_time") and r.launch_time is not None:
-                            age_hours = (current_time - r.launch_time).total_seconds() / 3600
-                            if age_hours >= event.min_lifetime_hours:
-                                filtered.append(r)
-                    candidates = filtered
-
-                # Only consider resources the action can actually act on. A
-                # previous churn draw may have left a resource STOPPING/PENDING
-                # (e.g. terminate schedules TERMINATED 10-30s later), and the
-                # next event at the same instant would otherwise re-select it.
-                accepted_states = {
-                    "terminate": (ResourceState.RUNNING, ResourceState.STOPPED),
-                    "stop": (ResourceState.RUNNING,),
-                    "start": (ResourceState.STOPPED,),
-                }[event.action]
-                candidates = [r for r in candidates if r.state in accepted_states]
-
-                if not candidates:
-                    self.stochastic_skipped += 1
-                    logger.debug(
-                        "stochastic %s: no eligible resources (selector=%s, min_lifetime=%dh)",
-                        event.action,
-                        event.selector,
-                        event.min_lifetime_hours,
+            with self._change_cause("stochastic_event"):
+                # ----- EC2 events -----
+                if event.action == "launch":
+                    region = event.region or default_region
+                    self.launch_instance(
+                        instance_type=event.instance_type or "t3.micro",
+                        account_id=account_id,
+                        region=region,
+                        tags=event.tags,
                     )
-                    continue
 
-                # Pick one target deterministically (first by sorted ID)
-                target = candidates[0]
-                # A stochastic lifecycle change is not an anomaly's doing, even
-                # when it touches a resource an anomaly event once created.
-                self._release_origin(target.id)
+                elif event.action in ("terminate", "stop", "start"):
+                    # Select eligible resources at execution time
+                    candidates = select_resources(self.world, event.selector, count=999)
+                    # Filter by min_lifetime_hours
+                    if event.min_lifetime_hours > 0:
+                        current_time = self._get_simulation_time()
+                        filtered = []
+                        for r in candidates:
+                            if hasattr(r, "launch_time") and r.launch_time is not None:
+                                age_hours = (current_time - r.launch_time).total_seconds() / 3600
+                                if age_hours >= event.min_lifetime_hours:
+                                    filtered.append(r)
+                        candidates = filtered
 
-                if event.action == "terminate":
-                    self.terminate_instance(target.id)
-                elif event.action == "stop":
-                    self.stop_instance(target.id)
-                elif event.action == "start":
-                    self.start_instance(target.id)
+                    # Only consider resources the action can actually act on. A
+                    # previous churn draw may have left a resource STOPPING/PENDING
+                    # (e.g. terminate schedules TERMINATED 10-30s later), and the
+                    # next event at the same instant would otherwise re-select it.
+                    accepted_states = {
+                        "terminate": (ResourceState.RUNNING, ResourceState.STOPPED),
+                        "stop": (ResourceState.RUNNING,),
+                        "start": (ResourceState.STOPPED,),
+                    }[event.action]
+                    candidates = [r for r in candidates if r.state in accepted_states]
 
-            # ----- Lambda events -----
-            elif event.action == "create_lambda":
-                region = event.region or default_region
-                memory_mb = event.memory_mb if event.memory_mb is not None else 128
-                self.create_function(
-                    function_name=friendly_name(
-                        self.world.random.randint(100000, 999999), "function"
-                    ),
-                    runtime=event.runtime or "python3.12",
-                    memory_mb=memory_mb,
-                    timeout_seconds=30,
-                    account_id=account_id,
-                    region=region,
-                    tags=event.tags,
-                )
+                    if not candidates:
+                        self.stochastic_skipped += 1
+                        logger.debug(
+                            "stochastic %s: no eligible resources (selector=%s, min_lifetime=%dh)",
+                            event.action,
+                            event.selector,
+                            event.min_lifetime_hours,
+                        )
+                        continue
 
-            elif event.action == "delete_lambda":
-                lambda_candidates: list[Resource] = [
-                    r
-                    for r in self.world.resources.values()
-                    if isinstance(r, LambdaResource) and r.state != ResourceState.TERMINATED
-                ]
-                lambda_candidates = self._filter_stochastic_candidates(
-                    lambda_candidates, event.selector
-                )
-                lambda_targets = self._filter_by_lifetime(
-                    lambda_candidates, event.min_lifetime_hours
-                )
-                if not lambda_targets:
-                    self.stochastic_skipped += 1
-                    logger.debug(
-                        "stochastic delete_lambda: no eligible Lambda functions (min_lifetime=%dh)",
-                        event.min_lifetime_hours,
+                    # Pick one target deterministically (first by sorted ID)
+                    target = candidates[0]
+                    # A stochastic lifecycle change is not an anomaly's doing, even
+                    # when it touches a resource an anomaly event once created.
+                    self._release_origin(target.id)
+
+                    if event.action == "terminate":
+                        self.terminate_instance(target.id)
+                    elif event.action == "stop":
+                        self.stop_instance(target.id)
+                    elif event.action == "start":
+                        self.start_instance(target.id)
+
+                # ----- Lambda events -----
+                elif event.action == "create_lambda":
+                    region = event.region or default_region
+                    memory_mb = event.memory_mb if event.memory_mb is not None else 128
+                    self.create_function(
+                        function_name=friendly_name(
+                            self.world.random.randint(100000, 999999), "function"
+                        ),
+                        runtime=event.runtime or "python3.12",
+                        memory_mb=memory_mb,
+                        timeout_seconds=30,
+                        account_id=account_id,
+                        region=region,
+                        tags=event.tags,
                     )
-                    continue
-                target = sorted(lambda_targets, key=lambda r: r.id)[0]
-                self._release_origin(target.id)
-                self.delete_function(target.id)
 
-            # ----- EBS events -----
-            elif event.action == "create_ebs":
-                region = event.region or default_region
-                vol_type: EBSVolumeType = event.volume_type or "gp3"  # type: ignore[assignment]
-                size_gb = event.size_gb if event.size_gb is not None else 100
-                self.create_volume(
-                    volume_type=vol_type,
-                    size_gb=size_gb,
-                    account_id=account_id,
-                    region=region,
-                    tags=event.tags,
-                )
-
-            elif event.action == "delete_ebs":
-                ebs_candidates: list[Resource] = [
-                    r
-                    for r in self.world.resources.values()
-                    if isinstance(r, EBSResource) and r.ebs_state == EBSState.AVAILABLE
-                ]
-                ebs_candidates = self._filter_stochastic_candidates(ebs_candidates, event.selector)
-                ebs_targets = self._filter_by_lifetime(ebs_candidates, event.min_lifetime_hours)
-                if not ebs_targets:
-                    self.stochastic_skipped += 1
-                    logger.debug(
-                        "stochastic delete_ebs: no eligible EBS volumes (min_lifetime=%dh)",
-                        event.min_lifetime_hours,
+                elif event.action == "delete_lambda":
+                    lambda_candidates: list[Resource] = [
+                        r
+                        for r in self.world.resources.values()
+                        if isinstance(r, LambdaResource) and r.state != ResourceState.TERMINATED
+                    ]
+                    lambda_candidates = self._filter_stochastic_candidates(
+                        lambda_candidates, event.selector
                     )
-                    continue
-                target = sorted(ebs_targets, key=lambda r: r.id)[0]
-                self._release_origin(target.id)
-                self.delete_volume(target.id)
-
-            # ----- DynamoDB events -----
-            elif event.action == "create_dynamodb":
-                region = event.region or default_region
-                table_name = friendly_name(self.world.random.randint(100000, 999999), "table")
-                rcu = event.rcu if event.rcu is not None else 5
-                wcu = event.wcu if event.wcu is not None else 5
-                self.create_table(
-                    table_name=table_name,
-                    billing_mode=event.billing_mode or "PROVISIONED",
-                    account_id=account_id,
-                    region=region,
-                    tags=event.tags,
-                    rcu=rcu,
-                    wcu=wcu,
-                )
-
-            elif event.action == "delete_dynamodb":
-                ddb_candidates: list[Resource] = [
-                    r
-                    for r in self.world.resources.values()
-                    if isinstance(r, DynamoDBResource) and r.state == ResourceState.ACTIVE
-                ]
-                ddb_candidates = self._filter_stochastic_candidates(ddb_candidates, event.selector)
-                ddb_targets = self._filter_by_lifetime(ddb_candidates, event.min_lifetime_hours)
-                if not ddb_targets:
-                    self.stochastic_skipped += 1
-                    logger.debug(
-                        "stochastic delete_dynamodb: no eligible DynamoDB tables "
-                        "(min_lifetime=%dh)",
-                        event.min_lifetime_hours,
+                    lambda_targets = self._filter_by_lifetime(
+                        lambda_candidates, event.min_lifetime_hours
                     )
-                    continue
-                target = sorted(ddb_targets, key=lambda r: r.id)[0]
-                self._release_origin(target.id)
-                self.delete_table(target.id)
+                    if not lambda_targets:
+                        self.stochastic_skipped += 1
+                        logger.debug(
+                            "stochastic delete_lambda: no eligible Lambda functions (min_lifetime=%dh)",
+                            event.min_lifetime_hours,
+                        )
+                        continue
+                    target = sorted(lambda_targets, key=lambda r: r.id)[0]
+                    self._release_origin(target.id)
+                    self.delete_function(target.id)
 
-            # ----- RDS events -----
-            elif event.action == "create_rds":
-                region = event.region or default_region
-                db_id = friendly_name(self.world.random.randint(100000, 999999), "database")
-                allocated_storage = (
-                    event.allocated_storage if event.allocated_storage is not None else 20
-                )
-                self.create_rds_instance(
-                    db_instance_identifier=db_id,
-                    db_instance_class=event.db_instance_class or "db.t3.micro",
-                    engine=event.engine or "mysql",
-                    account_id=account_id,
-                    region=region,
-                    tags=event.tags,
-                    allocated_storage=allocated_storage,
-                )
-
-            elif event.action == "delete_rds":
-                rds_candidates: list[Resource] = [
-                    r
-                    for r in self.world.resources.values()
-                    if isinstance(r, RDSResource)
-                    and r.rds_state in (RDSState.AVAILABLE, RDSState.STOPPED)
-                ]
-                rds_candidates = self._filter_stochastic_candidates(rds_candidates, event.selector)
-                rds_targets = self._filter_by_lifetime(rds_candidates, event.min_lifetime_hours)
-                if not rds_targets:
-                    self.stochastic_skipped += 1
-                    logger.debug(
-                        "stochastic delete_rds: no eligible RDS instances (min_lifetime=%dh)",
-                        event.min_lifetime_hours,
+                # ----- EBS events -----
+                elif event.action == "create_ebs":
+                    region = event.region or default_region
+                    vol_type: EBSVolumeType = event.volume_type or "gp3"  # type: ignore[assignment]
+                    size_gb = event.size_gb if event.size_gb is not None else 100
+                    self.create_volume(
+                        volume_type=vol_type,
+                        size_gb=size_gb,
+                        account_id=account_id,
+                        region=region,
+                        tags=event.tags,
                     )
-                    continue
-                target = sorted(rds_targets, key=lambda r: r.id)[0]
-                self._release_origin(target.id)
-                self.delete_rds_instance(target.id)
+
+                elif event.action == "delete_ebs":
+                    ebs_candidates: list[Resource] = [
+                        r
+                        for r in self.world.resources.values()
+                        if isinstance(r, EBSResource) and r.ebs_state == EBSState.AVAILABLE
+                    ]
+                    ebs_candidates = self._filter_stochastic_candidates(
+                        ebs_candidates, event.selector
+                    )
+                    ebs_targets = self._filter_by_lifetime(ebs_candidates, event.min_lifetime_hours)
+                    if not ebs_targets:
+                        self.stochastic_skipped += 1
+                        logger.debug(
+                            "stochastic delete_ebs: no eligible EBS volumes (min_lifetime=%dh)",
+                            event.min_lifetime_hours,
+                        )
+                        continue
+                    target = sorted(ebs_targets, key=lambda r: r.id)[0]
+                    self._release_origin(target.id)
+                    self.delete_volume(target.id)
+
+                # ----- DynamoDB events -----
+                elif event.action == "create_dynamodb":
+                    region = event.region or default_region
+                    table_name = friendly_name(self.world.random.randint(100000, 999999), "table")
+                    rcu = event.rcu if event.rcu is not None else 5
+                    wcu = event.wcu if event.wcu is not None else 5
+                    self.create_table(
+                        table_name=table_name,
+                        billing_mode=event.billing_mode or "PROVISIONED",
+                        account_id=account_id,
+                        region=region,
+                        tags=event.tags,
+                        rcu=rcu,
+                        wcu=wcu,
+                    )
+
+                elif event.action == "delete_dynamodb":
+                    ddb_candidates: list[Resource] = [
+                        r
+                        for r in self.world.resources.values()
+                        if isinstance(r, DynamoDBResource) and r.state == ResourceState.ACTIVE
+                    ]
+                    ddb_candidates = self._filter_stochastic_candidates(
+                        ddb_candidates, event.selector
+                    )
+                    ddb_targets = self._filter_by_lifetime(ddb_candidates, event.min_lifetime_hours)
+                    if not ddb_targets:
+                        self.stochastic_skipped += 1
+                        logger.debug(
+                            "stochastic delete_dynamodb: no eligible DynamoDB tables "
+                            "(min_lifetime=%dh)",
+                            event.min_lifetime_hours,
+                        )
+                        continue
+                    target = sorted(ddb_targets, key=lambda r: r.id)[0]
+                    self._release_origin(target.id)
+                    self.delete_table(target.id)
+
+                # ----- RDS events -----
+                elif event.action == "create_rds":
+                    region = event.region or default_region
+                    db_id = friendly_name(self.world.random.randint(100000, 999999), "database")
+                    allocated_storage = (
+                        event.allocated_storage if event.allocated_storage is not None else 20
+                    )
+                    self.create_rds_instance(
+                        db_instance_identifier=db_id,
+                        db_instance_class=event.db_instance_class or "db.t3.micro",
+                        engine=event.engine or "mysql",
+                        account_id=account_id,
+                        region=region,
+                        tags=event.tags,
+                        allocated_storage=allocated_storage,
+                    )
+
+                elif event.action == "delete_rds":
+                    rds_candidates: list[Resource] = [
+                        r
+                        for r in self.world.resources.values()
+                        if isinstance(r, RDSResource)
+                        and r.rds_state in (RDSState.AVAILABLE, RDSState.STOPPED)
+                    ]
+                    rds_candidates = self._filter_stochastic_candidates(
+                        rds_candidates, event.selector
+                    )
+                    rds_targets = self._filter_by_lifetime(rds_candidates, event.min_lifetime_hours)
+                    if not rds_targets:
+                        self.stochastic_skipped += 1
+                        logger.debug(
+                            "stochastic delete_rds: no eligible RDS instances (min_lifetime=%dh)",
+                            event.min_lifetime_hours,
+                        )
+                        continue
+                    target = sorted(rds_targets, key=lambda r: r.id)[0]
+                    self._release_origin(target.id)
+                    self.delete_rds_instance(target.id)
 
     def _filter_stochastic_candidates(
         self, resources: list[Resource], selector: str | None
