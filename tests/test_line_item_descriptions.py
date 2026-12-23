@@ -152,6 +152,12 @@ _CASES: list[tuple[dict[str, Any], str]] = [
     ),
     _case(
         "AmazonEC2",
+        "EBS:VolumeP-Throughput.gp3",
+        0.04,
+        "$0.04 per provisioned MiBps-month of gp3 - US East (N. Virginia)",
+    ),
+    _case(
+        "AmazonEC2",
         "EBS:SnapshotUsage",
         0.05,
         "$0.05 per GB-month of snapshot data stored - US East (N. Virginia)",

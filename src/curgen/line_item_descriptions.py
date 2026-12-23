@@ -360,8 +360,7 @@ def _ec2_ebs_throughput(row: _Row) -> str | None:
     if volume_type is None:
         return None
     return (
-        f"{format_rate(row.rate)} per GiBps-month of {_ebs_volume_name(volume_type)} "
-        f"provisioned throughput - {row.region_name}"
+        f"{format_rate(row.rate)} per provisioned MiBps-month of {volume_type} - {row.region_name}"
     )
 
 

@@ -55,6 +55,9 @@ including some shipped presets; prices and schemas are unchanged.
   `monthly_requests`. Log `retention_days: 0` and out-of-range stochastic size and capacity ranges
   are now load errors. (#101)
 - **`--days` and `--start` apply to bundled scenarios**, not only to local files. (#102)
+- **The gp3 throughput line item description names the right unit.** It said `per GiBps-month` for a
+  rate that is per MiBps-month, and now uses AWS's wording, `$0.04 per provisioned MiBps-month of
+  gp3`. Costs are unchanged. (#108)
 
 ### Changed
 
