@@ -216,6 +216,12 @@ def _parse_selector(selector: str) -> tuple[str, str]:
     return key.strip(), value.strip()
 
 
+def _ecs_cluster_name(cluster_arn: str) -> str:
+    """Return the exact cluster name embedded in an ECS cluster ARN."""
+    _prefix, marker, name = cluster_arn.partition("cluster/")
+    return name if marker else ""
+
+
 def _matches_selector(resource: Resource, selector_key: str, selector_value: str) -> bool:
     """Check if a resource matches a selector key-value pair.
 
@@ -324,11 +330,8 @@ def _matches_selector(resource: Resource, selector_key: str, selector_value: str
             return resource.cluster_name == selector_value
         if isinstance(resource, ECSClusterResource):
             return resource.cluster_name == selector_value
-        if isinstance(resource, ECSServiceResource):
-            # Extract cluster name from cluster_arn
-            return selector_value in resource.cluster_arn
-        if isinstance(resource, ECSTaskResource):
-            return selector_value in resource.cluster_arn
+        if isinstance(resource, ECSServiceResource | ECSTaskResource):
+            return _ecs_cluster_name(resource.cluster_arn) == selector_value
         return False
 
     if selector_key == "kubernetes_version":
