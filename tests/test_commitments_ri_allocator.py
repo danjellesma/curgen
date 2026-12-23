@@ -365,6 +365,31 @@ def test_size_flexibility_stays_within_the_instance_family() -> None:
     assert ri_covers_row(ri, _row(instance_type="c5.large"), {}) is False
 
 
+def test_metal_ri_covers_its_full_normalized_equivalence_of_smaller_instances() -> None:
+    """One m5.metal RI is 192 units: 48 m5.large (4 units each), not 24."""
+    ri = _ri(instance_type="m5.metal", effective_rate=Decimal("0.1"))
+    rows = [
+        _row(
+            resource_id=f"i-{index:04d}",
+            instance_type="m5.large",
+            od_rate="0.192",
+            interval_idx=index,
+        )
+        for index in range(49)
+    ]
+
+    result = _allocate(rows, [ri])
+
+    assert len(result.allocated_rows) == 48
+    assert len(result.remaining_uncovered) == 1
+    assert all(covered.normalization_factor == Decimal("4") for covered in result.allocated_rows)
+    assert all(covered.normalized_usage_amount == Decimal("4") for covered in result.allocated_rows)
+    tally = result.ri_tallies[0]
+    assert tally.reserved_normalized_units == Decimal("192")
+    assert tally.used_normalized_units == Decimal("192")
+    assert tally.unused_normalized_units == ZERO
+
+
 # --------------------------------------------------------------------------- #
 # Scope and platform
 # --------------------------------------------------------------------------- #
