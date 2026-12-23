@@ -1169,6 +1169,12 @@ output:
   rows. `--fidelity` overrides `aggregation_enabled` either way. Only the `scale/` scenarios turn
   it on, because the archetype and teaching scenarios are for hour-by-hour anomaly detection.
   The rules are in [OUTPUT_FORMAT_SPEC.md](OUTPUT_FORMAT_SPEC.md#daily-aggregation).
+- **`cur.granularity`** (default `hourly`) — `hourly` or `daily` for every CUR 2.0 row. `daily`
+  rolls every hourly row up to its UTC day in every period, including commitment-covered and
+  split cost allocation rows, and wins over `cur.aggregation_enabled` (`hourly_window_days` then
+  has no effect). One-off and longer rows pass through unchanged. `--cur-granularity` overrides
+  it. The rules are in
+  [OUTPUT_FORMAT_SPEC.md](OUTPUT_FORMAT_SPEC.md#uniform-daily-output).
 - **`cur.compression`** — the Parquet codec for the CUR 2.0 data files (default `zstd`), and the
   chosen codec appears in each data file's name: `curgen-cur2-00001.<codec>.parquet`. `zstd` is
   the benchmark-chosen default — smallest here, and as fast to scan as `snappy`. `snappy` is for

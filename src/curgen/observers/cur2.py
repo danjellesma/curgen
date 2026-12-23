@@ -2826,7 +2826,10 @@ _DAILY_COMMITMENT_PASSTHROUGH_TYPES = frozenset({"Fee", "SavingsPlanUpfrontFee",
 #: Additive frame columns a day rollup sums. Everything else -- identity,
 #: pricing metadata and commitment attribution -- is a group key, so a rate,
 #: tag or commitment change mid-day stays its own row. Nullable money columns
-#: stay null when every hourly value in the group is null (Polars ``sum``).
+#: are null on a daily row when every hourly value in its group is null; Polars
+#: ``sum`` returns ``0.0`` for an all-null group, so the daily granularity path
+#: passes ``preserve_nulls=True`` (see :func:`curgen.exact_sum.exact_sum`). The
+#: aggregated ``--fidelity`` path keeps its historical output.
 _DAILY_COMMITMENT_SUMMED_COLUMNS = [
     "quantity",
     "hourly_cost",
@@ -2880,7 +2883,12 @@ def _daily_commitment_sort_key(columns: Sequence[str]) -> list[str]:
     return key
 
 
-def _daily_commitment_rows(frame: pl.DataFrame, tag_set_of: Mapping[int, int]) -> pl.DataFrame:
+def _daily_commitment_rows(
+    frame: pl.DataFrame,
+    tag_set_of: Mapping[int, int],
+    *,
+    preserve_nulls: bool = False,
+) -> pl.DataFrame:
     """Roll one day-aligned window of commitment rows up to one row per UTC day.
 
     Usage and Savings Plan rows are grouped by every non-additive column plus
@@ -2898,6 +2906,10 @@ def _daily_commitment_rows(frame: pl.DataFrame, tag_set_of: Mapping[int, int]) -
             :func:`_commitment_row_frame`.
         tag_set_of: ``interval_idx`` -> tag-set id (see
             :class:`_CommitmentRenderContext`); unknown indices map to -1.
+        preserve_nulls: Keep an all-null summed column null instead of ``0.0``.
+            The daily granularity path sets this so its nullness matches the
+            hourly run; the aggregated ``--fidelity`` path keeps its historical
+            ``0.0`` output.
 
     Returns:
         The window's rows, fee rows first-class and usage rows rolled up, in
@@ -2931,7 +2943,10 @@ def _daily_commitment_rows(frame: pl.DataFrame, tag_set_of: Mapping[int, int]) -
     rolled = tagged.group_by(group_key).agg(
         # Fixed-point sums: identical rows add to the same total in any
         # reduction order (see :mod:`curgen.exact_sum`).
-        *(exact_sum(pl.col(name)) for name in _DAILY_COMMITMENT_SUMMED_COLUMNS),
+        *(
+            exact_sum(pl.col(name), preserve_nulls=preserve_nulls)
+            for name in _DAILY_COMMITMENT_SUMMED_COLUMNS
+        ),
         interval_idx=pl.col("interval_idx").min(),
         usage_start=pl.col("usage_start").min(),
         usage_end=pl.col("usage_end").max(),
@@ -3616,6 +3631,106 @@ def _split_row_records(
     return records
 
 
+#: Split cost row columns a daily rollup sums, in schema order. The other
+#: columns -- identity, product metadata, tags and ``interval_idx`` -- are group
+#: keys; ``split_line_item_split_usage_ratio`` is recomputed from the day's
+#: usage and the host's capacity.
+_SPLIT_SUMMED_COLUMNS: tuple[str, ...] = (
+    "quantity",
+    "hourly_cost",
+    "public_on_demand_cost",
+    "split_line_item_reserved_usage",
+    "split_line_item_actual_usage",
+    "split_line_item_split_usage",
+    "split_line_item_split_cost",
+    "split_line_item_unused_cost",
+    "split_line_item_net_split_cost",
+    "split_line_item_net_unused_cost",
+    "split_line_item_public_on_demand_split_cost",
+    "split_line_item_public_on_demand_unused_cost",
+)
+
+#: Split cost row columns that a daily rollup groups by, in schema order.
+_SPLIT_DAY_GROUP_COLUMNS: tuple[str, ...] = tuple(
+    name
+    for name in _SPLIT_ROW_DTYPE
+    if name
+    not in (
+        *_SPLIT_SUMMED_COLUMNS,
+        "split_line_item_split_usage_ratio",
+        "usage_start",
+        "usage_end",
+    )
+)
+
+
+def _daily_split_rows(frame: pl.DataFrame) -> pl.DataFrame:
+    """Roll one day-aligned window of split cost rows up to one row per UTC day.
+
+    A split row's figures come from one host hour; rolling the window to a day
+    sums its additive usage and cost columns with :func:`curgen.exact_sum` and
+    spans the hours it covered. The ratio is recomputed for the day so it stays
+    the share of the host's dimension capacity the workload used: each host
+    hour's capacity denominator is recovered from its rows' usage and ratio sum
+    (``usage / ratio``, the same ``max(capacity, total_usage)`` the allocator
+    used), then summed over the day and the day's split usage divided by it.
+    The host's own daily row is summed from the same hours, so
+    ``Σ(split_cost + unused_cost)`` across a host day still equals the host
+    day's own effective cost.
+
+    Args:
+        frame: One day-aligned window's split cost rows, from
+            :meth:`CUR2Observer._split_rows_for_block`.
+
+    Returns:
+        One row per group and UTC day, in :data:`_SPLIT_ROW_DTYPE` order, sorted
+        by ``usage_start`` and every group column so the order is total.
+    """
+    if frame.height == 0:
+        return frame
+    usage = pl.col("split_line_item_split_usage").fill_null(0.0)
+    ratio = pl.col("split_line_item_split_usage_ratio").fill_null(0.0)
+    with_day = frame.with_columns(day=pl.col("usage_start").dt.truncate("1d"))
+    denominators = (
+        with_day.group_by(
+            ["split_line_item_parent_resource_id", "usage_type", "day", "usage_start"]
+        )
+        .agg(
+            usage=exact_sum(usage),
+            ratio=exact_sum(ratio),
+        )
+        .with_columns(
+            denominator=pl.when(pl.col("ratio") > 0)
+            .then(pl.col("usage") / pl.col("ratio"))
+            .otherwise(0.0)
+        )
+        .group_by(["split_line_item_parent_resource_id", "usage_type", "day"])
+        .agg(denominator=exact_sum(pl.col("denominator")))
+    )
+    rolled = (
+        with_day.group_by([*_SPLIT_DAY_GROUP_COLUMNS, "day"])
+        .agg(
+            *(exact_sum(pl.col(name)).alias(name) for name in _SPLIT_SUMMED_COLUMNS),
+            usage_start=pl.col("usage_start").min(),
+            usage_end=pl.col("usage_end").max(),
+        )
+        .join(
+            denominators,
+            on=["split_line_item_parent_resource_id", "usage_type", "day"],
+            how="left",
+        )
+        .with_columns(
+            split_line_item_split_usage_ratio=pl.when(pl.col("denominator") > 0)
+            .then(pl.col("split_line_item_split_usage") / pl.col("denominator"))
+            .otherwise(0.0)
+        )
+        .select(list(_SPLIT_ROW_DTYPE))
+    )
+    return rolled.sort(
+        ["usage_start", *_SPLIT_DAY_GROUP_COLUMNS], nulls_last=False, maintain_order=True
+    )
+
+
 class CUR2Observer(Observer):
     """Observer that renders the billing-interval ledger into CUR 2.0 Parquet.
 
@@ -3689,13 +3804,21 @@ class CUR2Observer(Observer):
         #: Codec and level for this run's CUR 2.0 data files, from
         #: ``output.cur.compression`` (zstd-7 by default).
         self._write_settings = settings_for_compression(cur_config.compression)
+        #: Effective CUR 2.0 row granularity (``output.cur.granularity``).
+        #: ``"daily"`` rolls every hourly row up to its UTC day; ``"hourly"``
+        #: keeps hourly rows and leaves ``--fidelity aggregated`` to roll only
+        #: the pre-cutoff window.
+        self._granularity: str = cur_config.granularity
         #: Rows starting before this are rolled up to daily; ``None`` keeps
-        #: everything hourly (``--fidelity full``, the default).
-        self._hourly_cutoff: datetime | None = (
-            hourly_cutoff(sim_end, cur_config.hourly_window_days)
-            if cur_config.aggregation_enabled
-            else None
-        )
+        #: everything hourly. Daily granularity rolls the whole run up by
+        #: capping at the simulation end; otherwise ``--fidelity aggregated``
+        #: rolls up before the window cutoff.
+        if cur_config.granularity == "daily":
+            self._hourly_cutoff: datetime | None = sim_end
+        elif cur_config.aggregation_enabled:
+            self._hourly_cutoff = hourly_cutoff(sim_end, cur_config.hourly_window_days)
+        else:
+            self._hourly_cutoff = None
         self._account_names: dict[str, str] = {
             account.id: account.name for account in scenario.simulation.accounts
         }
@@ -3809,10 +3932,13 @@ class CUR2Observer(Observer):
     def finalize(self) -> None:
         """Render all closed billable intervals, one Parquet file per billing period.
 
-        With ``output.cur.aggregation_enabled``, usage before the last
-        ``hourly_window_days`` days is rolled up to one row per day (see
-        :func:`_daily_rows`), including committed usage (see
-        :func:`_daily_commitment_rows`). Otherwise every row is hourly.
+        With ``output.cur.granularity == "daily"``, every hourly row is rolled
+        up to one row per UTC day in every period, including committed usage
+        (see :func:`_daily_commitment_rows`) and split cost allocation rows
+        (see :func:`_daily_split_rows`). With the default ``hourly``
+        granularity and ``output.cur.aggregation_enabled``, only usage before
+        the last ``hourly_window_days`` days is rolled up (see
+        :func:`_daily_rows`) and the rest stays hourly.
 
         Expands the ledger's closed intervals into hourly rows, decorates them
         with bill, identity, product and resource-tag columns, and writes each
@@ -4637,6 +4763,11 @@ class CUR2Observer(Observer):
         if not self._split_cost_allocation:
             return block
         split = self._split_rows_for_block(hourly_rows)
+        if self._granularity == "daily" and split.height:
+            # Daily granularity rolls split rows to the same UTC day as their
+            # host rows, so one file has one granularity. Hourly granularity
+            # (including --fidelity aggregated) keeps today's mixed file.
+            split = _daily_split_rows(split)
         merged = block
         if split.height:
             merged = pl.concat([block, split], how="diagonal_relaxed").sort(
@@ -4660,7 +4791,9 @@ class CUR2Observer(Observer):
 
         Daily rows all start before the hourly cutoff and every hourly row at
         or after it, so emitting the two blocks in sequence keeps the file
-        sorted by ``usage_start``.
+        sorted by ``usage_start``. Daily granularity sets the cutoff at the
+        simulation end, so the whole period is one daily block; aggregated
+        hourly output splits at the window cutoff.
 
         When commitments are active, every hour of the period is still expanded
         and allocated -- a commitment fee or an unused-RI tally exists even in
@@ -4745,7 +4878,9 @@ class CUR2Observer(Observer):
         pre-cutoff rows differs: they are rolled up to one row per UTC day
         (see :func:`_daily_commitment_rows`), while the last
         ``hourly_window_days`` days stay hourly, mirroring the zero-commitment
-        fast path in :meth:`_period_rows`.
+        fast path in :meth:`_period_rows`; daily granularity rolls every
+        hourly row up and keeps an all-null summed column null in the daily
+        result so its nullness matches the hourly run.
 
         Args:
             anchored: Anchored intervals with a ``tag_set`` column.
@@ -4814,7 +4949,12 @@ class CUR2Observer(Observer):
             for window_start, window_end in iter_day_aligned_windows(start, split, width):
                 hourly = allocate_rows(window_start, window_end)
                 rows = self._merge_split_rows(
-                    _daily_commitment_rows(hourly, context.tag_set_of), hourly
+                    _daily_commitment_rows(
+                        hourly,
+                        context.tag_set_of,
+                        preserve_nulls=self._granularity == "daily",
+                    ),
+                    hourly,
                 )
                 if rows.height:
                     yield rows

@@ -921,6 +921,15 @@ class CUROutputConfig(BaseModel):
             ``--fidelity`` overrides it.
         hourly_window_days: Days of hourly detail to keep before the
             simulation end when aggregating (1-30).
+        granularity: Time granularity of the CUR 2.0 rows: ``"hourly"`` (the
+            default) writes one row per hour; ``"daily"`` rolls every hourly
+            row up to its UTC day in every period, including commitment-covered
+            usage and split cost allocation rows. ``"daily"`` wins over
+            ``aggregation_enabled``: the whole run is rolled up and
+            ``hourly_window_days`` has no effect. Rows that are not hourly --
+            ``Fee``, ``SavingsPlanUpfrontFee``, ``RIFee``, credits, refunds,
+            tax, support and monthly Marketplace fees -- pass through
+            unchanged. ``--cur-granularity`` on ``curgen run`` overrides it.
         restated_bill: Opt-in restated-bill output settings (see
             :class:`RestatedBillConfig`). Off by default; it does not change
             the default one-file-per-month layout unless enabled.
@@ -931,6 +940,10 @@ class CUROutputConfig(BaseModel):
     compression: ParquetCompression = Field(default="zstd")
     aggregation_enabled: bool = Field(default=False)
     hourly_window_days: int = Field(default=7, ge=1, le=30)
+    granularity: Literal["hourly", "daily"] = Field(
+        default="hourly",
+        description="Time granularity of CUR 2.0 rows: hourly, or daily for one row per UTC day",
+    )
     restated_bill: RestatedBillConfig = Field(default_factory=RestatedBillConfig)
 
 

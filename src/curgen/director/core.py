@@ -664,6 +664,9 @@ class DirectorCoreMixin:
             "split_cost_allocation": output_config.split_cost_allocation,
             "focus_files": [],
         }
+        if output_config.cur.granularity == "daily":
+            # Omitted at the default so existing manifests stay byte-identical.
+            output_block["cur"]["granularity"] = "daily"
         if output_config.focus_enabled:
             # Every observer has finalized by now, so these files are on disk. A
             # direct-API run that enables FOCUS in the scenario without attaching

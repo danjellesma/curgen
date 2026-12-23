@@ -486,6 +486,33 @@ def test_worker_count_does_not_change_the_output(tmp_path: Path) -> None:
     assert sum(name.endswith(".parquet") for name in outputs[0]) == 5
 
 
+def test_daily_granularity_composes_with_restatement(tmp_path: Path) -> None:
+    """Daily rows are filtered by their daily end and the final execution equals plain daily."""
+    restated_dir = tmp_path / "restated"
+    plain_dir = tmp_path / "plain"
+    restated_dir.mkdir()
+    plain_dir.mkdir()
+    restated = _run(restated_dir, {"granularity": "daily", "restated_bill": RESTATED})
+    plain = _run(plain_dir, {"granularity": "daily"})
+    assert read_cur2_table(restated).equals(read_cur2_table(plain))
+    executions = sorted((restated / "cur2" / "data").glob("*/*/*.parquet"))
+    assert len(executions) == 5
+    for path in executions:
+        rows = _read(path).to_pylist()
+        assert rows
+        for row in rows:
+            if row["line_item_line_item_type"] in {
+                "Usage",
+                "DiscountedUsage",
+                "SavingsPlanCoveredUsage",
+                "SavingsPlanNegation",
+                "SavingsPlanRecurringFee",
+            } and not row["line_item_product_code"].startswith("AWSSupport"):
+                start = row["line_item_usage_start_date"]
+                end = row["line_item_usage_end_date"]
+                assert start.date() == (end - timedelta(microseconds=1)).date()
+
+
 class TestFileSelection:
     """``cur2_parquet_files`` follows the manifests, and never adds up executions."""
 

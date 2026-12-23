@@ -21,6 +21,19 @@ With commitments, CUR 2.0 renders commitment line items both hourly and under
 `--fidelity aggregated`. Allocation is always hourly; only rendering rolls up, and `RIFee` stays
 monthly. FOCUS renders the same commitments.
 
+For one granularity throughout, ask CUR 2.0 for daily rows:
+
+```bash
+curgen run --preset startup --cur-granularity daily
+```
+
+`output.cur.granularity: daily` does the same in a scenario. It rolls every hourly row up to its
+UTC day in every billing period, including commitment-covered usage, unused commitment, hourly
+recurring fees and split cost allocation rows. It wins over `--fidelity aggregated` and
+`hourly_window_days`; one-off and longer rows (`Fee`, `SavingsPlanUpfrontFee`, `RIFee`, credits,
+refunds, tax, support and monthly Marketplace fees) pass through unchanged. Totals reconcile with
+the hourly run and the default `hourly` output is unchanged.
+
 ## Split cost allocation
 
 CUR 2.0 can attribute a container host's cost to the pods or tasks that ran on it, the way AWS's
@@ -105,8 +118,9 @@ default-layout periods keep reading via their manifest or a per-period glob as b
 query` and other readers therefore see only the latest (final) version.
 
 The final version equals today's normal output row for row, default-off output is byte-identical,
-and FOCUS and ground truth are unchanged. It composes with `--fidelity aggregated` (daily rows use
-their daily end) and `--jobs`, where `--jobs 1` and `--jobs N` produce byte-identical output.
+and FOCUS and ground truth are unchanged. It composes with `--fidelity aggregated` and
+`--cur-granularity daily` (daily rows use their daily end) and `--jobs`, where `--jobs 1` and
+`--jobs N` produce byte-identical output.
 
 See [Restated bill (opt-in)](../OUTPUT_FORMAT_SPEC.md#restated-bill-opt-in) in the output spec for
 the schedule, visibility rule, manifest fields and exact path patterns.

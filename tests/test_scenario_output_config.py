@@ -19,6 +19,7 @@ def test_defaults() -> None:
     assert config.cur.compression == "zstd"
     assert config.cur.aggregation_enabled is False
     assert config.cur.hourly_window_days == 7
+    assert config.cur.granularity == "hourly"
     assert config.ground_truth_enabled is True
     assert config.focus_enabled is False
     assert config.focus_versions == ["1.5"]
@@ -59,6 +60,8 @@ def test_unknown_granularity_and_codec_are_rejected() -> None:
     """An unknown codec must not get as far as the Parquet writer, hours into a run."""
     with pytest.raises(ValidationError, match="focus_granularity"):
         OutputConfig.model_validate({"focus_granularity": "weekly"})
+    with pytest.raises(ValidationError, match="granularity"):
+        OutputConfig.model_validate({"cur": {"granularity": "weekly"}})
     with pytest.raises(ValidationError, match="compression"):
         CUROutputConfig.model_validate({"compression": "lzo"})
     assert CUROutputConfig(compression="snappy").compression == "snappy"

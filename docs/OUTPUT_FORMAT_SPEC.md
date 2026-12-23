@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.25
+**Version:** 3.27
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.27 | 2026-12-23 | CUR 2.0 can use one time granularity throughout via `output.cur.granularity` / `--cur-granularity hourly\|daily` (default `hourly`). `daily` rolls every hourly row, including commitment-covered and split cost allocation rows, up to its UTC day in every billing period, and wins over `output.cur.aggregation_enabled` / `--fidelity aggregated` (`hourly_window_days` then has no effect). Hourly stays the default and keeps earlier output byte-for-byte, including the mixed `--fidelity aggregated` file. Split cost allocation rows roll up with their host rows in `daily` mode, with `split_line_item_split_usage_ratio` recomputed for the day; rows that are not hourly (`Fee`, `SavingsPlanUpfrontFee`, `RIFee`, credits, refunds, tax, support and monthly Marketplace fees) pass through unchanged. `manifest.json` records `output.cur.granularity` only when it is `daily`. |
 | 3.25 | 2026-12-22 | EC2 Spot instances are simulated, priced from a scenario-declared `spot:` block (no built-in default). CUR 2.0 renders `SpotUsage:<type>` (`Usage`) with the region prefix, an approximate `:SVnnn` operation suffix, the Spot rate in unblended cost/rate and the on-demand rate in `pricing_public_on_demand_cost`/`rate`; `pricing_term` stays `On-Demand`, `pricing_purchase_option` stays null and no product market option is added (AWS's published queries identify Spot by usage type). FOCUS renders Spot with `PricingCategory="Dynamic"` and all cost columns at the Spot rate. Ground truth's EC2 Spot `state_change`/`tag_change` records add `purchase_option: "spot"`, interrupted instances add `interrupted: true`, and a daily Spot re-pricing is a `state_change` with `cause: "spot_price"` that never counts as an anomaly effect. A run without Spot is byte-identical. |
 | 3.24 | 2026-12-22 | Ground truth's `anomalies.json` gains an `observed` object on each anomaly recording what actually happened in the run: `status` (`fired`, `not_fired` or `unattributed`), event counts, `first_change_at`, the measured list-price `cost_delta_per_hour`, `ended_at`, and sorted `resource_ids`, `product_codes`, `services` and `account_ids`. The JSONL stream, CUR, FOCUS and `manifest.json` are unchanged. |
 | 3.23 | 2026-12-22 | Ground truth gains `ground_truth/contract_truth.json` when the run has a contract feature (a discount, credits, refunds, tax, support, Marketplace subscriptions or any commitment). It records the resolved contract objects, every commitment's pricing, and one entry per billing period with the final CUR invoice totals (`billed_invoice` and `billed_by_line_item_type`) and period-level Savings Plan and Reserved Instance utilization and coverage. Percentages are ratios of period sums; inapplicable values are `null` or `[]`. The JSONL stream, CUR, FOCUS and `manifest.json` are unchanged. |
@@ -130,7 +131,19 @@ Off by default (`--fidelity full`). Turn it on with `--fidelity aggregated` or w
 
 **Commitments under aggregation.** Commitment coverage is still decided hour by hour over the whole period; `--fidelity aggregated` only changes rendering. Pre-cutoff rows roll up day-aligned across every non-additive dimension plus the tag set, so a day of steady usage and coverage collapses to one row for that combination. `Fee` and `SavingsPlanUpfrontFee` are point events and pass through unaggregated, and `RIFee` stays one monthly row per reservation. Reservation tallies and `RIFee` amounts are identical at every fidelity.
 
-**This is a CURGen extension.** An AWS CUR 2.0 export has a single time granularity: hourly, daily or monthly. A consumer that assumes every row is one hour long will misread aggregated output; use `--fidelity full` for that.
+**This is a CURGen extension.** An AWS CUR 2.0 export has a single time granularity: hourly, daily or monthly. `--fidelity aggregated` mixes daily and hourly rows in one file; a consumer that assumes every row is one hour long will misread it. For one granularity throughout, use `full` or `--cur-granularity daily`.
+
+### Uniform daily output
+
+`--cur-granularity daily` (or `output.cur.granularity: daily`) rolls **every** hourly row up to its UTC day, in every billing period, so the file has one time granularity throughout. `hourly` is the default and keeps the output above, including the mixed `--fidelity aggregated` file.
+
+- **Precedence.** `daily` wins over `--fidelity aggregated` and `output.cur.aggregation_enabled`; `output.cur.hourly_window_days` then has no effect. `--cur-granularity` overrides `output.cur.granularity` either way.
+- **The same daily row shape as aggregation.** Resource usage, commitment-covered usage, unused commitment and hourly recurring fees roll up to one row per UTC day per distinct combination of resource, account, region, product, usage type, operation, rate, pricing unit, product attributes, line item type, pricing term, discount rate and tag set. A mid-day tag, rate or commitment change stays separate rows within that day, each clamped to its own hours. Days never cross; a row's `line_item_usage_start_date`/`_end_date` cover only the hours billed that day.
+- **Split cost allocation rows roll up too.** With `output.split_cost_allocation` on, the zero-cost `AmazonEKS`/`AmazonECS` rows are rolled to the same UTC day as their host's rows. Their additive usage and cost columns are summed exactly and `split_line_item_split_usage_ratio` is recomputed for the day (the day's split usage over the host dimension's capacity for the hours that had rows), so a day of split rows still reconciles against the host day's amortized cost.
+- **Non-hourly rows pass through.** `Fee`, `SavingsPlanUpfrontFee`, `RIFee`, credits, refunds, tax, support and monthly Marketplace fees are already one-off or longer rows and are not merged. Discount line items are generated for the rolled-up charges, so they share their charge's interval.
+- **Totals reconcile with hourly.** For each line-item type, account, product, usage type, resource and UTC day, the summed costs and quantities equal the hourly run's to float tolerance, and a column is null exactly when every hourly row in the group was null. Order and `identity_line_item_id` remain deterministic.
+- **Restated bills compose.** A restated-bill execution filters daily rows by their daily `line_item_usage_end_date`, and the final execution is row-for-row the same as a daily run without restatement.
+- **`manifest.json`** gains `output.cur.granularity: "daily"` only when the run used daily granularity; the default hourly run's manifest is unchanged.
 
 ### Rendering Model
 
@@ -199,7 +212,7 @@ What is deliberately not modelled:
 - **Unused cost is spread over the workloads.** AWS reports the host's unallocated cost as `unused_cost`; CURGen distributes it across that dimension's rows in proportion to their ratios, so grouping by pod still totals the host's bill.
 - **vCPU and memory are weighted 9:1**, roughly as AWS's own split cost data weights the two dimensions, and memory is estimated from the instance type name.
 - **A host hour with no workload emits no rows, and is not attributed.** Before a service's first task starts, the host bills but nothing is placed on it, so that hour's cost stays entirely on the host's own line item and a day's split total can fall short of the host's day total by those hours. Every hour that does have rows reconciles exactly.
-- **Split rows stay hourly.** They do not follow `--fidelity aggregated`: a pre-cutoff day still renders its split rows per hour while the host's own rows are one daily row, so under that fidelity reconcile the split columns against the host's rows at the **day** level (the day's hourly split rows total its daily host row), not hour by hour.
+- **Split rows follow the file's granularity.** They stay hourly under hourly granularity, including `--fidelity aggregated` (a pre-cutoff day keeps its split rows per hour while the host's own rows are one daily row, so under that fidelity reconcile the split columns against the host's rows at the **day** level, not hour by hour). Under `--cur-granularity daily` they roll up to the same UTC day as the host rows, with the day's additive figures summed and `split_line_item_split_usage_ratio` recomputed for the day.
 
 ### Restated bill (opt-in)
 
@@ -216,7 +229,7 @@ The other settings are scenario-only (no CLI flags):
 
 **Schedule.** Snapshot times are derived purely from the simulated calendar, never the wall clock. For each billing period, the schedule starts at `max(period_start, sim_start)`, so no snapshot is written before simulation start. Intra-period snapshots are taken at `clamped_start + k × snapshot_interval_hours`, where `clamped_start = max(period_start, sim_start)`, for `k = 1, 2, ...` while strictly before the period's end; the first snapshot is therefore strictly after the schedule start, and the start instant itself is not emitted. Then a close snapshot is taken at the period's end, then a final snapshot at `period_end + post_close_days`. `period_end` is the end of the calendar month, or simulation end for the last partial period; the close and final snapshots are unchanged. The times are sorted and deduplicated, so a collision (such as `post_close_days: 0` with a snapshot at the close) yields one final snapshot.
 
-**Visibility.** A usage row appears in a non-final snapshot at time `T` when `line_item_usage_end_date + lag(product_code) <= T`, where `lag(product_code)` is the matching `service_lag_hours` entry or `late_arrival_lag_hours`. Daily-aggregated rows under `--fidelity aggregated` follow the same rule using their daily end. Period-tail rows — `Credit`, `Refund`, `Tax`, and the AWS Support plan-fee row with its discount row — appear only from the close snapshot onward. Non-final snapshots carry `bill_invoice_id = null`; the final snapshot sets invoice IDs exactly as default output does. The final snapshot is exactly the normal output, row-for-row (the same `identity_line_item_id` values).
+**Visibility.** A usage row appears in a non-final snapshot at time `T` when `line_item_usage_end_date + lag(product_code) <= T`, where `lag(product_code)` is the matching `service_lag_hours` entry or `late_arrival_lag_hours`. Daily rows under `--fidelity aggregated` or `--cur-granularity daily` follow the same rule using their daily end. Period-tail rows — `Credit`, `Refund`, `Tax`, and the AWS Support plan-fee row with its discount row — appear only from the close snapshot onward. Non-final snapshots carry `bill_invoice_id = null`; the final snapshot sets invoice IDs exactly as default output does. The final snapshot is exactly the normal output, row-for-row (the same `identity_line_item_id` values).
 
 **Layout.** When enabled, each snapshot's data and manifest live in their own execution folder, and the top-level manifest is a latest pointer:
 
@@ -1287,6 +1300,7 @@ Generated by `FluxDirector._generate_manifest()` (`src/curgen/director/core.py`)
 | `output.ground_truth_enabled` | boolean | Whether the run wrote `ground_truth/` |
 | `output.cur.aggregation_enabled` | boolean | Whether CUR 2.0 rolled usage older than `hourly_window_days` up to daily rows (`--fidelity`) |
 | `output.cur.hourly_window_days` | integer | Days of hourly detail kept before aggregation |
+| `output.cur.granularity` | string | Present **only when** the run used daily granularity: `"daily"`. Omitted for the default hourly run |
 | `output.cur.compression` | string | Parquet codec used for the CUR 2.0 data files |
 | `output.cur.restated_bill` | object | Present **only when** the restated bill option is enabled; absent when disabled, so the default manifest bytes are unchanged. Subfields below |
 | `output.cur.restated_bill.enabled` | boolean | Always `true` when the object is present (`output.cur.restated_bill.enabled` or `--restated-bill`) |
@@ -1303,7 +1317,7 @@ Generated by `FluxDirector._generate_manifest()` (`src/curgen/director/core.py`)
 | `diagnostics` | object | `zero_match_events` (scripted events whose selector matched nothing), `refused_actions` (one `{hour, action, selector, resource_id, resource_type, state}` per selected resource the action declined to change), `ignored_fields` (one `{location, field}` per declared scripted-event, baseline-resource, waste or scenario field that is never read, in scenario order), `event_warnings` (one `{hour, action, reason}` per scripted event that silently did nothing or did something suspect), and `pricing_fallbacks` (`[service, region, key]` lookups that fell back to a default price). Any is non-empty when the run silently degraded; `curgen run --strict` exits `3` if any is |
 
 `output` records the **effective** values — what the run actually used after CLI overrides such as
-`--no-ground-truth`, `--fidelity`, `--focus`, `--focus-granularity`, `--split-cost-allocation` and
+`--no-ground-truth`, `--fidelity`, `--cur-granularity`, `--focus`, `--focus-granularity`, `--split-cost-allocation` and
 `--restated-bill` — not the scenario file's raw settings. `--restated-bill` / `--no-restated-bill`
 override only `output.cur.restated_bill.enabled`; the other restated-bill knobs
 (`snapshot_interval_hours`, `late_arrival_lag_hours`, `service_lag_hours`, `post_close_days`) are
