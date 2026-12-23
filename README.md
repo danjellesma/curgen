@@ -47,7 +47,7 @@ directory:
 
 ```text
 $ curgen run --preset startup
-CURGen v0.7.0  startup (preset)
+CURGen v0.8.0  startup (preset)
   Period       2026-10-01 to 2026-10-31 (30 days)
   Estate       3 accounts, 1 region
   Seed         102
