@@ -1594,14 +1594,124 @@ class PatternAction(BaseModel):
         return self
 
 
-#: Schedule formats a ``SchedulePattern`` accepts, shared with the compiler in
-#: ``curgen.patterns`` so validation and expansion cannot disagree. Matched in order.
-SCHEDULE_RANGE_RE = re.compile(r"(weekdays|daily|weekends)\s+(\d{2}):(\d{2})-(\d{2}):(\d{2})")
-SCHEDULE_ONESHOT_RE = re.compile(r"(weekdays|daily|weekends)\s+(\d{2}):(\d{2})$")
-SCHEDULE_DOW_RE = re.compile(
-    r"(mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)"
-    r"\s+(\d{2}):(\d{2})"
+#: Schedule day selectors mapped to Python weekday numbers (Monday=0).
+_SCHEDULE_DAY_SETS: dict[str, frozenset[int]] = {
+    "daily": frozenset(range(7)),
+    "weekdays": frozenset(range(5)),
+    "weekends": frozenset({5, 6}),
+}
+for _dow_index, _dow_name in enumerate(
+    ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+):
+    _SCHEDULE_DAY_SETS[_dow_name] = frozenset({_dow_index})
+    _SCHEDULE_DAY_SETS[f"{_dow_name}s"] = frozenset({_dow_index})
+
+_SCHEDULE_RE = re.compile(
+    r"(?P<days>weekdays|weekends|daily|"
+    r"(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?)"
+    r"\s+(?P<start>[0-9]{2}:[0-9]{2})"
+    r"(?:-(?P<end>[0-9]{2}:[0-9]{2}))?"
 )
+
+_SCHEDULE_FORMS = (
+    "'daily|weekdays|weekends|<day>[s] HH:MM' or '... HH:MM-HH:MM' "
+    "(for example 'weekdays 09:00-17:00', 'mondays 09:00'); "
+    "hours 00-23, minutes 00-59, and 24:00 only as the end of a range. "
+    "The whole string must match, with no trailing text; an end earlier than the "
+    "start is overnight and closes on the next day."
+)
+
+
+@dataclass(frozen=True)
+class ScheduleSpec:
+    """A parsed schedule pattern.
+
+    Attributes:
+        weekdays: Python weekday numbers (Monday=0) on which a window starts or fires.
+        start_hour: Start hour (00-23).
+        start_minute: Start minute (00-59).
+        end_hour: Range end hour (00-24), or None for a one-shot schedule.
+        end_minute: Range end minute (00-59), or None for a one-shot schedule.
+    """
+
+    weekdays: frozenset[int]
+    start_hour: int
+    start_minute: int
+    end_hour: int | None = None
+    end_minute: int | None = None
+
+    @property
+    def is_overnight(self) -> bool:
+        """Whether the range ends on the day after its start."""
+        if self.end_hour is None or self.end_minute is None:
+            return False
+        start = self.start_hour * 60 + self.start_minute
+        end = self.end_hour * 60 + self.end_minute
+        return end < start
+
+
+def _schedule_time(value: str, schedule: str, *, is_end: bool) -> tuple[int, int]:
+    """Parse and range-check a zero-padded ``HH:MM`` time."""
+    hour = int(value[:2])
+    minute = int(value[3:])
+    if hour == 24:
+        if not is_end:
+            raise ValueError(
+                f"Invalid schedule '{schedule}': 24:00 is only allowed as the end of a range. "
+                f"Expected {_SCHEDULE_FORMS}"
+            )
+        if minute != 0:
+            raise ValueError(
+                f"Invalid schedule '{schedule}': 24:{minute:02d} is out of range; "
+                f"only 24:00 is allowed as the end of a range. Expected {_SCHEDULE_FORMS}"
+            )
+    elif hour > 23:
+        raise ValueError(
+            f"Invalid schedule '{schedule}': hour {hour:02d} in '{value}' is out of range "
+            f"(hours 00-23, or 24:00 as the end of a range). Expected {_SCHEDULE_FORMS}"
+        )
+    if minute > 59:
+        raise ValueError(
+            f"Invalid schedule '{schedule}': minutes {minute:02d} in '{value}' are out of range "
+            f"(00-59). Expected {_SCHEDULE_FORMS}"
+        )
+    return hour, minute
+
+
+def parse_schedule(schedule: str) -> ScheduleSpec:
+    """Parse a schedule string or raise ``ValueError`` naming what is wrong.
+
+    Accepted forms are ``<days> HH:MM`` and ``<days> HH:MM-HH:MM`` where ``<days>`` is
+    ``daily``, ``weekdays``, ``weekends`` or a singular/plural weekday name. The whole
+    string must match after stripping whitespace. ``24:00`` is accepted only as a range end.
+    """
+    s = schedule.strip()
+    match = _SCHEDULE_RE.fullmatch(s)
+    if match is None:
+        raise ValueError(
+            f"Unrecognized schedule '{schedule}'. It must match the whole string with no "
+            f"trailing text. Expected {_SCHEDULE_FORMS}"
+        )
+
+    start_hour, start_minute = _schedule_time(match.group("start"), schedule, is_end=False)
+    end_value = match.group("end")
+    end_hour: int | None = None
+    end_minute: int | None = None
+    if end_value is not None:
+        end_hour, end_minute = _schedule_time(end_value, schedule, is_end=True)
+        if (end_hour * 60 + end_minute) == (start_hour * 60 + start_minute):
+            raise ValueError(
+                f"Invalid schedule '{schedule}': start and end are the same time "
+                f"'{match.group('start')}'. Start and end must differ. Expected {_SCHEDULE_FORMS}"
+            )
+
+    return ScheduleSpec(
+        weekdays=_SCHEDULE_DAY_SETS[match.group("days")],
+        start_hour=start_hour,
+        start_minute=start_minute,
+        end_hour=end_hour,
+        end_minute=end_minute,
+    )
 
 
 class SchedulePattern(BaseModel):
@@ -1615,9 +1725,13 @@ class SchedulePattern(BaseModel):
       - "weekdays HH:MM-HH:MM"  (Mon-Fri between times)
       - "daily HH:MM-HH:MM"     (every day between times)
       - "weekends HH:MM-HH:MM"  (Sat-Sun between times)
+      - "mondays HH:MM-HH:MM"   (each Monday between times; any singular/plural day name)
       - "weekdays HH:MM"         (one-shot each weekday at time)
       - "daily HH:MM"            (one-shot every day at time)
       - "mondays HH:MM"          (one-shot each Monday at time)
+
+    An end earlier than the start closes on the next day. ``24:00`` is accepted only as a
+    range end and means midnight at the end of that day.
 
     Attributes:
         name: Pattern name for documentation.
@@ -1640,13 +1754,8 @@ class SchedulePattern(BaseModel):
     @field_validator("schedule")
     @classmethod
     def validate_schedule(cls, v: str) -> str:
-        """Reject a schedule no format matches; it would otherwise compile to nothing."""
-        s = v.strip()
-        if not any(rx.match(s) for rx in (SCHEDULE_RANGE_RE, SCHEDULE_ONESHOT_RE, SCHEDULE_DOW_RE)):
-            raise ValueError(
-                f"Unrecognized schedule '{v}'. Expected 'weekdays|daily|weekends HH:MM-HH:MM', "
-                "'weekdays|daily|weekends HH:MM' or '<day>s HH:MM' (e.g. 'mondays 09:00')"
-            )
+        """Reject a schedule that does not parse; it would otherwise compile to nothing."""
+        parse_schedule(v)
         return v
 
 

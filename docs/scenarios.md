@@ -460,26 +460,39 @@ exactly that and nothing else.
 
 ### Schedule grammar
 
+Each schedule is `<days> HH:MM` or `<days> HH:MM-HH:MM`, where `<days>` is `daily`,
+`weekdays`, `weekends` or a day name with or without its plural `s` (`monday`, `mondays`,
+…, `sunday`, `sundays`).
+
 | Form | Fires | `actions_on_end`? |
 |---|---|---|
 | `weekdays HH:MM-HH:MM` | Every Mon-Fri, within the window | yes, at each window close |
 | `daily HH:MM-HH:MM` | Every day, within the window | yes |
 | `weekends HH:MM-HH:MM` | Every Sat-Sun, within the window | yes |
+| `mondays HH:MM-HH:MM` (any day name) | Every Monday, within the window | yes |
 | `daily HH:MM` | Once per day, one-shot | **no** |
 | `weekdays HH:MM` | Once per weekday | **no** |
 | `weekends HH:MM` | Once per weekend day | **no** |
 | `mondays HH:MM` (any day name) | Once per that weekday | **no** |
 
-Three things that bite:
+Rules that bite:
 
-- **`HH:MM` must be zero-padded.** `daily 9:00` is rejected when the scenario loads, like any
-  schedule that matches none of the forms above.
+- **The whole string must match one of the forms above.** Trailing text such as
+  `daily 09:00-17:00 except fridays` is rejected when the scenario loads.
+- **`HH:MM` must be zero-padded.** `daily 9:00` is rejected. Hours are `00`-`23` and minutes
+  are `00`-`59`; `24:00` is accepted only as the end of a range and means midnight at the end
+  of that day (`daily 24:00` is rejected). Start and end must differ.
+- **An end earlier than the start is overnight and lands on the next day**, whatever that
+  day is: `weekdays 22:00-06:00` closes Friday's window on Saturday at 06:00. Whether a range
+  is overnight is decided on the full `HH:MM`, including minutes. A window that would have
+  started before the simulation does not emit an end event on day 0.
 - **Minutes are parsed and then discarded** — events snap to the hour boundary.
 - **`actions_on_end` is never emitted on the one-shot forms.** Use a range form if you need a
   teardown.
 
 Day *N* is simulation day *N* counted from `start_date`, matched on the calendar weekday of that
-date. `start_date`'s time of day is irrelevant.
+date. `start_date`'s time of day is irrelevant. The day selector applies to the day a window
+opens; an overnight range closes on the following day.
 
 Events that fall past `duration_hours` are dropped with a warning rather than rejected — unlike
 `scripted_events`, where the same situation is a hard error.
