@@ -2926,6 +2926,36 @@ class ScenarioValidationError(Exception):
         super().__init__(f"Scenario validation failed for '{path}':\n  - {error_list}")
 
 
+def resolve_scenario_path(path: str) -> Path:
+    """Resolve a scenario path to the YAML file to load.
+
+    A relative ``scenarios/...`` path that does not exist in the working
+    directory falls back to the example scenarios bundled with CURGen, so an
+    installed CLI can run the documented examples from anywhere. An existing
+    local file always wins over the bundled copy.
+
+    Args:
+        path: Path to the scenario YAML file.
+
+    Returns:
+        The path of the scenario file to load.
+
+    Raises:
+        ScenarioValidationError: If the path exists but is not a file.
+        FileNotFoundError: If the scenario file does not exist.
+    """
+    file_path = Path(path)
+    if not file_path.exists() and file_path.parts[:1] == ("scenarios",):
+        bundled = data_root() / file_path
+        if bundled.is_file():
+            file_path = bundled
+    if not file_path.exists():
+        raise FileNotFoundError(f"Scenario file not found: {path}")
+    if not file_path.is_file():
+        raise ScenarioValidationError(path, [f"Path is not a file: {path}"])
+    return file_path
+
+
 def load_scenario(path: str) -> ScenarioConfig:
     """Load and validate a scenario YAML file.
 
@@ -2951,18 +2981,7 @@ def load_scenario(path: str) -> ScenarioConfig:
         >>> print(config.seed)
         42
     """
-    file_path = Path(path)
-
-    if not file_path.exists() and file_path.parts[:1] == ("scenarios",):
-        bundled = data_root() / file_path
-        if bundled.is_file():
-            file_path = bundled
-
-    if not file_path.exists():
-        raise FileNotFoundError(f"Scenario file not found: {path}")
-
-    if not file_path.is_file():
-        raise ScenarioValidationError(path, [f"Path is not a file: {path}"])
+    file_path = resolve_scenario_path(path)
 
     try:
         with file_path.open("r", encoding="utf-8") as f:
