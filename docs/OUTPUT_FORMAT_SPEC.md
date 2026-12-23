@@ -407,10 +407,11 @@ the standard `InstanceUsage:<class>` / `Multi-AZUsage:<class>` and
 
 These base names match AWS's offer spelling. Outside us-east-1 the emitted type is
 prefixed with the region code (`USW2-BoxUsage:m5.large`, `EU-Requests-Tier1`,
-`APS1-NatGateway-Hours`); us-east-1 is unprefixed. Three services differ: API Gateway
+`APS1-NatGateway-Hours`); us-east-1 is unprefixed. Four services differ: API Gateway
 and Secrets Manager also prefix us-east-1 (`USE1-...`), KMS uses the full region name
-(`us-east-1-KMS-Keys`), and Bedrock usage types already carry the exporter's prefix.
-CloudFront stays unprefixed until its edge-geography mapping lands. What is still different
+(`us-east-1-KMS-Keys`), Bedrock usage types already carry the exporter's prefix, and
+CloudFront uses the edge geography its region maps to (`US-DataTransfer-Out-Bytes`,
+`EU-Requests-Tier2-HTTPS`). What is still different
 from AWS is listed in [Limitations](limitations.md).
 
 ### Reading CUR 2.0 Output

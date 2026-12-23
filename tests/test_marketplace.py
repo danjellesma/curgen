@@ -29,6 +29,7 @@ import duckdb
 import pytest
 from pydantic import ValidationError
 
+from curgen import cli
 from curgen.director import FluxDirector
 from curgen.focus_files import focus_filename
 from curgen.marketplace import (
@@ -522,3 +523,22 @@ class TestGroundTruth:
         """Baseline plus every state_change delta equals each checkpoint total."""
         output = _run(_scenario(commitments=[]), tmp_path)
         assert _reconciliation_errors(_ground_truth(output)) == []
+
+
+@pytest.mark.parametrize("scenario", ["marketplace", "edp_discount"])
+def test_run_summary_names_the_marketplace_product(
+    scenario: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The run summary shows the listing's name, not its opaque product code (issue #61)."""
+    path = SCENARIO_PATH.with_name(f"{scenario}.yaml")
+    assert cli.main(["run", "--scenario", str(path), "--output", str(tmp_path)]) == 0
+    (top,) = [ln for ln in capsys.readouterr().out.splitlines() if "Top services" in ln]
+    assert OBSERVABILITY in top
+    (run,) = tmp_path.iterdir()
+    codes = _cur(
+        run,
+        "SELECT DISTINCT line_item_product_code FROM cur "
+        f"WHERE bill_billing_entity = '{MARKETPLACE_BILLING_ENTITY}'",
+    )
+    assert codes
+    assert not any(code in top for (code,) in codes)

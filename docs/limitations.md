@@ -92,8 +92,9 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
 - **Usage types are region-prefixed.** Outside us-east-1, `line_item_usage_type` carries the
   AWS region code (`USW2-BoxUsage:...`, `EU-Requests-Tier1`, `APS1-NatGateway-Hours`);
   us-east-1 is unprefixed except API Gateway and Secrets Manager (`USE1-`) and KMS (the full
-  region name, `us-east-1-KMS-Keys`). CloudFront remains unprefixed until its edge-geography
-  mapping lands. CloudFront edge-geography prefixes are the only remaining difference.
+  region name, `us-east-1-KMS-Keys`). CloudFront carries an edge-geography prefix instead
+  (`US-DataTransfer-Out-Bytes`, `EU-Requests-Tier2-HTTPS`). Each distribution bills all its
+  traffic to the one geography its region maps to; a mix of viewer geographies is not modelled.
 - **Some columns are out of scope, not merely null.** The remaining always-null columns are
   `discount_bundled_discount`, the `capacity_reservation_*` columns,
   `line_item_user_identifier`, `line_item_iam_principal`, `cost_category`, `product_comment` and
