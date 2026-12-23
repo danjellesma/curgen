@@ -164,6 +164,8 @@ class DirectorCoreMixin:
                 },
             )
             stats["events_scheduled"] += 1
+        #: UTC day the Spot instances were last priced for.
+        self._spot_price_day: str | None = None
         #: Stochastic terminate/stop/delete draws that found no eligible resource. Normal
         #: churn on a small estate, so reported in the CLI summary but not a diagnostic.
         self.stochastic_skipped: int = 0
@@ -348,6 +350,24 @@ class DirectorCoreMixin:
         self._interval_ledger.record_change(resource, timestamp)
         for observer in self.observers:
             observer.on_tag_change(resource, old_tags, new_tags, timestamp)
+
+    def _notify_spot_price_change(self, resource: Resource, timestamp: datetime) -> None:
+        """Record a daily Spot re-pricing and notify all observers.
+
+        Mirrors :meth:`_notify_demand_change`: the interval ledger splits at the
+        UTC day boundary so CUR/FOCUS render the old rate up to it and the new
+        rate from it, and ground truth records a ``state_change`` with cause
+        ``spot_price`` so its event stream still integrates to the checkpoints.
+
+        Args:
+            resource: The Spot EC2 instance whose rate multiplier changed.
+            timestamp: The UTC day boundary timestamp.
+        """
+        if self._suppress_notifications:
+            return
+        self._interval_ledger.record_demand_change(resource, timestamp)
+        for observer in self.observers:
+            observer.on_spot_price_change(resource, timestamp)
 
     def _notify_demand_change(
         self,
@@ -964,6 +984,7 @@ class FluxDirector(
                         tags=tags,
                         operating_system=event.operating_system or "Linux",
                         tenancy=event.tenancy or "Shared",
+                        purchase_option=event.purchase_option,
                     )
 
             elif event.action == "terminate_instances":
@@ -971,6 +992,13 @@ class FluxDirector(
                 selected = self._select_for_event(event, count)
                 for resource in selected:
                     applied = self.terminate_instance(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "interrupt_spot_instances":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.interrupt_spot_instance(resource.id)
                     self._record_refusal(event, resource, applied)
 
             elif event.action == "stop_instances":
@@ -2082,6 +2110,9 @@ class FluxDirector(
             # hour-boundary snapshot (so the snapshot already reflects the new block).
             self._apply_demand(current_time)
 
+            # Re-price Spot instances for the UTC day before events and the snapshot.
+            self._apply_spot_prices(current_time)
+
             # Execute any scripted events for this hour
             self._execute_scripted_events(hour)
 
@@ -2452,6 +2483,7 @@ class FluxDirector(
                 tags=tags,
                 operating_system=config.operating_system or "Linux",
                 tenancy=config.tenancy or "Shared",
+                purchase_option=config.purchase_option,
             )
             resource = self.world.get_resource(resource_id)
             if resource is not None and isinstance(resource, EC2Resource):

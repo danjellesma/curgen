@@ -42,12 +42,14 @@ Roughly in order:
 2. **A supported Python API.** Public exports and a documented way to run a simulation from
    code. Until then, the CLI and the [output format](OUTPUT_FORMAT_SPEC.md) are the supported
    interface.
-3. **EC2 Spot.** Spot instances and their interruption behaviour.
-4. **Scenario sections that are parsed but not yet used.** `growth_curve` and `tech_mix`.
+3. **Scenario sections that are parsed but not yet used.** `growth_curve` and `tech_mix`.
    Seasonality and steady growth already come from the
    [`demand`](scenarios.md#demand) block; `growth_curve` would add growth in the
    number of resources (linear, exponential or a migration spike), and `tech_mix` would set the
    service mix.
+
+EC2 Spot instances are modelled; Spot-managed EKS node groups and ECS capacity are the remaining
+Spot gap.
 
 If something on the [Limitations](limitations.md) page is blocking you, say so in an issue. Real
 needs help decide what comes next.

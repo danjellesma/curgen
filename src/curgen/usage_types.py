@@ -63,6 +63,46 @@ REGION_PREFIX: dict[str, str] = {
 }
 
 
+#: AWS CUR ``line_item_operation`` for an EC2 instance hour, per operating system.
+EC2_OPERATION_BY_OS: dict[str, str] = {
+    "Linux": "RunInstances",
+    "Windows": "RunInstances:0002",
+    "RHEL": "RunInstances:0010",
+    "SUSE": "RunInstances:000g",
+}
+
+
+def ec2_operation(
+    operating_system: str,
+    *,
+    spot: bool = False,
+    availability_zone: str | None = None,
+) -> str:
+    """Return the CUR operation code for an EC2 instance hour.
+
+    AWS documents Spot operations with a ``:SVnnn`` suffix derived from the
+    Availability Zone, e.g. ``RunInstances:0010:SV006`` for RHEL Spot in
+    ``us-east-1f`` (AWS's worked example calls that Zone 6). The number is
+    approximate: it maps the trailing zone letter to its alphabetical position
+    (``a`` = 1, ``f`` = 6), not AWS's account-specific physical zone mapping.
+
+    Args:
+        operating_system: EC2 operating system (Linux, Windows, RHEL, SUSE).
+        spot: Whether this is Spot usage.
+        availability_zone: The instance's Availability Zone, used only for Spot.
+
+    Returns:
+        ``RunInstances`` (or the platform-suffixed code), plus ``:SVnnn`` for
+        Spot.
+    """
+    operation = EC2_OPERATION_BY_OS.get(operating_system, "RunInstances")
+    if not spot:
+        return operation
+    letter = (availability_zone or "a")[-1:].lower()
+    zone_number = ord(letter) - ord("a") + 1 if letter.isalpha() else 1
+    return f"{operation}:SV{zone_number:03d}"
+
+
 def regional(base: str, region: str) -> str:
     """Prefix ``base`` with the region's short code, except in us-east-1.
 

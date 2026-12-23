@@ -45,6 +45,7 @@ DETERMINISM_SCENARIOS = [
     "reserved_instances.yaml",
     "savings_plans.yaml",
     "consolidated_commitments.yaml",
+    "spot_instances.yaml",
 ]
 
 # Archetype scenarios (longer, multi-feature) -- tested separately as they are

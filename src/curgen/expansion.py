@@ -24,6 +24,35 @@ from curgen.billing_interval import BillingInterval
 from curgen.focus_metadata import focus_service_info
 from curgen.pricing import LineItem, PricingLoader
 from curgen.usage_types import rds_instance, regional
+from curgen.zones import resolve_availability_zone
+
+
+def _ec2_interval_purchase_fields(
+    interval: BillingInterval, key: tuple[Any, ...]
+) -> tuple[str, str | None, str | None]:
+    """Read an EC2 interval's purchase option, Spot multiplier and resolved zone.
+
+    On-demand keys stay six slots; Spot keys append ``"spot"`` and the day's
+    multiplier. Every renderer resolves the zone through the shared resolver so
+    the Spot operation suffix matches.
+
+    Args:
+        interval: The billing interval.
+        key: ``interval.key``.
+
+    Returns:
+        ``(purchase_option, spot_price_multiplier, availability_zone)``; the last two are
+        ``None`` for on-demand.
+    """
+    purchase_option = "spot" if len(key) > 6 and str(key[6]) == "spot" else "on_demand"
+    if purchase_option == "on_demand":
+        return purchase_option, None, None
+    multiplier = str(key[7]) if len(key) > 7 else None
+    zone = resolve_availability_zone(
+        interval.resource_id, interval.region, interval.availability_zone
+    )
+    return purchase_option, multiplier, zone
+
 
 # CUR column headers following AWS CUR specification (legacy 1.0 schema)
 CUR_COLUMNS: list[str] = [
@@ -196,16 +225,32 @@ def get_interval_cur_metadata(
         # other service's key is shorter, so it keeps the shared defaults.
         operating_system = str(key[4]) if len(key) > 4 else "Linux"
         tenancy = str(key[5]) if len(key) > 5 else "Shared"
-        rate = pricing_loader.get_hourly_price(
-            service="ec2",
-            region=interval.region,
-            instance_type=instance_type,
-            operating_system=operating_system,
-            tenancy=tenancy,
-        )
+        purchase_option, spot_multiplier, zone = _ec2_interval_purchase_fields(interval, key)
+        if purchase_option == "spot":
+            items = pricing_loader.price_ec2(
+                service="ec2",
+                region=interval.region,
+                instance_type=instance_type,
+                operating_system=operating_system,
+                tenancy=tenancy,
+                purchase_option="spot",
+                spot_price_multiplier=spot_multiplier,
+                availability_zone=zone,
+            )
+            rate = float(sum((item.cost for item in items), Decimal("0")))
+            usage_type = f"SpotUsage:{instance_type}"
+        else:
+            rate = pricing_loader.get_hourly_price(
+                service="ec2",
+                region=interval.region,
+                instance_type=instance_type,
+                operating_system=operating_system,
+                tenancy=tenancy,
+            )
+            usage_type = f"BoxUsage:{instance_type}"
         return _IntervalCURMetadata(
             product_code="AmazonEC2",
-            usage_type=f"BoxUsage:{instance_type}",
+            usage_type=usage_type,
             base_rate=rate,
             base_cost=rate,
             instance_type=instance_type,
@@ -855,6 +900,17 @@ def _priced_interval_line_items(
         # other service's key is shorter, so it keeps the shared defaults.
         operating_system = str(key[4]) if len(key) > 4 else "Linux"
         tenancy = str(key[5]) if len(key) > 5 else "Shared"
+        purchase_option, spot_multiplier, zone = _ec2_interval_purchase_fields(interval, key)
+        if purchase_option == "spot":
+            return pricing_loader.price_ec2(
+                region=interval.region,
+                instance_type=instance_type,
+                operating_system=operating_system,
+                tenancy=tenancy,
+                purchase_option="spot",
+                spot_price_multiplier=spot_multiplier,
+                availability_zone=zone,
+            )
         return pricing_loader.price_ec2(
             region=interval.region,
             instance_type=instance_type,

@@ -51,6 +51,7 @@ from curgen.marketplace import MarketplaceSubscriptionConfig
 from curgen.parquet_writer import ParquetCompression
 from curgen.schemas import LATEST_FOCUS_VERSION, SUPPORTED_FOCUS_VERSIONS
 from curgen.selector import validate_selector_string
+from curgen.spot import SpotConfig
 from curgen.support import SupportConfig, resolve_support
 from curgen.tagging import TaggingPolicyConfig, resolve_tagging_policy
 
@@ -65,6 +66,7 @@ VALID_ACTIONS: frozenset[str] = frozenset(
     {
         "launch_instances",
         "terminate_instances",
+        "interrupt_spot_instances",
         "stop_instances",
         "start_instances",
         "modify_tags",
@@ -175,6 +177,22 @@ VALID_ACTIONS: frozenset[str] = frozenset(
 # resource that no commitment can ever match.
 EC2_OPERATING_SYSTEMS: frozenset[str] = frozenset({"Linux", "Windows", "RHEL", "SUSE"})
 EC2_TENANCIES: frozenset[str] = frozenset({"Shared", "Dedicated", "Host"})
+PurchaseOption = Literal["on_demand", "spot"]
+
+
+def _validate_spot_launch(
+    purchase_option: str, tenancy: str | None, action: str | None, context: str
+) -> None:
+    """Reject Spot on an action that launches no EC2 instance, or on a tenancy without Spot."""
+    if purchase_option != "spot":
+        return
+    if action is not None and action != "launch_instances":
+        raise ValueError(f"{context}: purchase_option: spot is only valid for launch_instances")
+    if tenancy is not None and tenancy != "Shared":
+        raise ValueError(
+            f"{context}: Spot instances require Shared tenancy; {tenancy!r} is not supported "
+            "for Spot"
+        )
 
 
 def _validate_ec2_operating_system(v: str | None) -> str | None:
@@ -450,6 +468,10 @@ class ScriptedEvent(BaseModel):
     )
     operating_system: str | None = Field(default=None, description="EC2 operating system")
     tenancy: str | None = Field(default=None, description="EC2 tenancy")
+    purchase_option: PurchaseOption = Field(
+        default="on_demand",
+        description="EC2 purchase option: on_demand (default) or spot",
+    )
     deployment_option: str | None = Field(default=None, description="RDS Single-AZ or Multi-AZ")
     offering_class: RIOfferingClass | None = Field(
         default=None, description="RI standard or convertible"
@@ -523,6 +545,17 @@ class ScriptedEvent(BaseModel):
     def validate_action(cls, v: str) -> str:
         """Validate that the action is a supported action type."""
         return _validate_action(v)
+
+    @model_validator(mode="after")
+    def validate_spot_tenancy(self) -> ScriptedEvent:
+        """Reject Spot usage paired with a non-Shared tenancy."""
+        _validate_spot_launch(
+            self.purchase_option,
+            self.tenancy,
+            self.action,
+            f"scripted event at hour {self.hour} (action={self.action})",
+        )
+        return self
 
 
 def _validate_action(v: str) -> str:
@@ -1449,6 +1482,12 @@ class PatternAction(BaseModel):
     instance_type: str | None = None
     desired_size: int | None = None
     tags: dict[str, str] | None = None
+    operating_system: str | None = None
+    tenancy: str | None = None
+    purchase_option: PurchaseOption = Field(
+        default="on_demand",
+        description="EC2 purchase option: on_demand (default) or spot",
+    )
     # Allow any additional fields for service-specific params
 
     @field_validator("selector")
@@ -1462,6 +1501,29 @@ class PatternAction(BaseModel):
     def validate_action(cls, v: str) -> str:
         """Validate that the action is a supported action type."""
         return _validate_action(v)
+
+    @field_validator("operating_system")
+    @classmethod
+    def validate_operating_system(cls, v: str | None) -> str | None:
+        """Validate an EC2 operating system when one is supplied."""
+        return _validate_ec2_operating_system(v)
+
+    @field_validator("tenancy")
+    @classmethod
+    def validate_tenancy(cls, v: str | None) -> str | None:
+        """Validate an EC2 tenancy when one is supplied."""
+        return _validate_ec2_tenancy(v)
+
+    @model_validator(mode="after")
+    def validate_spot_tenancy(self) -> PatternAction:
+        """Reject Spot usage paired with a non-Shared tenancy."""
+        _validate_spot_launch(
+            self.purchase_option,
+            self.tenancy,
+            self.action,
+            f"pattern action (action={self.action})",
+        )
+        return self
 
 
 #: Schedule formats a ``SchedulePattern`` accepts, shared with the compiler in
@@ -1613,6 +1675,10 @@ class BaselineResource(BaseModel):
     instance_type: str | None = Field(default=None, description="EC2 instance type")
     operating_system: str | None = Field(default=None, description="EC2 operating system")
     tenancy: str | None = Field(default=None, description="EC2 tenancy")
+    purchase_option: PurchaseOption = Field(
+        default="on_demand",
+        description="EC2 purchase option: on_demand (default) or spot",
+    )
     # EBS-specific
     volume_type: str | None = Field(default=None, description="EBS volume type")
     size_gb: int | None = Field(default=None, ge=1, description="Volume/storage size in GB")
@@ -1725,6 +1791,20 @@ class BaselineResource(BaseModel):
     def validate_tenancy(cls, v: str | None) -> str | None:
         """Validate an EC2 tenancy when one is supplied."""
         return _validate_ec2_tenancy(v)
+
+    @model_validator(mode="after")
+    def validate_spot_tenancy(self) -> BaselineResource:
+        """Reject Spot baseline resources paired with a non-Shared tenancy."""
+        if self.service == "ec2":
+            _validate_spot_launch(
+                self.purchase_option,
+                self.tenancy,
+                None,
+                "baseline ec2 resource",
+            )
+        elif self.purchase_option == "spot":
+            raise ValueError("purchase_option: spot is only valid for ec2 baseline resources")
+        return self
 
 
 class WastePattern(BaseModel):
@@ -2474,6 +2554,8 @@ class ScenarioConfig(BaseModel):
             :mod:`curgen.adjustments`).
         discount: EDP or private-pricing discount off every service's public rate (see
             :mod:`curgen.discounts`).
+        spot: Scenario-declared EC2 Spot pricing (discount off on-demand and optional
+            daily variation). Required whenever a scenario launches Spot EC2 instances.
         demand: Demand curve applied to the metered attributes of every non-EC2 resource (see
             :mod:`curgen.demand`). On by default; ``demand: {enabled: false}`` restores flat
             quantities.
@@ -2523,6 +2605,13 @@ class ScenarioConfig(BaseModel):
         default=None,
         description="EDP or private-pricing discount applied to every service's public rate",
     )
+    spot: SpotConfig | None = Field(
+        default=None,
+        description=(
+            "Scenario-declared EC2 Spot pricing: discount off on-demand and optional daily "
+            "price variation. Required for any Spot EC2 usage."
+        ),
+    )
     demand: DemandConfig = Field(
         default_factory=DemandConfig,
         description=(
@@ -2567,6 +2656,42 @@ class ScenarioConfig(BaseModel):
                         f"event at index {i - 1} (hour={v[i - 1].hour})"
                     )
         return v
+
+    @model_validator(mode="after")
+    def validate_spot_pricing_declared(self) -> ScenarioConfig:
+        """Require a ``spot:`` block whenever the scenario uses Spot EC2.
+
+        CURGen has no published Spot price source, so a scenario that launches
+        Spot without declaring its discount would otherwise have to invent a
+        rate. Fail at load time with a message that names the Spot usage.
+        """
+        if self.spot is not None:
+            return self
+        uses: list[str] = []
+        for event in self.scripted_events:
+            if event.purchase_option == "spot":
+                uses.append(f"scripted event at hour {event.hour} (action={event.action})")
+        if self.baseline:
+            for index, resource in enumerate(self.baseline.resources):
+                if resource.purchase_option == "spot":
+                    uses.append(f"baseline.resources[{index}]")
+        for index, pattern in enumerate(self.patterns):
+            for action in [*pattern.actions_on_start, *pattern.actions_on_end]:
+                if action.purchase_option == "spot":
+                    uses.append(f"patterns[{index}].{pattern.name}")
+                    break
+        for index, anomaly in enumerate(self.anomalies):
+            for action in anomaly.events:
+                if action.purchase_option == "spot":
+                    uses.append(f"anomalies[{index}].{anomaly.name}")
+                    break
+        if uses:
+            raise ValueError(
+                "Scenario uses Spot EC2 without a top-level spot block. A scenario using "
+                "Spot must declare its pricing, e.g. 'spot: {discount_percent: 65}', because "
+                f"CURGen has no published Spot price source. Spot usage: {', '.join(uses)}."
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_commitment_accounts(self) -> ScenarioConfig:

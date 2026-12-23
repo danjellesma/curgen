@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### EC2 Spot instances
+
+- **EC2 launches and baselines take `purchase_option: spot`.** A new [`spot`](docs/scenarios.md#spot)
+  block declares the discount off on-demand, with optional per-type overrides and a daily price
+  variation. There is no default discount, because CURGen has no published Spot price to use: Spot
+  without the block is a load error.
+- **Spot bills as `SpotUsage:<type>` in CUR 2.0** at the Spot rate, with the on-demand rate kept in
+  `pricing_public_on_demand_rate` and `_cost`. FOCUS marks it `Dynamic`. No Reserved Instance or
+  Savings Plan ever covers it.
+- **`interrupt_spot_instances` ends running Spot instances.** Ground truth marks those records
+  `interrupted: true`, every Spot record `purchase_option: "spot"`, and daily price changes
+  `cause: "spot_price"`.
+- **New selector key `purchase_option`, and a teaching scenario,**
+  `scenarios/teaching/spot_instances.yaml`. Runs without Spot are unchanged.
+
 ### Detector scoring and observed anomaly truth
 
 - **`curgen score` grades a detector's findings against a run's answer key.** Pass a run directory

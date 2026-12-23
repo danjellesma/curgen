@@ -12,16 +12,18 @@ import json
 import logging
 import threading
 from dataclasses import dataclass, field, replace
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
 
+from curgen import usage_types
 from curgen.data import PRICING_JSON
 from curgen.usage_types import (
     always_short,
     ebs_iops,
     ebs_throughput,
     ebs_volume,
+    ec2_operation,
     opensearch_instance,
     opensearch_storage,
     rds_extended_support,
@@ -140,6 +142,7 @@ _FOCUS_METER_RULES: tuple[tuple[str, str], ...] = (
     # Compute / node usage.
     ("amazoneks-hours", "Cluster Usage"),
     ("esinstance", "Compute Usage"),
+    ("spotusage", "Compute Usage"),
     ("boxusage", "Compute Usage"),
     ("instanceusage", "Compute Usage"),
     ("multi-azusage", "Compute Usage"),
@@ -231,6 +234,21 @@ class LineItem:
     rate: Decimal
     product_attributes: dict[str, str] = field(default_factory=dict)
     meter: str = ""
+    public_on_demand_rate: Decimal | None = None
+
+    @property
+    def on_demand_rate(self) -> Decimal:
+        """The public on-demand rate this line item's row reports.
+
+        Equal to :attr:`rate` for on-demand usage; for Spot usage it is the
+        on-demand rate the Spot rate was discounted from.
+        """
+        return self.rate if self.public_on_demand_rate is None else self.public_on_demand_rate
+
+    @property
+    def public_on_demand_cost(self) -> Decimal:
+        """The total cost at the public on-demand rate."""
+        return self.quantity * self.on_demand_rate
 
     def __post_init__(self) -> None:
         """Fill an omitted FOCUS meter label from the usage type."""
@@ -262,12 +280,10 @@ _EBS_IOPS_BILLED = frozenset({"gp3", "io1", "io2"})
 _EBS_THROUGHPUT_BILLED = frozenset({"gp3"})
 
 #: CUR ``line_item_operation`` for an EC2 instance hour, per operating system.
-EC2_OPERATION_BY_OS: dict[str, str] = {
-    "Linux": "RunInstances",
-    "Windows": "RunInstances:0002",
-    "RHEL": "RunInstances:0010",
-    "SUSE": "RunInstances:000g",
-}
+EC2_OPERATION_BY_OS: dict[str, str] = usage_types.EC2_OPERATION_BY_OS
+
+#: Ten-decimal precision Spot rates are rounded to, matching rendered rates.
+_SPOT_RATE_QUANTUM = Decimal("0.0000000001")
 
 
 def _billed_ebs_items(items: list[LineItem], volume_type: str) -> list[LineItem]:
@@ -376,6 +392,9 @@ class PricingLoader:
         # get_*_hourly_price() sums that copy, so wrapper floats are
         # bit-identical to the uncached computation.
         self._price_ec2_cache = functools.lru_cache(maxsize=None)(self._price_ec2_uncached)
+        self._price_ec2_spot_cache = functools.lru_cache(maxsize=None)(
+            self._price_ec2_spot_uncached
+        )
         self._price_lambda_cache = functools.lru_cache(maxsize=None)(self._price_lambda_uncached)
         self._price_dynamodb_cache = functools.lru_cache(maxsize=None)(
             self._price_dynamodb_uncached
@@ -576,6 +595,9 @@ class PricingLoader:
         instance_type: str = "m5.large",
         operating_system: str = "Linux",
         tenancy: str = "Shared",
+        purchase_option: str = "on_demand",
+        spot_price_multiplier: Decimal | str | None = None,
+        availability_zone: str | None = None,
     ) -> list[LineItem]:
         """Get structured line items for an EC2 instance.
 
@@ -590,6 +612,14 @@ class PricingLoader:
                 "Host"). "Shared" (the billing default) uses the entry's
                 ``hourly_price``. Host tenancy is not priced per instance, so
                 it always falls back to the Linux/Shared rate.
+            purchase_option: ``"on_demand"`` (default) or ``"spot"``. Spot
+                usage bills at the on-demand rate multiplied by the scenario's
+                declared ``spot_price_multiplier``.
+            spot_price_multiplier: The Spot multiplier for this interval's UTC
+                day (``(1 - discount) * daily_factor``). Required for Spot;
+                ignored for on-demand.
+            availability_zone: The instance's Availability Zone. Used for the
+                approximate ``:SVnnn`` suffix AWS puts on Spot operations.
 
         Any other (operating_system, tenancy) pair is the entry's Linux/Shared
         ``hourly_price`` plus that type's premium from the top-level
@@ -601,9 +631,77 @@ class PricingLoader:
         Memoized per PricingLoader instance; every call returns a
         defensive copy of the cached list.
         """
+        if purchase_option == "spot":
+            if spot_price_multiplier is None:
+                raise ValueError(
+                    "price_ec2(..., purchase_option='spot') needs spot_price_multiplier"
+                )
+            return list(
+                self._price_ec2_spot_cache(
+                    service,
+                    region,
+                    instance_type,
+                    operating_system,
+                    tenancy,
+                    str(spot_price_multiplier),
+                    availability_zone or "",
+                )
+            )
         return list(
             self._price_ec2_cache(service, region, instance_type, operating_system, tenancy)
         )
+
+    def _price_ec2_spot_uncached(
+        self,
+        service: str,
+        region: str,
+        instance_type: str,
+        operating_system: str,
+        tenancy: str,
+        spot_price_multiplier: str,
+        availability_zone: str,
+    ) -> list[LineItem]:
+        """Build the Spot LineItem from the on-demand one and a daily multiplier.
+
+        Args:
+            service: The AWS service name.
+            region: The AWS region.
+            instance_type: The instance type.
+            operating_system: EC2 operating system.
+            tenancy: EC2 tenancy.
+            spot_price_multiplier: Decimal string of the day's Spot multiplier.
+            availability_zone: Resolved Availability Zone, or empty.
+
+        Returns:
+            A single Spot ``LineItem``. ``rate`` is the Spot rate;
+            ``public_on_demand_rate`` keeps the undiscounted on-demand rate.
+        """
+        base = self._price_ec2_cache(service, region, instance_type, operating_system, tenancy)[0]
+        on_demand_rate = base.rate
+        multiplier = Decimal(spot_price_multiplier)
+        spot_rate = (on_demand_rate * multiplier).quantize(
+            _SPOT_RATE_QUANTUM, rounding=ROUND_HALF_UP
+        )
+        if spot_rate >= on_demand_rate:
+            spot_rate = max(
+                Decimal(0),
+                on_demand_rate - _SPOT_RATE_QUANTUM,
+            )
+        return [
+            LineItem(
+                usage_type=regional(f"SpotUsage:{instance_type}", region),
+                operation=ec2_operation(
+                    operating_system,
+                    spot=True,
+                    availability_zone=availability_zone or None,
+                ),
+                unit="Hrs",
+                quantity=base.quantity,
+                rate=spot_rate,
+                product_attributes={**base.product_attributes, "spot": "True"},
+                public_on_demand_rate=on_demand_rate,
+            )
+        ]
 
     def _price_ec2_uncached(
         self,
@@ -716,6 +814,9 @@ class PricingLoader:
         instance_type: str = "m5.large",
         operating_system: str = "Linux",
         tenancy: str = "Shared",
+        purchase_option: str = "on_demand",
+        spot_price_multiplier: Decimal | str | None = None,
+        availability_zone: str | None = None,
     ) -> list[LineItem]:
         """Alias for price_ec2."""
         return self.price_ec2(
@@ -724,6 +825,9 @@ class PricingLoader:
             instance_type=instance_type,
             operating_system=operating_system,
             tenancy=tenancy,
+            purchase_option=purchase_option,
+            spot_price_multiplier=spot_price_multiplier,
+            availability_zone=availability_zone,
         )
 
     def get_hourly_price(
@@ -733,8 +837,11 @@ class PricingLoader:
         instance_type: str,
         operating_system: str = "Linux",
         tenancy: str = "Shared",
+        purchase_option: str = "on_demand",
+        spot_price_multiplier: Decimal | str | None = None,
+        availability_zone: str | None = None,
     ) -> float:
-        """Get the hourly on-demand price for an instance type.
+        """Get the hourly price for an instance type.
 
         Args:
             service: The AWS service name (e.g., "ec2").
@@ -745,6 +852,10 @@ class PricingLoader:
             tenancy: The instance's tenancy ("Shared", "Dedicated" or
                 "Host"). Defaults to "Shared"; Host is not priced per
                 instance.
+            purchase_option: ``"on_demand"`` (default) or ``"spot"``.
+            spot_price_multiplier: The day's Spot multiplier; required for Spot.
+            availability_zone: The instance's Availability Zone, used for the
+                Spot operation code.
 
         Returns:
             The hourly price in USD. A missing platform premium falls back to
@@ -759,6 +870,9 @@ class PricingLoader:
                 instance_type=instance_type,
                 operating_system=operating_system,
                 tenancy=tenancy,
+                purchase_option=purchase_option,
+                spot_price_multiplier=spot_price_multiplier,
+                availability_zone=availability_zone,
             )
         )
 

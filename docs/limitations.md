@@ -18,7 +18,21 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   and Redshift RIs plus Compute and EC2 Instance Savings Plans appear in CUR 2.0, FOCUS (1.4 and
   1.5) and ground truth, including cross-account sharing, expiry, EC2 OS and
   tenancy matching, and daily aggregation. **Not modelled:** convertible RI exchanges, capacity
-  reservations, DynamoDB reserved capacity and EC2 Spot.
+  reservations and DynamoDB reserved capacity.
+- **EC2 Spot prices are declared by the scenario, not real AWS prices.** The bundled price snapshot
+  has no Spot prices, so a scenario using Spot must state its discount in a
+  [`spot`](scenarios.md#spot) block; there is no default. Spot spend is never covered by a
+  commitment but stays in the coverage denominator, so it lowers coverage percentages, as Fargate
+  Spot does. FOCUS marks EC2 Spot as `Dynamic` but still marks Fargate Spot as `Standard`.
+  **Not modelled:** random interruptions, AWS's partial-hour billing for interruptions, Spot Fleet,
+  and Spot capacity for EKS node groups or ECS.
+- **Some Spot column values are CURGen's best reading.** AWS documents no Spot value for
+  `pricing_term` or `pricing_purchase_option`, so CURGen leaves them as `On-Demand` and null. Find
+  Spot by `line_item_usage_type LIKE '%SpotUsage%'`, as AWS's own
+  [CUR queries](https://catalog.workshops.aws/cur-query-library/en-US/queries/cost-optimization)
+  and [Cloud Intelligence Dashboards](https://github.com/aws-solutions-library-samples/cloud-intelligence-dashboards-framework/blob/main/cid/builtin/core/data/queries/kpi/kpi_instance_all_view.sql)
+  do. The operation's [`:SVnnn` suffix](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/billing-info-fields.html)
+  is numbered from the Availability Zone letter, which is approximate.
 - **EDP and private-pricing discounts are a scenario-level rate.** A scenario may declare a
   default percentage off every service's public rate, per-service overrides, and whether it reaches
   AWS Marketplace spend. CUR 2.0 keeps the gross in `line_item_unblended_cost` and adds the discount
@@ -86,7 +100,7 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   `include_marketplace` opts in, and is outside the credit/refund/tax bases. FOCUS output does not
   include it, and hourly ground-truth checkpoints exclude it; the `support_charge` record is the
   answer key.
-- **`line_item_line_item_type` is `Usage` for on-demand usage, plus the commitment and
+- **`line_item_line_item_type` is `Usage` for on-demand and Spot usage, plus the commitment and
   adjustment line-item types.** That covers `Fee`, `RIFee`, `DiscountedUsage`, the
   `SavingsPlan*` rows, and `Credit`, `Refund` and `Tax` when declared.
 - **Usage types are region-prefixed.** Outside us-east-1, `line_item_usage_type` carries the
