@@ -21,6 +21,7 @@ from curgen.models import RDSState, ResourceState, S3StorageClass
 from curgen.observers.ground_truth import GroundTruthObserver
 from curgen.scenario import BaselineResource, ScenarioConfig
 from tests.service_helpers import ServiceRun, rates, run_events
+from tests.test_ground_truth_reconciliation import _reconciliation_errors
 
 GIB = 1024**3
 HOURS_PER_MONTH = 730
@@ -47,6 +48,19 @@ def _rows_for(
 def _single_row(run: ServiceRun, resource_id: str, hour: int, usage_type: str) -> dict[str, Any]:
     (row,) = _rows_for(run, resource_id, hour, usage_type)
     return row
+
+
+def _usage_types_at_sim_hour(run: ServiceRun, resource_id: str, sim_hour: int) -> set[str]:
+    start = run.director.scenario.simulation.start_date.replace(tzinfo=None)
+    return {
+        row["line_item_usage_type"]
+        for row in run.cur_rows
+        if row["line_item_resource_id"] == resource_id
+        and int(
+            (row["line_item_usage_start_date"].replace(tzinfo=None) - start).total_seconds() // 3600
+        )
+        == sim_hour
+    }
 
 
 def _resource_hour_cost(run: ServiceRun, resource_id: str, hour: int) -> float:
@@ -425,6 +439,73 @@ def test_baseline_rds_stopped_bills_storage_and_iops_only(tmp_path: Path) -> Non
         assert float(iops_row["line_item_unblended_cost"]) == pytest.approx(iops_cost)
         assert _resource_hour_cost(run, instance.id, hour) == pytest.approx(expected_hourly)
     assert run.checkpoints() == pytest.approx({0: expected_hourly, 1: expected_hourly})
+
+
+def test_baseline_rds_stopped_restarts_seven_days_from_simulation_start(tmp_path: Path) -> None:
+    """A baseline stopped instance restarts at 7 days from start, not from age_days."""
+    run = run_events(
+        tmp_path,
+        [],
+        hours=174,
+        baseline=[
+            {
+                "service": "rds",
+                "count": 1,
+                "db_instance_class": "db.m5.large",
+                "engine": "postgres",
+                "allocated_storage": 200,
+                "storage_type": "gp3",
+                "iops": 4000,
+                "state": "stopped",
+                "age_days": 300,
+                "tags": {"Svc": "rds"},
+            }
+        ],
+    )
+    (instance,) = _tagged(run, "Svc", "rds")
+    assert run.director.refused_actions == []
+    assert instance.state is ResourceState.ACTIVE
+    assert instance.rds_state is RDSState.AVAILABLE
+
+    region = rates(run.director.pricing_loader, "rds")
+    storage_rates = region["storage"]
+    instance_cost = float(region["postgres"]["db.m5.large"]["hourly_price"])
+    storage_cost = 200 * float(storage_rates["gp3_per_gb_month"]) / HOURS_PER_MONTH
+    iops_cost = (4000 - 3000) * float(storage_rates["gp3_per_iops_month"]) / HOURS_PER_MONTH
+    storage_and_iops = storage_cost + iops_cost
+    full_hourly = instance_cost + storage_and_iops
+
+    # The timer fires at t=168h (simulation start + 7 days) even though
+    # created_at is 300 days earlier; the start completes mid-hour and the
+    # resumed instance billing anchors at hour 169.
+    expected = {
+        **dict.fromkeys(range(0, 169), storage_and_iops),
+        **dict.fromkeys(range(169, 174), full_hourly),
+    }
+    expected_by_hour_of_day: dict[int, float] = {}
+    for hour, cost in expected.items():
+        key = hour % 24
+        expected_by_hour_of_day[key] = expected_by_hour_of_day.get(key, 0.0) + cost
+    assert run.cost_by_hour() == pytest.approx(expected_by_hour_of_day)
+    assert run.checkpoints()[168] == pytest.approx(storage_and_iops)
+    assert run.checkpoints()[169] == pytest.approx(full_hourly)
+
+    for hour in (0, 167, 168):
+        assert _usage_types_at_sim_hour(run, instance.id, hour) == {
+            "RDS:GP3-Storage",
+            "RDS:GP3-PIOPS",
+        }
+    for hour in (169, 170, 173):
+        assert _usage_types_at_sim_hour(run, instance.id, hour) == {
+            "InstanceUsage:db.m5.large",
+            "RDS:GP3-Storage",
+            "RDS:GP3-PIOPS",
+        }
+
+    # Baseline priming starts ground truth at storage+IOPS, so the automatic
+    # restart's AVAILABLE transition adds exactly the instance hourly price.
+    assert run.cost_deltas() == pytest.approx([instance_cost])
+    assert _reconciliation_errors(run.ground_truth) == []
 
 
 def test_baseline_rds_stopped_can_be_started_and_bills_from_the_restart(tmp_path: Path) -> None:

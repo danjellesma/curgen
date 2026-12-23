@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from datetime import datetime
 from decimal import Decimal
@@ -45,6 +46,27 @@ _RATES = {
 _BACKUP = ("RDS:ChargedBackupUsage", "GB-Mo", monthly(0), Decimal("0.05"))
 _SINGLE_AZ = ("InstanceUsage:db.r5.large", "Hrs", Decimal(1), Decimal("0.25"))
 _MULTI_AZ = ("Multi-AZUsage:db.r5.large", "Hrs", Decimal(1), Decimal("0.5"))
+
+
+def _costs_by_hour_of_day(costs: dict[int, float]) -> dict[int, float]:
+    """Aggregate absolute simulation-hour costs the way run.cost_by_hour keys them."""
+    totals: defaultdict[int, float] = defaultdict(float)
+    for hour, cost in costs.items():
+        totals[hour % 24] += cost
+    return dict(totals)
+
+
+def _usage_types_by_hour(run: Any, resource_id: str) -> dict[int, set[str]]:
+    """Usage types per absolute simulation hour for one resource."""
+    sim_start = run.director.scenario.simulation.start_date.replace(tzinfo=None)
+    usage_by_hour: defaultdict[int, set[str]] = defaultdict(set)
+    for row in run.cur_rows:
+        if row["line_item_resource_id"] != resource_id:
+            continue
+        usage_start = row["line_item_usage_start_date"].replace(tzinfo=None)
+        hour = int((usage_start - sim_start).total_seconds() // 3600)
+        usage_by_hour[hour].add(row["line_item_usage_type"])
+    return dict(usage_by_hour)
 
 
 @pytest.mark.parametrize(
@@ -302,6 +324,319 @@ def test_ground_truth_deltas_match_rds_stop_start_and_delete(tmp_path: Path) -> 
             -direct_cost,
         ]
     )
+    assert _reconciliation_errors(run.ground_truth) == []
+
+
+def test_stopped_rds_instance_restarts_after_seven_days(tmp_path: Path) -> None:
+    """AWS restarts a stopped instance after seven days, resuming instance-hour billing."""
+    on = {"selector": "tag:Svc=rds"}
+    events = [
+        {
+            "hour": 0,
+            "action": "create_rds_instances",
+            "count": 1,
+            "db_instance_class": "db.m5.large",
+            "engine": "postgres",
+            "allocated_storage": 200,
+            "storage_type": "gp3",
+            "iops": 4000,
+            "tags": {"Svc": "rds"},
+        },
+        {"hour": 2, "action": "stop_rds_instances", **on},
+    ]
+    run = run_events(tmp_path, events, hours=175)
+    (instance,) = tagged(run, "rds")
+    assert run.director.refused_actions == []
+    assert instance.state is ResourceState.ACTIVE
+    assert instance.rds_state is RDSState.AVAILABLE
+
+    region = rates(run.director.pricing_loader, "rds")
+    storage_rates = region["storage"]
+    instance_cost = float(region["postgres"]["db.m5.large"]["hourly_price"])
+    storage_cost = 200 * float(storage_rates["gp3_per_gb_month"]) / HOURS_PER_MONTH
+    iops_cost = (4000 - 3000) * float(storage_rates["gp3_per_iops_month"]) / HOURS_PER_MONTH
+    direct_cost = storage_cost + iops_cost
+    full_cost = instance_cost + direct_cost
+
+    # Stop completes in the same hour (2), the seven-day timer fires during
+    # hour 170, and the start completes within that hour; hourly rows anchor
+    # the resumed instance billing at hour 171.
+    expected = {
+        1: full_cost,
+        **dict.fromkeys(range(2, 171), direct_cost),
+        **dict.fromkeys(range(171, 175), full_cost),
+    }
+    assert resource_cost_by_hour(run, instance.id) == pytest.approx(expected)
+    expected_by_hour_of_day = _costs_by_hour_of_day(expected)
+    assert run.cost_by_hour() == pytest.approx(expected_by_hour_of_day)
+    assert run.focus_cost_by_hour() == pytest.approx(expected_by_hour_of_day, abs=1e-9)
+    assert sum(run.focus_cost_by_hour().values()) == pytest.approx(
+        sum(run.cost_by_hour().values()), abs=1e-6
+    )
+
+    usage_types_by_hour = _usage_types_by_hour(run, instance.id)
+    full_types = {"InstanceUsage:db.m5.large", "RDS:GP3-Storage", "RDS:GP3-PIOPS"}
+    direct_types = {"RDS:GP3-Storage", "RDS:GP3-PIOPS"}
+    for hour in (1, 171, 174):
+        assert usage_types_by_hour[hour] == full_types
+    for hour in (2, 100, 170):
+        assert usage_types_by_hour[hour] == direct_types
+
+    states = [transition.state for transition in instance.state_transitions]
+    assert states == [
+        RDSState.CREATING,
+        RDSState.AVAILABLE,
+        RDSState.STOPPING,
+        RDSState.STOPPED,
+        RDSState.STARTING,
+        RDSState.AVAILABLE,
+    ]
+
+    assert run.cost_deltas() == pytest.approx([full_cost, -instance_cost, instance_cost])
+    state_changes = [
+        record
+        for record in run.ground_truth
+        if record["event_type"] == "state_change" and record["resource_id"] == instance.id
+    ]
+    assert any(
+        record["previous_state"] == "stopped" and record["new_state"] == "pending"
+        for record in state_changes
+    )
+    assert any(
+        record["previous_state"] == "pending"
+        and record["new_state"] == "active"
+        and float(record["cost_delta"]) == pytest.approx(instance_cost)
+        for record in state_changes
+    )
+    assert _reconciliation_errors(run.ground_truth) == []
+
+
+def test_rds_instance_stays_stopped_just_before_seven_days(tmp_path: Path) -> None:
+    """A stop lasting just under seven days does not restart at the 170-hour mark."""
+    on = {"selector": "tag:Svc=rds"}
+    events = [
+        {
+            "hour": 0,
+            "action": "create_rds_instances",
+            "count": 1,
+            "db_instance_class": "db.m5.large",
+            "engine": "postgres",
+            "allocated_storage": 200,
+            "storage_type": "gp3",
+            "iops": 4000,
+            "tags": {"Svc": "rds"},
+        },
+        {"hour": 2, "action": "stop_rds_instances", **on},
+    ]
+    run = run_events(tmp_path, events, hours=170)
+    (instance,) = tagged(run, "rds")
+    assert run.director.refused_actions == []
+    assert instance.state is ResourceState.STOPPED
+    assert instance.rds_state is RDSState.STOPPED
+
+    region = rates(run.director.pricing_loader, "rds")
+    storage_rates = region["storage"]
+    instance_cost = float(region["postgres"]["db.m5.large"]["hourly_price"])
+    storage_cost = 200 * float(storage_rates["gp3_per_gb_month"]) / HOURS_PER_MONTH
+    iops_cost = (4000 - 3000) * float(storage_rates["gp3_per_iops_month"]) / HOURS_PER_MONTH
+    direct_cost = storage_cost + iops_cost
+    expected = {1: instance_cost + direct_cost, **dict.fromkeys(range(2, 170), direct_cost)}
+    assert resource_cost_by_hour(run, instance.id) == pytest.approx(expected)
+    usage_types_by_hour = _usage_types_by_hour(run, instance.id)
+    assert all(
+        usage_types == {"RDS:GP3-Storage", "RDS:GP3-PIOPS"}
+        for hour, usage_types in usage_types_by_hour.items()
+        if hour >= 2
+    )
+
+
+def test_rds_manual_restart_then_second_stop_gets_a_full_seven_day_window(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A manual start cancels the old timer; a later stop gets its own full seven days."""
+    on = {"selector": "tag:Svc=rds"}
+    events = [
+        {
+            "hour": 0,
+            "action": "create_rds_instances",
+            "count": 1,
+            "db_instance_class": "db.m5.large",
+            "engine": "postgres",
+            "allocated_storage": 200,
+            "storage_type": "gp3",
+            "iops": 4000,
+            "tags": {"Svc": "rds"},
+        },
+        {"hour": 2, "action": "stop_rds_instances", **on},
+        {"hour": 5, "action": "start_rds_instances", **on},
+        {"hour": 8, "action": "stop_rds_instances", **on},
+    ]
+    with caplog.at_level(logging.DEBUG, logger="curgen.director.services.rds"):
+        run = run_events(tmp_path, events, hours=180)
+    (instance,) = tagged(run, "rds")
+    assert run.director.refused_actions == []
+    assert instance.state is ResourceState.ACTIVE
+    assert instance.rds_state is RDSState.AVAILABLE
+
+    rds_logs = [
+        record for record in caplog.records if record.name == "curgen.director.services.rds"
+    ]
+    assert not [record for record in rds_logs if record.levelno >= logging.WARNING]
+    assert any(
+        record.levelno == logging.DEBUG and "stale" in record.getMessage() for record in rds_logs
+    )
+
+    region = rates(run.director.pricing_loader, "rds")
+    storage_rates = region["storage"]
+    instance_cost = float(region["postgres"]["db.m5.large"]["hourly_price"])
+    storage_cost = 200 * float(storage_rates["gp3_per_gb_month"]) / HOURS_PER_MONTH
+    iops_cost = (4000 - 3000) * float(storage_rates["gp3_per_iops_month"]) / HOURS_PER_MONTH
+    direct_cost = storage_cost + iops_cost
+    full_cost = instance_cost + direct_cost
+
+    # The stale timer from the first stop fires during hour 170 and does
+    # nothing. The second stop's timer fires during hour 176 and completes in
+    # that hour, so instance hours resume at the anchored hour 177.
+    running_hours = {1, 6, 7, 177, 178, 179}
+    expected = {hour: full_cost if hour in running_hours else direct_cost for hour in range(1, 180)}
+    assert resource_cost_by_hour(run, instance.id) == pytest.approx(expected)
+    assert run.cost_by_hour() == pytest.approx(_costs_by_hour_of_day(expected))
+    assert run.cost_deltas() == pytest.approx(
+        [
+            full_cost,
+            -instance_cost,
+            instance_cost,
+            -instance_cost,
+            instance_cost,
+        ]
+    )
+    assert _reconciliation_errors(run.ground_truth) == []
+
+
+def test_deleted_stopped_rds_instance_is_not_restarted_by_stale_timer(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Deleting a stopped instance invalidates the timer; it fires silently after seven days."""
+    on = {"selector": "tag:Svc=rds"}
+    events = [
+        {
+            "hour": 0,
+            "action": "create_rds_instances",
+            "count": 1,
+            "db_instance_class": "db.m5.large",
+            "engine": "postgres",
+            "allocated_storage": 200,
+            "storage_type": "gp3",
+            "iops": 4000,
+            "tags": {"Svc": "rds"},
+        },
+        {"hour": 2, "action": "stop_rds_instances", **on},
+        {"hour": 3, "action": "delete_rds_instances", **on},
+    ]
+    with caplog.at_level(logging.DEBUG, logger="curgen.director.services.rds"):
+        run = run_events(tmp_path, events, hours=171)
+    (instance,) = tagged(run, "rds")
+    assert run.director.refused_actions == []
+    assert instance.state is ResourceState.TERMINATED
+    assert instance.rds_state is RDSState.DELETED
+
+    rds_logs = [
+        record for record in caplog.records if record.name == "curgen.director.services.rds"
+    ]
+    assert not [record for record in rds_logs if record.levelno >= logging.WARNING]
+    assert any(
+        record.levelno == logging.DEBUG and "stale" in record.getMessage() for record in rds_logs
+    )
+
+    region = rates(run.director.pricing_loader, "rds")
+    storage_rates = region["storage"]
+    instance_cost = float(region["postgres"]["db.m5.large"]["hourly_price"])
+    storage_cost = 200 * float(storage_rates["gp3_per_gb_month"]) / HOURS_PER_MONTH
+    iops_cost = (4000 - 3000) * float(storage_rates["gp3_per_iops_month"]) / HOURS_PER_MONTH
+    direct_cost = storage_cost + iops_cost
+    assert resource_cost_by_hour(run, instance.id) == pytest.approx(
+        {1: instance_cost + direct_cost, 2: direct_cost}
+    )
+    assert set(_usage_types_by_hour(run, instance.id)) == {1, 2}
+    assert _reconciliation_errors(run.ground_truth) == []
+
+
+def test_rds_stop_shorter_than_seven_days_unchanged(tmp_path: Path) -> None:
+    """A stop that ends before seven days keeps billing only storage and IOPS."""
+    on = {"selector": "tag:Svc=rds"}
+    events = [
+        {
+            "hour": 0,
+            "action": "create_rds_instances",
+            "count": 1,
+            "db_instance_class": "db.m5.large",
+            "engine": "postgres",
+            "allocated_storage": 200,
+            "storage_type": "gp3",
+            "iops": 4000,
+            "tags": {"Svc": "rds"},
+        },
+        {"hour": 2, "action": "stop_rds_instances", **on},
+    ]
+    run = run_events(tmp_path, events, hours=50)
+    (instance,) = tagged(run, "rds")
+    assert run.director.refused_actions == []
+    assert instance.state is ResourceState.STOPPED
+    assert instance.rds_state is RDSState.STOPPED
+
+    region = rates(run.director.pricing_loader, "rds")
+    storage_rates = region["storage"]
+    instance_cost = float(region["postgres"]["db.m5.large"]["hourly_price"])
+    storage_cost = 200 * float(storage_rates["gp3_per_gb_month"]) / HOURS_PER_MONTH
+    iops_cost = (4000 - 3000) * float(storage_rates["gp3_per_iops_month"]) / HOURS_PER_MONTH
+    direct_cost = storage_cost + iops_cost
+    expected = {1: instance_cost + direct_cost, **dict.fromkeys(range(2, 50), direct_cost)}
+    assert resource_cost_by_hour(run, instance.id) == pytest.approx(expected)
+
+
+def test_rds_stays_running_after_automatic_restart(tmp_path: Path) -> None:
+    """After the automatic restart completes, no extra stop or restart occurs."""
+    on = {"selector": "tag:Svc=rds"}
+    events = [
+        {
+            "hour": 0,
+            "action": "create_rds_instances",
+            "count": 1,
+            "db_instance_class": "db.m5.large",
+            "engine": "postgres",
+            "allocated_storage": 200,
+            "storage_type": "gp3",
+            "iops": 4000,
+            "tags": {"Svc": "rds"},
+        },
+        {"hour": 2, "action": "stop_rds_instances", **on},
+    ]
+    run = run_events(tmp_path, events, hours=180)
+    (instance,) = tagged(run, "rds")
+    assert run.director.refused_actions == []
+    assert instance.state is ResourceState.ACTIVE
+    assert instance.rds_state is RDSState.AVAILABLE
+
+    region = rates(run.director.pricing_loader, "rds")
+    storage_rates = region["storage"]
+    instance_cost = float(region["postgres"]["db.m5.large"]["hourly_price"])
+    storage_cost = 200 * float(storage_rates["gp3_per_gb_month"]) / HOURS_PER_MONTH
+    iops_cost = (4000 - 3000) * float(storage_rates["gp3_per_iops_month"]) / HOURS_PER_MONTH
+    direct_cost = storage_cost + iops_cost
+    full_cost = instance_cost + direct_cost
+    expected = {
+        1: full_cost,
+        **dict.fromkeys(range(2, 171), direct_cost),
+        **dict.fromkeys(range(171, 180), full_cost),
+    }
+    assert resource_cost_by_hour(run, instance.id) == pytest.approx(expected)
+    assert run.cost_deltas() == pytest.approx([full_cost, -instance_cost, instance_cost])
+
+    states = [transition.state for transition in instance.state_transitions]
+    assert states.count(RDSState.STOPPING) == 1
+    assert states.count(RDSState.STOPPED) == 1
+    assert states.count(RDSState.STARTING) == 1
+    assert states.count(RDSState.AVAILABLE) == 2
     assert _reconciliation_errors(run.ground_truth) == []
 
 

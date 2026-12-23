@@ -325,6 +325,8 @@ scripted events; only the baseline path is restricted.
 1. **`state` is only behaviour on EC2 and RDS.** The literal string `stopped` is real there —
    for EC2 it creates a stopped instance, and for RDS the instance starts stopped (billing like
    one stopped by `stop_rds_instances`) and can be started later with `start_rds_instances`.
+   A stopped RDS instance is automatically restarted after seven continuous days; for a baseline
+   `state: stopped` entry the seven days count from simulation start, not from `age_days`.
    On the other six services `stopped` does nothing and is reported as an ignored field. The
    readability annotations `running`, `active`, `available` and `in-use` are accepted on any
    service without being reported; any other value is a load error listing the valid values. Set

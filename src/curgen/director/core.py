@@ -2833,6 +2833,12 @@ class FluxDirector(
                     # start_rds_instances event works on the baseline instance.
                     resource.rds_state = RDSState.STOPPED
                     self.world.update_resource_state(resource_id, ResourceState.STOPPED, created_at)
+                    # A baseline stopped instance gets AWS's seven-day automatic
+                    # restart counted from simulation start, not from the
+                    # backdated created_at/age_days: the scenario does not say
+                    # when it was stopped. The helper schedules the timer at the
+                    # current SimPy time (0) and draws no random numbers.
+                    self._schedule_rds_automatic_restart(resource_id)
                 else:
                     # Set final state: rds_state=AVAILABLE, base state=ACTIVE
                     resource.rds_state = RDSState.AVAILABLE
