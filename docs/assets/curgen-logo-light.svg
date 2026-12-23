@@ -1,6 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 406 64" width="406" height="64" role="img" aria-label="CURGen">
   <g fill="none" stroke-linecap="round" stroke-linejoin="round">
-    <path stroke="#0F172A" stroke-width="7" d="M53.07 14.32A27.5 27.5 0 1 0 53.07 49.68"/>
+    <path stroke="#F97316" stroke-width="7" d="M4.50 32.00A27.5 27.5 0 0 1 53.07 14.32"/>
+    <path stroke="#00B894" stroke-width="7" d="M23.50 58.15A27.5 27.5 0 0 1 6.50 42.30"/>
+    <path stroke="#338CED" stroke-width="7" d="M53.07 49.68A27.5 27.5 0 0 1 33.92 59.43"/>
     <circle stroke="#0F172A" cx="32" cy="32" r="15.5" stroke-width="3"/>
     <path fill="#F97316" d="M32 32V16.5A15.5 15.5 0 0 1 47.5 32ZM32 32V47.5A15.5 15.5 0 0 1 16.5 32Z"/>
   </g>
