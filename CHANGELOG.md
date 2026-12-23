@@ -39,6 +39,10 @@ including some shipped presets; prices and schemas are unchanged.
 - **Also applied now:** `invocation_count` on `create_functions`, `ami_type` on
   `create_eks_nodegroups`, `allocation_id` on `create_nat_gateways`, `ebs_volume_type` on
   `update_opensearch_domains` and `rotation_enabled` on `update_secrets`. (#96)
+- **A stopped RDS instance keeps billing its storage and provisioned IOPS** until it is deleted, as
+  on AWS. Only instance hours and Extended Support stop; the whole instance used to bill $0. Ground
+  truth records the smaller cost drop, and storage still bills while an instance stops or starts.
+  (#110)
 - **S3 storage updates write a ground truth `state_change` with their `cost_delta`.** (#97)
 - **Stochastic deletes of Lambda functions, EBS volumes, DynamoDB tables and RDS instances honour
   their `selector`.** They could delete resources the scenario meant to protect. Presets that use

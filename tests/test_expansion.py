@@ -219,3 +219,68 @@ def test_missing_provisioned_iops_prices_like_zero(
     assert meta == metadata(zeroed)
     assert meta.product_code == product_code
     assert meta.base_rate > 0
+
+
+@pytest.mark.parametrize(
+    ("base_state", "rds_state", "expected_usage_types"),
+    [
+        (
+            ResourceState.ACTIVE,
+            RDSState.AVAILABLE,
+            {
+                "InstanceUsage:db.m5.large",
+                "RDS:PIOPS-Storage",
+                "RDS:PIOPS",
+            },
+        ),
+        (
+            ResourceState.STOPPED,
+            RDSState.STOPPED,
+            {"RDS:PIOPS-Storage", "RDS:PIOPS"},
+        ),
+    ],
+    ids=["available", "stopped"],
+)
+def test_legacy_rds_expansion_emits_one_row_per_line_item(
+    base_state: ResourceState,
+    rds_state: RDSState,
+    expected_usage_types: set[str],
+) -> None:
+    """Legacy expansion agrees with modern renderers on zeroed/continued RDS components."""
+    loader = PricingLoader()
+    key = (
+        base_state,
+        rds_state,
+        ACCOUNT_ID,
+        REGION,
+        "postgres",
+        "db.m5.large",
+        100,
+        "io1",
+        2000,
+        False,
+        "8.0",
+        False,
+        "yr1_yr2",
+    )
+    interval = _interval(
+        T0,
+        T0 + timedelta(hours=1),
+        resource_id="arn:aws:rds:us-east-1:111122223333:db:d",
+        resource_type="rds",
+        key=key,
+    )
+    df = expand_intervals_to_hours([interval], pricing_loader=loader)
+    rows = {row["lineItem/UsageType"]: row for row in df.to_dicts()}
+    assert set(rows) == expected_usage_types
+
+    region = loader.pricing_data["services"]["rds"][REGION]
+    expected_costs = {
+        "InstanceUsage:db.m5.large": float(region["postgres"]["db.m5.large"]["hourly_price"]),
+        "RDS:PIOPS-Storage": 100 * float(region["storage"]["io1_per_gb_month"]) / 730,
+        "RDS:PIOPS": 2000 * float(region["storage"]["io1_per_iops_month"]) / 730,
+    }
+    for usage_type, row in rows.items():
+        assert row["lineItem/ProductCode"] == "AmazonRDS"
+        assert row["product/instanceType"] == "db.m5.large"
+        assert float(row["lineItem/UnblendedCost"]) == pytest.approx(expected_costs[usage_type])

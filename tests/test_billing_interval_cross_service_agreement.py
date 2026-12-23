@@ -463,7 +463,7 @@ _BILLABLE: dict[str, set[Any]] = {
     "ebs": {EBSState.AVAILABLE, EBSState.IN_USE},
     "s3": {S3BucketState.ACTIVE},
     "dynamodb": {ResourceState.ACTIVE, ResourceState.UPDATING},
-    "rds": {RDSState.AVAILABLE},
+    "rds": {RDSState.AVAILABLE, RDSState.STOPPING, RDSState.STOPPED, RDSState.STARTING},
     "eks_nodegroup": {EKSNodeGroupState.ACTIVE, EKSNodeGroupState.UPDATING},
     "eks_cluster": {EKSClusterState.ACTIVE},
     "ecs_service": {ECSServiceState.ACTIVE},

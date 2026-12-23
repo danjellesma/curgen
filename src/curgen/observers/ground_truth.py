@@ -65,7 +65,11 @@ from curgen.contract_truth import (
     has_contract_feature,
 )
 from curgen.discounts import DISCOUNT_EXEMPT_LINE_ITEM_TYPES, DiscountPolicy
-from curgen.expansion import get_interval_cur_metadata, get_interval_line_items
+from curgen.expansion import (
+    filter_rds_items_for_state,
+    get_interval_cur_metadata,
+    get_interval_line_items,
+)
 from curgen.marketplace import (
     MARKETPLACE_BILLING_ENTITY,
     MARKETPLACE_SERVICE,
@@ -519,17 +523,20 @@ class GroundTruthObserver(Observer):
             )
         if isinstance(resource, RDSResource):
             return sum_line_items(
-                self.pricing_loader.price_rds(
-                    engine=resource.engine,
-                    db_instance_class=resource.db_instance_class,
-                    allocated_storage=resource.allocated_storage,
-                    storage_type=resource.storage_type,
-                    iops=resource.iops,
-                    multi_az=resource.multi_az,
-                    region=resource.region,
-                    extended_support=resource.extended_support,
-                    extended_support_tier=resource.extended_support_tier,
-                    engine_version=resource.engine_version,
+                filter_rds_items_for_state(
+                    self.pricing_loader.price_rds(
+                        engine=resource.engine,
+                        db_instance_class=resource.db_instance_class,
+                        allocated_storage=resource.allocated_storage,
+                        storage_type=resource.storage_type,
+                        iops=resource.iops,
+                        multi_az=resource.multi_az,
+                        region=resource.region,
+                        extended_support=resource.extended_support,
+                        extended_support_tier=resource.extended_support_tier,
+                        engine_version=resource.engine_version,
+                    ),
+                    resource.rds_state,
                 )
             )
         if isinstance(resource, EKSClusterResource):

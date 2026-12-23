@@ -1215,3 +1215,159 @@ def test_focus_reports_the_mid_run_ri_as_unused_and_as_a_purchase(
         dataset="focus",
     )
     assert [row[0] for row in purchases] == ["One-Time"]
+
+
+def test_stopped_rds_instance_does_not_use_rds_reserved_instance(tmp_path: Path) -> None:
+    """A stopped RDS instance has no instance-hour usage, so its RI stays unused."""
+    out = tmp_path / "rds-stopped-ri"
+    scenario = ScenarioConfig.model_validate(
+        {
+            "scenario_name": "rds-stopped-ri",
+            "company": "Test Corp",
+            "seed": 42,
+            "simulation": {
+                "start_date": "2024-01-01T00:00:00",
+                "duration_hours": 6,
+                "accounts": [{"id": ACCOUNT, "name": "Production", "regions": [REGION]}],
+            },
+            "commitments": [
+                {
+                    "type": "reserved_instance",
+                    "service": "rds",
+                    "region": REGION,
+                    "instance_type": "db.r5.large",
+                    "engine": "postgres",
+                    "deployment_option": "Multi-AZ",
+                    "count": 1,
+                    "payment_option": "No Upfront",
+                    "term": "1yr",
+                    "name": "rds-ri",
+                }
+            ],
+            "scripted_events": [
+                {
+                    "hour": 0,
+                    "action": "create_rds_instances",
+                    "count": 1,
+                    "engine": "postgres",
+                    "db_instance_class": "db.r5.large",
+                    "allocated_storage": 100,
+                    "storage_type": "gp3",
+                    "iops": 4000,
+                    "multi_az": True,
+                    "tags": {"Svc": "rds"},
+                },
+                {"hour": 2, "action": "stop_rds_instances", "selector": "tag:Svc=rds"},
+            ],
+        }
+    )
+    provider = CommitmentPricingProvider()
+    director = FluxDirector(scenario=scenario, output_dir=out)
+    director.add_observer(
+        CUR2Observer(
+            out,
+            director.world,
+            director.pricing_loader,
+            director.interval_ledger,
+            scenario,
+            commitment_ledger=director.commitment_ledger,
+            commitment_pricing=provider,
+        )
+    )
+    director.add_observer(
+        FocusObserver(
+            out,
+            director.world,
+            director.pricing_loader,
+            director.interval_ledger,
+            scenario,
+            commitment_ledger=director.commitment_ledger,
+            commitment_pricing=provider,
+        )
+    )
+    director.add_observer(
+        GroundTruthObserver(
+            out,
+            director.world,
+            director.pricing_loader,
+            commitment_ledger=director.commitment_ledger,
+            payer_account_ids=resolve_payer_account_ids(scenario.simulation.accounts),
+            commitment_pricing=provider,
+        )
+    )
+    director.run()
+    assert provider.fallback_count == 0, provider.fallbacks
+
+    cur_rows = _rows(
+        out,
+        """
+        SELECT EXTRACT(hour FROM line_item_usage_start_date)::INTEGER,
+               line_item_line_item_type,
+               line_item_usage_type
+        FROM read_parquet('{p}')
+        WHERE line_item_product_code = 'AmazonRDS'
+        ORDER BY 1, 2, 3
+        """,
+    )
+    discounted = [
+        (hour, usage_type) for hour, kind, usage_type in cur_rows if kind == "DiscountedUsage"
+    ]
+    assert discounted == [(1, "Multi-AZUsage:db.r5.large")]
+
+    instance_rows = [
+        (hour, kind, usage_type)
+        for hour, kind, usage_type in cur_rows
+        if any(prefix in usage_type for prefix in ("InstanceUsage:", "Multi-AZUsage:"))
+    ]
+    assert instance_rows == [(1, "DiscountedUsage", "Multi-AZUsage:db.r5.large")]
+
+    usage_rows = [(hour, usage_type) for hour, kind, usage_type in cur_rows if kind == "Usage"]
+    assert {hour for hour, _ in usage_rows} == {1, 2, 3, 4, 5}
+    assert {usage_type for _, usage_type in usage_rows} == {
+        "RDS:Multi-AZ-GP3-Storage",
+        "RDS:Multi-AZ-GP3-PIOPS",
+    }
+
+    unused = _scalar(
+        out,
+        """
+        SELECT CAST(reservation_unused_normalized_unit_quantity AS DOUBLE)
+        FROM read_parquet('{p}')
+        WHERE line_item_line_item_type = 'RIFee'
+          AND line_item_product_code = 'AmazonRDS'
+        """,
+    )
+    total = _scalar(
+        out,
+        """
+        SELECT CAST(reservation_total_reserved_normalized_units AS DOUBLE)
+        FROM read_parquet('{p}')
+        WHERE line_item_line_item_type = 'RIFee'
+          AND line_item_product_code = 'AmazonRDS'
+        """,
+    )
+    assert unused == pytest.approx(40.0)
+    assert total == pytest.approx(48.0)
+
+    focus_statuses = _rows(
+        out,
+        """
+        SELECT EXTRACT(hour FROM ChargePeriodStart)::INTEGER,
+               CommitmentDiscountStatus,
+               CAST(CommitmentDiscountQuantity AS DOUBLE)
+        FROM read_parquet('{p}')
+        WHERE CommitmentDiscountName = 'rds-ri'
+          AND CommitmentDiscountStatus IS NOT NULL
+        ORDER BY 1
+        """,
+        dataset="focus",
+    )
+    assert focus_statuses == [
+        (0, "Unused", 8.0),
+        (1, "Used", 8.0),
+        (2, "Unused", 8.0),
+        (3, "Unused", 8.0),
+        (4, "Unused", 8.0),
+        (5, "Unused", 8.0),
+    ]
+    _assert_three_basis_reconciles(out)

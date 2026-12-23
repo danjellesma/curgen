@@ -20,10 +20,11 @@ from typing import Any
 
 import polars as pl
 
-from curgen.billing_interval import BillingInterval
+from curgen.billing_interval import BillingInterval, rds_instance_hours_billable
 from curgen.focus_metadata import focus_service_info
+from curgen.models import RDSState
 from curgen.pricing import LineItem, PricingLoader
-from curgen.usage_types import rds_instance, regional
+from curgen.usage_types import RDS_INSTANCE_USAGE_PREFIXES, rds_instance, regional
 from curgen.zones import resolve_availability_zone
 
 
@@ -187,6 +188,46 @@ class UsageGeneratorSpec:
 
 # Alias for compatibility
 GeneratorSpec = UsageGeneratorSpec
+
+
+def _is_rds_instance_hour_item(item: LineItem) -> bool:
+    """Return whether a line item is an RDS DB-instance-hour usage row."""
+    return any(prefix in item.usage_type for prefix in RDS_INSTANCE_USAGE_PREFIXES)
+
+
+def _is_rds_extended_support_item(item: LineItem) -> bool:
+    """Return whether a line item is an RDS Extended Support surcharge row."""
+    return "extendedsupport:" in item.usage_type.lower() or item.operation == "ExtendedSupport"
+
+
+def filter_rds_items_for_state(
+    items: Sequence[LineItem],
+    rds_state: RDSState | str,
+) -> list[LineItem]:
+    """Drop RDS instance-hour and Extended Support items when instance hours are not billed.
+
+    A stopped, stopping or starting RDS instance keeps billing provisioned
+    storage, provisioned IOPS and any backup storage; only instance hours and
+    the per-vCPU-hour Extended Support surcharge follow ``AVAILABLE``. Every
+    renderer prices through this helper (directly or via
+    :func:`get_interval_line_items`) so CUR 2.0, FOCUS, ground truth and
+    commitment allocation agree.
+
+    Args:
+        items: Priced RDS line items from ``PricingLoader.price_rds``.
+        rds_state: The interval's or resource's RDS state.
+
+    Returns:
+        ``items`` unchanged while instance hours bill, otherwise without the
+        instance-hour and Extended Support items.
+    """
+    if rds_instance_hours_billable(rds_state):
+        return list(items)
+    return [
+        item
+        for item in items
+        if not _is_rds_instance_hour_item(item) and not _is_rds_extended_support_item(item)
+    ]
 
 
 @dataclass(frozen=True)
@@ -551,17 +592,29 @@ def get_interval_cur_metadata(
         engine_version = str(key[10]) if len(key) > 10 else "8.0"
         extended = bool(key[11]) if len(key) > 11 else False
         tier = str(key[12]) if len(key) > 12 else "yr1_yr2"
-        rate = pricing_loader.get_rds_hourly_price(
-            engine=engine,
-            db_instance_class=db_instance_class,
-            allocated_storage=allocated_storage,
-            storage_type=storage_type,
-            iops=iops_val,
-            multi_az=multi_az,
-            region=interval.region,
-            extended_support=extended,
-            extended_support_tier=tier,
-            engine_version=engine_version,
+        rds_state = key[1] if len(key) > 1 else RDSState.AVAILABLE
+        rate = float(
+            sum(
+                (
+                    item.cost
+                    for item in filter_rds_items_for_state(
+                        pricing_loader.price_rds(
+                            engine=engine,
+                            db_instance_class=db_instance_class,
+                            allocated_storage=allocated_storage,
+                            storage_type=storage_type,
+                            iops=iops_val,
+                            multi_az=multi_az,
+                            region=interval.region,
+                            extended_support=extended,
+                            extended_support_tier=tier,
+                            engine_version=engine_version,
+                        ),
+                        rds_state,
+                    )
+                ),
+                Decimal("0"),
+            )
         )
         return _IntervalCURMetadata(
             product_code="AmazonRDS",
@@ -1050,7 +1103,8 @@ def _priced_interval_line_items(
         engine_version = str(key[10]) if len(key) > 10 else "8.0"
         extended = bool(key[11]) if len(key) > 11 else False
         tier = str(key[12]) if len(key) > 12 else "yr1_yr2"
-        return pricing_loader.price_rds(
+        rds_state = key[1] if len(key) > 1 else RDSState.AVAILABLE
+        items = pricing_loader.price_rds(
             engine=engine,
             db_instance_class=db_instance_class,
             allocated_storage=allocated_storage,
@@ -1062,6 +1116,7 @@ def _priced_interval_line_items(
             extended_support_tier=tier,
             engine_version=engine_version,
         )
+        return filter_rds_items_for_state(items, rds_state)
 
     if svc == "sqs":
         fifo_queue = bool(key[4]) if len(key) > 4 else False
@@ -1371,7 +1426,28 @@ def expand_intervals_to_hours(
         )
         meta = get_interval_cur_metadata(interval, loader)
 
-        if spec is None:
+        if interval.resource_type.lower().replace("-", "_") == "rds":
+            # RDS decomposes into instance hour, storage, IOPS, backup and
+            # Extended Support line items, and a stopped instance drops the
+            # instance-hour/Support rows while keeping storage and IOPS. Emit
+            # one legacy row per remaining line item so it agrees with the
+            # modern renderers.
+            for item in get_interval_line_items(interval, loader):
+                steady_records["resource_id"].append(interval.resource_id)
+                steady_records["account_id"].append(interval.account_id)
+                steady_records["start_time"].append(interval.start_time)
+                steady_records["end_time"].append(interval.end_time)
+                steady_records["product_code"].append(meta.product_code)
+                steady_records["usage_type"].append(item.usage_type)
+                steady_records["unblended_cost"].append(f"{float(item.cost):.10f}")
+                steady_records["unblended_rate"].append(f"{float(item.rate):.10f}")
+                steady_records["instance_type"].append(meta.instance_type)
+                steady_records["region"].append(meta.region)
+                steady_records["lb_type"].append(meta.lb_type)
+                steady_records["volume_type"].append(meta.volume_type)
+                steady_records["memory_size"].append(meta.memory_size)
+                steady_records["billing_mode"].append(meta.billing_mode)
+        elif spec is None:
             steady_records["resource_id"].append(interval.resource_id)
             steady_records["account_id"].append(interval.account_id)
             steady_records["start_time"].append(interval.start_time)
