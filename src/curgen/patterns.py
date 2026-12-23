@@ -64,7 +64,7 @@ def compile_anomalies(
     """
     events: list[ScriptedEvent] = []
 
-    for anomaly in anomalies:
+    for index, anomaly in enumerate(anomalies):
         sim_hour = (anomaly.day * 24) + anomaly.hour
         if sim_hour >= duration_hours:
             logger.warning(
@@ -79,6 +79,7 @@ def compile_anomalies(
 
         for action in anomaly.events:
             event = _action_to_event(action, sim_hour)
+            event._anomaly_index = index
             events.append(event)
 
     events.sort(key=lambda e: e.hour)

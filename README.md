@@ -78,6 +78,15 @@ curgen query <run_dir> \
      FROM cur2 GROUP BY 1 ORDER BY 2 DESC LIMIT 5"
 ```
 
+Grade a cost-anomaly detector against a run's labelled incidents:
+
+```bash
+curgen score <run_dir> <findings.json>
+```
+
+It accepts findings as JSON or CSV and reports recall, precision, F1 and time to detect; see
+[Test anomaly detection](https://github.com/danjellesma/curgen/blob/main/docs/guides/anomaly-detection.md).
+
 ### Explore a run in your browser
 
 [CURViz](https://github.com/danjellesma/curviz), CURGen's sister project, opens a run in a local

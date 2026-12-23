@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Detector scoring and observed anomaly truth
+
+- **`curgen score` grades a detector's findings against a run's answer key.** Pass a run directory
+  and a findings file in either JSON array or CSV-with-header form (chosen by extension, each row
+  carrying a required `timestamp` and optional `service`, `account_id` and `resource_id`). Fired
+  and unattributed anomalies are eligible, `not_fired` anomalies are listed but never counted as
+  missed, and findings match a `[start, start + window_hours)` window (default 24 hours; a bare
+  date matches its whole UTC day) when every supplied field agrees with `observed`. A finding
+  matching several anomalies credits the most recently started one; extra findings for a detected
+  anomaly are duplicates, unmatched findings are false positives, and the report totals detected,
+  missed, not_fired, false positives, duplicates, recall, precision, F1 and mean hours to detect
+  (ratios are null when their denominator is zero). `--min-recall` and `--min-precision` exit `4`
+  when a threshold is missed or its ratio is null; missing or malformed run/findings input exits
+  `1`. The report gives no savings advice. See
+  [Test anomaly detection](docs/guides/anomaly-detection.md#scoring-a-detector).
+- **`ground_truth/anomalies.json` gains an `observed` object per anomaly recording what actually
+  happened:** `status` (`fired`, `not_fired` or `unattributed`), event counts, `first_change_at`,
+  the measured list-price `cost_delta_per_hour`, `ended_at`, and sorted `resource_ids`,
+  `product_codes`, `services` and `account_ids`. `unattributed` covers commitment purchases and
+  expiry (or an anomaly with no events), where there is no resource-level state change to
+  attribute. Timestamps are ISO 8601 UTC with `Z` or null. The JSONL stream, CUR, FOCUS and
+  `manifest.json` are unchanged. See
+  [Anomalies](docs/OUTPUT_FORMAT_SPEC.md#anomalies-anomaliesjson).
+
 ### Contract ground truth
 
 - **`ground_truth/contract_truth.json` records a run's contract facts and period totals.** Written

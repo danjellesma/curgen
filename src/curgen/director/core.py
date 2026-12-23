@@ -143,6 +143,27 @@ class DirectorCoreMixin:
         # Selected resources a service method declined to change (see
         # _record_refusal), e.g. a capacity update on a PAY_PER_REQUEST table.
         self.refused_actions: list[dict[str, Any]] = []
+        # resource_id -> anomaly index whose scripted event last touched it, or
+        # None for an ordinary scripted event or non-scripted creation.
+        self._resource_origin: dict[str, int | None] = {}
+        self._active_event_origin: int | None = None
+        self._in_scripted_event: bool = False
+        # Per-anomaly event counters, keyed by the anomaly's declaration index.
+        self._anomaly_event_stats: dict[int, dict[str, int]] = {}
+        for event in scenario.scripted_events:
+            anomaly_index = event._anomaly_index
+            if anomaly_index is None:
+                continue
+            stats = self._anomaly_event_stats.setdefault(
+                anomaly_index,
+                {
+                    "events_scheduled": 0,
+                    "events_executed": 0,
+                    "zero_match_events": 0,
+                    "refused_actions": 0,
+                },
+            )
+            stats["events_scheduled"] += 1
         #: Stochastic terminate/stop/delete draws that found no eligible resource. Normal
         #: churn on a small estate, so reported in the CLI summary but not a diagnostic.
         self.stochastic_skipped: int = 0
@@ -280,6 +301,8 @@ class DirectorCoreMixin:
             new_state: The new state.
             timestamp: When the change occurred.
         """
+        if self._in_scripted_event:
+            self._resource_origin[resource.id] = self._active_event_origin
         self._record_billing_change(resource, timestamp)
         if self._suppress_notifications:
             return
@@ -320,6 +343,8 @@ class DirectorCoreMixin:
         """
         if self._suppress_notifications:
             return
+        if self._in_scripted_event:
+            self._resource_origin[resource.id] = self._active_event_origin
         self._interval_ledger.record_change(resource, timestamp)
         for observer in self.observers:
             observer.on_tag_change(resource, old_tags, new_tags, timestamp)
@@ -807,10 +832,15 @@ class FluxDirector(
         """
         resource_type = ACTION_TARGET_TYPES[event.action]
         selected = select_resources(self.world, event.selector, count, resource_type)
+        for resource in selected:
+            self._resource_origin[resource.id] = event._anomaly_index
+        anomaly_stats = self._anomaly_stats_for(event)
         if not selected:
             self.zero_match_events.append(
                 {"hour": event.hour, "action": event.action, "selector": event.selector}
             )
+            if anomaly_stats is not None:
+                anomaly_stats["zero_match_events"] += 1
             logger.warning(
                 "Scripted event matched no resources: hour=%d action=%s selector=%r",
                 event.hour,
@@ -818,6 +848,18 @@ class FluxDirector(
                 event.selector,
             )
         return selected
+
+    def _release_origin(self, resource_id: str) -> None:
+        """Stop attributing a resource to an anomaly once random churn picks it."""
+        if resource_id in self._resource_origin:
+            self._resource_origin[resource_id] = None
+
+    def _anomaly_stats_for(self, event: ScriptedEvent) -> dict[str, int] | None:
+        """Return the mutable event counters for an anomaly event, if any."""
+        anomaly_index = event._anomaly_index
+        if anomaly_index is None:
+            return None
+        return self._anomaly_event_stats.get(anomaly_index)
 
     def _record_refusal(self, event: ScriptedEvent, resource: Resource, applied: bool) -> None:
         """Record a selected resource that the action declined to change.
@@ -841,9 +883,12 @@ class FluxDirector(
                 "state": resource.state.value,
             }
         )
+        anomaly_stats = self._anomaly_stats_for(event)
+        if anomaly_stats is not None:
+            anomaly_stats["refused_actions"] += 1
 
-    def _execute_scripted_event(self, event: ScriptedEvent) -> None:
-        """Execute a single scripted event.
+    def _run_scripted_event(self, event: ScriptedEvent) -> None:
+        """Execute a single scripted event and attribute resources it touches.
 
         Handles all supported event actions: launch_instances, terminate_instances,
         stop_instances, start_instances, and modify_tags.
@@ -853,6 +898,12 @@ class FluxDirector(
         the zone must belong to the region the event resolves to. Actions that create
         nothing are unaffected.
 
+        While the event runs, resource creations and modifications are tagged with
+        the event's anomaly index (or ``None`` for an ordinary scripted event) so
+        observers can attribute cost changes to the anomaly that caused them. Any
+        resource added to the world during the event inherits that origin too, for
+        transitions that complete after the event returns.
+
         Args:
             event: The scripted event to execute.
 
@@ -860,6 +911,26 @@ class FluxDirector(
             ValueError: If ``event.availability_zone`` is not a zone of the event's
                 region.
         """
+        if not self._anomaly_event_stats:
+            self._execute_scripted_event(event)
+            return
+        previous_origin = self._active_event_origin
+        previous_in_event = self._in_scripted_event
+        event_origin = event._anomaly_index
+        self._active_event_origin = event_origin
+        self._in_scripted_event = True
+        resources_before = set(self.world.resources)
+        try:
+            self._execute_scripted_event(event)
+        finally:
+            for resource_id in self.world.resources:
+                if resource_id not in resources_before:
+                    self._resource_origin[resource_id] = event_origin
+            self._active_event_origin = previous_origin
+            self._in_scripted_event = previous_in_event
+
+    def _execute_scripted_event(self, event: ScriptedEvent) -> None:
+        """Dispatch a scripted event to its service action."""
         # Resolve target account for this event (defaults to the first account)
         account, region = self._resolve_placement(event.account_id)
 
@@ -1968,6 +2039,9 @@ class FluxDirector(
                     )
 
             self.total_events_executed += 1
+            anomaly_stats = self._anomaly_stats_for(event)
+            if anomaly_stats is not None:
+                anomaly_stats["events_executed"] += 1
 
     def _execute_scripted_events(self, hour: int) -> None:
         """Execute all scripted events scheduled for the given hour.
@@ -1977,7 +2051,7 @@ class FluxDirector(
         """
         events = self._get_events_for_hour(hour)
         for event in events:
-            self._execute_scripted_event(event)
+            self._run_scripted_event(event)
 
     def _hour_tick_process(self) -> Generator[simpy.Event]:
         """SimPy process that advances simulation hour by hour.
@@ -2101,6 +2175,9 @@ class FluxDirector(
 
                 # Pick one target deterministically (first by sorted ID)
                 target = candidates[0]
+                # A stochastic lifecycle change is not an anomaly's doing, even
+                # when it touches a resource an anomaly event once created.
+                self._release_origin(target.id)
 
                 if event.action == "terminate":
                     self.terminate_instance(target.id)
@@ -2141,6 +2218,7 @@ class FluxDirector(
                     )
                     continue
                 target = sorted(lambda_targets, key=lambda r: r.id)[0]
+                self._release_origin(target.id)
                 self.delete_function(target.id)
 
             # ----- EBS events -----
@@ -2170,6 +2248,7 @@ class FluxDirector(
                     )
                     continue
                 target = sorted(ebs_targets, key=lambda r: r.id)[0]
+                self._release_origin(target.id)
                 self.delete_volume(target.id)
 
             # ----- DynamoDB events -----
@@ -2202,6 +2281,7 @@ class FluxDirector(
                     )
                     continue
                 target = sorted(ddb_targets, key=lambda r: r.id)[0]
+                self._release_origin(target.id)
                 self.delete_table(target.id)
 
             # ----- RDS events -----
@@ -2234,6 +2314,7 @@ class FluxDirector(
                     )
                     continue
                 target = sorted(rds_targets, key=lambda r: r.id)[0]
+                self._release_origin(target.id)
                 self.delete_rds_instance(target.id)
 
     def _filter_by_lifetime(
@@ -2655,6 +2736,9 @@ class FluxDirector(
         """
         # Initialize baseline resources before simulation starts
         self._initialize_baseline()
+
+        for observer in self.observers:
+            observer.bind_anomaly_tracking(self._resource_origin, self._anomaly_event_stats)
 
         # Start the hour tick process (must start first for deterministic ordering)
         self.env.process(self._hour_tick_process())

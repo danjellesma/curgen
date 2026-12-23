@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.23
+**Version:** 3.24
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.24 | 2026-12-22 | Ground truth's `anomalies.json` gains an `observed` object on each anomaly recording what actually happened in the run: `status` (`fired`, `not_fired` or `unattributed`), event counts, `first_change_at`, the measured list-price `cost_delta_per_hour`, `ended_at`, and sorted `resource_ids`, `product_codes`, `services` and `account_ids`. The JSONL stream, CUR, FOCUS and `manifest.json` are unchanged. |
 | 3.23 | 2026-12-22 | Ground truth gains `ground_truth/contract_truth.json` when the run has a contract feature (a discount, credits, refunds, tax, support, Marketplace subscriptions or any commitment). It records the resolved contract objects, every commitment's pricing, and one entry per billing period with the final CUR invoice totals (`billed_invoice` and `billed_by_line_item_type`) and period-level Savings Plan and Reserved Instance utilization and coverage. Percentages are ratios of period sums; inapplicable values are `null` or `[]`. The JSONL stream, CUR, FOCUS and `manifest.json` are unchanged. |
 | 3.22 | 2026-12-19 | CUR 2.0 can replay an open billing period as a restated bill, opt-in via `output.cur.restated_bill.enabled` / `--restated-bill` (off by default). Each period is written as dated executions in AWS Data Exports' create-new delivery layout — `cur2/data/BILLING_PERIOD=YYYY-MM/<YYYYMMDDTHHMMSSZ>-<execution_id>/curgen-cur2-00001.<codec>.parquet` plus a matching manifest that adds `executionId`, `snapshotTime`, `final` and `invoiced`. Snapshots follow a deterministic calendar schedule starting strictly after `max(period_start, sim_start)` (nothing is written before simulation start, and the schedule start instant itself is not emitted), plus a close snapshot and a final snapshot after `post_close_days`; a usage row is visible once `line_item_usage_end_date + lag(product_code) <= snapshotTime` (a flat `late_arrival_lag_hours` of 0–8760 hours, with per-product-code `service_lag_hours` overrides also bounded 0–8760), period-tail rows (credits, refunds, tax and support) appear only from the close snapshot onward, and non-final snapshots carry a null `bill_invoice_id`. The top-level manifest is a latest pointer to the final execution; `cur2_parquet_files` decides per billing period — default-layout periods read as before, while a restated period uses only its latest pointer and raises a clear error instead of globbing snapshots if it is missing — so `curgen query` sees only the final version, which is row-for-row identical to default output. `manifest.json` gains `output.cur.restated_bill` only when enabled; default-off output is byte-identical, and FOCUS output and ground truth are unchanged. |
 | 3.21 | 2026-12-16 | Ground truth distinguishes normal demand variation from real cost changes. A `state_change` record with `cause: "demand"` now carries a `demand` object (the applied multiplier, each metered attribute's baseline and value, and the resource's hourly list cost at baseline versus current attributes). Every `hourly_checkpoint` gains `demand_variation_cost`, the sum across billable resources of the current-minus-baseline list cost, so `total_expected_cost - demand_variation_cost` is the baseline-demand bill. It is `0.0` when demand is disabled or nothing varies. Existing fields and record order are unchanged. |
@@ -1089,6 +1090,99 @@ Each entry in `billing_periods`:
 
 Every percentage is a ratio of the period's sums, never a mean of hourly percentages, and is `null` when its denominator is zero. From the final CUR 2.0 files, a period's invoice totals include every line-item type — usage, commitment fees, Marketplace, discounts and the `Credit`, `Refund` and `Tax` adjustments and support fee — and for a restated bill they read the latest pointer's final execution. `billed_by_line_item_type` keys are the period's line-item types; `billed_invoice` is their sum. Those two sums are rounded to seven decimal places so hourly and daily CUR layouts produce the same document.
 
+### Anomalies (`anomalies.json`)
+
+When ground truth is enabled and the scenario defines `anomalies`, `GroundTruthObserver.finalize()` writes `ground_truth/anomalies.json`. Otherwise none is written. With `--no-ground-truth` or `output.ground_truth_enabled: false` no observer runs, so the file is not written. The JSONL stream is unchanged.
+
+**Path Pattern**
+```
+ground_truth/anomalies.json
+```
+
+**File Format**
+- **Format:** JSON (UTF-8, two-space indent)
+- **Compression:** None
+
+The top-level document is a JSON array in declaration order, one object per declared anomaly. Every `observed` key is always present; inapplicable values are `null` or `[]`.
+
+One entry from `scenarios/archetypes/saas_startup.yaml`:
+
+```json
+{
+  "name": "wrong_instance_type",
+  "day": 5,
+  "hour": 14,
+  "sim_hour": 134,
+  "description": "Engineer launched r5.2xlarge instead of t3.medium for a web server",
+  "severity": "high",
+  "expected_detection": {
+    "cost_delta_per_hour": 1.008,
+    "explanation": "r5.2xlarge ($0.504/hr) launched instead of t3.medium ($0.0416/hr) - 12x cost increase per instance",
+    "affected_service": "ec2",
+    "affected_team": "engineering"
+  },
+  "observed": {
+    "status": "fired",
+    "events_scheduled": 1,
+    "events_executed": 1,
+    "zero_match_events": 0,
+    "refused_actions": 0,
+    "first_change_at": "2024-03-06T14:00:45Z",
+    "cost_delta_per_hour": 1.008,
+    "ended_at": null,
+    "resource_ids": [
+      "i-625d932a7ac00a687",
+      "i-e96226ed30abe9c0d"
+    ],
+    "product_codes": [
+      "AmazonEC2"
+    ],
+    "services": [
+      "ec2"
+    ],
+    "account_ids": [
+      "111122223333"
+    ]
+  }
+}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `name` | string | Anomaly name from the scenario |
+| `day` | integer | 0-indexed simulation day |
+| `hour` | integer | Hour of day (0–23); the absolute hour is `day * 24 + hour` |
+| `sim_hour` | integer | Absolute simulation hour, `day * 24 + hour` |
+| `description` | string | Human-readable anomaly description |
+| `severity` | string | `low`, `medium`, `high` or `critical` |
+| `expected_detection` | object or absent | Present only when the scenario declares it. Its fields are the declared annotation, not measured values |
+| `expected_detection.cost_delta_per_hour` | number | Expected hourly cost change in USD/hour declared by the scenario author |
+| `expected_detection.explanation` | string | Expected explanation |
+| `expected_detection.affected_service` | string or null | Primary affected service |
+| `expected_detection.affected_team` | string or null | Primary affected team |
+| `observed` | object | What actually happened in the run; added in spec 3.24 |
+
+Each field of `observed`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `status` | string | `fired`, `not_fired` or `unattributed` (see below) |
+| `events_scheduled` | integer | Number of scripted events the anomaly compiled into |
+| `events_executed` | integer | Number of those events dispatched during the run |
+| `zero_match_events` | integer | Number of the anomaly's events whose selector matched nothing |
+| `refused_actions` | integer | Number of selected resources the action declined to change |
+| `first_change_at` | string or null | Earliest attributed non-zero cost change, ISO 8601 UTC with `Z`; `null` when not fired |
+| `cost_delta_per_hour` | number or null | Sum of the anomaly's attributed hourly list-price cost changes in USD/hour; `null` when not fired |
+| `ended_at` | string or null | ISO 8601 UTC with `Z` when every resource the anomaly made more expensive is back to its earlier cost or gone; `null` when that has not happened by the end of the run, or the anomaly raised no cost |
+| `resource_ids` | array of strings | Sorted resource IDs attributed to the anomaly; `[]` when none |
+| `product_codes` | array of strings | Sorted CUR 2.0 `line_item_product_code` values of the attributed resources; `[]` when none |
+| `services` | array of strings | Sorted CURGen short service names of the attributed resources; `[]` when none |
+| `account_ids` | array of strings | Sorted account IDs of the attributed resources; `[]` when none |
+
+**Status semantics.** `fired` means at least one attributed resource state change changed the hourly list cost by a non-zero amount; the timing, cost and attribution fields are then populated. `not_fired` means the anomaly's events were scheduled but produced no attributed non-zero cost change (for example a selector matched nothing or the action was refused); `first_change_at`, `cost_delta_per_hour` and `ended_at` are `null`, the attribution lists name any resources its events touched, and the event counters explain what happened. `unattributed` means the anomaly has no events, or only commitment-ledger actions (`purchase_reserved_instance`, `purchase_savings_plan`, `expire_commitment`), so no resource-level state change can be attributed to it; a commitment expiry still changes the bill, so `curgen score` treats `unattributed` anomalies as eligible and matches an optional finding service against `expected_detection.affected_service`.
+
+**Product codes and services.** `product_codes` holds CUR 2.0 `line_item_product_code` values and `services` holds CURGen short names. Both are kept because they are not interchangeable: a NAT Gateway bills under `AmazonEC2` while its short service name is `nat_gateway`, and EBS also bills under `AmazonEC2`. `curgen score` accepts either spelling case-insensitively. All list fields are sorted ascending. Observed timestamps are ISO 8601 UTC with a trailing `Z`, or `null`. `cost_delta_per_hour` is a list-price sum, not a net or billed amount.
+
 ### Service-Specific Fields
 
 State-change and tag-change records for non-EC2 resources carry **additional fields describing
@@ -1209,6 +1303,7 @@ see the [pricing notes](limitations.md#pricing) under Limitations.
 | CUR dates | ISO 8601 + Z | `2024-01-15T00:00:00Z` |
 | Manifest times | ISO 8601 (no Z) | `2024-01-01T00:00:00` |
 | Ground truth | ISO 8601 (no Z) | `2024-01-15T12:00:00` |
+| `anomalies.json` `observed` | ISO 8601 UTC with Z, or null | `2024-03-06T14:00:45Z` |
 
 ---
 
@@ -1226,7 +1321,7 @@ A valid CURGen output directory must have:
 
 - [ ] `manifest.json` exists and is valid JSON
 - [ ] `cur2/` has the default layout — `cur2/data/BILLING_PERIOD=YYYY-MM/curgen-cur2-00001.<codec>.parquet` exists and is valid Parquet for every calendar month the run overlaps, where `<codec>` is the run's `output.cur.compression` (default `zstd`), with a matching `cur2/metadata/BILLING_PERIOD=YYYY-MM/curgen-cur2-Manifest.json` (the only CUR output; always present) — or, when the restated bill is enabled, the alternate create-new layout: there is **no** bare data file at the default path above, each execution folder `cur2/data/BILLING_PERIOD=YYYY-MM/<YYYYMMDDTHHMMSSZ>-<execution_id>/` holds its valid `curgen-cur2-00001.<codec>.parquet` with a matching manifest under `cur2/metadata/BILLING_PERIOD=YYYY-MM/<YYYYMMDDTHHMMSSZ>-<execution_id>/curgen-cur2-Manifest.json`, and the latest pointer at the old manifest path `cur2/metadata/BILLING_PERIOD=YYYY-MM/curgen-cur2-Manifest.json` points at the final execution's files
-- [ ] `ground_truth/ground_truth_*.jsonl` exists (always present); `ground_truth/anomalies.json` if the scenario defines `anomalies`; `ground_truth/tag_truth.json` when the scenario declares `tagging_policy`; `ground_truth/contract_truth.json` when the run has a discount, credits, refunds, tax, support, Marketplace subscriptions or a commitment
+- [ ] `ground_truth/ground_truth_*.jsonl` exists (always present); `ground_truth/anomalies.json` if the scenario defines `anomalies`, with an `observed` object on every entry whose `status` is `fired`, `not_fired` or `unattributed`, sorted list fields, and UTC `Z` or null timestamps; `ground_truth/tag_truth.json` when the scenario declares `tagging_policy`; `ground_truth/contract_truth.json` when the run has a discount, credits, refunds, tax, support, Marketplace subscriptions or a commitment
 - [ ] each CUR data file conforms to `schemas/cur2_columns.json` (131 columns, in pinned order)
 
 ---
