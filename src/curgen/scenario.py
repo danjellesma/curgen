@@ -364,7 +364,11 @@ class ScriptedEvent(BaseModel):
     connectivity_type: str | None = Field(default=None, description="NAT Gateway connectivity type")
     # CloudWatch Logs-specific fields
     log_group_name: str | None = Field(default=None, description="CloudWatch log group name")
-    retention_days: int | None = Field(default=None, description="Log retention in days")
+    retention_days: int | None = Field(
+        default=None,
+        ge=1,
+        description="Log retention in days (must be at least 1; omit for never expire)",
+    )
     stored_bytes: int | None = Field(
         default=None, ge=0, description="CloudWatch Logs stored bytes for cost calculation"
     )
@@ -1156,6 +1160,16 @@ class StochasticLambdaCreateConfig(BaseModel):
             raise ValueError(f"rate_per_day min ({v[0]}) must be <= max ({v[1]})")
         return v
 
+    @field_validator("memory_range")
+    @classmethod
+    def validate_memory_range(cls, v: tuple[int, int]) -> tuple[int, int]:
+        """Validate memory_range: min <= max and within Lambda's 128-10240 MB bounds."""
+        if v[0] < 128 or v[1] > 10240:
+            raise ValueError(f"memory_range values must be between 128 and 10240 MB, got {v}")
+        if v[0] > v[1]:
+            raise ValueError(f"memory_range min ({v[0]}) must be <= max ({v[1]})")
+        return v
+
 
 class StochasticLambdaDeleteConfig(BaseModel):
     """Configuration for stochastic Lambda function deletion.
@@ -1228,6 +1242,16 @@ class StochasticEBSCreateConfig(BaseModel):
             raise ValueError(f"rate_per_day values must be >= 0, got {v}")
         if v[0] > v[1]:
             raise ValueError(f"rate_per_day min ({v[0]}) must be <= max ({v[1]})")
+        return v
+
+    @field_validator("size_range")
+    @classmethod
+    def validate_size_range(cls, v: tuple[int, int]) -> tuple[int, int]:
+        """Validate size_range: min <= max and within EBS's 1-16384 GB bounds."""
+        if v[0] < 1 or v[1] > 16384:
+            raise ValueError(f"size_range values must be between 1 and 16384 GB, got {v}")
+        if v[0] > v[1]:
+            raise ValueError(f"size_range min ({v[0]}) must be <= max ({v[1]})")
         return v
 
 
@@ -1304,6 +1328,26 @@ class StochasticDynamoDBCreateConfig(BaseModel):
             raise ValueError(f"rate_per_day values must be >= 0, got {v}")
         if v[0] > v[1]:
             raise ValueError(f"rate_per_day min ({v[0]}) must be <= max ({v[1]})")
+        return v
+
+    @field_validator("rcu_range")
+    @classmethod
+    def validate_rcu_range(cls, v: tuple[int, int]) -> tuple[int, int]:
+        """Validate rcu_range: min <= max, both >= 1 (DynamoDB capacity minimum)."""
+        if v[0] < 1 or v[1] < 1:
+            raise ValueError(f"rcu_range values must be >= 1, got {v}")
+        if v[0] > v[1]:
+            raise ValueError(f"rcu_range min ({v[0]}) must be <= max ({v[1]})")
+        return v
+
+    @field_validator("wcu_range")
+    @classmethod
+    def validate_wcu_range(cls, v: tuple[int, int]) -> tuple[int, int]:
+        """Validate wcu_range: min <= max, both >= 1 (DynamoDB capacity minimum)."""
+        if v[0] < 1 or v[1] < 1:
+            raise ValueError(f"wcu_range values must be >= 1, got {v}")
+        if v[0] > v[1]:
+            raise ValueError(f"wcu_range min ({v[0]}) must be <= max ({v[1]})")
         return v
 
 
@@ -1384,6 +1428,16 @@ class StochasticRDSCreateConfig(BaseModel):
             raise ValueError(f"rate_per_day values must be >= 0, got {v}")
         if v[0] > v[1]:
             raise ValueError(f"rate_per_day min ({v[0]}) must be <= max ({v[1]})")
+        return v
+
+    @field_validator("allocated_storage_range")
+    @classmethod
+    def validate_allocated_storage_range(cls, v: tuple[int, int]) -> tuple[int, int]:
+        """Validate allocated_storage_range: min <= max and both >= 20 GB."""
+        if v[0] < 20 or v[1] < 20:
+            raise ValueError(f"allocated_storage_range values must be >= 20 GB, got {v}")
+        if v[0] > v[1]:
+            raise ValueError(f"allocated_storage_range min ({v[0]}) must be <= max ({v[1]})")
         return v
 
 

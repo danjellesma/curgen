@@ -69,6 +69,7 @@ class S3DirectorMixin(DirectorCoreMixin):
         storage_class: str = "STANDARD",
         versioning_enabled: bool = False,
         encryption_enabled: bool = True,
+        storage_gb: float | None = None,
     ) -> str:
         """Create a new S3 bucket.
 
@@ -83,6 +84,9 @@ class S3DirectorMixin(DirectorCoreMixin):
             storage_class: Default storage class for objects (STANDARD, STANDARD_IA, etc.).
             versioning_enabled: Whether to enable versioning.
             encryption_enabled: Whether to enable server-side encryption.
+            storage_gb: Initial stored data in GB, converted to bytes with the same
+                1,073,741,824-byte GiB conversion the update path uses. Omitted
+                leaves the bucket empty.
 
         Returns:
             The resource ID (bucket ARN) of the newly created bucket.
@@ -97,6 +101,7 @@ class S3DirectorMixin(DirectorCoreMixin):
 
         # Parse storage class
         storage_class_enum = S3StorageClass(storage_class)
+        storage_bytes = int(storage_gb * 1_073_741_824) if storage_gb is not None else 0
 
         resource = S3BucketResource(
             id=bucket_arn,
@@ -111,7 +116,7 @@ class S3DirectorMixin(DirectorCoreMixin):
             storage_class=storage_class_enum,
             versioning_enabled=versioning_enabled,
             encryption_enabled=encryption_enabled,
-            storage_bytes=0,
+            storage_bytes=storage_bytes,
             object_count=0,
             s3_state=S3BucketState.CREATING,
         )
@@ -277,6 +282,7 @@ class S3DirectorMixin(DirectorCoreMixin):
             return False
 
         current_time = self._get_simulation_time()
+        old_state = resource.state
         old_tags = dict(resource.tags)
 
         if storage_bytes is not None:
@@ -291,6 +297,12 @@ class S3DirectorMixin(DirectorCoreMixin):
         if storage_bytes is not None:
             self._demand_rebase(resource, "storage_bytes")
         self._record_billing_change(resource, current_time)
+
+        # An S3 bucket's bill follows storage_bytes and storage_class, so an
+        # update changes cost without changing the base ResourceState. Record
+        # a same-state transition so ground truth emits a state_change with
+        # the cost delta (same pattern as update_ecs_service).
+        self._notify_state_change(resource, old_state, old_state, current_time)
 
         # Notify via tag change for tracking purposes
         new_tags = {

@@ -92,6 +92,8 @@ class NATGatewayDirectorMixin(DirectorCoreMixin):
         subnet_id: str | None = None,
         connectivity_type: Literal["public", "private"] = "public",
         tags: dict[str, str] | None = None,
+        data_transfer_gb: float = 0.0,
+        allocation_id: str | None = None,
     ) -> str:
         """Create a new NAT Gateway.
 
@@ -105,6 +107,9 @@ class NATGatewayDirectorMixin(DirectorCoreMixin):
             subnet_id: Subnet ID (generated if not provided).
             connectivity_type: Connectivity type ('public' or 'private').
             tags: Optional tags to apply to the NAT Gateway.
+            data_transfer_gb: Initial monthly data processed in GB for cost calculation.
+            allocation_id: Elastic IP allocation ID for a public NAT Gateway
+                (generated if not provided).
 
         Returns:
             The resource ID of the newly created NAT Gateway.
@@ -120,7 +125,9 @@ class NATGatewayDirectorMixin(DirectorCoreMixin):
         # Generate EIP allocation ID for public NAT Gateways
         elastic_ip_allocation_id = None
         if connectivity_type == "public":
-            elastic_ip_allocation_id = self._generate_eip_allocation_id()
+            elastic_ip_allocation_id = (
+                allocation_id if allocation_id is not None else self._generate_eip_allocation_id()
+            )
 
         resource = NATGatewayResource(
             id=nat_gateway_arn,
@@ -136,7 +143,7 @@ class NATGatewayDirectorMixin(DirectorCoreMixin):
             subnet_id=actual_subnet_id,
             connectivity_type=connectivity_type,
             elastic_ip_allocation_id=elastic_ip_allocation_id,
-            data_processed_gb=0.0,
+            data_processed_gb=data_transfer_gb,
             nat_state=NATGatewayState.PENDING,
         )
 
