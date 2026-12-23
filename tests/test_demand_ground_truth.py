@@ -1,7 +1,7 @@
 """Guards the ground-truth half of the demand process.
 
 The demand curve mutates metered attributes over time, so a detector author needs
-the answer key to separate ordinary demand variation from a real capacity or
+ground truth to separate ordinary demand variation from a real capacity or
 configuration change. These tests pin the three pieces of that contract:
 
 - every ``cause: "demand"`` state-change record carries the applied multiplier,
@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,9 +30,10 @@ import pytest
 
 from curgen.director import FluxDirector
 from curgen.director.demand import DEMAND_ATTRIBUTES
+from curgen.models import Resource
 from curgen.observers.ground_truth import GroundTruthObserver
-from curgen.scenario import ScenarioConfig, load_scenario
-from tests.test_demand import SEED, WEEK_HOURS, WEEK_START
+from curgen.scenario import load_scenario
+from tests.test_demand import SEED, WEEK_HOURS, WEEK_START, QuietObserver
 
 _HEADER = f"""\
 scenario_name: demand-ground-truth-multi
@@ -322,20 +324,22 @@ class TestDemandRecordShape:
 
     def test_storage_baseline_and_factor(self, multi_run: _Run) -> None:
         s3_records = [r for r in _demand_records(multi_run) if r["resource_type"] == "s3"]
-        assert len(s3_records) >= 6  # one per day of growth
+        # Written on the first day, then one step of growth on each of the other six.
+        assert len(s3_records) == 6
         for record in s3_records:
             values = record["demand"]["attributes"]["storage_bytes"]
             baseline = values["baseline"]
             value = values["value"]
             assert baseline == pytest.approx(100 * 1024**3)
-            if baseline > 0:
-                assert record["demand"]["factor"] == pytest.approx(value / baseline, rel=1e-12)
+            assert record["demand"]["factor"] == pytest.approx(value / baseline, rel=1e-12)
             # Storage tracks the slow growth trend, not the weekly cycle.
             assert value == pytest.approx(baseline, rel=0.05)
 
     def test_elastic_factor_matches_the_attribute_ratio(self, multi_run: _Run) -> None:
         lambda_records = [r for r in _demand_records(multi_run) if r["resource_type"] == "lambda"]
-        assert len(lambda_records) >= 20
+        assert {r["timestamp"][:10] for r in lambda_records} == {
+            f"2024-01-{day:02d}" for day in range(1, 8)
+        }
         for record in lambda_records:
             values = record["demand"]["attributes"]["invocations_per_hour"]
             baseline = values["baseline"]
@@ -411,71 +415,22 @@ class TestZeroVariation:
         assert _demand_records(run) == []
 
 
-def test_on_demand_rebase_adopts_supplied_baselines_without_writing_an_event(
-    tmp_path: Path,
-) -> None:
-    """The rebase hook updates ground-truth baselines immediately and emits no record."""
-    scenario = ScenarioConfig.model_validate(
-        {
-            "seed": SEED,
-            "company": "Test Corp",
-            "simulation": {
-                "start_date": f"{WEEK_START}Z",
-                "duration_hours": 24,
-                "accounts": [
-                    {"id": "123456789012", "name": "Production", "regions": ["us-east-1"]}
-                ],
-            },
-            "scripted_events": [],
-        }
-    )
-    output = tmp_path / "run"
-    director = FluxDirector(scenario=scenario, output_dir=output)
-    queue_id = director.create_sqs_queue(
-        queue_name="queue", account_id="123456789012", region="us-east-1"
-    )
-    director.env.run(until=director.env.now + 100)
-    queue = director.world.get_resource(queue_id)
-    assert queue is not None
-    queue.monthly_requests = 600
-    observer = GroundTruthObserver(
-        output_dir=output,
-        world_state=director.world,
-        pricing_loader=director.pricing_loader,
-    )
-    observer._demand_attribute_state[queue_id] = {"monthly_requests": (1000.0, 600.0)}
-    observer._demand_variation[queue_id] = -1.0
+def test_observer_with_the_two_argument_demand_hook_still_runs(tmp_path: Path) -> None:
+    """``detail`` was added to a public hook, so observers written before it must keep working."""
 
-    observer.on_demand_rebase(queue, ("monthly_requests", "not_tracked"))
-    assert observer._demand_attribute_state[queue_id] == {"monthly_requests": (600.0, 600.0)}
-    assert observer._demand_variation[queue_id] == pytest.approx(0.0)
-    assert not (output / "ground_truth").exists()
+    class OlderObserver(QuietObserver):
+        def __init__(self) -> None:
+            self.changes: set[tuple[str, int]] = set()
 
-    # A resource with no tracked demand attributes is a no-op.
-    other_id = director.create_sqs_queue(
-        queue_name="other", account_id="123456789012", region="us-east-1"
-    )
-    other = director.world.get_resource(other_id)
-    assert other is not None
-    observer.on_demand_rebase(other, ("monthly_requests",))
-    assert other_id not in observer._demand_attribute_state
-    assert other_id not in observer._demand_variation
-    assert not (output / "ground_truth").exists()
+        def on_demand_change(  # type: ignore[override]
+            self, resource: Resource, timestamp: datetime
+        ) -> None:
+            self.changes.add((resource.resource_type, timestamp.hour))
 
-
-def test_legacy_two_argument_demand_hook_still_called() -> None:
-    """An observer overriding the original ``(resource, timestamp)`` hook keeps working."""
-    from curgen.director.core import _accepts_demand_detail
-    from curgen.observers.base import Observer
-
-    class Legacy(Observer):
-        def on_demand_change(self, resource, timestamp):  # type: ignore[override]
-            pass
-
-    class Modern(Observer):
-        def on_demand_change(self, resource, timestamp, detail=None):  # type: ignore[override]
-            pass
-
-    assert _accepts_demand_detail(Legacy) is False
-    assert _accepts_demand_detail(Modern) is True
-    assert _accepts_demand_detail(Observer) is True
+    scenario_path = tmp_path / "scenario.yaml"
+    scenario_path.write_text(_MULTI_SCENARIO_YAML)
+    director = FluxDirector(scenario=load_scenario(str(scenario_path)), output_dir=tmp_path)
+    observer = OlderObserver()
+    director.add_observer(observer)
+    director.run()
+    assert ("lambda", 13) in observer.changes

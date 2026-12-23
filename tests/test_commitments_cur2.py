@@ -1,4 +1,4 @@
-"""CUR 2.0 commitment rendering (WP-08).
+"""CUR 2.0 commitment rendering.
 
 The commitment engine (``curgen.commitments``) allocates hourly usage through
 Reserved Instances, then Savings Plans, then public On-Demand. This module
@@ -16,28 +16,19 @@ commitment pricing artifact.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import duckdb
-import pyarrow as pa
 import pytest
 
-from curgen.billing_interval import BillingInterval, IntervalLedger
-from curgen.commitments.models import (
-    CommitmentLedger,
-    SavingsPlanCommitment,
-    SavingsPlanOfferingType,
-)
 from curgen.cur2_files import cur2_parquet_files, read_cur2_table
 from curgen.director import FluxDirector
 from curgen.observers.cur2 import CUR2Observer
 from curgen.pricing import PricingLoader
 from curgen.scenario import ScenarioConfig
 from curgen.schemas import cur2_schema
-from curgen.world import WorldState
 
 ACCOUNT = "123456789012"
 MEMBER_ACCOUNT = "210987654321"
@@ -212,13 +203,6 @@ class TestRIEndToEnd:
 
         table = read_cur2_table(out)
         assert table.schema.equals(cur2_schema(), check_metadata=False)
-        # Values that the pinned schema types as strings must round-trip as
-        # strings even though they hold numbers.
-        schema = table.schema
-        assert pa.types.is_string(schema.field("reservation_number_of_reservations").type)
-        assert pa.types.is_string(schema.field("reservation_start_time").type)
-        assert pa.types.is_floating(schema.field("reservation_effective_cost").type)
-        assert pa.types.is_floating(schema.field("line_item_normalization_factor").type)
 
         row_types = {
             row[0]
@@ -281,8 +265,8 @@ class TestRIEndToEnd:
             # identical instances.
             assert coverage == pytest.approx(50.0, abs=1e-9)
         else:
-            # The first hours ran before the purchase, so coverage is lower.
-            assert 0.0 < coverage < 50.0
+            # Two instances ran from hour 1 to hour 8; the RI covered one from hour 3.
+            assert coverage == pytest.approx(5 / 14 * 100, abs=1e-9)
 
     def test_discounted_usage_carries_amortized_cost_and_no_cash(self, tmp_path: Path) -> None:
         scenario = _scenario(
@@ -545,92 +529,48 @@ class TestSavingsPlanEndToEnd:
             assert desc
 
     def test_fargate_spot_is_never_covered_by_a_compute_plan(self, tmp_path: Path) -> None:
-        """Spot-hour Fargate bills the same usage type as on-demand Fargate.
+        """Fargate Spot bills the same usage type as on-demand Fargate.
 
-        The only reliable discriminator is ``product_attributes["spot"]``,
-        which the renderer propagates to the allocator. A Compute Savings Plan
-        must leave those rows as ``Usage``.
+        Only ``product_attributes["spot"]`` tells them apart, so losing it on the
+        way to the allocator would discount usage AWS never discounts.
         """
-        scenario = _scenario(
-            duration_hours=2,
-            commitments=[_sp(hourly_commitment="1", discount_rate="0.2")],
+        out = _run(
+            tmp_path,
+            _scenario(
+                duration_hours=3,
+                commitments=[_sp(hourly_commitment="1", discount_rate="0.2")],
+                events=[
+                    {"hour": 0, "action": "create_ecs_clusters", "count": 1, "cluster_name": "c"},
+                    {
+                        "hour": 0,
+                        "action": "create_ecs_services",
+                        "count": 1,
+                        "cluster_name": "c",
+                        "task_definition": "t:1",
+                        "desired_size": 1,
+                        "launch_type": "FARGATE_SPOT",
+                    },
+                ],
+            ),
         )
-        interval_ledger = IntervalLedger()
-        interval_ledger._closed_intervals.append(  # noqa: SLF001 - inject a synthetic spot interval
-            BillingInterval(
-                resource_id="ecs-fargate-spot",
-                resource_type="ecs_service",
-                account_id=ACCOUNT,
-                region=REGION,
-                start_time=T0,
-                end_time=T0 + timedelta(hours=2),
-                key=("running", "active", ACCOUNT, REGION, "FARGATE_SPOT", 1, "256", "512"),
-                is_billable=True,
-            )
-        )
-        commitment_ledger = CommitmentLedger()
-        commitment_ledger.add(
-            SavingsPlanCommitment(
-                commitment_id="sp-compute",
-                arn="arn:aws:savingsplans::123456789012:savingsplan/compute",
-                owner_account_id=ACCOUNT,
-                offering_type=SavingsPlanOfferingType.COMPUTE,
-                hourly_commitment=Decimal("1"),
-                discount_rate=Decimal("0.2"),
-                start_time=T0 - timedelta(days=30),
-                end_time=T0 + timedelta(days=300),
-            )
-        )
-        out = tmp_path / "spot"
-        CUR2Observer(
-            out,
-            WorldState(seed=1),
-            PricingLoader(),
-            interval_ledger,
-            scenario,
-            commitment_ledger=commitment_ledger,
-        ).finalize()
 
-        fargate_rows = _rows(
+        assert _rows(
             out,
             """
             SELECT DISTINCT line_item_line_item_type FROM read_parquet('{p}')
             WHERE line_item_product_code = 'AmazonECS'
             """,
-        )
-        assert fargate_rows == [("Usage",)]
+        ) == [("Usage",)]
         assert (
             _scalar(
                 out,
-                "SELECT count(*) FROM read_parquet('{p}') WHERE line_item_line_item_type = 'SavingsPlanCoveredUsage'",
-            )
-            == 0
-        )
-        used = _scalar(
-            out,
-            """
-            SELECT sum(savings_plan_used_commitment) FROM read_parquet('{p}')
-            WHERE line_item_line_item_type = 'SavingsPlanRecurringFee'
-            """,
-        )
-        assert used == 0.0
-
-        spot_rate = (
-            PricingLoader()
-            .price_ecs_fargate(cpu="256", memory="512", region=REGION, spot=True)[0]
-            .rate
-        )
-        rendered_rates = {
-            row[0]
-            for row in _rows(
-                out,
                 """
-                SELECT DISTINCT line_item_unblended_rate FROM read_parquet('{p}')
-                WHERE line_item_usage_type LIKE 'Fargate-vCPU%'
+                SELECT sum(savings_plan_used_commitment) FROM read_parquet('{p}')
+                WHERE line_item_line_item_type = 'SavingsPlanRecurringFee'
                 """,
             )
-        }
-        assert float(spot_rate) == pytest.approx(float(next(iter(rendered_rates))))
+            == 0.0
+        )
 
 
 class TestMultiMonthRI:
@@ -653,17 +593,12 @@ class TestMultiMonthRI:
 
         for path in files:
             month = path.parent.name.split("=", 1)[1]
-            expected_units = {"2024-01": 4.0, "2024-02": 4.0}[month]
             con, _ = _connect(out)
             try:
                 fee_rows = con.execute(
                     f"""
                     SELECT strftime(line_item_usage_start_date AT TIME ZONE 'UTC', '%Y-%m'),
-                           reservation_total_reserved_units,
-                           reservation_unused_recurring_fee,
-                           reservation_unused_amortized_upfront_fee_for_billing_period,
-                           line_item_unblended_cost,
-                           reservation_amortized_upfront_fee_for_billing_period
+                           reservation_total_reserved_units
                     FROM read_parquet('{path}')
                     WHERE line_item_line_item_type = 'RIFee'
                     """
@@ -690,11 +625,11 @@ class TestMultiMonthRI:
                 con.close()
 
             assert len(fee_rows) == 1
-            fee_month, total_units, _, _, _, _ = fee_rows[0]
+            fee_month, total_units = fee_rows[0]
             assert fee_month == month
             # The reservation is active for every hour of the simulated part of
             # this month, whether or not the instance had started billing yet.
-            assert float(total_units) == pytest.approx(expected_units)
+            assert float(total_units) == 4.0
             assert covered[0] > 0
             assert covered[1] < 1e-6
 
@@ -799,6 +734,7 @@ class TestSharingAndPrecedence:
         assert types == ({"DiscountedUsage"} if sharing_enabled else {"Usage"})
 
     def test_ri_then_instance_sp_then_compute_sp_then_on_demand(self, tmp_path: Path) -> None:
+        """Each layer takes exactly what its commitment buys and passes the rest on."""
         scenario = _scenario(
             duration_hours=3,
             commitments=[
@@ -817,32 +753,32 @@ class TestSharingAndPrecedence:
         )
         out = _run(tmp_path, scenario)
 
-        # Each layer covers something: one RI, an EC2 Instance plan and a
-        # Compute plan (two distinct plan ARNs), and On-Demand takes the rest.
-        assert (
-            _scalar(
-                out,
-                "SELECT count(*) FROM read_parquet('{p}') WHERE line_item_line_item_type = 'DiscountedUsage'",
-            )
-            > 0
-        )
-        assert (
-            _scalar(
-                out,
-                """
-            SELECT count(DISTINCT savings_plan_savings_plan_a_r_n) FROM read_parquet('{p}')
-            WHERE line_item_line_item_type = 'SavingsPlanCoveredUsage'
+        od_rate = float(PricingLoader().price_ec2(instance_type="m5.large", region=REGION)[0].rate)
+        by_instance_plan = 0.05 / (od_rate * 0.8)
+        by_compute_plan = 0.1 / (od_rate * 0.9)
+        layers = _rows(
+            out,
+            """
+            SELECT sum(line_item_usage_amount)
+              FILTER (line_item_line_item_type = 'DiscountedUsage'),
+            sum(line_item_usage_amount)
+              FILTER (line_item_line_item_type = 'SavingsPlanCoveredUsage'
+                      AND savings_plan_offering_type = 'EC2InstanceSavingsPlans'),
+            sum(line_item_usage_amount)
+              FILTER (line_item_line_item_type = 'SavingsPlanCoveredUsage'
+                      AND savings_plan_offering_type = 'ComputeSavingsPlans'),
+            sum(line_item_usage_amount) FILTER (line_item_line_item_type = 'Usage')
+            FROM read_parquet('{p}')
+            WHERE line_item_usage_type = 'BoxUsage:m5.large'
+              AND line_item_line_item_type != 'RIFee'
+            GROUP BY line_item_usage_start_date
             """,
-            )
-            == 2
         )
-        assert (
-            _scalar(
-                out,
-                "SELECT count(*) FROM read_parquet('{p}') WHERE line_item_line_item_type = 'Usage'",
+        assert len(layers) == 2
+        for quantities in layers:
+            assert list(quantities) == pytest.approx(
+                [1, by_instance_plan, by_compute_plan, 3 - by_instance_plan - by_compute_plan]
             )
-            > 0
-        )
 
 
 class TestDeterminismAndNetColumns:

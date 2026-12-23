@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import copy
 import json
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -30,13 +31,13 @@ from curgen.observers.focus import FocusObserver
 from curgen.observers.ground_truth import GroundTruthObserver
 from curgen.pricing import DEFAULT_REGIONAL_DATA_TRANSFER_PER_GB, PricingLoader
 from curgen.scenario import ScenarioConfig
+from tests.test_ground_truth_reconciliation import _reconciliation_errors
 
 ACCOUNT_ID = "111122223333"
 ACCOUNT_NAME = "Test Account"
 REGION = "us-east-1"
 START = "2024-01-01T00:00:00"
 TRANSFER_USAGE = "DataTransfer-Regional-Bytes"
-TOLERANCE = 1e-6
 
 
 def _scenario_dict(*, duration_hours: int = 4) -> dict[str, Any]:
@@ -119,29 +120,8 @@ def _records(out: Path) -> list[dict[str, Any]]:
     return records
 
 
-def _checkpoint_errors(records: list[dict[str, Any]]) -> list[str]:
-    """Return every checkpoint where deltas do not integrate to its total."""
-    checkpoints = [record for record in records if record.get("event_type") == "hourly_checkpoint"]
-    deltas = [record for record in records if record.get("event_type") == "state_change"]
-    baseline_total = float(checkpoints[0]["total_expected_cost"]) - float(
-        checkpoints[0]["cost_delta_from_previous_hour"]
-    )
-    errors: list[str] = []
-    cumulative = 0.0
-    index = 0
-    for checkpoint in checkpoints:
-        timestamp = checkpoint["timestamp"]
-        while index < len(deltas) and deltas[index]["timestamp"] <= timestamp:
-            cumulative += float(deltas[index]["cost_delta"])
-            index += 1
-        expected = baseline_total + cumulative
-        actual = float(checkpoint["total_expected_cost"])
-        if abs(expected - actual) > TOLERANCE:
-            errors.append(f"hour {checkpoint['hour']}: {expected} != {actual}")
-    return errors
-
-
-def _transfer_rows(out: Path) -> tuple[list[str], dict[str, list[Any]]]:
+def _transfer_rows(out: Path) -> dict[str, list[Any]]:
+    """The run's inter-AZ transfer rows, column by column."""
     columns = [
         "line_item_product_code",
         "line_item_usage_type",
@@ -163,14 +143,14 @@ def _transfer_rows(out: Path) -> tuple[list[str], dict[str, list[Any]]]:
     keep = [
         index for index, usage in enumerate(data["line_item_usage_type"]) if TRANSFER_USAGE in usage
     ]
-    return columns, {name: [values[index] for index in keep] for name, values in data.items()}
+    return {name: [values[index] for index in keep] for name, values in data.items()}
 
 
 class TestTrafficScenarioSchema:
     """The ``traffic.inter_az`` block validates at load time."""
 
     def test_valid_flow_parses(self) -> None:
-        """A complete flow round-trips with its defaults filled in."""
+        """Omitted timing and shape mean a constant flow for the whole run."""
         scenario = _scenario()
         flow = scenario.traffic.inter_az[0]  # type: ignore[union-attr]
         assert flow.name == "web-to-db"
@@ -225,13 +205,6 @@ class TestTrafficScenarioSchema:
         with pytest.raises(ValidationError, match="min_gb_per_hour"):
             ScenarioConfig.model_validate(data)
 
-    def test_end_hour_beyond_the_run_is_accepted(self) -> None:
-        """Like a recurring pattern, a flow may run off the end and be truncated."""
-        data = _scenario_dict(duration_hours=4)
-        data["traffic"]["inter_az"][0].update({"start_hour": 1, "end_hour": 100})
-        scenario = ScenarioConfig.model_validate(data)
-        assert scenario.traffic.inter_az[0].end_hour == 100  # type: ignore[union-attr]
-
 
 class TestConstantFlow:
     """A constant flow bills both directions in their own zones."""
@@ -254,7 +227,7 @@ class TestConstantFlow:
         }
         assert director.total_resources_created == 4  # two EC2 baseline + two sides
 
-        columns, rows = _transfer_rows(out)
+        rows = _transfer_rows(out)
         assert all(code == "AmazonEC2" for code in rows["line_item_product_code"])
         assert all(family == "Data Transfer" for family in rows["product_product_family"])
         # Two billed hours (0 and 1), one sender and one receiver each.
@@ -291,17 +264,32 @@ class TestConstantFlow:
             assert rows["product_from_location_type"][index] == "AWS Availability Zone"
             assert rows["product_to_location_type"][index] == "AWS Availability Zone"
 
-    def test_flow_ending_at_the_run_end_is_truncated(self, tmp_path: Path) -> None:
-        """An end beyond the run never reaches its stop transition."""
-        scenario = _scenario(duration_hours=2)
-        scenario.traffic.inter_az[0].end_hour = 100  # type: ignore[union-attr]
-        director, _out = _run(tmp_path, scenario)
-        synthetic = [
-            resource
-            for resource in director.world.resources.values()
-            if isinstance(resource, DataTransferResource)
+    def test_flow_ending_after_the_run_bills_to_the_last_hour(self, tmp_path: Path) -> None:
+        """Like a recurring pattern, a flow may run off the end of the simulation."""
+        data = _scenario_dict(duration_hours=3)
+        data["traffic"]["inter_az"][0].update({"start_hour": 1, "end_hour": 100})
+        director, out = _run(tmp_path, ScenarioConfig.model_validate(data))
+
+        hours = [start.hour for start in _transfer_rows(out)["line_item_usage_start_date"]]
+        assert sorted(hours) == [1, 1, 2, 2]
+        assert director.zero_match_events == []
+
+    def test_gigabytes_are_split_across_zone_pairs(self, tmp_path: Path) -> None:
+        """A second destination zone divides the declared traffic, it does not double it."""
+        data = _scenario_dict(duration_hours=1)
+        data["baseline"]["resources"].append(
+            {**data["baseline"]["resources"][1], "availability_zone": f"{REGION}c"}
+        )
+        _director, out = _run(tmp_path, ScenarioConfig.model_validate(data))
+
+        rows = _transfer_rows(out)
+        assert sorted(rows["line_item_resource_id"]) == [
+            "dt-0-0-in",
+            "dt-0-0-out",
+            "dt-0-1-in",
+            "dt-0-1-out",
         ]
-        assert all(str(resource.state) == "active" for resource in synthetic)
+        assert rows["line_item_usage_amount"] == pytest.approx([5.0] * 4)
 
 
 class TestPatternFlow:
@@ -314,7 +302,7 @@ class TestPatternFlow:
         scenario.traffic.inter_az[0].pattern.growth_rate = 2.0  # type: ignore[union-attr]
         _director, out = _run(tmp_path, scenario, ground_truth=True)
 
-        _columns, rows = _transfer_rows(out)
+        rows = _transfer_rows(out)
         cost_by_hour: dict[datetime, float] = {}
         for start, cost in zip(
             rows["line_item_usage_start_date"],
@@ -326,30 +314,77 @@ class TestPatternFlow:
         assert len(ordered) == 6
         assert all(later > earlier for earlier, later in zip(ordered, ordered[1:], strict=False))
 
-        assert _checkpoint_errors(_records(out)) == []
+        assert _reconciliation_errors(_records(out)) == []
+
+    def test_pattern_volume_is_clamped(self, tmp_path: Path) -> None:
+        """The declared floor and ceiling bound what a growing pattern bills."""
+        data = _scenario_dict(duration_hours=5)
+        data["traffic"]["inter_az"][0]["pattern"] = {
+            "type": "linear",
+            "growth_rate": 2.0,
+            "min_gb_per_hour": 13,
+            "max_gb_per_hour": 15,
+        }
+        _director, out = _run(tmp_path, ScenarioConfig.model_validate(data))
+        amounts = sorted(_transfer_rows(out)["line_item_usage_amount"])
+        assert amounts[0] == pytest.approx(13)
+        assert amounts[-1] == pytest.approx(15)
 
 
-class TestSameZoneFlow:
-    """A flow whose groups share a zone bills nothing and reports why."""
+def _move_destination_to_another_region(data: dict[str, Any]) -> None:
+    """Put the destination group in a second account that lives in us-west-2."""
+    data["simulation"]["accounts"].append(
+        {"id": "444455556666", "name": "West", "regions": ["us-west-2"]}
+    )
+    data["baseline"]["resources"][1].update(
+        account_id="444455556666", availability_zone="us-west-2a"
+    )
 
-    def test_same_zone_groups_produce_no_rows_and_a_diagnostic(self, tmp_path: Path) -> None:
-        data = _scenario_dict(duration_hours=2)
-        data["baseline"]["resources"][1]["availability_zone"] = f"{REGION}a"
-        scenario = ScenarioConfig.model_validate(data)
-        director, out = _run(tmp_path, scenario)
 
-        assert not any(
-            isinstance(resource, DataTransferResource)
-            for resource in director.world.resources.values()
-        )
-        _columns, rows = _transfer_rows(out)
-        assert rows["line_item_resource_id"] == []
-        assert len(director.zero_match_events) == 1
-        event = director.zero_match_events[0]
-        assert event["action"] == "inter_az_traffic"
-        assert event["hour"] == 0
+class TestSkippedFlow:
+    """A flow that cannot cross zones bills nothing and reports why."""
+
+    @pytest.mark.parametrize(
+        ("change", "reason"),
+        [
+            pytest.param(
+                lambda data: data["baseline"]["resources"][1].update(
+                    availability_zone=f"{REGION}a"
+                ),
+                "same Availability Zone",
+                id="same-zone",
+            ),
+            pytest.param(
+                lambda data: data["baseline"]["resources"][0].update(tags={}),
+                "source selector matched no",
+                id="no-source",
+            ),
+            pytest.param(
+                lambda data: data["baseline"]["resources"][1].update(tags={}),
+                "destination selector matched no",
+                id="no-destination",
+            ),
+            pytest.param(
+                _move_destination_to_another_region,
+                "span multiple regions: us-east-1, us-west-2",
+                id="cross-region",
+            ),
+        ],
+    )
+    def test_flow_is_skipped_once_with_its_reason(
+        self, tmp_path: Path, change: Callable[[dict[str, Any]], object], reason: str
+    ) -> None:
+        """The skip is reported at the hour the flow should start, not every hour after."""
+        data = _scenario_dict(duration_hours=4)
+        data["traffic"]["inter_az"][0]["start_hour"] = 1
+        change(data)
+        director, out = _run(tmp_path, ScenarioConfig.model_validate(data))
+
+        assert _transfer_rows(out)["line_item_resource_id"] == []
+        (event,) = director.zero_match_events
+        assert (event["action"], event["hour"]) == ("inter_az_traffic", 1)
         assert event["selector"] == "tag:role=web -> tag:role=db"
-        assert "same Availability Zone" in event["reason"]
+        assert reason in event["reason"]
 
 
 class TestFocusTraffic:

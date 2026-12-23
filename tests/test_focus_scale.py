@@ -1,7 +1,7 @@
 """Slow scale test for the streamed, monthly-partitioned FOCUS renderer.
 
 Runs ``scenarios/scale/10k_resources.yaml`` with ``--focus --fidelity full
---no-ground-truth`` and checks the Phase 2 output contract: one FOCUS data file
+--no-ground-truth`` and checks the output contract: one FOCUS data file
 per calendar month under ``focus/data/BILLING_PERIOD=...``, a manifest beside
 each partition, and row-for-row/cost parity with CUR 2.0.
 
@@ -74,7 +74,6 @@ class TestFocusAtScale:
     def test_writes_only_monthly_partitions(self, scale_run: Path) -> None:
         files = focus_parquet_files(scale_run)
         assert files, "10K FOCUS run wrote no Parquet files"
-        assert not (scale_run / "focus" / focus_filename("1.4")).exists()
 
         for path in files:
             relative = path.relative_to(scale_run)

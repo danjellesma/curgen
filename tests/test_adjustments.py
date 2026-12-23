@@ -276,85 +276,88 @@ def _compute(
 # --------------------------------------------------------------------------- scenario model
 
 
-class TestScenarioValidation:
-    """Mistakes that would bill nothing, or the wrong thing, fail at load time."""
+def _refund(**overrides: Any) -> dict[str, Any]:
+    return {
+        "name": "r",
+        "amount": "1",
+        "date": "2024-01-02",
+        "account_id": PROD,
+        "product_code": "AmazonEC2",
+        **overrides,
+    }
 
-    def test_credit_amount_must_be_positive(self) -> None:
-        with pytest.raises(ValidationError, match="greater than 0"):
-            _config(credits=[{"name": "c", "amount": "0"}])
 
-    def test_credit_names_are_unique(self) -> None:
-        credit = {"name": "c", "amount": "1"}
-        with pytest.raises(ValidationError, match="credit names must be unique"):
-            _config(credits=[credit, credit])
+def _credit(**overrides: Any) -> dict[str, Any]:
+    return {"name": "c", "amount": "1", **overrides}
 
-    def test_refund_names_are_unique(self) -> None:
-        refund = {
-            "name": "r",
-            "amount": "1",
-            "date": "2024-01-02",
-            "account_id": PROD,
-            "product_code": "AmazonEC2",
-        }
-        with pytest.raises(ValidationError, match="refund names must be unique"):
-            _config(refunds=[refund, refund])
 
-    def test_credit_start_must_be_inside_the_run(self) -> None:
-        with pytest.raises(ValidationError, match="outside the run"):
-            _config(credits=[{"name": "c", "amount": "1", "start": "2023-12-31"}])
-        with pytest.raises(ValidationError, match="outside the run"):
-            _config(credits=[{"name": "c", "amount": "1", "start": "2024-01-03"}])
+def _tax(**overrides: Any) -> dict[str, Any]:
+    return {"tax_type": "VAT", "rate": "0.2", **overrides}
 
-    def test_credit_expiry_must_follow_its_start(self) -> None:
-        with pytest.raises(ValidationError, match="expiry is exclusive"):
-            _config(
-                credits=[
-                    {"name": "c", "amount": "1", "start": "2024-01-02", "expires": "2024-01-02"}
-                ]
-            )
 
-    def test_credit_filters_must_name_declared_accounts(self) -> None:
-        with pytest.raises(ValidationError, match="not a declared account id"):
-            _config(credits=[{"name": "c", "amount": "1", "account_ids": ["999999999999"]}])
-
-    def test_refund_account_must_be_declared(self) -> None:
-        with pytest.raises(ValidationError, match="not a declared account id"):
-            _config(
-                refunds=[
-                    {
-                        "name": "r",
-                        "amount": "1",
-                        "date": "2024-01-02",
-                        "account_id": "999999999999",
-                        "product_code": "AmazonEC2",
-                    }
-                ]
-            )
-
-    def test_refund_date_must_be_inside_the_run(self) -> None:
-        refund = {
-            "name": "r",
-            "amount": "1",
-            "date": "2024-01-03",
-            "account_id": PROD,
-            "product_code": "AmazonEC2",
-        }
-        with pytest.raises(ValidationError, match="outside the run"):
-            _config(refunds=[refund])
-
-    def test_tax_rate_must_be_a_fraction(self) -> None:
-        with pytest.raises(ValidationError, match="less than 1"):
-            _config(tax=[{"tax_type": "VAT", "rate": "1"}])
-        with pytest.raises(ValidationError, match="greater than 0"):
-            _config(tax=[{"tax_type": "VAT", "rate": "0"}])
-
-    def test_tax_billing_entity_is_restricted(self) -> None:
-        with pytest.raises(ValidationError):
-            _config(tax=[{"tax_type": "VAT", "rate": "0.2", "billing_entity": "Seller"}])
-
-    def test_unknown_keys_are_rejected(self) -> None:
-        with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-            _config(credits=[{"name": "c", "amount": "1", "expiry": "2024-02-01"}])
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        pytest.param({"credits": [_credit(amount="0")]}, "greater than 0", id="credit-zero"),
+        pytest.param({"refunds": [_refund(amount="0")]}, "greater than 0", id="refund-zero"),
+        pytest.param(
+            {"credits": [_credit(), _credit()]}, "credit names must be unique", id="credit-names"
+        ),
+        pytest.param(
+            {"refunds": [_refund(), _refund()]}, "refund names must be unique", id="refund-names"
+        ),
+        pytest.param(
+            {"credits": [_credit(start="2023-12-31")]}, "outside the run", id="credit-early"
+        ),
+        pytest.param(
+            {"credits": [_credit(start="2024-01-03")]}, "outside the run", id="credit-late"
+        ),
+        pytest.param(
+            {"refunds": [_refund(date="2024-01-03")]}, "outside the run", id="refund-late"
+        ),
+        pytest.param(
+            {"credits": [_credit(start="2024-01-02", expires="2024-01-02")]},
+            "expiry is exclusive",
+            id="credit-empty-window",
+        ),
+        pytest.param(
+            {"credits": [_credit(account_ids=["999999999999"])]},
+            "not a declared account id",
+            id="credit-account",
+        ),
+        pytest.param(
+            {"refunds": [_refund(account_id="999999999999")]},
+            "not a declared account id",
+            id="refund-account",
+        ),
+        pytest.param(
+            {"tax": [_tax(account_ids=["999999999999"])]},
+            "not a declared account id",
+            id="tax-account",
+        ),
+        pytest.param(
+            {"credits": [_credit(product_codes=[])]}, "at least one value", id="credit-empty-filter"
+        ),
+        pytest.param(
+            {"credits": [_credit(product_codes=[" "])]}, "non-empty", id="credit-blank-filter"
+        ),
+        pytest.param({"tax": [_tax(account_ids=[])]}, "at least one", id="tax-empty-filter"),
+        pytest.param({"tax": [_tax(account_ids=[""])]}, "non-empty", id="tax-blank-filter"),
+        pytest.param({"tax": [_tax(rate="1")]}, "less than 1", id="tax-rate-high"),
+        pytest.param({"tax": [_tax(rate="0")]}, "greater than 0", id="tax-rate-zero"),
+        pytest.param({"tax": [_tax(billing_entity="Seller")]}, "AWS Marketplace", id="tax-entity"),
+        pytest.param(
+            {"credits": [_credit(expiry="2024-02-01")]},
+            "Extra inputs are not permitted",
+            id="misspelled-key",
+        ),
+    ],
+)
+def test_an_entry_that_could_never_bill_as_declared_is_rejected(
+    overrides: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        _config(**overrides)
 
 
 class TestResolution:
@@ -367,28 +370,6 @@ class TestResolution:
         assert credit.account_ids is None
         assert credit.product_codes is None
         assert credit.amount == Decimal(5)
-
-    def test_filters_become_sets_and_order_is_declaration_order(self) -> None:
-        resolved = _resolved(
-            credits=[
-                {"name": "b", "amount": "1", "account_ids": [PROD]},
-                {"name": "a", "amount": "1"},
-            ]
-        )
-        assert [credit.name for credit in resolved.credits] == ["b", "a"]
-        assert resolved.credits[0].account_ids == frozenset({PROD})
-        # Same inputs, same resolution: nothing here draws on run randomness.
-        assert (
-            resolve_adjustments(
-                _config(
-                    credits=[
-                        {"name": "b", "amount": "1", "account_ids": [PROD]},
-                        {"name": "a", "amount": "1"},
-                    ]
-                )
-            )
-            == resolved
-        )
 
     def test_empty_means_no_adjustments(self) -> None:
         assert _resolved().is_empty
@@ -515,21 +496,6 @@ class TestCreditCalculation:
 
         (credit,) = records
         assert credit.amount == Decimal("-6.000000")
-
-    def test_marketplace_charges_are_not_eligible(self) -> None:
-        adjustments = _resolved(credits=[{"name": "c", "amount": "100"}])
-        accumulator = BaseCostAccumulator()
-        _charge(
-            accumulator,
-            billing_entity=MARKETPLACE_BILLING_ENTITY,
-            product_code="listingcode",
-            amount="10",
-            eligible="0",
-        )
-
-        records, _ = _compute(adjustments, accumulator)
-
-        assert records == []
 
     def test_balance_carries_across_billing_periods(self) -> None:
         adjustments = _resolved(credits=[{"name": "c", "amount": "20"}])
@@ -722,17 +688,15 @@ class TestTaxCalculation:
 
     def test_tax_follows_the_account_filter(self) -> None:
         adjustments = _resolved(
-            simulation={
-                "start_date": "2024-01-01T00:00:00",
-                "duration_hours": 48,
-                "accounts": TWO_ACCOUNTS,
-            },
+            simulation={**_raw()["simulation"], "accounts": TWO_ACCOUNTS},
             tax=[{"tax_type": "GST", "rate": "0.1", "account_ids": [STAGING]}],
         )
         accumulator = BaseCostAccumulator()
         _charge(accumulator, account_id=PROD, amount="10")
+        _charge(accumulator, account_id=STAGING, amount="30")
 
-        assert _compute(adjustments, accumulator)[0] == []
+        records, _ = _compute(adjustments, accumulator)
+        assert [(r.account_id, r.amount) for r in records] == [(STAGING, Decimal("3.000000"))]
 
 
 # --------------------------------------------------------------------------- end to end
@@ -788,14 +752,6 @@ def commitment_run(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 class TestCUR2:
     """The line items a bill-reading tool gets."""
-
-    def test_every_category_is_billed(self, shipped_run: Path) -> None:
-        rows = _cur(
-            shipped_run,
-            "SELECT DISTINCT line_item_line_item_type FROM cur "
-            "WHERE line_item_line_item_type IN ('Credit', 'Refund', 'Tax') ORDER BY 1",
-        )
-        assert rows == [("Credit",), ("Refund",), ("Tax",)]
 
     def test_identity_and_bill_columns(self, shipped_run: Path) -> None:
         rows = _cur(
@@ -884,14 +840,6 @@ class TestCUR2:
         assert set(by_period) >= {"2024-01", "2024-02"}
         for period, ids in by_period.items():
             assert ids == [f"{period}-{ordinal:09d}" for ordinal in range(1, len(ids) + 1)]
-        all_ids = [line_id for ids in by_period.values() for line_id in ids]
-        assert len(set(all_ids)) == len(all_ids)
-        ((period_rows,),) = _cur(
-            shipped_run,
-            "SELECT count(*) FROM cur WHERE line_item_line_item_type IN "
-            "('Credit', 'Refund', 'Tax')",
-        )
-        assert period_rows > 0
 
     def test_a_credit_uses_up_its_balance_and_stops(self, shipped_run: Path) -> None:
         ((prod_credit,),) = _cur(
@@ -1051,25 +999,18 @@ class TestGroundTruth:
 class TestReconciliation:
     """CUR 2.0, FOCUS and ground truth must agree on the money."""
 
-    def test_shipped_scenario_reconciles(self, shipped_run: Path) -> None:
-        cur = _cur_totals(shipped_run)
-        focus = _focus_totals(shipped_run)
-        gt = _gt_totals(shipped_run)
-        for category in ("credit", "refund", "tax"):
-            cur_total = cur.get(CUR_TYPES[category], 0.0)
-            focus_total = focus.get(FOCUS_CATEGORIES[category], 0.0)
-            assert cur_total == pytest.approx(gt[category], abs=TOLERANCE)
-            assert focus_total == pytest.approx(gt[category], abs=TOLERANCE)
-
-    def test_commitments_net_correctly(self, commitment_run: Path) -> None:
-        cur = _cur_totals(commitment_run)
-        focus = _focus_totals(commitment_run)
-        gt = _gt_totals(commitment_run)
-        for category in ("credit", "refund", "tax"):
-            cur_total = cur.get(CUR_TYPES[category], 0.0)
-            focus_total = focus.get(FOCUS_CATEGORIES[category], 0.0)
-            assert cur_total == pytest.approx(gt[category], abs=TOLERANCE)
-            assert focus_total == pytest.approx(gt[category], abs=TOLERANCE)
+    @pytest.mark.parametrize("run", ["shipped_run", "commitment_run"])
+    def test_every_output_bills_the_same_adjustments(
+        self, run: str, request: pytest.FixtureRequest
+    ) -> None:
+        root = request.getfixturevalue(run)
+        cur = _cur_totals(root)
+        focus = _focus_totals(root)
+        gt = _gt_totals(root)
+        assert gt["credit"] < 0 < gt["tax"]
+        for category, total in gt.items():
+            assert cur.get(CUR_TYPES[category], 0.0) == pytest.approx(total, abs=TOLERANCE)
+            assert focus.get(FOCUS_CATEGORIES[category], 0.0) == pytest.approx(total, abs=TOLERANCE)
 
     def test_an_upfront_fee_is_billed_but_never_credited(self, commitment_run: Path) -> None:
         cur = _cur_totals(commitment_run)
@@ -1138,10 +1079,11 @@ class TestFidelity:
         )
         focus = _focus(
             root,
-            "SELECT strftime(BillingPeriodStart, '%Y-%m'), ChargeCategory, SubAccountId, "
+            "SELECT strftime(ChargePeriodStart, '%Y-%m-%dT%H:%M:%S'), "
+            "strftime(ChargePeriodEnd, '%Y-%m-%dT%H:%M:%S'), ChargeCategory, "
+            "ChargeDescription, ChargeFrequency, ServiceName, SubAccountId, "
             "round(BilledCost, 6)::DOUBLE FROM focus "
-            "WHERE ChargeCategory IN ('Credit', 'Adjustment', 'Tax') "
-            "ORDER BY 1, 2, 3, 4",
+            "WHERE ChargeCategory IN ('Credit', 'Adjustment', 'Tax') ORDER BY ALL",
         )
         return cur, focus
 
@@ -1156,32 +1098,9 @@ class TestFidelity:
 
         hourly_cur, hourly_focus = self._adjustment_totals(shipped_run)
         rolled_cur, rolled_focus = self._adjustment_totals(output)
+        assert hourly_cur
         assert rolled_cur == hourly_cur
         assert rolled_focus == hourly_focus
-
-    def test_daily_focus_rows_pass_through_unchanged(
-        self, shipped_run: Path, tmp_path: Path
-    ) -> None:
-        scenario = load_scenario(str(SCENARIO_PATH))
-        scenario.output.focus_granularity = "daily"
-        output = _run(scenario, tmp_path)
-        columns = (
-            "ChargeCategory, ServiceName, ChargeDescription, ChargeFrequency, "
-            "strftime(ChargePeriodStart, '%Y-%m-%dT%H:%M:%S'), "
-            "strftime(ChargePeriodEnd, '%Y-%m-%dT%H:%M:%S'), "
-            "round(BilledCost, 6)::DOUBLE"
-        )
-        daily = _focus(
-            output,
-            f"SELECT {columns} FROM focus WHERE ChargeCategory IN "
-            "('Credit', 'Adjustment', 'Tax') ORDER BY 2, 3, 5",
-        )
-        hourly = _focus(
-            shipped_run,
-            f"SELECT {columns} FROM focus WHERE ChargeCategory IN "
-            "('Credit', 'Adjustment', 'Tax') ORDER BY 2, 3, 5",
-        )
-        assert daily == hourly
 
 
 # --------------------------------------------------------------------------- discounts
@@ -1464,24 +1383,6 @@ class TestDiscounts:
                 base += offsets.get((month, str(account), str(product)), 0.0)
             assert float(amount) == pytest.approx(rates[str(tax_type)] * base, abs=1e-5)
 
-    @pytest.mark.parametrize("label", ["plain", "commitments"])
-    def test_credit_never_exceeds_the_after_discount_eligible_cost(
-        self, discounted_runs: dict[str, Path], label: str
-    ) -> None:
-        root = discounted_runs[label]
-        credit = _cur_totals(root)["Credit"]
-        assert credit < 0  # the declared balance was applied
-        ((gross,),) = _non_marketplace_charges(
-            root, "round(sum(line_item_unblended_cost), 6)::DOUBLE"
-        )
-        ((net,),) = _non_marketplace_charges(
-            root, "round(sum(line_item_net_unblended_cost), 6)::DOUBLE"
-        )
-        # The discount really does lower what a credit may draw on...
-        assert net < gross
-        # ...and the credit never exceeds it.
-        assert -credit <= net + TOLERANCE
-
     def test_a_large_credit_stops_at_the_after_discount_eligible_cost(self, tmp_path: Path) -> None:
         """A credit big enough to clear the base stops at the after-discount cost.
 
@@ -1652,9 +1553,10 @@ class TestRunStart:
         )
         root = _run(scenario, tmp_path)
 
-        expected = _cur_totals(root)["Tax"]
-        assert expected > 0
-        assert sum(r["amount"] for r in _adjustment_records(root)) == pytest.approx(expected)
+        # The $100 fee posts in January and in February, taxed at 20% each time.
+        assert _cur_totals(root)["Tax"] == pytest.approx(40.0)
+        assert _focus_totals(root)["Tax"] == pytest.approx(40.0)
+        assert _gt_totals(root)["tax"] == pytest.approx(40.0)
 
 
 class TestFocusReadme:

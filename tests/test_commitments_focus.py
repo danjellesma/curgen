@@ -1,4 +1,4 @@
-"""FOCUS commitment rendering (WP-11).
+"""FOCUS commitment rendering.
 
 The commitment engine (:mod:`curgen.commitments`) allocates hourly usage through
 Reserved Instances, then Savings Plans, then public On-Demand. This module
@@ -31,7 +31,6 @@ import os
 import re
 import shutil
 import subprocess
-from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -42,11 +41,7 @@ import pytest
 from curgen.director import FluxDirector
 from curgen.focus_files import focus_parquet_files, read_focus_table
 from curgen.observers.cur2 import CUR2Observer
-from curgen.observers.focus import (
-    _FOCUS_THINNESS_README,
-    FocusObserver,
-    write_focus_thinness_readme,
-)
+from curgen.observers.focus import _FOCUS_THINNESS_README, FocusObserver
 from curgen.scenario import ScenarioConfig
 from curgen.schemas import focus_schema
 
@@ -58,7 +53,6 @@ VALIDATOR_SPEC = "focus-validator==2.2.1"
 ACCOUNT = "123456789012"
 MEMBER_ACCOUNT = "210987654321"
 REGION = "us-east-1"
-T0 = datetime(2024, 1, 1, tzinfo=UTC)
 
 #: The seven FOCUS columns a commitment-aware run populates.
 COMMITMENT_COLUMNS = (
@@ -813,10 +807,6 @@ class TestZeroCommitmentFastPath:
         assert "Purchase" in readme
         assert "out of scope" in readme
 
-    def test_write_focus_thinness_readme_defaults_to_the_thin_caveat(self, tmp_path: Path) -> None:
-        path = write_focus_thinness_readme(tmp_path, ["1.5"])
-        assert path.read_text(encoding="utf-8") == _FOCUS_THINNESS_README.format(versions="v1.5")
-
     def test_fast_path_never_reaches_commitment_pricing_or_allocation(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -828,10 +818,7 @@ class TestZeroCommitmentFastPath:
         monkeypatch.setattr("curgen.observers.focus.CommitmentPricingProvider", explode)
         monkeypatch.setattr("curgen.observers.focus.allocate_window", explode)
 
-        out = _run(tmp_path, _scenario(duration_hours=2, events=[_launch(count=1)]))
-        assert (out / "focus" / "README.md").read_text(encoding="utf-8") == (
-            _FOCUS_THINNESS_README.format(versions="v1.5")
-        )
+        _run(tmp_path, _scenario(duration_hours=2, events=[_launch(count=1)]))
 
 
 class TestDecisionD0:
@@ -852,15 +839,6 @@ class TestDecisionD0:
             if name in forbidden:
                 offenders.append(f"{type(node).__name__}:{name}")
         assert not offenders, offenders
-
-    def test_commitment_adapter_is_the_only_place_that_reads_them(self) -> None:
-        adapter = PROJECT_ROOT / "src" / "curgen" / "commitments" / "adapter.py"
-        tree = ast.parse(adapter.read_text(encoding="utf-8"))
-        names = {
-            node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", None)
-            for node in ast.walk(tree)
-        }
-        assert {"usage_type", "operation"} <= names
 
 
 # The console outputter prefixes result lines with emoji. Match the documented

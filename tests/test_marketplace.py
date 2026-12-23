@@ -1,4 +1,4 @@
-"""AWS Marketplace subscriptions in CUR 2.0, FOCUS and ground truth (issue #21).
+"""AWS Marketplace subscriptions in CUR 2.0, FOCUS and ground truth.
 
 A FinOps tool that separates Marketplace spend, or checks that it is excluded
 from discounts and commitments, needs Marketplace rows to test against. These
@@ -53,6 +53,9 @@ TOLERANCE = 1e-6
 #: ``line_item_usage_start_date`` as a UTC string. Formatting in SQL keeps the
 #: timestamps out of Python, which older duckdb releases cannot do without pytz.
 _START = "strftime(line_item_usage_start_date, '%Y-%m-%dT%H:%M:%S')"
+
+
+_SUBSCRIPTION = {"name": "x", "product_name": "P", "seller": "S", "hourly_fee": "1"}
 
 
 def _scenario(**overrides: Any) -> ScenarioConfig:
@@ -152,44 +155,29 @@ def run_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
 # --------------------------------------------------------------------------- scenario model
 
 
-class TestScenarioValidation:
+@pytest.mark.parametrize(
+    ("overrides", "match"),
+    [
+        ({"hourly_fee": None}, "exactly one of hourly_fee and monthly_fee"),
+        ({"monthly_fee": "10"}, "exactly one of hourly_fee and monthly_fee"),
+        ({"start_hour": 5, "end_hour": 5}, "end_hour"),
+        ({"product_code": "AmazonEC2"}, "looks like an AWS service code"),
+        ({"account_id": "999999999999"}, "not a declared account id"),
+        ({"region": "ap-south-1"}, "does not declare"),
+        ({"start_hour": 48}, "would never bill"),
+    ],
+)
+def test_subscriptions_that_would_bill_wrongly_are_rejected(
+    overrides: dict[str, Any], match: str
+) -> None:
     """Mistakes that would bill nothing, or the wrong thing, fail at load time."""
+    with pytest.raises(ValidationError, match=match):
+        ScenarioConfig.model_validate(_minimal([{**_SUBSCRIPTION, **overrides}]))
 
-    def test_requires_exactly_one_fee(self) -> None:
-        base = {"name": "x", "product_name": "P", "seller": "S"}
-        with pytest.raises(ValidationError, match="exactly one of hourly_fee and monthly_fee"):
-            ScenarioConfig.model_validate(_minimal([base]))
-        with pytest.raises(ValidationError, match="exactly one of hourly_fee and monthly_fee"):
-            ScenarioConfig.model_validate(
-                _minimal([{**base, "hourly_fee": "1", "monthly_fee": "10"}])
-            )
 
-    def test_end_must_follow_start(self) -> None:
-        sub = {"name": "x", "product_name": "P", "seller": "S", "hourly_fee": "1"}
-        with pytest.raises(ValidationError, match="end_hour"):
-            ScenarioConfig.model_validate(_minimal([{**sub, "start_hour": 5, "end_hour": 5}]))
-
-    def test_rejects_an_aws_service_code(self) -> None:
-        sub = {"name": "x", "product_name": "P", "seller": "S", "hourly_fee": "1"}
-        with pytest.raises(ValidationError, match="looks like an AWS service code"):
-            ScenarioConfig.model_validate(_minimal([{**sub, "product_code": "AmazonEC2"}]))
-
-    def test_rejects_undeclared_account_and_region(self) -> None:
-        sub = {"name": "x", "product_name": "P", "seller": "S", "hourly_fee": "1"}
-        with pytest.raises(ValidationError, match="not a declared account id"):
-            ScenarioConfig.model_validate(_minimal([{**sub, "account_id": "999999999999"}]))
-        with pytest.raises(ValidationError, match="does not declare"):
-            ScenarioConfig.model_validate(_minimal([{**sub, "region": "ap-south-1"}]))
-
-    def test_rejects_a_start_past_the_run(self) -> None:
-        sub = {"name": "x", "product_name": "P", "seller": "S", "hourly_fee": "1"}
-        with pytest.raises(ValidationError, match="would never bill"):
-            ScenarioConfig.model_validate(_minimal([{**sub, "start_hour": 48}]))
-
-    def test_rejects_duplicate_names(self) -> None:
-        sub = {"name": "x", "product_name": "P", "seller": "S", "hourly_fee": "1"}
-        with pytest.raises(ValidationError, match="unique"):
-            ScenarioConfig.model_validate(_minimal([sub, sub]))
+def test_duplicate_subscription_names_are_rejected() -> None:
+    with pytest.raises(ValidationError, match="unique"):
+        ScenarioConfig.model_validate(_minimal([_SUBSCRIPTION, _SUBSCRIPTION]))
 
 
 class TestResolution:
@@ -387,7 +375,8 @@ class TestCUR2:
         assert rows[0] == ("Fee", 2, 2.0, 2400.0)
         usage_type, usage_rows, hours, cost = rows[1]
         assert (usage_type, hours, cost) == ("Usage", 72.0, 54.0)
-        assert usage_rows < 72
+        # Three whole days roll up; the last day keeps its six active hours.
+        assert usage_rows == 3 + 6
 
 
 def test_scenario_without_marketplace_is_unchanged(tmp_path: Path) -> None:
@@ -483,7 +472,7 @@ class TestFocus:
 
 
 class TestGroundTruth:
-    """The answer key explains every Marketplace step in the bill."""
+    """Ground truth explains every Marketplace step in the bill."""
 
     def test_events(self, run_dir: Path) -> None:
         events = [
@@ -529,7 +518,7 @@ class TestGroundTruth:
 def test_run_summary_names_the_marketplace_product(
     scenario: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The run summary shows the listing's name, not its opaque product code (issue #61)."""
+    """The run summary shows the listing's name, not its opaque product code."""
     path = SCENARIO_PATH.with_name(f"{scenario}.yaml")
     assert cli.main(["run", "--scenario", str(path), "--output", str(tmp_path)]) == 0
     (top,) = [ln for ln in capsys.readouterr().out.splitlines() if "Top services" in ln]

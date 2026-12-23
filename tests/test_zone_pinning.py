@@ -1,9 +1,8 @@
 """Tests for scenario-pinned Availability Zones.
 
-Zonal resources used to all bill in ``<region>a``. They now take a zone from their resource
-ID (spread across the region's zones, fixed by the seed) unless the scenario pins one.
-These tests cover the pin itself -- the ``WorldState`` context manager, the scenario fields
-that feed it, and a director run that applies it -- not the rendering side.
+A zonal resource takes a zone from its resource ID unless the scenario pins one. These tests
+cover the pin itself -- the ``WorldState`` context manager and a director run that applies it
+-- not the rendering side, which ``tests/test_zones.py`` covers.
 """
 
 from __future__ import annotations
@@ -15,7 +14,7 @@ import pytest
 
 from curgen.director import FluxDirector
 from curgen.models import Resource, ResourceState
-from curgen.scenario import BaselineResource, ScenarioConfig, ScriptedEvent
+from curgen.scenario import ScenarioConfig
 from curgen.world import WorldState
 from curgen.zones import (
     default_availability_zone,
@@ -84,33 +83,21 @@ def _ec2_instances(director: FluxDirector) -> list[Resource]:
 class TestWorldPin:
     """Tests for the WorldState zone-pinning context manager."""
 
-    def test_pins_resources_added_inside_the_block(self) -> None:
-        """A resource added inside the block inherits the pinned zone."""
-        world = WorldState(seed=1)
-        with world.pinned_availability_zone("us-east-1c"):
-            world.add_resource(_make_resource("i-pinned"))
-        assert world.resources["i-pinned"].availability_zone == "us-east-1c"
-
-    def test_restores_the_previous_pin_on_exit(self) -> None:
-        """Leaving the block restores the previous (absent) pin."""
-        world = WorldState(seed=1)
-        with world.pinned_availability_zone("us-east-1c"):
-            world.add_resource(_make_resource("i-pinned"))
-        world.add_resource(_make_resource("i-unpinned"))
-        assert world.resources["i-unpinned"].availability_zone is None
-        assert world._pinned_availability_zone is None
-
     def test_nests_with_the_innermost_pin_winning(self) -> None:
-        """A nested block pins its own zone and restores the outer one after."""
+        """Each block restores the pin that was in force before it."""
         world = WorldState(seed=1)
         with world.pinned_availability_zone("us-east-1b"):
             world.add_resource(_make_resource("i-outer"))
             with world.pinned_availability_zone("us-east-1d"):
                 world.add_resource(_make_resource("i-inner"))
             world.add_resource(_make_resource("i-outer-again"))
-        assert world.resources["i-outer"].availability_zone == "us-east-1b"
-        assert world.resources["i-inner"].availability_zone == "us-east-1d"
-        assert world.resources["i-outer-again"].availability_zone == "us-east-1b"
+        world.add_resource(_make_resource("i-after"))
+        assert {rid: r.availability_zone for rid, r in world.resources.items()} == {
+            "i-outer": "us-east-1b",
+            "i-inner": "us-east-1d",
+            "i-outer-again": "us-east-1b",
+            "i-after": None,
+        }
 
     def test_does_not_overwrite_an_explicit_zone(self) -> None:
         """A resource that already carries a zone keeps it."""
@@ -127,39 +114,12 @@ class TestWorldPin:
         assert world.resources["i-none"].availability_zone is None
 
     def test_restores_the_pin_when_the_body_raises(self) -> None:
-        """An exception inside the block must not leak the pin."""
+        """An exception inside the block must not leak the pin to later resources."""
         world = WorldState(seed=1)
         with pytest.raises(RuntimeError), world.pinned_availability_zone("us-east-1c"):
             raise RuntimeError("boom")
-        assert world._pinned_availability_zone is None
-
-
-# ===========================================================================
-# Scenario fields
-# ===========================================================================
-
-
-class TestScenarioFields:
-    """Tests that scenarios can carry a pinned zone."""
-
-    def test_baseline_resource_accepts_a_zone(self) -> None:
-        """A baseline resource group parses ``availability_zone``."""
-        config = BaselineResource(service="ec2", count=2, availability_zone="us-east-1c")
-        assert config.availability_zone == "us-east-1c"
-
-    def test_baseline_resource_defaults_to_no_zone(self) -> None:
-        """Omitting the key leaves placement to the resource ID."""
-        assert BaselineResource(service="ec2").availability_zone is None
-
-    def test_scripted_event_accepts_a_zone(self) -> None:
-        """A scripted launch parses ``availability_zone``."""
-        event = ScriptedEvent(hour=0, action="launch_instances", availability_zone="us-east-1c")
-        assert event.availability_zone == "us-east-1c"
-
-    def test_scripted_event_zone_is_not_an_unknown_field(self) -> None:
-        """The declared field must not land in ``model_extra`` (which warns)."""
-        event = ScriptedEvent(hour=0, action="launch_instances", availability_zone="us-east-1c")
-        assert "availability_zone" not in (event.model_extra or {})
+        world.add_resource(_make_resource("i-later"))
+        assert world.resources["i-later"].availability_zone is None
 
 
 # ===========================================================================

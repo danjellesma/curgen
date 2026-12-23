@@ -1,14 +1,8 @@
 """Guard the packaging configuration.
 
-The bug these tests exist for: `pricing/aws_pricing.json` and `schemas/*.json` live at the
-repository root, and the library used to locate them by walking two directories up from
-`__file__`. That works in a git checkout and nowhere else, so `pip install curgen` produced a
-wheel that raised `FileNotFoundError` from inside `PricingLoader.__init__` on first use — a
-broken release that no test caught, because the whole suite runs from a checkout.
-
-The fix routes every lookup through `curgen.data` and force-includes the data into the wheel.
-These tests assert the packaging config still matches what `curgen.data` expects, so dropping a
-line from `pyproject.toml` fails here rather than in a user's virtualenv.
+The library reads pricing, schemas and scenarios that live at the repository root. In a
+wheel they exist only if ``pyproject.toml`` force-includes them, and the rest of the suite
+runs from a checkout, so it cannot notice a file missing from the package.
 """
 
 from __future__ import annotations
@@ -38,71 +32,39 @@ def _force_include(pyproject: dict[str, object]) -> dict[str, str]:
 class TestWheelShipsBundledData:
     """Everything `curgen.data` resolves must be in the wheel."""
 
-    def test_force_include_covers_every_data_file(self, pyproject: dict[str, object]) -> None:
-        """Each required data file must be force-included under curgen/_data/."""
+    def test_every_resolved_path_is_force_included(self, pyproject: dict[str, object]) -> None:
+        """Each path the library opens lands where `curgen.data` looks in an installed wheel."""
         include = _force_include(pyproject)
-        for source in (
-            "pricing/aws_pricing.json",
-            "pricing/commitments",
-            "pricing/aws_commitments_provenance.json",
-            "pricing/aws_commitments.schema.json",
-            "schemas/cur2_columns.json",
-            "schemas/focus_v1_4_columns.json",
-            "schemas/focus_v1_5_columns.json",
+        for path in (
+            data.PRICING_JSON,
+            data.COMMITMENTS_RATES_DIR,
+            data.COMMITMENTS_PROVENANCE_JSON,
+            data.COMMITMENTS_SCHEMA_JSON,
+            data.CUR2_COLUMNS_JSON,
+            data.FOCUS_V1_4_COLUMNS_JSON,
+            data.FOCUS_V1_5_COLUMNS_JSON,
+            data.data_root() / "scenarios",
         ):
-            assert source in include, (
-                f"{source} is not force-included into the wheel. Without it, "
-                f"`pip install curgen` fails at runtime with FileNotFoundError."
-            )
-            assert include[source].startswith("curgen/_data/"), (
-                f"{source} must land under curgen/_data/, not {include[source]!r} — "
-                f"curgen.data looks there first."
-            )
-
-    def test_examples_are_shipped(self, pyproject: dict[str, object]) -> None:
-        """Example scenarios ship, so an installed CLI has something to run."""
-        include = _force_include(pyproject)
-        assert include.get("scenarios") == "curgen/_data/scenarios"
-
-    def test_every_force_include_source_exists(self, pyproject: dict[str, object]) -> None:
-        """A force-include pointing at a missing path fails the build confusingly."""
-        for source in _force_include(pyproject):
-            assert (REPO_ROOT / source).exists(), f"force-include source missing: {source}"
+            source = path.relative_to(data.data_root()).as_posix()
+            assert include.get(source) == f"curgen/_data/{source}"
+            assert (REPO_ROOT / source).exists()
 
     def test_sdist_ships_data_too(self, pyproject: dict[str, object]) -> None:
         """Building a wheel from the sdist must find the same data files."""
         sdist = pyproject["tool"]["hatch"]["build"]["targets"]["sdist"]  # type: ignore[index]
-        for needed in ("/pricing", "/schemas", "/scenarios", "/src"):
-            assert needed in sdist["include"], f"sdist include is missing {needed}"  # type: ignore[index]
-
-
-class TestCommitmentPricingPaths:
-    """The commitment rates, provenance, and schema ship together in the wheel."""
-
-    def test_commitment_artifacts_are_declared_and_packaged(
-        self, pyproject: dict[str, object]
-    ) -> None:
-        """Rate files, provenance sidecar, and schema all exist and are force-included."""
-        include = _force_include(pyproject)
-        for path, source in (
-            (data.COMMITMENTS_RATES_DIR, "pricing/commitments"),
-            (data.COMMITMENTS_PROVENANCE_JSON, "pricing/aws_commitments_provenance.json"),
-            (data.COMMITMENTS_SCHEMA_JSON, "pricing/aws_commitments.schema.json"),
-        ):
-            assert path.exists(), f"{source} is missing on disk."
-            expected_dest = f"curgen/_data/{source}"
-            assert include.get(source) == expected_dest, (
-                f"{source} must land at {expected_dest!r}, not {include.get(source)!r}."
-            )
-            assert path not in data.missing_data(), f"{source} reported missing by missing_data()."
+        assert {"/pricing", "/schemas", "/scenarios", "/src"} <= set(sdist["include"])
 
 
 class TestDataResolution:
     """`curgen.data` must find data in both layouts."""
 
-    def test_required_data_is_present(self) -> None:
-        """No required data file is missing in this environment."""
-        assert data.missing_data() == [], f"missing bundled data: {data.missing_data()}"
+    def test_missing_data_names_only_absent_files(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assert data.missing_data() == []
+        absent = tmp_path / "aws_pricing.json"
+        monkeypatch.setattr(data, "PRICING_JSON", absent)
+        assert data.missing_data() == [absent]
 
     def test_env_var_overrides_resolution(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -113,11 +75,10 @@ class TestDataResolution:
         monkeypatch.setenv(data.DATA_DIR_ENV_VAR, str(tmp_path))
         assert data.data_root() == tmp_path
 
-    def test_example_scenario_paths_are_scenarios_only(self) -> None:
-        """example_scenario() must stay inside the scenarios dir."""
+    def test_example_scenario_resolves_a_shipped_file(self) -> None:
         path = data.example_scenario("teaching", "cost_change_detection.yaml")
-        assert path.parent.name == "teaching"
-        assert path.name.endswith(".yaml")
+        assert path == data.data_root() / "scenarios" / "teaching" / "cost_change_detection.yaml"
+        assert path.is_file()
 
 
 class TestTypingMarker:

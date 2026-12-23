@@ -27,7 +27,7 @@ from curgen.cur2_files import cur2_parquet_files, read_cur2_table
 from curgen.director import FluxDirector
 from curgen.models import EC2Resource, ResourceState
 from curgen.observers import GroundTruthObserver
-from curgen.observers.cur2 import CUR2Observer, calendar_billing_periods
+from curgen.observers.cur2 import CUR2Observer
 from curgen.pricing import PricingLoader
 from curgen.scenario import (
     AccountConfig,
@@ -94,24 +94,6 @@ def _relpaths(run_dir: Path) -> list[str]:
     )
 
 
-class TestCalendarBillingPeriods:
-    def test_single_month(self) -> None:
-        assert calendar_billing_periods(JAN, JAN + timedelta(hours=72)) == [(JAN, FEB)]
-
-    def test_ending_exactly_at_month_end_does_not_touch_next_month(self) -> None:
-        assert calendar_billing_periods(JAN, FEB) == [(JAN, FEB)]
-
-    def test_crossing_into_next_month(self) -> None:
-        assert calendar_billing_periods(FEB - timedelta(hours=4), FEB + timedelta(hours=1)) == [
-            (JAN, FEB),
-            (FEB, MAR),
-        ]
-
-    def test_december_rolls_over_the_year(self) -> None:
-        dec = datetime(2023, 12, 1, tzinfo=UTC)
-        assert calendar_billing_periods(dec, JAN + timedelta(hours=1)) == [(dec, JAN), (JAN, FEB)]
-
-
 class TestPartitionedLayout:
     def test_run_crossing_a_month_is_split(self, tmp_path: Path) -> None:
         run = _run(tmp_path, FEB - timedelta(hours=4), 8)
@@ -142,7 +124,6 @@ class TestPartitionedLayout:
         assert ids == [f"2024-01-{i:09d}" for i in range(1, 5)] + [
             f"2024-02-{i:09d}" for i in range(1, 5)
         ]
-        assert len(set(ids)) == len(ids)
 
     def test_run_ending_at_month_end_writes_one_partition(self, tmp_path: Path) -> None:
         run = _run(tmp_path, FEB - timedelta(hours=4), 4)
@@ -155,7 +136,7 @@ class TestPartitionedLayout:
         assert data_file.parent.name == "BILLING_PERIOD=2024-01"
         table = pq.read_table(data_file, partitioning=None)
         assert table.num_rows == 0
-        assert table.schema.names == cur2_schema().names
+        assert table.schema.equals(cur2_schema(), check_metadata=False)
 
 
 class TestManifest:

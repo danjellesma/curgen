@@ -1,191 +1,114 @@
-"""Multi-account placement tests.
+"""Resources are created in, and billed to, the account the scenario names.
 
-These tests assert on generated output, not on the parsed scenario. An earlier
-generation of account tests checked only that a scenario *declared* several
-accounts, which passed while every resource was in fact created in
-``accounts[0]`` and only one account ID ever reached the CUR.
+These tests read the bill rather than the parsed scenario: a scenario can declare several
+accounts while every resource lands in the first.
 """
 
 from __future__ import annotations
 
-import tempfile
+from collections import Counter
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import Any
 
 import pytest
 
 from curgen.cur2_files import read_cur2_table
-from curgen.director import FluxDirector
-from curgen.observers import (
-    GroundTruthObserver,
-)
-from curgen.observers.cur2 import CUR2Observer
-from curgen.scenario import load_scenario
+from curgen.scenario import ScriptedEvent
+from tests.cli_helpers import TEACHING_DIR, run_cli, simulate, write_scenario
 
-if TYPE_CHECKING:
-    from curgen.scenario import ScenarioConfig
-
-SCENARIOS = Path(__file__).parent.parent / "scenarios"
-MULTI_ACCOUNT = SCENARIOS / "teaching" / "multi_account_simple.yaml"
-
-PRODUCTION = "111111111111"
-DEVELOPMENT = "222222222222"
-SANDBOX = "333333333333"
+PRODUCTION = "1" * 12
+DEVELOPMENT = "2" * 12
+SANDBOX = "3" * 12
+MULTI_ACCOUNT = TEACHING_DIR / "multi_account_simple.yaml"
 
 
-@pytest.fixture
-def output_dir():
-    """Create a temporary directory for test output."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        yield Path(tmpdir)
-
-
-def run_simulation(scenario: ScenarioConfig, output_dir: Path) -> FluxDirector:
-    """Run a full simulation with CUR and ground truth observers attached."""
-    director = FluxDirector(scenario=scenario, output_dir=output_dir)
-    director.add_observer(
-        CUR2Observer(
-            output_dir=output_dir,
-            world_state=director.world,
-            pricing_loader=director.pricing_loader,
-            interval_ledger=director.interval_ledger,
-            scenario=scenario,
+def _billed_instances(run_dir: Path) -> Counter[tuple[str, str]]:
+    """How many distinct instances of each type each account was billed for."""
+    seen = {
+        (
+            row["line_item_usage_account_id"],
+            row["product_instance_type"],
+            row["line_item_resource_id"],
         )
-    )
-    director.add_observer(
-        GroundTruthObserver(
-            output_dir=output_dir,
-            world_state=director.world,
-            pricing_loader=director.pricing_loader,
-        )
-    )
-    director.run()
-    return director
+        for row in read_cur2_table(run_dir).to_pylist()
+        if row["product_instance_type"]
+    }
+    assert len({resource for _, _, resource in seen}) == len(seen), "a resource changed account"
+    return Counter((account, instance_type) for account, instance_type, _ in seen)
 
 
-def read_cur_rows(output_dir: Path) -> list[dict[str, object]]:
-    """Read every CUR row produced by a run."""
-    return read_cur2_table(output_dir).to_pylist()
+def test_every_event_bills_to_its_own_account(tmp_path: Path) -> None:
+    assert _billed_instances(simulate(MULTI_ACCOUNT, tmp_path)) == {
+        (PRODUCTION, "m5.large"): 20,
+        (DEVELOPMENT, "t3.medium"): 15,
+        (SANDBOX, "t3.small"): 5,
+        (SANDBOX, "t3.micro"): 8,
+        (SANDBOX, "t3.large"): 15,
+    }
 
 
-@pytest.fixture
-def multi_account_output(output_dir: Path) -> Path:
-    """Run the multi-account scenario once and share the output."""
-    run_simulation(load_scenario(str(MULTI_ACCOUNT)), output_dir)
-    return output_dir
-
-
-class TestMultiAccountOutput:
-    """Every declared account must actually appear in generated output."""
-
-    def test_cur_contains_every_declared_account(self, multi_account_output: Path) -> None:
-        rows = read_cur_rows(multi_account_output)
-        accounts = {row["line_item_usage_account_id"] for row in rows}
-        assert accounts == {PRODUCTION, DEVELOPMENT, SANDBOX}
-
-    def test_each_account_has_distinct_cost(self, multi_account_output: Path) -> None:
-        rows = read_cur_rows(multi_account_output)
-        totals: dict[str, float] = {}
-        for row in rows:
-            account = row["line_item_usage_account_id"]
-            totals[account] = totals.get(account, 0.0) + float(row["line_item_unblended_cost"])
-
-        assert all(total > 0 for total in totals.values())
-        # Production runs 20 x m5.large; sandbox and dev are smaller.
-        assert totals[PRODUCTION] > totals[SANDBOX]
-        assert totals[PRODUCTION] > totals[DEVELOPMENT]
-
-    def test_resource_ids_do_not_cross_accounts(self, multi_account_output: Path) -> None:
-        """A resource must bill to exactly one account for its whole lifetime."""
-        seen: dict[str, str] = {}
-        for row in read_cur_rows(multi_account_output):
-            resource_id = row["line_item_resource_id"]
-            account = row["line_item_usage_account_id"]
-            if resource_id in seen:
-                assert seen[resource_id] == account, (
-                    f"{resource_id} billed to both {seen[resource_id]} and {account}"
-                )
-            seen[resource_id] = account
-
-
-class TestPlacementResolution:
-    """Account resolution rules."""
-
-    def test_events_without_account_id_use_first_account(self, output_dir: Path) -> None:
-        """Unspecified placement stays on accounts[0], keeping golden output stable."""
-        scenario = load_scenario(str(SCENARIOS / "teaching" / "cost_change_detection.yaml"))
-        assert all(event.account_id is None for event in scenario.scripted_events)
-
-        run_simulation(scenario, output_dir)
-
-        accounts = {row["line_item_usage_account_id"] for row in read_cur_rows(output_dir)}
-        assert accounts == {scenario.simulation.accounts[0].id}
-
-    def test_undeclared_account_fails_fast(self, output_dir: Path) -> None:
-        """A mistyped account ID must raise at construction, not mid-simulation."""
-        scenario = load_scenario(str(MULTI_ACCOUNT))
-        scenario.scripted_events[0].account_id = "999999999999"
-
-        with pytest.raises(ValueError, match="undeclared accounts"):
-            FluxDirector(scenario=scenario, output_dir=output_dir)
-
-    def test_error_names_the_offending_event_and_valid_accounts(self, output_dir: Path) -> None:
-        scenario = load_scenario(str(MULTI_ACCOUNT))
-        scenario.scripted_events[0].account_id = "999999999999"
-
-        with pytest.raises(ValueError) as excinfo:
-            FluxDirector(scenario=scenario, output_dir=output_dir)
-
-        message = str(excinfo.value)
-        assert "999999999999" in message
-        assert PRODUCTION in message
-
-    def test_baseline_entries_respect_account_id(self, output_dir: Path) -> None:
-        """Baseline resources land in their declared account, not always the first."""
-        scenario = load_scenario(str(MULTI_ACCOUNT))
-        scenario.scripted_events = []
-
-        from curgen.scenario import BaselineConfig, BaselineResource
-
-        scenario.baseline = BaselineConfig(
-            resources=[
-                BaselineResource(
-                    service="ec2", count=3, instance_type="t3.micro", account_id=SANDBOX
-                ),
-                BaselineResource(
-                    service="ec2", count=2, instance_type="t3.micro", account_id=DEVELOPMENT
-                ),
+def test_baseline_bills_to_its_own_account_and_defaults_to_the_first(tmp_path: Path) -> None:
+    ec2 = {"service": "ec2", "instance_type": "t3.micro"}
+    scenario = write_scenario(
+        tmp_path / "scenario.yaml",
+        MULTI_ACCOUNT,
+        scripted_events=[
+            {"hour": 0, "action": "launch_instances", "count": 1, "instance_type": "t3.small"}
+        ],
+        baseline={
+            "resources": [
+                {**ec2, "count": 3, "account_id": SANDBOX},
+                {**ec2, "count": 2, "account_id": DEVELOPMENT},
+                {**ec2, "count": 1},
             ]
-        )
+        },
+    )
+    assert _billed_instances(simulate(scenario, tmp_path / "out")) == {
+        (SANDBOX, "t3.micro"): 3,
+        (DEVELOPMENT, "t3.micro"): 2,
+        (PRODUCTION, "t3.micro"): 1,
+        (PRODUCTION, "t3.small"): 1,
+    }
 
-        run_simulation(scenario, output_dir)
 
-        accounts = {row["line_item_usage_account_id"] for row in read_cur_rows(output_dir)}
-        assert accounts == {SANDBOX, DEVELOPMENT}
+@pytest.mark.parametrize(
+    ("section", "place"),
+    [
+        (
+            {
+                "scripted_events": [
+                    {"hour": 5, "action": "launch_instances", "account_id": "9" * 12}
+                ]
+            },
+            "scripted event at hour 5",
+        ),
+        (
+            {"baseline": {"resources": [{"service": "rds", "count": 1, "account_id": "9" * 12}]}},
+            "baseline rds",
+        ),
+        (
+            {"baseline": {"waste": [{"type": "idle_rds", "count": 1, "account_id": "9" * 12}]}},
+            "baseline idle_rds",
+        ),
+    ],
+)
+def test_undeclared_account_stops_the_run_and_names_the_culprit(
+    tmp_path: Path, section: dict[str, Any], place: str
+) -> None:
+    """A mistyped ID would otherwise surface part-way through, or bill to the wrong account."""
+    scenario = write_scenario(tmp_path / "scenario.yaml", MULTI_ACCOUNT, **section)
+    result = run_cli("run", "--scenario", scenario, "--output", tmp_path / "out", "-q")
+    assert result.code == 1
+    assert f"{place}" in result.err
+    assert "9" * 12 in result.err
+    assert f"Declared accounts: {PRODUCTION}, {DEVELOPMENT}, {SANDBOX}" in result.err
 
 
-class TestUnknownFieldWarning:
-    """A misspelled scenario field must not vanish silently."""
-
-    def test_unknown_field_warns(self, caplog: pytest.LogCaptureFixture) -> None:
-        from curgen.scenario import ScriptedEvent
-
-        with caplog.at_level("WARNING"):
-            ScriptedEvent(hour=0, action="launch_instances", acount_id="111111111111")
-
-        assert "acount_id" in caplog.text
-        assert "unrecognized" in caplog.text.lower()
-
-    def test_known_fields_do_not_warn(self, caplog: pytest.LogCaptureFixture) -> None:
-        from curgen.scenario import ScriptedEvent
-
-        with caplog.at_level("WARNING"):
-            ScriptedEvent(
-                hour=0,
-                action="launch_instances",
-                account_id="111111111111",
-                count=2,
-                instance_type="t3.micro",
-            )
-
+def test_misspelled_event_field_warns(caplog: pytest.LogCaptureFixture) -> None:
+    """``acount_id`` would otherwise silently place the resource in the first account."""
+    with caplog.at_level("WARNING"):
+        ScriptedEvent(hour=0, action="launch_instances", account_id=PRODUCTION, count=2)
         assert caplog.text == ""
+        ScriptedEvent(hour=0, action="launch_instances", acount_id=PRODUCTION)
+    assert "acount_id" in caplog.text
+    assert "unrecognized" in caplog.text.lower()

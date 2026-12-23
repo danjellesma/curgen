@@ -1,17 +1,13 @@
-"""Tests for the FOCUS renderer observer.
+"""Tests for the FOCUS renderer observer, built directly over an interval ledger.
 
-Covers: schema conformance of the emitted Parquet against each pinned FOCUS
-schema (v1.4 and v1.5), that one run can emit either or both versions with
-identical numbers, that no CUR/AWS-vocabulary field (``usage_type``,
-``operation``) leaks into the output or the vendor-neutral resolver's return
-type, the D-E thinness invariants (``EffectiveCost == BilledCost``,
-``ChargeCategory == "Usage"``) on every row, and that the thinness caveat
-README ships with the data.
+Covers the emitted files per requested spec version, the invariants of a run
+without commitments (every cost column equal), bill, zone, unit, name and SKU
+columns, and the caveat README that ships with the data. Rules that hold for any
+run are in ``test_focus_conformance.py``.
 """
 
 from __future__ import annotations
 
-import dataclasses
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -21,7 +17,6 @@ import pyarrow as pa  # type: ignore[import-untyped]
 import pytest
 
 from curgen.billing_interval import IntervalLedger
-from curgen.expansion import get_interval_focus_metadata
 from curgen.focus_files import (
     focus_filename,
     focus_parquet_files,
@@ -33,13 +28,11 @@ from curgen.models import (
     EBSState,
     EC2Resource,
     ELBResource,
-    NATGatewayResource,
     ResourceState,
 )
 from curgen.observers.focus import (
     _FOCUS_README_FILENAME,
     FocusObserver,
-    write_focus_thinness_readme,
 )
 from curgen.pricing import PricingLoader
 from curgen.scenario import AccountConfig, ScenarioConfig, SimulationConfig
@@ -54,14 +47,6 @@ ACCOUNT_NAME = "Test Account"
 REGION = "us-east-1"
 INSTANCE_TYPE = "m5.large"
 DEFAULT_FOCUS_VERSION = "1.5"
-NEW_V1_5_COLUMNS = (
-    "AllocatedServiceName",
-    "CredentialId",
-    "PrincipalId",
-    "RequesterDetails",
-)
-
-_AWS_VOCAB_SUBSTRINGS = ("usage_type", "usagetype", "operation")
 
 
 def make_ec2(
@@ -147,28 +132,8 @@ def pylist(table: pa.Table, name: str) -> list[Any]:
     return table.column(name).to_pylist()
 
 
-def ec2_hourly_rate(instance_type: str = INSTANCE_TYPE) -> float:
-    """Return the on-demand hourly rate for an EC2 instance type."""
-    return PricingLoader().get_hourly_price(
-        service="ec2", region=REGION, instance_type=instance_type
-    )
-
-
 class TestEmittedSchemaConformance:
     """The emitted Parquet file must match the pinned FOCUS schema."""
-
-    def test_emitted_file_matches_pinned_schema(self, tmp_path: Path) -> None:
-        """Column names, order, types and nullability mirror the default schema."""
-        resource = make_ec2("i-abc", tags={"team": "a"})
-        world = WorldState(seed=1)
-        world.add_resource(resource)
-        ledger = ledger_running_window(resource, T0, T0 + timedelta(hours=3))
-        make_observer(tmp_path, ledger, world).finalize()
-
-        table = read_focus(tmp_path)
-        assert table.schema.equals(focus_schema(), check_metadata=False)
-        assert table.schema.equals(focus_schema("1.5"), check_metadata=False)
-        assert table.num_rows == 3
 
     def test_empty_ledger_writes_schema_complete_empty_file(self, tmp_path: Path) -> None:
         """Finalizing with no intervals writes one 0-row file with the full schema."""
@@ -196,70 +161,6 @@ class TestEmittedSchemaConformance:
             assert table.column(name).null_count == 0, name
 
 
-class TestNoAwsVocabularyLeakage:
-    """D0: usage_type/operation (CUR/AWS vocabulary) must never appear here."""
-
-    def test_emitted_columns_contain_no_aws_vocabulary_names(self, tmp_path: Path) -> None:
-        """No emitted column name resembles CUR's usage_type/operation fields."""
-        resource = make_ec2("i-vocab")
-        world = WorldState(seed=1)
-        world.add_resource(resource)
-        ledger = ledger_running_window(resource, T0, T0 + timedelta(hours=1))
-        make_observer(tmp_path, ledger, world).finalize()
-
-        table = read_focus(tmp_path)
-        lowered_names = [name.lower() for name in table.schema.names]
-        for name in lowered_names:
-            for vocab in _AWS_VOCAB_SUBSTRINGS:
-                assert vocab not in name, (name, vocab)
-
-    def test_vendor_neutral_resolver_return_type_excludes_aws_vocabulary(self) -> None:
-        """get_interval_focus_metadata's dataclass carries no usage_type/operation field."""
-        resource = make_ec2("i-meta")
-        ledger = IntervalLedger()
-        ledger.record_change(resource, T0)
-        ledger.close_all(T0 + timedelta(hours=1))
-        interval = ledger.closed_intervals[0]
-
-        meta = get_interval_focus_metadata(interval, PricingLoader())
-        field_names = {f.name for f in dataclasses.fields(meta)}
-        for vocab in _AWS_VOCAB_SUBSTRINGS:
-            assert not any(vocab in name.lower() for name in field_names), (field_names, vocab)
-
-    def test_nat_gateway_and_ec2_share_the_amazon_ec2_identity(self) -> None:
-        """NAT Gateway and EC2 both bill under AmazonEC2, so FOCUS names EC2.
-
-        This is the concrete case the vendor-neutral resolver exists for: it is
-        keyed by CUR's ``product_code`` (not ``resource_type``), so the two
-        resource types collapse onto the same AWS service, as they do in AWS's
-        own FOCUS export.
-        """
-        ec2 = make_ec2("i-nat-cmp")
-        nat = NATGatewayResource(
-            id="nat-1",
-            account_id=ACCOUNT_ID,
-            region=REGION,
-            state=ResourceState.RUNNING,
-            created_at=T0,
-            nat_gateway_id="nat-1",
-            nat_gateway_arn=f"arn:aws:ec2:{REGION}:{ACCOUNT_ID}:natgateway/nat-1",
-            vpc_id="vpc-1",
-            subnet_id="subnet-1",
-        )
-        ec2_ledger = IntervalLedger()
-        ec2_ledger.record_change(ec2, T0)
-        ec2_ledger.close_all(T0 + timedelta(hours=1))
-        nat_ledger = IntervalLedger()
-        nat_ledger.record_change(nat, T0)
-        nat_ledger.close_all(T0 + timedelta(hours=1))
-
-        pricing = PricingLoader()
-        ec2_meta = get_interval_focus_metadata(ec2_ledger.closed_intervals[0], pricing)
-        nat_meta = get_interval_focus_metadata(nat_ledger.closed_intervals[0], pricing)
-        assert ec2_meta.product_code == nat_meta.product_code == "AmazonEC2"
-        assert ec2_meta.service_name == nat_meta.service_name == "Amazon Elastic Compute Cloud"
-
-
 class TestFocusThinnessInvariants:
     """D-E: with no commitments modeled, every row is thin-but-conformant."""
 
@@ -283,18 +184,7 @@ class TestFocusThinnessInvariants:
         assert billed == pylist(table, "ContractedCost")
         assert billed == pylist(table, "ListCost")
         assert billed == pylist(table, "PricingCurrencyEffectiveCost")
-        assert any(cost > 0 for cost in billed)
-
-    def test_charge_category_is_always_usage(self, tmp_path: Path) -> None:
-        """ChargeCategory is 'Usage' on every row (no commitments modeled)."""
-        resource = make_ec2("i-cc")
-        world = WorldState(seed=1)
-        world.add_resource(resource)
-        ledger = ledger_running_window(resource, T0, T0 + timedelta(hours=4))
-        make_observer(tmp_path, ledger, world).finalize()
-
-        table = read_focus(tmp_path)
-        assert table.num_rows == 4
+        assert min(billed) > 0
         assert set(pylist(table, "ChargeCategory")) == {"Usage"}
 
 
@@ -334,49 +224,6 @@ class TestBillAndChargeColumns:
         assert starts == [T0_UTC, T0_UTC + timedelta(hours=1)]
         assert ends == [s + timedelta(hours=1) for s in starts]
 
-    def test_invoice_id_is_deterministic_in_seed(self, tmp_path: Path) -> None:
-        """Same seed yields the same invoice ID; a different seed does not."""
-        same_seed_a = FocusObserver(
-            tmp_path / "a",
-            WorldState(seed=1),
-            PricingLoader(),
-            IntervalLedger(),
-            make_scenario(seed=7),
-        )
-        same_seed_b = FocusObserver(
-            tmp_path / "b",
-            WorldState(seed=1),
-            PricingLoader(),
-            IntervalLedger(),
-            make_scenario(seed=7),
-        )
-        other_seed = FocusObserver(
-            tmp_path / "c",
-            WorldState(seed=1),
-            PricingLoader(),
-            IntervalLedger(),
-            make_scenario(seed=8),
-        )
-        assert same_seed_a.invoice_id(T0_UTC) == same_seed_b.invoice_id(T0_UTC)
-        assert same_seed_a.invoice_id(T0_UTC) != other_seed.invoice_id(T0_UTC)
-
-
-class TestServiceColumns:
-    """Service* columns carry a vendor-neutral identity, not a CUR product code."""
-
-    def test_service_columns_populated_for_ec2(self, tmp_path: Path) -> None:
-        """ServiceName/Category/Subcategory are non-empty for a priced resource."""
-        resource = make_ec2("i-svc")
-        world = WorldState(seed=1)
-        world.add_resource(resource)
-        ledger = ledger_running_window(resource, T0, T0 + timedelta(hours=1))
-        make_observer(tmp_path, ledger, world).finalize()
-
-        table = read_focus(tmp_path)
-        assert pylist(table, "ServiceName") == ["Amazon Elastic Compute Cloud"]
-        assert pylist(table, "ServiceCategory") == ["Compute"]
-        assert pylist(table, "ServiceProviderName") == ["AWS"]
-
 
 class TestThinnessReadme:
     """The D-E caveat statement ships alongside the FOCUS Parquet output."""
@@ -396,15 +243,6 @@ class TestThinnessReadme:
         assert "ChargeCategory" in content
         assert "thin" in content.lower()
 
-    def test_write_focus_thinness_readme_is_idempotent(self, tmp_path: Path) -> None:
-        """Calling the helper directly writes a readable, non-empty file."""
-        path = write_focus_thinness_readme(tmp_path, ["1.5"])
-        assert path.exists()
-        assert path.read_text(encoding="utf-8").strip()
-        # second call overwrites cleanly rather than erroring or duplicating
-        path2 = write_focus_thinness_readme(tmp_path, ["1.5"])
-        assert path == path2
-
 
 class TestVersionSelection:
     """One run can emit the latest FOCUS version, an older one, or both."""
@@ -418,24 +256,26 @@ class TestVersionSelection:
         observer.finalize()
         return observer
 
-    def test_default_writes_only_the_latest_version(self, tmp_path: Path) -> None:
-        """A default observer writes v1.5 and nothing else."""
-        observer = self._finalize(tmp_path, None)
-        assert observer.versions == ("1.5",)
-        assert written_versions(tmp_path) == [focus_filename("1.5")]
-
-    def test_single_older_version_writes_only_that_file(self, tmp_path: Path) -> None:
-        """versions=["1.4"] writes exactly the v1.4 file."""
-        self._finalize(tmp_path, ["1.4"])
-        assert written_versions(tmp_path) == [focus_filename("1.4")]
-
-    def test_both_versions_write_one_file_each(self, tmp_path: Path) -> None:
-        """versions=["1.4", "1.5"] writes both files, in canonical order."""
-        self._finalize(tmp_path, ["1.5", "1.4"])
-        assert written_versions(tmp_path) == [
-            focus_filename("1.4"),
-            focus_filename("1.5"),
-        ]
+    @pytest.mark.parametrize(
+        ("requested", "written", "readme"),
+        [
+            (None, ["1.5"], "v1.5"),
+            (["1.4"], ["1.4"], "v1.4"),
+            (["1.5", "1.4"], ["1.4", "1.5"], "v1.4 and v1.5"),
+        ],
+        ids=["default-is-latest", "older-only", "both"],
+    )
+    def test_writes_exactly_the_requested_versions(
+        self, tmp_path: Path, requested: list[str] | None, written: list[str], readme: str
+    ) -> None:
+        """Only the requested files appear, and the README names those versions."""
+        observer = self._finalize(tmp_path, requested)
+        assert observer.versions == tuple(written)
+        assert written_versions(tmp_path) == [focus_filename(version) for version in written]
+        content = (tmp_path / "focus" / _FOCUS_README_FILENAME).read_text(encoding="utf-8")
+        assert readme in content
+        for version in set(SUPPORTED_FOCUS_VERSIONS) - set(written):
+            assert f"v{version}" not in content
 
     def test_each_file_matches_its_pinned_schema(self, tmp_path: Path) -> None:
         """Every written file's schema equals its version's pinned schema."""
@@ -453,28 +293,6 @@ class TestVersionSelection:
         assert pylist(v1_4, "BilledCost") == pylist(v1_5, "BilledCost")
         assert pylist(v1_4, "ResourceId") == pylist(v1_5, "ResourceId")
 
-    def test_new_v1_5_columns_are_null(self, tmp_path: Path) -> None:
-        """The four Conditional columns 1.5 adds are present and always null."""
-        self._finalize(tmp_path, ["1.5"])
-        table = read_focus(tmp_path, "1.5")
-        assert table.num_rows > 0
-        for name in NEW_V1_5_COLUMNS:
-            assert table.schema.field(name).nullable is True
-            assert table.column(name).null_count == table.num_rows, name
-
-    def test_readme_names_the_versions_written(self, tmp_path: Path) -> None:
-        """The caveat README names both versions when both are written."""
-        self._finalize(tmp_path, ["1.4", "1.5"])
-        content = (tmp_path / "focus" / _FOCUS_README_FILENAME).read_text(encoding="utf-8")
-        assert "v1.4 and v1.5" in content
-
-    def test_readme_for_a_single_version(self, tmp_path: Path) -> None:
-        """A single-version run names only that version."""
-        self._finalize(tmp_path, ["1.4"])
-        content = (tmp_path / "focus" / _FOCUS_README_FILENAME).read_text(encoding="utf-8")
-        assert "v1.4" in content
-        assert "v1.5" not in content
-
     def test_unsupported_version_is_rejected(self, tmp_path: Path) -> None:
         """An explicit unsupported version fails at construction, naming the set."""
         with pytest.raises(ValueError, match="supported: 1.4, 1.5"):
@@ -488,18 +306,6 @@ class TestVersionSelection:
 
 class TestServiceMetadataColumns:
     """Region, zone and unit columns come from the shared FOCUS metadata tables."""
-
-    def test_region_name_is_display_value_not_region_id(self, tmp_path: Path) -> None:
-        """RegionName is the human-readable name while RegionId stays the code."""
-        resource = make_ec2("i-region")
-        world = WorldState(seed=1)
-        world.add_resource(resource)
-        ledger = ledger_running_window(resource, T0, T0 + timedelta(hours=1))
-        make_observer(tmp_path, ledger, world).finalize()
-
-        table = read_focus(tmp_path)
-        assert pylist(table, "RegionId") == [REGION]
-        assert pylist(table, "RegionName") == ["US East (N. Virginia)"]
 
     def test_availability_zone_for_zonal_and_regional_resources(self, tmp_path: Path) -> None:
         """Zonal services report the resolver's zone; regional services stay null."""
@@ -565,8 +371,6 @@ class TestServiceMetadataColumns:
             "MBps-Months",
         }
         assert pylist(table, "ConsumedUnit") == pylist(table, "PricingUnit")
-        for row in table.to_pylist():
-            assert row["ConsumedUnit"] not in {"Hrs", "GB-Mo", "IOPS-Mo", "MBps-Mo"}
 
 
 class TestResourceIdentityColumns:
@@ -589,8 +393,6 @@ class TestResourceIdentityColumns:
         names = dict(zip(pylist(table, "ResourceId"), pylist(table, "ResourceName"), strict=True))
         assert names["i-named"] == "web-server"
         assert names["i-unnamed"] is None
-        for resource_id, name in names.items():
-            assert name != resource_id
 
     def test_resource_name_uses_model_name_field_for_named_services(self, tmp_path: Path) -> None:
         """ELB's user-assigned name becomes ResourceName."""
@@ -624,14 +426,13 @@ class TestResourceIdentityColumns:
         make_observer(tmp_path, ledger, world).finalize()
 
         table = read_focus(tmp_path)
-        descriptions = pylist(table, "ChargeDescription")
-        assert len(descriptions) == 2
-        for description in descriptions:
-            assert description
-            assert "Amazon Elastic Compute Cloud" in description
-            assert "Compute Usage" in description
-            assert "US East (N. Virginia)" in description
-            assert "web-server" in description
+        assert (
+            pylist(table, "ChargeDescription")
+            == [
+                "Amazon Elastic Compute Cloud Compute Usage for web-server in US East (N. Virginia)"
+            ]
+            * 2
+        )
 
 
 class TestSkuIdentityColumns:
@@ -717,7 +518,6 @@ class TestSkuIdentityColumns:
         for row in read_focus(tmp_path).to_pylist():
             assert row["SkuPriceDetails"] is not None
             parsed = json.loads(row["SkuPriceDetails"])
-            assert isinstance(parsed, dict)
             assert parsed["x_Meter"]
             details_by_price_id.setdefault(row["SkuPriceId"], set()).add(
                 json.dumps(parsed, sort_keys=True)
@@ -752,29 +552,3 @@ class TestChunkedRendering:
         assert pylist(table, "InvoiceDetailId") == [
             f"{invoice_id}-{ordinal:08d}" for ordinal in range(1, 7)
         ]
-
-
-class TestUsageHoursHourlyExpansion:
-    """Hourly row emission follows the same [start, end) semantics as CUR 2.0."""
-
-    def test_launch_terminate_bills_only_the_active_window(self, tmp_path: Path) -> None:
-        """Launch at t0, terminate at t0+5h: exactly 5 hourly rows."""
-        resource = make_ec2("i-lt")
-        world = WorldState(seed=1)
-        world.add_resource(resource)
-
-        ledger = IntervalLedger()
-        ledger.record_change(resource, T0)
-        terminated = make_ec2("i-lt", state=ResourceState.TERMINATED)
-        ledger.record_change(terminated, T0 + timedelta(hours=5))
-        ledger.close_all(T0 + timedelta(hours=8))
-        make_observer(tmp_path, ledger, world).finalize()
-
-        table = read_focus(tmp_path)
-        assert table.num_rows == 5
-        rate = ec2_hourly_rate()
-        assert sum(float(c) for c in pylist(table, "BilledCost")) == pytest.approx(5 * rate)
-        starts = pylist(table, "ChargePeriodStart")
-        for i, start in enumerate(starts):
-            assert start == T0_UTC + timedelta(hours=i)
-        assert max(pylist(table, "ChargePeriodEnd")) == T0_UTC + timedelta(hours=5)

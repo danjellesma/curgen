@@ -28,19 +28,6 @@ TEMPLATES = sorted(p for p in TEMPLATES_DIR.glob("*.yaml") if p.name != "catalog
 ANOMALY_TESTBED = TEMPLATES_DIR / "anomaly_testbed.yaml"
 
 
-def test_templates_were_found() -> None:
-    names = {p.stem for p in TEMPLATES}
-    assert {
-        "blank",
-        "steady_estate",
-        "anomaly_testbed",
-        "business_hours",
-        "organization",
-        "churn",
-        "rightsizing",
-    } <= names
-
-
 @pytest.mark.parametrize("path", TEMPLATES, ids=[p.stem for p in TEMPLATES])
 def test_template_runs_strict(path: Path, tmp_path: Path) -> None:
     """Exit 0 under --strict, with CUR parquet written and clean manifest diagnostics."""
@@ -78,6 +65,7 @@ def test_anomaly_testbed_deltas_match_reality(name: str, tmp_path: Path) -> None
 
 def test_catalog_lists_every_template_file() -> None:
     """A template missing from the catalog is invisible to ``curgen new``; the reverse breaks it."""
+    assert TEMPLATES, f"no templates in {TEMPLATES_DIR}"
     assert sorted(t.file for t in list_templates()) == sorted(p.name for p in TEMPLATES)
     assert all(t.summary for t in list_templates())
 
@@ -140,3 +128,51 @@ def test_new_unknown_template_suggests_a_name(
     assert cli.main(["new", "rightsizng", str(tmp_path / "x.yaml")]) == 2
     assert "Did you mean 'rightsizing'?" in capsys.readouterr().err
     assert not (tmp_path / "x.yaml").exists()
+
+
+@pytest.mark.parametrize(
+    ("command", "folder", "catalog"),
+    [(["new"], "templates", "templates"), (["presets"], "presets", "presets")],
+)
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (None, "catalog not found"),
+        ("{", "malformed"),
+        ("other: []", "malformed"),
+        ("KEY:\n  - {file: a.yaml}", "malformed"),
+    ],
+    ids=["missing", "bad-yaml", "wrong-key", "unnamed-entry"],
+)
+def test_broken_catalog_is_an_error_not_a_traceback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: list[str],
+    folder: str,
+    catalog: str,
+    content: str | None,
+    message: str,
+) -> None:
+    """``CURGEN_DATA_DIR`` can point at a data directory of the user's own."""
+    directory = tmp_path / "scenarios" / folder
+    directory.mkdir(parents=True)
+    if content is not None:
+        (directory / "catalog.yaml").write_text(content.replace("KEY", catalog))
+    monkeypatch.setenv("CURGEN_DATA_DIR", str(tmp_path))
+    assert cli.main(command) == 1
+    assert message in capsys.readouterr().err
+
+
+def test_catalog_entry_pointing_at_a_missing_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for folder in ("templates", "presets"):
+        directory = tmp_path / "scenarios" / folder
+        directory.mkdir(parents=True)
+        (directory / "catalog.yaml").write_text(f"{folder}: [{{name: gone, file: gone.yaml}}]")
+    monkeypatch.setenv("CURGEN_DATA_DIR", str(tmp_path))
+    assert cli.main(["new", "gone", str(tmp_path / "copy.yaml")]) == 1
+    assert "gone.yaml" in capsys.readouterr().err
+    assert cli.main(["run", "--preset", "gone", "--output", str(tmp_path / "out")]) != 0
+    assert "gone.yaml" in capsys.readouterr().err

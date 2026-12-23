@@ -1,11 +1,8 @@
 """Shared hourly expansion (``curgen.hourly``) and billing periods (``curgen.billing_periods``).
 
-These helpers were extracted from the CUR 2.0 renderer (Phase 2 wave 2A) so the
-FOCUS renderer can stream with the same semantics. The tests pin three things:
-windows concatenate to exactly the one-pass expand-and-sort result, the
-caller-supplied row columns and sort key are honoured (not CUR 2.0's fixed
-ones), and the moved billing-period helpers behave exactly as the CUR 2.0
-re-exports did.
+CUR 2.0 and FOCUS both stream through these helpers. Windows must concatenate to
+exactly the one-pass expand-and-sort result, whatever their width, and must
+honour the caller's row columns and sort key.
 """
 
 from __future__ import annotations
@@ -25,7 +22,6 @@ from curgen.billing_periods import (
 )
 from curgen.expansion import hourly_expansion_anchor_expr
 from curgen.hourly import anchored_intervals, iter_hourly_windows, rechunk, window_width
-from curgen.observers import cur2
 
 T0 = datetime(2024, 1, 31, 0, 0, tzinfo=UTC)
 JAN = datetime(2024, 1, 1, tzinfo=UTC)
@@ -148,19 +144,22 @@ def _random_usage(seed: int, n: int) -> list[_IsoInterval]:
 
 
 class TestAnchoredAndWindowedEquivalence:
-    def test_many_small_windows_equal_one_pass(self) -> None:
-        for seed in range(5):
-            usage = _random_usage(seed, 60)
-            expected = _one_pass(usage)
-            for target_rows in (1, 7, 50, 10_000):
-                windows = _windows(usage, target_rows)
-                if not windows:
-                    assert expected.height == 0, (seed, target_rows)
-                    continue
-                actual = pl.concat(windows)
-                assert actual.equals(expected), (seed, target_rows)
-                if target_rows == 1:
-                    assert len(windows) > 1, "target_rows=1 should force many windows"
+    @pytest.mark.parametrize("seed", range(5))
+    def test_many_small_windows_equal_one_pass(self, seed: int) -> None:
+        usage = _random_usage(seed, 25)
+        expected = _one_pass(usage)
+        assert expected.height > 100
+        for target_rows in (1, 7, 50, 10_000):
+            assert pl.concat(_windows(usage, target_rows)).equals(expected), target_rows
+        # One row per window at average density: many windows, or nothing was split.
+        assert len(_windows(usage, 1)) > 20
+
+    def test_period_end_cuts_rows(self) -> None:
+        """Rows at or after the period end belong to the next period's file."""
+        usage = [_usage("r", T0, T0 + timedelta(hours=30))]
+        cut = T0 + timedelta(hours=24)
+        rows = pl.concat(_windows(usage, target_rows=5, end=cut))
+        assert rows["usage_start"].to_list() == [T0 + timedelta(hours=h) for h in range(24)]
 
     def test_partial_hour_interval_bills_nothing(self) -> None:
         start = T0 + timedelta(minutes=10)
@@ -176,6 +175,7 @@ class TestAnchoredAndWindowedEquivalence:
             [
                 _usage("boundary", T0, T0 + timedelta(hours=2)),
                 _usage("mid-hour", T0 + timedelta(minutes=30), T0 + timedelta(hours=3)),
+                _usage("ends-mid-hour", T0, T0 + timedelta(hours=2, minutes=1)),
             ],
             _DTYPE,
         )
@@ -184,6 +184,8 @@ class TestAnchoredAndWindowedEquivalence:
         assert by_id["boundary"]["n_hours"] == 2
         assert by_id["mid-hour"]["start_hour"] == T0 + timedelta(hours=1)
         assert by_id["mid-hour"]["n_hours"] == 2
+        # Running at the 02:00 tick bills that whole hour.
+        assert by_id["ends-mid-hour"]["n_hours"] == 3
 
 
 class TestCallerSuppliedColumnsAndSort:
@@ -203,17 +205,6 @@ class TestCallerSuppliedColumnsAndSort:
         # insertion order was sku-b then sku-a.
         assert actual["sku_id"].to_list() == ["sku-a", "sku-b", "sku-a", "sku-b"]
         assert actual.equals(_one_pass(usage))
-
-    def test_custom_columns_change_output_shape(self) -> None:
-        usage = [_usage("r-1", T0, T0 + timedelta(hours=2))]
-        row_columns = ["usage_start", "usage_end", "service_name"]
-        sort_key = ["usage_start", "service_name"]
-        actual = pl.concat(
-            _windows(usage, target_rows=1, row_columns=row_columns, sort_key=sort_key)
-        )
-
-        assert actual.columns == row_columns
-        assert actual.equals(_one_pass(usage, row_columns=row_columns, sort_key=sort_key))
 
 
 class TestBillingPeriodBoundaries:
@@ -278,35 +269,18 @@ class TestBillingPeriods:
             (DEC, JAN + timedelta(hours=1), [(DEC, JAN), (JAN, FEB)]),
         ],
     )
-    def test_calendar_billing_periods_matches_cur2(
+    def test_calendar_billing_periods(
         self, start: datetime, end: datetime, expected: list[tuple[datetime, datetime]]
     ) -> None:
         assert calendar_billing_periods(start, end) == expected
-        assert cur2.calendar_billing_periods(start, end) == expected
 
     def test_naive_timestamps_are_interpreted_as_utc(self) -> None:
-        naive_start = datetime(2024, 1, 31, 20)
-        naive_end = datetime(2024, 2, 1, 4)
-        assert calendar_billing_periods(naive_start, naive_end) == [
+        assert calendar_billing_periods(datetime(2024, 1, 31, 20), datetime(2024, 2, 1, 4)) == [
             (JAN, FEB),
             (FEB, MAR),
         ]
 
-    def test_cur2_reexports_the_shared_functions(self) -> None:
-        assert cur2.calendar_billing_periods is calendar_billing_periods
-        assert cur2.invoice_id_for is invoice_id_for
-        assert cur2.billing_period_partition is billing_period_partition
-        assert cur2._ISO_FORMAT == ISO_FORMAT
-
-    def test_invoice_id_for(self) -> None:
+    def test_period_identifiers(self) -> None:
         assert invoice_id_for(42, JAN) == "curgen-42-202401"
-        assert invoice_id_for(42, FEB) == "curgen-42-202402"
-        assert cur2.invoice_id_for(42, JAN) == "curgen-42-202401"
-
-    def test_billing_period_partition(self) -> None:
-        assert billing_period_partition(JAN) == "BILLING_PERIOD=2024-01"
         assert billing_period_partition(DEC) == "BILLING_PERIOD=2023-12"
-        assert cur2.billing_period_partition(JAN) == "BILLING_PERIOD=2024-01"
-
-    def test_iso_format_is_utc_second_precision(self) -> None:
         assert JAN.strftime(ISO_FORMAT) == "2024-01-01T00:00:00Z"

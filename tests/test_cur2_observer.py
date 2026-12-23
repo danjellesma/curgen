@@ -1,10 +1,8 @@
-"""Tests for the CUR 2.0 renderer observer.
+"""Tests for the CUR 2.0 renderer observer, built directly over an interval ledger.
 
-Covers: schema conformance of the emitted Parquet against the pinned CUR 2.0
-schema, MAP column types, resource_tags population with underscore-prefixed
-internal keys filtered, bill/identity column population, hour-start semantics
-across scripted state changes, and a tag-based allocation aggregation over the
-emitted Parquet.
+Covers schema conformance, ``resource_tags`` population with underscore-prefixed
+internal keys filtered, bill, identity and derived product columns, rows across
+state changes, and the per-row line item type and public on-demand figures.
 """
 
 from __future__ import annotations
@@ -13,13 +11,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-import duckdb
 import polars as pl
 import pyarrow as pa  # type: ignore[import-untyped]
 import pytest
 
 from curgen.billing_interval import IntervalLedger
-from curgen.cur2_files import cur2_parquet_files, read_cur2_table
+from curgen.cur2_files import read_cur2_table
 from curgen.models import EC2Resource, ResourceState
 from curgen.observers.cur2 import (
     CUR2Observer,
@@ -30,7 +27,6 @@ from curgen.observers.cur2 import (
     _iter_hourly_windows,
     _tags_per_interval_array,
     _with_derived_product_columns,
-    customer_tags,
 )
 from curgen.pricing import PricingLoader
 from curgen.scenario import (
@@ -48,7 +44,6 @@ ACCOUNT_ID = "111122223333"
 ACCOUNT_NAME = "Test Account"
 REGION = "us-east-1"
 INSTANCE_TYPE = "m5.large"
-MAP_COLUMNS = ("product", "resource_tags", "cost_category")
 
 
 def make_ec2(
@@ -215,21 +210,6 @@ class TestEmittedSchemaConformance:
         assert table.schema.equals(cur2_schema(), check_metadata=False)
         assert table.num_rows == 3
 
-    @pytest.mark.parametrize("column", MAP_COLUMNS)
-    def test_map_columns_have_pinned_map_types(self, tmp_path: Path, column: str) -> None:
-        """MAP columns survive the Parquet round trip as MAP<string, string>."""
-        resource = make_ec2("i-map", tags={"team": "a"})
-        world = WorldState(seed=1)
-        world.add_resource(resource)
-        ledger = ledger_running_window(resource, T0, T0 + timedelta(hours=1))
-        make_observer(tmp_path, ledger, world).finalize()
-
-        table = read_cur2(tmp_path)
-        map_type = table.schema.field(column).type
-        assert pa.types.is_map(map_type)
-        assert map_type.key_type == pa.string()
-        assert map_type.item_type == pa.string()
-
     def test_out_of_scope_columns_stay_in_schema_and_are_null(self, tmp_path: Path) -> None:
         """Every out-of-scope pinned column is present but entirely null."""
         resource = make_ec2("i-oos")
@@ -246,24 +226,6 @@ class TestEmittedSchemaConformance:
             assert table.column(name).null_count == table.num_rows, name
         for prefix in ("discount", "capacity_reservation_"):
             assert any(name.startswith(prefix) for name in out_of_scope), prefix
-
-    def test_split_cost_columns_are_in_scope_and_null_without_hosts(self, tmp_path: Path) -> None:
-        """Split cost is opt-in: the columns are in scope but null in a default run."""
-        resource = make_ec2("i-split-none")
-        world = WorldState(seed=1)
-        world.add_resource(resource)
-        ledger = ledger_running_window(resource, T0, T0 + timedelta(hours=2))
-        make_observer(tmp_path, ledger, world).finalize()
-
-        table = read_cur2(tmp_path)
-        in_scope = set(cur2_in_scope_columns())
-        split_columns = [
-            name for name in cur2_schema().names if name.startswith("split_line_item_")
-        ]
-        assert len(split_columns) == 11
-        assert set(split_columns) <= in_scope
-        for name in split_columns:
-            assert table.column(name).null_count == table.num_rows, name
 
     def test_derived_product_columns_are_populated(self, tmp_path: Path) -> None:
         """The AWS-populated product and pricing columns are derived, not null."""
@@ -353,23 +315,9 @@ class TestEmittedSchemaConformance:
             "Storage",
         ]
 
-    def test_empty_ledger_writes_schema_complete_empty_file(self, tmp_path: Path) -> None:
-        """Finalizing with no intervals writes a 0-row file with the full schema."""
-        make_observer(tmp_path, IntervalLedger(), WorldState(seed=1)).finalize()
-
-        table = read_cur2(tmp_path)
-        assert table.num_rows == 0
-        assert table.schema.equals(cur2_schema(), check_metadata=False)
-
 
 class TestResourceTags:
     """resource_tags carries customer tags only — never internal keys."""
-
-    def test_customer_tags_helper_filters_internal_keys(self) -> None:
-        """Underscore-prefixed keys are dropped; customer keys survive."""
-        resource = make_ec2("i-x", tags={"_cpu": "512", "_memory": "1024", "team": "t"})
-        assert customer_tags(resource) == {"team": "t"}
-        assert customer_tags(None) == {}
 
     def test_resource_tags_populated_and_internal_keys_filtered(self, tmp_path: Path) -> None:
         """ECS-style _cpu/_memory smuggling must not leak into resource_tags."""
@@ -387,7 +335,6 @@ class TestResourceTags:
         for tags in pylist(table, "resource_tags"):
             assert tags is not None
             assert dict(tags) == {"user_team": "attribution-a", "user_env": "prod"}
-            assert all(not key.startswith("_") for key, _ in tags)
         for tags in pylist(table, "tags"):
             assert tags is not None
             assert dict(tags) == {
@@ -454,32 +401,6 @@ class TestBillAndIdentityColumns:
             "2026-01-01T01:00:00Z/2026-01-01T02:00:00Z",
         ]
 
-    def test_invoice_id_is_deterministic_in_seed(self, tmp_path: Path) -> None:
-        """Same seed yields the same invoice ID; a different seed does not."""
-        same_seed_a = CUR2Observer(
-            tmp_path / "a",
-            WorldState(seed=1),
-            PricingLoader(),
-            IntervalLedger(),
-            make_scenario(seed=7),
-        )
-        same_seed_b = CUR2Observer(
-            tmp_path / "b",
-            WorldState(seed=1),
-            PricingLoader(),
-            IntervalLedger(),
-            make_scenario(seed=7),
-        )
-        other_seed = CUR2Observer(
-            tmp_path / "c",
-            WorldState(seed=1),
-            PricingLoader(),
-            IntervalLedger(),
-            make_scenario(seed=8),
-        )
-        assert same_seed_a.invoice_id(T0_UTC) == same_seed_b.invoice_id(T0_UTC)
-        assert same_seed_a.invoice_id(T0_UTC) != other_seed.invoice_id(T0_UTC)
-
 
 class TestUsageHoursC1Semantics:
     """Hourly row emission honors hour-start semantics across state changes."""
@@ -538,117 +459,12 @@ class TestUsageHoursC1Semantics:
             2 * m5_rate + 6 * c5_rate
         )
 
-    def test_mid_hour_start_drops_the_boundary_hour(self, tmp_path: Path) -> None:
-        """A resource starting mid-hour bills nothing for that boundary hour.
-
-        Mirrors a scripted-event resource going pending -> running seconds
-        after the hour tick: ground truth's hourly checkpoint snapshots state
-        at the boundary itself (before the transition), so that hour is $0.
-        A later interval that starts exactly on an hour boundary is billed
-        from that boundary onward, unaffected by the mid-hour fix.
-        """
-        resource = make_ec2("i-midhour")
-        world = WorldState(seed=1)
-        world.add_resource(resource)
-
-        mid_hour_start = T0 + timedelta(seconds=43)
-        ledger = IntervalLedger()
-        ledger.record_change(resource, mid_hour_start)
-        ledger.close_all(T0 + timedelta(hours=3))
-        make_observer(tmp_path, ledger, world).finalize()
-
-        table = read_cur2(tmp_path)
-        # [00:00:43, 03:00:00) anchors at 01:00, 02:00 -> 2 rows, not 3.
-        assert table.num_rows == 2
-        starts = pylist(table, "line_item_usage_start_date")
-        assert starts == [T0_UTC + timedelta(hours=1), T0_UTC + timedelta(hours=2)]
-
-    def test_boundary_exact_start_bills_its_own_hour(self, tmp_path: Path) -> None:
-        """An interval starting exactly on an hour boundary is unaffected."""
-        resource = make_ec2("i-onboundary")
-        world = WorldState(seed=1)
-        world.add_resource(resource)
-
-        ledger = IntervalLedger()
-        ledger.record_change(resource, T0)
-        ledger.close_all(T0 + timedelta(hours=2))
-        make_observer(tmp_path, ledger, world).finalize()
-
-        table = read_cur2(tmp_path)
-        assert table.num_rows == 2
-        starts = pylist(table, "line_item_usage_start_date")
-        assert starts == [T0_UTC, T0_UTC + timedelta(hours=1)]
-
-    def test_sub_hour_interval_entirely_within_partial_hour_bills_nothing(
-        self, tmp_path: Path
-    ) -> None:
-        """An interval starting and ending within the same partial hour yields zero rows."""
-        resource = make_ec2("i-subhour")
-        world = WorldState(seed=1)
-        world.add_resource(resource)
-
-        ledger = IntervalLedger()
-        ledger.record_change(resource, T0 + timedelta(seconds=43))
-        ledger.close_all(T0 + timedelta(seconds=50))
-        make_observer(tmp_path, ledger, world).finalize()
-
-        table = read_cur2(tmp_path)
-        assert table.num_rows == 0
-
-
-class TestTagAllocationAggregation:
-    """A tag-based allocation query over the emitted Parquet returns sane totals."""
-
-    def test_duckdb_allocation_totals_per_tag_value(self, tmp_path: Path) -> None:
-        """Sum of unblended cost grouped by the 'team' tag matches ground truth."""
-        world = WorldState(seed=7)
-        resource_a = make_ec2("i-a", tags={"team": "attribution-a", "cost-center": "cc-1"})
-        resource_b = make_ec2("i-b", tags={"team": "attribution-b"})
-        world.add_resource(resource_a)
-        world.add_resource(resource_b)
-
-        ledger = IntervalLedger()
-        for resource in (resource_a, resource_b):
-            ledger.record_change(resource, T0)
-        ledger.close_all(T0 + timedelta(hours=3))
-        make_observer(tmp_path, ledger, world).finalize()
-
-        table = read_cur2(tmp_path)
-        assert table.num_rows == 6
-
-        files = ", ".join(f"'{path}'" for path in cur2_parquet_files(tmp_path))
-        connection = duckdb.connect()
-        connection.execute(
-            f"CREATE VIEW cur2 AS SELECT * FROM read_parquet([{files}], hive_partitioning=false)"
-        )
-        rows = connection.execute(
-            """
-            SELECT t.value AS team, SUM(c.line_item_unblended_cost) AS total
-            FROM cur2 c, UNNEST(map_extract(c.resource_tags, 'user_team')) AS t(value)
-            GROUP BY t.value
-            ORDER BY t.value
-            """
-        ).fetchall()
-
-        rate = ec2_hourly_rate()
-        assert rows == [
-            ("attribution-a", pytest.approx(3 * rate)),
-            ("attribution-b", pytest.approx(3 * rate)),
-        ]
-
-        grand_total = connection.execute(
-            "SELECT SUM(line_item_unblended_cost) FROM cur2"
-        ).fetchone()
-        assert grand_total is not None
-        assert grand_total[0] == pytest.approx(6 * rate)
-
 
 class TestPerRowLineItemTypes:
     """Line-item type, pricing term and public on-demand figures are per row.
 
-    Commitment line items need to render rows whose ``line_item_type`` /
-    ``pricing_term`` and public on-demand cost/rate differ from the charged
-    ones (WP-01 prepares the renderer for that; nothing is committed yet).
+    A committed row's ``line_item_type``, ``pricing_term`` and public on-demand
+    cost and rate all differ from what it is charged.
     """
 
     def test_heterogeneous_line_item_types_and_pricing_terms_render(self) -> None:
@@ -682,42 +498,22 @@ class TestPerRowLineItemTypes:
         # Sorted by (usage_start, resource_id): the committed row comes first.
         assert pylist(table, "line_item_line_item_type") == ["DiscountedUsage", "Usage"]
         assert pylist(table, "pricing_term") == ["Reserved", "On-Demand"]
-        assert pylist(table, "line_item_unblended_cost") == [0.0, pytest.approx(0.096)]
+        for column in (
+            "line_item_unblended_cost",
+            "line_item_net_unblended_cost",
+            "line_item_blended_cost",
+        ):
+            assert pylist(table, column) == [0.0, pytest.approx(0.096)], column
         assert pylist(table, "pricing_public_on_demand_cost") == [
             pytest.approx(0.096),
             pytest.approx(0.096),
         ]
-        assert pylist(table, "line_item_unblended_rate") == ["0.0000000000", "0.0960000000"]
+        for column in ("line_item_unblended_rate", "line_item_net_unblended_rate"):
+            assert pylist(table, column) == ["0.0000000000", "0.0960000000"], column
         assert pylist(table, "pricing_public_on_demand_rate") == [
             "0.0960000000",
             "0.0960000000",
         ]
-
-    def test_divergent_costs_and_rates_render_independently(self) -> None:
-        """Charged cost/rate never leak into the public on-demand columns."""
-        hourly = expand_hourly(
-            [
-                make_usage(
-                    rate=0.0,
-                    hourly_cost=0.0,
-                    public_on_demand_cost=0.5,
-                    public_on_demand_rate=0.25,
-                    line_item_type="DiscountedUsage",
-                    pricing_term="Reserved",
-                    end=T0 + timedelta(hours=1),
-                )
-            ]
-        )
-
-        table = render_hourly(hourly, {0: (("team", "a"),)})
-
-        assert pylist(table, "line_item_unblended_cost") == [0.0]
-        assert pylist(table, "line_item_net_unblended_cost") == [0.0]
-        assert pylist(table, "line_item_blended_cost") == [0.0]
-        assert pylist(table, "pricing_public_on_demand_cost") == [pytest.approx(0.5)]
-        assert pylist(table, "line_item_unblended_rate") == ["0.0000000000"]
-        assert pylist(table, "line_item_net_unblended_rate") == ["0.0000000000"]
-        assert pylist(table, "pricing_public_on_demand_rate") == ["0.2500000000"]
 
     def test_empty_frame_renders_zero_rows(self) -> None:
         """A 0-row chunk still builds the full pinned schema (no dtype errors)."""

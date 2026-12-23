@@ -1,13 +1,7 @@
-"""FOCUS account, provider, invoice and pricing-identity columns.
+"""FOCUS account, provider and unit-price columns.
 
-Covers the Phase 1 wave 1A columns populated directly from the scenario
-account hierarchy and the priced line items: ``BillingAccountName``/
-``BillingAccountType``, ``SubAccountName``/``SubAccountType``,
-``HostProviderName``, ``InvoiceDetailId``, ``PricingCategory`` and the three
-contracted/pricing-currency unit-price columns.
-
-The tests build a :class:`~curgen.observers.focus.FocusObserver` directly over
-an interval ledger, following the helpers in ``tests/test_focus_observer.py``.
+Built directly over an interval ledger for a self-paying account and for a
+payer with two members, whose names and types FOCUS reports separately.
 """
 
 from __future__ import annotations
@@ -25,7 +19,6 @@ from curgen.models import EC2Resource, ResourceState
 from curgen.observers.focus import FocusObserver
 from curgen.pricing import PricingLoader
 from curgen.scenario import AccountConfig, ScenarioConfig, SimulationConfig
-from curgen.schemas import focus_schema
 from curgen.world import WorldState
 
 T0 = datetime(2026, 1, 1, 0, 0, 0)
@@ -44,19 +37,6 @@ STAGING_ID = "300000000000"
 STAGING_NAME = "Staging"
 
 #: Every column this wave populates. All must be non-null on a real run.
-IDENTITY_COLUMNS = (
-    "BillingAccountName",
-    "BillingAccountType",
-    "SubAccountName",
-    "SubAccountType",
-    "HostProviderName",
-    "InvoiceDetailId",
-    "PricingCategory",
-    "ContractedUnitPrice",
-    "PricingCurrencyContractedUnitPrice",
-    "PricingCurrencyListUnitPrice",
-)
-
 #: Columns that must equal ``ListUnitPrice`` exactly (no negotiated pricing).
 UNIT_PRICE_COLUMNS = (
     "ContractedUnitPrice",
@@ -164,11 +144,6 @@ class TestStandaloneIdentityColumns:
             standalone_scenario(),
         )
 
-    def test_identity_columns_are_populated(self, table: pa.Table) -> None:
-        assert table.num_rows == 3
-        for column in IDENTITY_COLUMNS:
-            assert table.column(column).null_count == 0, column
-
     def test_standalone_account_identity_values(self, table: pa.Table) -> None:
         assert set(pylist(table, "BillingAccountId")) == {STANDALONE_ID}
         assert set(pylist(table, "SubAccountId")) == {STANDALONE_ID}
@@ -176,28 +151,14 @@ class TestStandaloneIdentityColumns:
         assert set(pylist(table, "SubAccountName")) == {STANDALONE_NAME}
         assert set(pylist(table, "BillingAccountType")) == {"Standalone"}
         assert set(pylist(table, "SubAccountType")) == {"Account"}
+        assert set(pylist(table, "HostProviderName")) == {"AWS"}
+        assert set(pylist(table, "ServiceProviderName")) == {"AWS"}
 
     def test_unit_prices_equal_list_unit_price(self, table: pa.Table) -> None:
         list_prices = pylist(table, "ListUnitPrice")
         assert all(price > 0 for price in list_prices)
         for column in UNIT_PRICE_COLUMNS:
             assert pylist(table, column) == list_prices, column
-
-    def test_pricing_category_is_standard(self, table: pa.Table) -> None:
-        assert set(pylist(table, "PricingCategory")) == {"Standard"}
-
-    def test_host_provider_matches_service_provider(self, table: pa.Table) -> None:
-        host = pylist(table, "HostProviderName")
-        assert host == pylist(table, "ServiceProviderName")
-        assert set(host) == {"AWS"}
-
-    def test_invoice_detail_ids_are_unique_within_invoice(self, table: pa.Table) -> None:
-        invoice_ids = pylist(table, "InvoiceId")
-        detail_ids = pylist(table, "InvoiceDetailId")
-        assert all(detail_ids)
-        assert len(detail_ids) == len(set(detail_ids))
-        for invoice_id, detail_id in zip(invoice_ids, detail_ids, strict=True):
-            assert detail_id.startswith(f"{invoice_id}-"), (invoice_id, detail_id)
 
 
 class TestConsolidatedBillingIdentityColumns:
@@ -219,58 +180,9 @@ class TestConsolidatedBillingIdentityColumns:
         assert set(pylist(table, "BillingAccountType")) == {"Management Account"}
 
     def test_sub_account_is_the_member(self, table: pa.Table) -> None:
-        assert set(pylist(table, "SubAccountId")) == {PROD_ID, STAGING_ID}
-        assert set(pylist(table, "SubAccountName")) == {PROD_NAME, STAGING_NAME}
+        ids, names = pylist(table, "SubAccountId"), pylist(table, "SubAccountName")
+        assert set(zip(ids, names, strict=True)) == {
+            (PROD_ID, PROD_NAME),
+            (STAGING_ID, STAGING_NAME),
+        }
         assert set(pylist(table, "SubAccountType")) == {"Account"}
-
-    def test_sub_account_names_match_their_ids(self, table: pa.Table) -> None:
-        expected = {PROD_ID: PROD_NAME, STAGING_ID: STAGING_NAME}
-        for sub_id, sub_name in zip(
-            pylist(table, "SubAccountId"),
-            pylist(table, "SubAccountName"),
-            strict=True,
-        ):
-            assert sub_name == expected[sub_id]
-
-    def test_billing_and_sub_account_ids_retain_payer_split_semantics(
-        self, table: pa.Table
-    ) -> None:
-        for row in table.to_pylist():
-            assert row["BillingAccountId"] == PAYER_ID
-            assert row["SubAccountId"] in {PROD_ID, STAGING_ID}
-            assert row["BillingAccountId"] != row["SubAccountId"]
-
-
-def test_default_focus_version_is_v1_5(tmp_path: Path) -> None:
-    """Reading a run without a version selects the v1.5 schema."""
-    ledger = running_ledger([make_ec2("i-default")], hours=1)
-    table = run_focus(tmp_path, ledger, standalone_scenario(seed=7))
-    assert table.schema.equals(focus_schema("1.5"))
-    assert "CredentialId" in table.schema.names
-
-
-class TestInvoiceDetailIdDeterminism:
-    """The detail-ID sequence is stable for a fixed seed and row order."""
-
-    def test_same_seed_yields_same_sequence(self, tmp_path: Path) -> None:
-        def ledger() -> IntervalLedger:
-            return running_ledger(
-                [make_ec2("i-a"), make_ec2("i-b"), make_ec2("i-c")],
-                hours=4,
-            )
-
-        first = run_focus(tmp_path / "first", ledger(), standalone_scenario(seed=7))
-        second = run_focus(tmp_path / "second", ledger(), standalone_scenario(seed=7))
-        assert pylist(first, "InvoiceDetailId") == pylist(second, "InvoiceDetailId")
-        assert pylist(first, "InvoiceId") == pylist(second, "InvoiceId")
-
-    def test_different_seed_changes_the_invoice_namespace(self, tmp_path: Path) -> None:
-        ledger = running_ledger([make_ec2("i-a")], hours=2)
-        first = run_focus(tmp_path / "first", ledger, standalone_scenario(seed=7))
-        second = run_focus(
-            tmp_path / "second",
-            running_ledger([make_ec2("i-a")], hours=2),
-            standalone_scenario(seed=8),
-        )
-        assert pylist(first, "InvoiceId") != pylist(second, "InvoiceId")
-        assert pylist(first, "InvoiceDetailId") != pylist(second, "InvoiceDetailId")

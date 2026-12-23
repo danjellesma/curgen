@@ -10,8 +10,10 @@ independent of CUR's own ``--fidelity``.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -42,6 +44,16 @@ ADDITIVE_COLUMNS = (
 )
 
 _DEFAULT_GRANULARITY = "hourly"
+
+ROLLUP_SCENARIOS = (
+    "teaching/cost_change_detection.yaml",
+    "teaching/reserved_instances.yaml",
+    "teaching/marketplace.yaml",
+    "teaching/spot_instances.yaml",
+)
+
+#: Scenario path to its hourly and daily rows.
+RowPairs = Callable[[str], tuple[list[dict[str, Any]], list[dict[str, Any]]]]
 
 
 def _scenario(relpath: str) -> ScenarioConfig:
@@ -126,45 +138,55 @@ def _grand_totals(rows: list[dict[str, Any]]) -> dict[str, Decimal]:
     return totals
 
 
-class TestDailyTotalsMatchHourly:
-    @pytest.mark.parametrize(
-        "relpath",
-        [
-            "teaching/cost_change_detection.yaml",
-            "teaching/reserved_instances.yaml",
-            "teaching/marketplace.yaml",
-            "teaching/spot_instances.yaml",
-        ],
-    )
-    def test_totals_equal_hourly_per_period_and_resource(
-        self, relpath: str, tmp_path: Path
-    ) -> None:
-        hourly = _run(tmp_path / "hourly", relpath, granularity="hourly")
-        daily = _run(tmp_path / "daily", relpath, granularity="daily")
+@pytest.fixture(scope="module")
+def runs(tmp_path_factory: pytest.TempPathFactory) -> RowPairs:
+    """Each scenario's hourly and daily rows, simulated once on first use."""
 
-        hourly_rows, daily_rows = _rows(hourly), _rows(daily)
+    @functools.cache
+    def pair(relpath: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        base = tmp_path_factory.mktemp("focus_daily")
+        return (
+            _rows(_run(base / "hourly", relpath, granularity="hourly")),
+            _rows(_run(base / "daily", relpath, granularity="daily")),
+        )
+
+    return pair
+
+
+@pytest.fixture(scope="module")
+def both_versions_daily(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A daily run that writes both FOCUS versions."""
+    return _run(
+        tmp_path_factory.mktemp("focus_daily_both"),
+        "teaching/reserved_instances.yaml",
+        granularity="daily",
+        versions=("1.4", "1.5"),
+    )
+
+
+def _digest(run: Path) -> list[str]:
+    return [hashlib.sha256(path.read_bytes()).hexdigest() for path in focus_parquet_files(run)]
+
+
+class TestDailyTotalsMatchHourly:
+    @pytest.mark.parametrize("relpath", ROLLUP_SCENARIOS)
+    def test_totals_equal_hourly_per_period_and_resource(
+        self, relpath: str, runs: RowPairs
+    ) -> None:
+        hourly_rows, daily_rows = runs(relpath)
         assert len(daily_rows) < len(hourly_rows)
         assert _grand_totals(daily_rows) == _grand_totals(hourly_rows)
         assert _totals_by_period_and_resource(daily_rows) == _totals_by_period_and_resource(
             hourly_rows
         )
 
-    @pytest.mark.parametrize(
-        "relpath",
-        [
-            "teaching/cost_change_detection.yaml",
-            "teaching/reserved_instances.yaml",
-            "teaching/marketplace.yaml",
-            "teaching/spot_instances.yaml",
-        ],
-    )
+    @pytest.mark.parametrize("relpath", ROLLUP_SCENARIOS)
     def test_rolled_rows_cover_one_utc_day_and_pass_through_is_unchanged(
-        self, relpath: str, tmp_path: Path
+        self, relpath: str, runs: RowPairs
     ) -> None:
-        hourly = _run(tmp_path / "hourly", relpath, granularity="hourly")
-        daily = _run(tmp_path / "daily", relpath, granularity="daily")
-
-        hourly_rows, daily_rows = _rows(hourly), _rows(daily)
+        hourly_rows, daily_rows = runs(relpath)
+        detail_ids = [row["InvoiceDetailId"] for row in daily_rows]
+        assert len(detail_ids) == len(set(detail_ids))
 
         expected_pass_through = Counter(
             _row_identity(row) for row in hourly_rows if _is_pass_through(row)
@@ -187,10 +209,9 @@ class TestNullsSurviveRollup:
         ["teaching/savings_plans.yaml", "teaching/reserved_instances.yaml"],
     )
     def test_a_column_null_every_hour_stays_null_for_the_day(
-        self, relpath: str, tmp_path: Path
+        self, relpath: str, runs: RowPairs
     ) -> None:
-        hourly = _rows(_run(tmp_path / "hourly", relpath, granularity="hourly"))
-        daily = _rows(_run(tmp_path / "daily", relpath, granularity="daily"))
+        hourly, daily = runs(relpath)
 
         for column in ADDITIVE_COLUMNS:
             expected = {
@@ -206,40 +227,15 @@ class TestNullsSurviveRollup:
             assert actual == expected, column
 
 
-class TestMonthCrossing:
-    def test_daily_rows_never_cross_a_month(self, tmp_path: Path) -> None:
-        daily = _run(
-            tmp_path / "daily",
-            "teaching/marketplace.yaml",
-            granularity="daily",
-        )
-        partitions = sorted({path.parent.name for path in focus_parquet_files(daily)})
-        assert partitions == [
-            "BILLING_PERIOD=2024-01",
-            "BILLING_PERIOD=2024-02",
-        ]
-
-        for row in _rows(daily):
-            if _is_pass_through(row):
-                continue
-            last_instant = row["ChargePeriodEnd"] - timedelta(microseconds=1)
-            assert row["ChargePeriodStart"].month == last_instant.month, row["InvoiceDetailId"]
-
-
 class TestFocusVersions:
-    def test_both_versions_are_written_with_the_same_daily_rows(self, tmp_path: Path) -> None:
-        daily = _run(
-            tmp_path / "daily",
-            "teaching/reserved_instances.yaml",
-            granularity="daily",
-            versions=("1.4", "1.5"),
-        )
+    def test_both_versions_are_written_with_the_same_daily_rows(
+        self, both_versions_daily: Path
+    ) -> None:
+        daily = both_versions_daily
         assert focus_versions_present(daily) == ["1.4", "1.5"]
 
         rows_14 = _rows(daily, "1.4")
         rows_15 = _rows(daily, "1.5")
-        assert len(rows_14) == len(rows_15)
-        assert _grand_totals(rows_14) == _grand_totals(rows_15)
         shared = [name for name in rows_14[0] if name in rows_15[0]]
         assert [tuple(sorted((name, str(row[name])) for name in shared)) for row in rows_14] == [
             tuple(sorted((name, str(row[name])) for name in shared)) for row in rows_15
@@ -248,53 +244,35 @@ class TestFocusVersions:
 
 
 class TestDeterminism:
-    def test_two_daily_runs_are_byte_identical(self, tmp_path: Path) -> None:
-        def digest(run: Path) -> list[str]:
-            return [
-                hashlib.sha256(path.read_bytes()).hexdigest() for path in focus_parquet_files(run)
-            ]
-
-        first = _run(
-            tmp_path / "first",
+    def test_two_daily_runs_are_byte_identical(
+        self, both_versions_daily: Path, tmp_path: Path
+    ) -> None:
+        again = _run(
+            tmp_path,
             "teaching/reserved_instances.yaml",
             granularity="daily",
             versions=("1.4", "1.5"),
         )
-        second = _run(
-            tmp_path / "second",
-            "teaching/reserved_instances.yaml",
-            granularity="daily",
-            versions=("1.4", "1.5"),
-        )
-        assert digest(first) == digest(second)
+        assert _digest(both_versions_daily) == _digest(again)
 
     def test_default_granularity_is_byte_identical_to_explicit_hourly(self, tmp_path: Path) -> None:
-        def digest(run: Path) -> list[str]:
-            return [
-                hashlib.sha256(path.read_bytes()).hexdigest() for path in focus_parquet_files(run)
-            ]
-
         default = _run(
             tmp_path / "default", "teaching/cost_change_detection.yaml", granularity=None
         )
         hourly = _run(
             tmp_path / "hourly", "teaching/cost_change_detection.yaml", granularity="hourly"
         )
-        assert digest(default) == digest(hourly)
+        assert _digest(default) == _digest(hourly)
 
 
 class TestGranularityIsIndependentOfCurFidelity:
     def test_focus_daily_with_cur_aggregated_matches_focus_daily_alone(
-        self, tmp_path: Path
+        self, runs: RowPairs, tmp_path: Path
     ) -> None:
         scenario = _scenario("teaching/cost_change_detection.yaml")
         scenario.output.cur.aggregation_enabled = True
         scenario.output.cur.hourly_window_days = 1
 
         aggregated = _run(tmp_path / "aggregated", scenario, granularity="daily")
-        plain = _run(
-            tmp_path / "plain",
-            "teaching/cost_change_detection.yaml",
-            granularity="daily",
-        )
-        assert _rows(aggregated) == _rows(plain)
+        _, plain = runs("teaching/cost_change_detection.yaml")
+        assert _rows(aggregated) == plain

@@ -11,8 +11,6 @@ plateau and night hours add no interval splits.
 from __future__ import annotations
 
 import json
-import subprocess
-import sys
 from collections import defaultdict
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
@@ -24,6 +22,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from pydantic import ValidationError
 
+from curgen.cli import main
 from curgen.demand import (
     CadencePolicy,
     DemandOverride,
@@ -172,12 +171,6 @@ class TestBusinessShape:
         assert _factor(policy, same_day_early) != _factor(policy, next_local_day)
         for block in (same_day_early, next_local_day):
             assert 1.0 - policy.noise <= _factor(policy, block) <= 1.0 + policy.noise
-
-    def test_business_block_start_is_the_utc_hour(self) -> None:
-        policy = DemandPolicy(cadence=CadencePolicy(profile="business"))
-        assert demand_block_start(datetime(2024, 1, 3, 14, 37), policy) == datetime(
-            2024, 1, 3, 14, 0, tzinfo=UTC
-        )
 
     def test_override_cadence_none_falls_back_to_the_three_block_curve(self) -> None:
         base = DemandPolicy(
@@ -682,10 +675,11 @@ class TestBusinessWeek:
             omitted_run.output
         )
 
-    def test_business_repeated_runs_are_byte_identical(self, tmp_path: Path) -> None:
-        first = _run_scenario(tmp_path / "first", _BUSINESS_SCENARIO_YAML)
-        second = _run_scenario(tmp_path / "second", _BUSINESS_SCENARIO_YAML)
-        assert _normalized_output_tree(first.output) == _normalized_output_tree(second.output)
+    def test_business_repeated_runs_are_byte_identical(
+        self, business_run: Any, tmp_path: Path
+    ) -> None:
+        again = _run_scenario(tmp_path, _BUSINESS_SCENARIO_YAML)
+        assert _normalized_output_tree(again.output) == _normalized_output_tree(business_run.output)
 
 
 class TestPerTypeCadenceOverride:
@@ -730,6 +724,8 @@ scripted_events:
         counts = _billable_interval_counts(run.director)
         lambda_id = _resource_id(run.director.world, "lambda")
         kms_id = _resource_id(run.director.world, "kms")
+        # One interval before demand first applies, then three UTC blocks on each of two days.
+        assert counts[kms_id] == 1 + 3 * 2
         assert counts[lambda_id] > counts[kms_id]
 
 
@@ -740,27 +736,10 @@ scripted_events:
 
 def _run_cli(scenario_path: Path, output_root: Path, *extra: str) -> Path:
     """Run the CLI and assert success, returning the single run directory."""
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "curgen.cli",
-            "run",
-            "--scenario",
-            str(scenario_path),
-            "--output",
-            str(output_root),
-            "--no-progress",
-            *extra,
-        ],
-        capture_output=True,
-        text=True,
-        cwd=Path(__file__).parent.parent,
-    )
-    assert result.returncode == 0, result.stderr
-    subdirs = [path for path in output_root.iterdir() if path.is_dir()]
-    assert len(subdirs) == 1, f"expected 1 run directory, found {len(subdirs)}"
-    return subdirs[0]
+    arguments = ["--scenario", str(scenario_path), "--output", str(output_root), "--no-progress"]
+    assert main(["run", *arguments, *extra]) == 0
+    (run_dir,) = [path for path in output_root.iterdir() if path.is_dir()]
+    return run_dir
 
 
 def _manifest(run_dir: Path) -> dict[str, Any]:

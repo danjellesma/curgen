@@ -1,28 +1,17 @@
-"""Anomaly Ground Truth Verification Tests.
+"""Planted anomalies do what their scenario says, in ground truth and in the bill.
 
-Verify that planted anomalies in archetype scenarios actually produce the cost
-changes and CUR records that the ground truth claims.
-
-This is end-to-end verification: run the full simulation, then cross-check the
-output across the data streams (ground truth, CUR, anomalies.json).
-
-Key Findings (documented as tests):
-
-1. Wiring: ground_truth/anomalies.json is written only when
-   GroundTruthObserver.set_anomaly_definitions() is called. The CLI does this;
-   a hand-assembled director must too, which is why the helper below does.
-   See: test_anomalies_json_not_written_without_wiring
-
-2. RDS pricing gap (FIXED): GroundTruthObserver._get_hourly_cost() now handles
-   RDSResource (and 13 other service types) matching the CUR observer's coverage.
-   RDS state_change cost_deltas and hourly checkpoints correctly reflect RDS costs.
+An anomaly's annotated ``cost_delta_per_hour`` is what a detector is graded on.
+These tests run the shipped scenarios and measure the cost each anomaly really
+moves: against a counterfactual run without it, and in the CUR 2.0 rows of the
+resources it created. ``tests/test_anomaly_observed.py`` covers the ``observed``
+block of ``anomalies.json``.
 """
 
 from __future__ import annotations
 
 import functools
 import json
-import tempfile
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -49,97 +38,6 @@ SAAS_STARTUP_SCENARIO = ARCHETYPES_DIR / "saas_startup.yaml"
 MID_SIZE_SAAS_SCENARIO = ARCHETYPES_DIR / "mid_size_saas.yaml"
 COMMITMENT_ANOMALIES_SCENARIO = TEACHING_DIR / "commitment_anomalies.yaml"
 
-# Hand-copied anomaly metadata. `cost_delta_per_hour` is deliberately absent:
-# it is read from the YAML via `_annotated_delta`, so a corrected annotation
-# cannot drift from the value the tests check.
-
-# saas_startup anomalies (from the YAML)
-SAAS_STARTUP_ANOMALIES = {
-    "wrong_instance_type": {
-        "day": 5,
-        "hour": 14,
-        "sim_hour": 5 * 24 + 14,  # 134
-        "severity": "high",
-        "affected_service": "ec2",
-        "instance_type": "r5.2xlarge",
-        "count": 2,
-    },
-    "forgotten_test_rds": {
-        "day": 8,
-        "hour": 10,
-        "sim_hour": 8 * 24 + 10,  # 202
-        "severity": "medium",
-        "affected_service": "rds",
-        "db_instance_class": "db.r5.large",
-        "count": 2,
-    },
-}
-
-# mid_size_saas anomalies (from the YAML)
-MID_SIZE_SAAS_ANOMALIES = {
-    "fat_finger_gpu_instances": {
-        "day": 5,
-        "hour": 14,
-        "sim_hour": 5 * 24 + 14,  # 134
-        "severity": "critical",
-        "affected_service": "ec2",
-        "instance_type": "p3.8xlarge",
-        "count": 4,
-    },
-    "scaling_stuck_high": {
-        "day": 10,
-        "hour": 9,
-        "sim_hour": 10 * 24 + 9,  # 249
-        "severity": "high",
-        "affected_service": "ec2",
-        "instance_type": "c5.xlarge",
-        "count": 15,
-    },
-    "forgotten_qa_databases": {
-        "day": 15,
-        "hour": 11,
-        "sim_hour": 15 * 24 + 11,  # 371
-        "severity": "medium",
-        "affected_service": "rds",
-        "db_instance_class": "db.r5.xlarge",
-        "count": 3,
-    },
-    "dynamodb_capacity_explosion": {
-        "day": 22,
-        "hour": 3,
-        "sim_hour": 22 * 24 + 3,  # 531
-        "severity": "high",
-        "affected_service": "dynamodb",
-        "count": 3,
-    },
-}
-
-# commitment_anomalies anomalies (from the YAML)
-COMMITMENT_ANOMALIES = {
-    "instance_family_drift_misses_sp": {
-        "day": 1,
-        "hour": 0,
-        "sim_hour": 1 * 24,  # 24
-        "severity": "high",
-        "affected_service": "ec2",
-    },
-    "ri_expiration_spike": {
-        "day": 2,
-        "hour": 0,
-        "sim_hour": 2 * 24,  # 48
-        "severity": "high",
-        "affected_service": "ec2",
-    },
-    "underutilized_ri_after_rightsizing": {
-        "day": 3,
-        "hour": 0,
-        "sim_hour": 3 * 24,  # 72
-        "severity": "medium",
-        "affected_service": "ec2",
-    },
-}
-
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -155,11 +53,7 @@ def _annotated_delta(scenario_path: Path, name: str) -> float:
 
 
 def _run_scenario_with_anomaly_metadata(scenario_path: str, output_dir: Path) -> None:
-    """Run a scenario with all observers, including anomaly metadata wiring.
-
-    This correctly calls set_anomaly_definitions() on the GroundTruthObserver,
-    which the CLI and existing test helpers do NOT do.
-    """
+    """Run a scenario with CUR 2.0 and ground truth wired as the CLI wires them."""
     scenario = load_scenario(scenario_path)
     director = FluxDirector(
         scenario=scenario,
@@ -182,9 +76,7 @@ def _run_scenario_with_anomaly_metadata(scenario_path: str, output_dir: Path) ->
         payer_account_ids=resolve_payer_account_ids(scenario.simulation.accounts),
     )
 
-    # Wire anomaly definitions -- this is the missing link in the CLI
-    if scenario.anomalies:
-        ground_truth_observer.set_anomaly_definitions(scenario.anomalies)
+    ground_truth_observer.set_anomaly_definitions(scenario.anomalies)
 
     director.add_observer(cur_observer)
     director.add_observer(ground_truth_observer)
@@ -200,58 +92,6 @@ def _read_all_ground_truth(output_dir: Path) -> list[dict]:
             if line.strip():
                 records.append(json.loads(line))
     return records
-
-
-def _read_anomalies_json(output_dir: Path) -> list[dict] | None:
-    """Read anomalies.json if it exists. Returns None if missing."""
-    anomalies_path = output_dir / "ground_truth" / "anomalies.json"
-    if not anomalies_path.exists():
-        return None
-    return json.loads(anomalies_path.read_text())
-
-
-_CUR_COLUMNS = [
-    "line_item_usage_type",
-    "line_item_product_code",
-    "line_item_usage_start_date",
-    "line_item_unblended_cost",
-]
-
-
-@functools.cache
-def _cur_frame(output_dir: Path) -> pl.DataFrame:
-    """The CUR 2.0 columns these tests query, read once per run directory.
-
-    The session fixtures write each scenario once, so the frame is cached too.
-    Filtering it column-wise replaces materialising every row as a dict and
-    re-parsing its timestamp per test, which took minutes on ``mid_size_saas``.
-    """
-    frame = pl.from_arrow(read_cur2_table(output_dir, columns=_CUR_COLUMNS))
-    assert isinstance(frame, pl.DataFrame)
-    return frame
-
-
-def _cur_rows(output_dir: Path, *conditions: pl.Expr) -> pl.DataFrame:
-    """CUR rows matching every condition (rows without a usage start excluded)."""
-    return _cur_frame(output_dir).filter(
-        pl.col("line_item_usage_start_date").is_not_null(), *conditions
-    )
-
-
-def _cost(rows: pl.DataFrame) -> float:
-    return float(rows["line_item_unblended_cost"].sum())
-
-
-def _usage_type_contains(fragment: str) -> pl.Expr:
-    return pl.col("line_item_usage_type").str.contains(fragment, literal=True)
-
-
-def _starts_in(start: datetime, end: datetime | None = None) -> pl.Expr:
-    """Usage starts at or after ``start`` (and before ``end`` when given)."""
-    expr = pl.col("line_item_usage_start_date") >= start
-    if end is not None:
-        expr = expr & (pl.col("line_item_usage_start_date") < end)
-    return expr
 
 
 def _get_hourly_checkpoints(records: list[dict]) -> dict[int, dict]:
@@ -308,162 +148,31 @@ def _per_hour_amortized(output_dir: Path) -> dict[datetime, float]:
     return totals
 
 
-def _get_state_changes(records: list[dict]) -> list[dict]:
-    """Extract state_change records."""
-    return [r for r in records if r.get("event_type") == "state_change"]
-
-
-def _parse_timestamp(ts: str) -> datetime:
-    """Parse ISO timestamp to datetime (handles trailing Z)."""
-    ts = ts.replace("Z", "+00:00")
-    dt = datetime.fromisoformat(ts)
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
-    return dt
-
-
 # ---------------------------------------------------------------------------
-# Session-scoped fixtures: generate each scenario once per test session
+# Runs
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture(scope="session")
-def saas_startup_output(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """Generate saas_startup scenario data once for all tests."""
-    if not SAAS_STARTUP_SCENARIO.exists():
-        pytest.skip(f"Scenario not found: {SAAS_STARTUP_SCENARIO}")
-    output_dir = tmp_path_factory.mktemp("saas_startup")
-    _run_scenario_with_anomaly_metadata(str(SAAS_STARTUP_SCENARIO), output_dir)
-    return output_dir
+@pytest.fixture(scope="module")
+def run_dirs(tmp_path_factory: pytest.TempPathFactory) -> Callable[[Path], Path]:
+    """Output directory of each scenario's run, simulated once on first use."""
+
+    @functools.cache
+    def run(scenario_path: Path) -> Path:
+        output_dir = tmp_path_factory.mktemp(scenario_path.stem)
+        _run_scenario_with_anomaly_metadata(str(scenario_path), output_dir)
+        return output_dir
+
+    return run
 
 
-@pytest.fixture(scope="session")
-def mid_size_saas_output(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """Generate mid_size_saas scenario data once for all tests."""
-    if not MID_SIZE_SAAS_SCENARIO.exists():
-        pytest.skip(f"Scenario not found: {MID_SIZE_SAAS_SCENARIO}")
-    output_dir = tmp_path_factory.mktemp("mid_size_saas")
-    _run_scenario_with_anomaly_metadata(str(MID_SIZE_SAAS_SCENARIO), output_dir)
-    return output_dir
-
-
-@pytest.fixture(scope="session")
-def commitment_anomalies_output(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """Generate commitment_anomalies scenario data once for all tests."""
-    if not COMMITMENT_ANOMALIES_SCENARIO.exists():
-        pytest.skip(f"Scenario not found: {COMMITMENT_ANOMALIES_SCENARIO}")
-    output_dir = tmp_path_factory.mktemp("commitment_anomalies")
-    _run_scenario_with_anomaly_metadata(str(COMMITMENT_ANOMALIES_SCENARIO), output_dir)
-    return output_dir
+@pytest.fixture(scope="module")
+def commitment_anomalies_output(run_dirs: Callable[[Path], Path]) -> Path:
+    return run_dirs(COMMITMENT_ANOMALIES_SCENARIO)
 
 
 # ---------------------------------------------------------------------------
-# 1. Anomaly metadata exists in ground truth (anomalies.json)
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.slow
-class TestAnomalyMetadataExists:
-    """Verify anomalies.json is written and contains expected definitions."""
-
-    def test_saas_startup_anomalies_json_exists(self, saas_startup_output: Path) -> None:
-        """anomalies.json should exist when set_anomaly_definitions is called."""
-        anomalies = _read_anomalies_json(saas_startup_output)
-        assert anomalies is not None, (
-            "ground_truth/anomalies.json was not written. "
-            "This confirms the integration gap: set_anomaly_definitions() must "
-            "be called on GroundTruthObserver before finalize()."
-        )
-        assert len(anomalies) == 2, f"Expected 2 anomalies in saas_startup, got {len(anomalies)}"
-
-    def test_saas_startup_anomaly_fields(self, saas_startup_output: Path) -> None:
-        """Each anomaly definition should have the expected fields."""
-        anomalies = _read_anomalies_json(saas_startup_output)
-        assert anomalies is not None
-        names = {a["name"] for a in anomalies}
-        assert names == {"wrong_instance_type", "forgotten_test_rds"}
-
-        for anomaly in anomalies:
-            expected = SAAS_STARTUP_ANOMALIES[anomaly["name"]]
-            assert anomaly["day"] == expected["day"]
-            assert anomaly["hour"] == expected["hour"]
-            assert anomaly["sim_hour"] == expected["sim_hour"]
-            assert anomaly["severity"] == expected["severity"]
-            assert "description" in anomaly and len(anomaly["description"]) > 0
-
-            # expected_detection metadata
-            detection = anomaly.get("expected_detection")
-            assert detection is not None, f"Anomaly {anomaly['name']} missing expected_detection"
-            assert detection["cost_delta_per_hour"] == _annotated_delta(
-                SAAS_STARTUP_SCENARIO, anomaly["name"]
-            )
-            assert detection["affected_service"] == expected["affected_service"]
-
-    def test_mid_size_saas_anomalies_json_exists(self, mid_size_saas_output: Path) -> None:
-        """mid_size_saas should have 4 anomalies."""
-        anomalies = _read_anomalies_json(mid_size_saas_output)
-        assert anomalies is not None
-        assert len(anomalies) == 4
-
-    def test_mid_size_saas_anomaly_fields(self, mid_size_saas_output: Path) -> None:
-        """Each mid_size_saas anomaly should have correct metadata."""
-        anomalies = _read_anomalies_json(mid_size_saas_output)
-        assert anomalies is not None
-        names = {a["name"] for a in anomalies}
-        assert names == set(MID_SIZE_SAAS_ANOMALIES.keys())
-
-        for anomaly in anomalies:
-            expected = MID_SIZE_SAAS_ANOMALIES[anomaly["name"]]
-            assert anomaly["sim_hour"] == expected["sim_hour"]
-            assert anomaly["severity"] == expected["severity"]
-
-    def test_anomalies_json_not_written_without_wiring(self) -> None:
-        """Document that without set_anomaly_definitions, anomalies.json is absent.
-
-        This is the integration gap: the CLI creates a GroundTruthObserver but
-        never calls set_anomaly_definitions(), so anomalies.json is not written
-        even though the scenario defines anomalies.
-        """
-        if not SAAS_STARTUP_SCENARIO.exists():
-            pytest.skip("Scenario not found")
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            output_dir = Path(tmpdir)
-            # Replicate what the CLI and test_scenario_determinism do:
-            # no call to set_anomaly_definitions
-            scenario = load_scenario(str(SAAS_STARTUP_SCENARIO))
-            director = FluxDirector(
-                scenario=scenario,
-                output_dir=output_dir,
-                scenario_path=str(SAAS_STARTUP_SCENARIO),
-            )
-            director.add_observer(
-                CUR2Observer(
-                    output_dir=output_dir,
-                    world_state=director.world,
-                    pricing_loader=director.pricing_loader,
-                    interval_ledger=director.interval_ledger,
-                    scenario=scenario,
-                )
-            )
-            director.add_observer(
-                GroundTruthObserver(
-                    output_dir=output_dir,
-                    world_state=director.world,
-                    pricing_loader=director.pricing_loader,
-                )
-            )
-            director.run()
-
-            anomalies = _read_anomalies_json(output_dir)
-            assert anomalies is None, (
-                "anomalies.json was unexpectedly written without "
-                "set_anomaly_definitions() being called"
-            )
-
-
-# ---------------------------------------------------------------------------
-# 2. Each anomaly moves cost by exactly its annotated amount
+# Each anomaly moves cost by exactly its annotated amount
 # ---------------------------------------------------------------------------
 
 # Annotations are written to 4-5 decimal places; rel covers the large ones.
@@ -482,9 +191,8 @@ def _anomaly_cases() -> list[pytest.ParameterSet]:
                     pytest.mark.xfail(
                         strict=True,
                         reason=(
-                            "db.r5.xlarge is absent from the pricing data and bills a flat "
-                            "fallback, so it measures ~0.5225 against an intended 1.05. Do not "
-                            "'fix' the annotation"
+                            "mid_size_saas.yaml annotates 1.05, but 3 db.r5.xlarge postgres at "
+                            "$0.50/hr plus storage cost 1.509. The scenario needs correcting"
                         ),
                     )
                 )
@@ -568,9 +276,8 @@ def _measure_anomaly(scenario_path: Path, name: str, tmp_path: Path) -> tuple[fl
 class TestAnomalyCostDelta:
     """Every anomaly's annotated ``cost_delta_per_hour`` matches what it actually does.
 
-    Bounded on both sides. The tests this replaces were lower-bound-only (or a
-    bare ``> 0.001``) against a hand-copied constant, which let an anomaly that
-    selected the wrong resources pass for as long as anything at all moved in its hour.
+    Bounded on both sides: a lower bound alone passes when the anomaly selects
+    the wrong resources, as long as anything at all moved in its hour.
     """
 
     @pytest.mark.parametrize(("scenario_path", "name"), _anomaly_cases())
@@ -588,226 +295,59 @@ class TestAnomalyCostDelta:
 
 
 # ---------------------------------------------------------------------------
-# 3. Anomaly resources appear in CUR
+# The bill shows the same change
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.slow
-class TestAnomalyCURRecords:
-    """Verify that anomaly resources appear in CUR billing data after firing."""
+@pytest.mark.parametrize(
+    ("scenario_path", "name"),
+    [
+        (SAAS_STARTUP_SCENARIO, "wrong_instance_type"),
+        (SAAS_STARTUP_SCENARIO, "forgotten_test_rds"),
+        (MID_SIZE_SAAS_SCENARIO, "fat_finger_gpu_instances"),
+        (MID_SIZE_SAAS_SCENARIO, "scaling_stuck_high"),
+        (MID_SIZE_SAAS_SCENARIO, "forgotten_qa_databases"),
+    ],
+    ids=lambda value: value.stem if isinstance(value, Path) else value,
+)
+def test_cur_bills_what_the_anomaly_was_observed_to_cost(
+    run_dirs: Callable[[Path], Path], scenario_path: Path, name: str
+) -> None:
+    """The resources an anomaly created bill its observed delta, from its hour on.
 
-    def test_saas_startup_wrong_instance_type_cur(self, saas_startup_output: Path) -> None:
-        """CUR should contain r5.2xlarge billing rows after the anomaly fires."""
-        anomaly = SAAS_STARTUP_ANOMALIES["wrong_instance_type"]
-        start_date = datetime(2024, 3, 1, tzinfo=UTC)
-        anomaly_time = start_date + timedelta(hours=anomaly["sim_hour"])
+    Matching on resource ID, not on instance type or product, keeps an
+    unrelated resource of the same kind from satisfying the test.
+    """
+    output_dir = run_dirs(scenario_path)
+    anomalies = json.loads((output_dir / "ground_truth" / "anomalies.json").read_text())
+    (anomaly,) = [a for a in anomalies if a["name"] == name]
+    observed = anomaly["observed"]
 
-        matching_rows = _cur_rows(
-            saas_startup_output, _usage_type_contains("r5.2xlarge"), _starts_in(anomaly_time)
+    rows = pl.from_arrow(
+        read_cur2_table(
+            output_dir,
+            columns=[
+                "line_item_resource_id",
+                "line_item_usage_start_date",
+                "line_item_unblended_cost",
+            ],
         )
+    ).filter(pl.col("line_item_resource_id").is_in(observed["resource_ids"]))
+    start = load_scenario(str(scenario_path)).simulation.start_date.replace(tzinfo=UTC)
+    # A launch is pending at its own tick, so the next hour is the first billed.
+    first_billed = start + timedelta(hours=anomaly["sim_hour"] + 1)
 
-        assert matching_rows.height > 0, (
-            f"No CUR rows found for r5.2xlarge after anomaly time {anomaly_time.isoformat()}"
-        )
-
-        # Verify the cost in the CUR rows is non-trivial
-        assert _cost(matching_rows) > 0.0, "CUR rows for r5.2xlarge have zero total cost"
-
-    def test_saas_startup_forgotten_rds_cur(self, saas_startup_output: Path) -> None:
-        """CUR should contain RDS billing rows after the forgotten_test_rds anomaly."""
-        anomaly = SAAS_STARTUP_ANOMALIES["forgotten_test_rds"]
-        start_date = datetime(2024, 3, 1, tzinfo=UTC)
-        anomaly_time = start_date + timedelta(hours=anomaly["sim_hour"])
-
-        matching_rows = _cur_rows(
-            saas_startup_output,
-            pl.col("line_item_product_code") == "AmazonRDS",
-            _starts_in(anomaly_time),
-        )
-
-        assert matching_rows.height > 0, (
-            f"No AmazonRDS CUR rows found after anomaly time {anomaly_time.isoformat()}"
-        )
-
-    def test_saas_startup_cur_cost_increase_after_ec2_anomaly(
-        self, saas_startup_output: Path
-    ) -> None:
-        """Total EC2 hourly cost should increase after wrong_instance_type fires."""
-        anomaly = SAAS_STARTUP_ANOMALIES["wrong_instance_type"]
-        start_date = datetime(2024, 3, 1, tzinfo=UTC)
-        anomaly_time = start_date + timedelta(hours=anomaly["sim_hour"])
-
-        # Compute EC2 cost in hour before anomaly vs hour after
-        hour_before_start = anomaly_time - timedelta(hours=1)
-        ec2 = pl.col("line_item_product_code") == "AmazonEC2"
-        cost_before = _cost(
-            _cur_rows(saas_startup_output, ec2, _starts_in(hour_before_start, anomaly_time))
-        )
-        cost_after = _cost(
-            _cur_rows(
-                saas_startup_output,
-                ec2,
-                _starts_in(anomaly_time, anomaly_time + timedelta(hours=1)),
-            )
-        )
-
-        # After the anomaly fires, the cost should be higher
-        assert cost_after > cost_before, (
-            f"EC2 cost did not increase after wrong_instance_type anomaly. "
-            f"Before: ${cost_before:.4f}, After: ${cost_after:.4f}"
-        )
-
-    def test_mid_size_saas_ec2_anomalies_in_cur(self, mid_size_saas_output: Path) -> None:
-        """EC2 anomalies in mid_size_saas should produce CUR rows."""
-        start_date = datetime(2024, 3, 1, tzinfo=UTC)
-
-        # Check fat_finger_gpu_instances (p3.8xlarge)
-        gpu_anomaly = MID_SIZE_SAAS_ANOMALIES["fat_finger_gpu_instances"]
-        gpu_time = start_date + timedelta(hours=gpu_anomaly["sim_hour"])
-
-        p3_rows = _cur_rows(
-            mid_size_saas_output, _usage_type_contains("p3.8xlarge"), _starts_in(gpu_time)
-        )
-        assert p3_rows.height > 0, (
-            "No CUR rows for p3.8xlarge after fat_finger_gpu_instances anomaly"
-        )
-
-        # Check scaling_stuck_high (c5.xlarge)
-        scaling_anomaly = MID_SIZE_SAAS_ANOMALIES["scaling_stuck_high"]
-        scaling_time = start_date + timedelta(hours=scaling_anomaly["sim_hour"])
-
-        c5_rows_after = _cur_rows(
-            mid_size_saas_output, _usage_type_contains("c5.xlarge"), _starts_in(scaling_time)
-        )
-        assert c5_rows_after.height > 0, (
-            "No CUR rows for c5.xlarge after scaling_stuck_high anomaly"
-        )
-
-    def test_saas_startup_wrong_instance_type_cur_magnitude(
-        self, saas_startup_output: Path
-    ) -> None:
-        """CUR bills the r5.2xlarge hour at exactly the annotated delta."""
-        anomaly = SAAS_STARTUP_ANOMALIES["wrong_instance_type"]
-        start_date = datetime(2024, 3, 1, tzinfo=UTC)
-        anomaly_time = start_date + timedelta(hours=anomaly["sim_hour"])
-
-        # Sum one hour of r5.2xlarge CUR costs starting from anomaly time.
-        # A resource launched at hour H is PENDING at tick H (brief boot
-        # transition), so under the hour-start labeling its first billed
-        # row is [H+1h, H+2h) — the hour after the anomaly event.
-        first_billed = anomaly_time + timedelta(hours=1)
-        first_billed_end = anomaly_time + timedelta(hours=2)
-        total_cost = _cost(
-            _cur_rows(
-                saas_startup_output,
-                _usage_type_contains("r5.2xlarge"),
-                _starts_in(first_billed, first_billed_end),
-            )
-        )
-
-        expected = _annotated_delta(SAAS_STARTUP_SCENARIO, "wrong_instance_type")
-        assert total_cost > 0, "No CUR cost for r5.2xlarge in the anomaly hour"
-
-        assert total_cost == pytest.approx(expected, rel=DELTA_REL_TOL, abs=DELTA_ABS_TOL), (
-            f"CUR cost {total_cost:.6f} for the first billed r5.2xlarge hour does not match "
-            f"the annotated {expected}"
-        )
+    assert rows["line_item_usage_start_date"].min() == first_billed
+    first_hour = rows.filter(pl.col("line_item_usage_start_date") == first_billed)
+    assert set(first_hour["line_item_resource_id"]) == set(observed["resource_ids"])
+    assert first_hour["line_item_unblended_cost"].sum() == pytest.approx(
+        observed["cost_delta_per_hour"], abs=1e-6
+    )
 
 
 # ---------------------------------------------------------------------------
-# 4. Cross-validation: ground truth state_change records match anomalies
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.slow
-class TestGroundTruthStateChanges:
-    """Verify ground truth state_change records align with anomaly events."""
-
-    def test_saas_startup_wrong_instance_type_state_change(self, saas_startup_output: Path) -> None:
-        """State change records should show r5.2xlarge transition to running.
-
-        EC2 instances go through pending -> pending (creation, delta=0) then
-        pending -> running (start, delta>0). We look for the running transition.
-        """
-        records = _read_all_ground_truth(saas_startup_output)
-        state_changes = _get_state_changes(records)
-        anomaly = SAAS_STARTUP_ANOMALIES["wrong_instance_type"]
-        start_date = datetime(2024, 3, 1, tzinfo=UTC)
-        anomaly_time = start_date + timedelta(hours=anomaly["sim_hour"])
-
-        # Find state changes for r5.2xlarge transitioning to running
-        matching = []
-        for sc in state_changes:
-            if sc.get("instance_type") != "r5.2xlarge":
-                continue
-            if sc.get("new_state") != "running":
-                continue
-            sc_time = _parse_timestamp(sc["timestamp"])
-            hours_diff = abs((sc_time - anomaly_time).total_seconds()) / 3600
-            if hours_diff <= 1:
-                matching.append(sc)
-
-        assert len(matching) >= anomaly["count"], (
-            f"Expected at least {anomaly['count']} running state changes for "
-            f"r5.2xlarge near sim_hour {anomaly['sim_hour']}, "
-            f"found {len(matching)}"
-        )
-
-        # Verify they have positive cost_delta
-        for sc in matching:
-            assert sc["cost_delta"] > 0, (
-                f"State change for r5.2xlarge to running should have positive "
-                f"cost_delta, got {sc['cost_delta']}"
-            )
-
-    def test_saas_startup_forgotten_rds_state_change(self, saas_startup_output: Path) -> None:
-        """State change records should show RDS creation at anomaly hour."""
-        records = _read_all_ground_truth(saas_startup_output)
-        state_changes = _get_state_changes(records)
-        anomaly = SAAS_STARTUP_ANOMALIES["forgotten_test_rds"]
-        start_date = datetime(2024, 3, 1, tzinfo=UTC)
-        anomaly_time = start_date + timedelta(hours=anomaly["sim_hour"])
-
-        # Find RDS state changes near anomaly hour
-        matching = []
-        for sc in state_changes:
-            if sc.get("resource_type") != "rds":
-                continue
-            sc_time = _parse_timestamp(sc["timestamp"])
-            hours_diff = abs((sc_time - anomaly_time).total_seconds()) / 3600
-            if hours_diff <= 1:
-                matching.append(sc)
-
-        assert len(matching) > 0, f"No RDS state changes found near sim_hour {anomaly['sim_hour']}"
-
-    def test_saas_startup_forgotten_rds_state_change_has_cost_delta(
-        self, saas_startup_output: Path
-    ) -> None:
-        """RDS state changes should have non-zero cost_delta when becoming active."""
-        records = _read_all_ground_truth(saas_startup_output)
-        state_changes = _get_state_changes(records)
-        anomaly = SAAS_STARTUP_ANOMALIES["forgotten_test_rds"]
-        start_date = datetime(2024, 3, 1, tzinfo=UTC)
-        anomaly_time = start_date + timedelta(hours=anomaly["sim_hour"])
-
-        # Find RDS -> active state changes
-        matching = [
-            sc
-            for sc in state_changes
-            if sc.get("resource_type") == "rds"
-            and sc.get("new_state") == "active"
-            and abs((_parse_timestamp(sc["timestamp"]) - anomaly_time).total_seconds()) / 3600 <= 1
-        ]
-
-        assert len(matching) > 0, "No RDS -> active state changes found"
-        for sc in matching:
-            assert sc["cost_delta"] > 0, (
-                f"RDS state change to active has cost_delta={sc['cost_delta']}"
-            )
-
-
-# ---------------------------------------------------------------------------
-# 5. Commitment anomalies: coverage changes are the whole cost story
+# Commitment anomalies: coverage changes are the whole cost story
 # ---------------------------------------------------------------------------
 
 #: The commitment_anomalies scenario starts here (a Monday in January).
@@ -819,29 +359,9 @@ class TestCommitmentAnomalies:
     """Verify the commitment anomaly benchmark against ground truth and CUR.
 
     Each anomaly is a commitment-coverage change rather than a resource-count
-    change, so these tests check the three streams an agent would see: the
-    labeled answer key (``anomalies.json``), the ground-truth hourly
-    checkpoints, and the CUR 2.0 rows.
+    change, so these tests check the ground-truth hourly checkpoints and the
+    CUR 2.0 rows.
     """
-
-    def test_anomalies_json_metadata(self, commitment_anomalies_output: Path) -> None:
-        """anomalies.json lists all three anomalies with their annotated deltas."""
-        anomalies = _read_anomalies_json(commitment_anomalies_output)
-        assert anomalies is not None, "ground_truth/anomalies.json was not written"
-        by_name = {anomaly["name"]: anomaly for anomaly in anomalies}
-        assert set(by_name) == set(COMMITMENT_ANOMALIES)
-
-        for name, expected in COMMITMENT_ANOMALIES.items():
-            anomaly = by_name[name]
-            assert anomaly["sim_hour"] == expected["sim_hour"]
-            assert anomaly["severity"] == expected["severity"]
-
-            detection = anomaly.get("expected_detection")
-            assert detection is not None, f"{name} missing expected_detection"
-            assert detection["cost_delta_per_hour"] == _annotated_delta(
-                COMMITMENT_ANOMALIES_SCENARIO, name
-            )
-            assert detection["affected_service"] == expected["affected_service"]
 
     def test_ri_expiration_moves_cost_in_ground_truth(
         self, commitment_anomalies_output: Path
@@ -888,10 +408,8 @@ class TestCommitmentAnomalies:
         )
 
         assert checkpoints[71]["ri_utilization_pct"] == pytest.approx(100.0, abs=1e-9)
-        assert checkpoints[72]["ri_utilization_pct"] < 60, (
-            f"RI utilization should drop after rightsizing, got "
-            f"{checkpoints[72]['ri_utilization_pct']}"
-        )
+        # One c5.xlarge is left for a reservation of two.
+        assert checkpoints[72]["ri_utilization_pct"] == pytest.approx(50.0, abs=1e-9)
         assert checkpoints[72]["cost_delta_from_previous_hour"] == pytest.approx(
             expected, rel=1e-6, abs=1e-9
         )

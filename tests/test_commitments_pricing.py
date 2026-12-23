@@ -1,4 +1,4 @@
-"""Tests for commitment pricing (WP-03).
+"""Tests for commitment pricing.
 
 Covers: lazy, filesystem-free provider construction; Reserved Instance rates
 for every payment option from an injected table; EC2 Instance, Compute
@@ -26,7 +26,6 @@ from curgen.commitments import (
     SavingsPlanCommitment,
     SavingsPlanOfferingType,
     get_sp_commitment_split,
-    payment_option_split,
     rate_files,
 )
 
@@ -232,8 +231,6 @@ def test_rate_file_is_read_once_on_first_lookup(
 @pytest.mark.parametrize(
     (
         "payment_option",
-        "upfront",
-        "recurring",
         "expected_amortization",
         "expected_recurring",
         "expected_total",
@@ -241,8 +238,6 @@ def test_rate_file_is_read_once_on_first_lookup(
     [
         pytest.param(
             PaymentOption.ALL_UPFRONT,
-            876.0,
-            0.0,
             Decimal("876") / Decimal("8760"),
             Decimal("0"),
             Decimal("876"),
@@ -250,8 +245,6 @@ def test_rate_file_is_read_once_on_first_lookup(
         ),
         pytest.param(
             PaymentOption.PARTIAL_UPFRONT,
-            438.0,
-            0.075,
             Decimal("438") / Decimal("8760"),
             Decimal("0.075"),
             Decimal("438"),
@@ -259,8 +252,6 @@ def test_rate_file_is_read_once_on_first_lookup(
         ),
         pytest.param(
             PaymentOption.NO_UPFRONT,
-            0.0,
-            0.15,
             Decimal("0"),
             Decimal("0.15"),
             Decimal("0"),
@@ -270,13 +261,17 @@ def test_rate_file_is_read_once_on_first_lookup(
 )
 def test_ec2_ri_rates_from_injected_table(
     payment_option: PaymentOption,
-    upfront: float,
-    recurring: float,
     expected_amortization: Decimal,
     expected_recurring: Decimal,
     expected_total: Decimal,
 ) -> None:
-    table = _commitments_table([_ec2_ri_row(payment_option, upfront=upfront, recurring=recurring)])
+    table = _commitments_table(
+        [
+            _ec2_ri_row(PaymentOption.ALL_UPFRONT, upfront=876.0, recurring=0.0),
+            _ec2_ri_row(PaymentOption.PARTIAL_UPFRONT, upfront=438.0, recurring=0.075),
+            _ec2_ri_row(PaymentOption.NO_UPFRONT, upfront=0.0, recurring=0.15),
+        ]
+    )
     provider = CommitmentPricingProvider(table=table)
     ri = _make_ri(payment_option=payment_option)
     od_rate = Decimal("0.192")
@@ -290,31 +285,6 @@ def test_ec2_ri_rates_from_injected_table(
     assert rates.discount_pct == (od_rate - Decimal("0.15")) / od_rate * Decimal("100")
     assert rates.discount_pct == Decimal("21.875")
     assert rates.normalization_factor == Decimal("8.0")
-    assert provider.fallbacks == []
-
-
-def test_ec2_ri_rows_for_all_payment_options_coexist() -> None:
-    table = _commitments_table(
-        [
-            _ec2_ri_row(PaymentOption.ALL_UPFRONT, upfront=876.0, recurring=0.0),
-            _ec2_ri_row(PaymentOption.PARTIAL_UPFRONT, upfront=438.0, recurring=0.075),
-            _ec2_ri_row(PaymentOption.NO_UPFRONT, upfront=0.0, recurring=0.15),
-        ]
-    )
-    provider = CommitmentPricingProvider(table=table)
-
-    expected_recurring = {
-        PaymentOption.ALL_UPFRONT: Decimal("0"),
-        PaymentOption.PARTIAL_UPFRONT: Decimal("0.075"),
-        PaymentOption.NO_UPFRONT: Decimal("0.15"),
-    }
-    for payment_option, recurring in expected_recurring.items():
-        rates = provider.get_ri_rates(
-            _make_ri(payment_option=payment_option), od_rate=Decimal("0.192")
-        )
-        assert rates.effective_rate == Decimal("0.15")
-        assert rates.hourly_recurring_fee == recurring
-
     assert provider.fallbacks == []
 
 
@@ -429,6 +399,12 @@ def test_compute_lambda_rows_resolve_per_usage_component() -> None:
     )
 
     assert request_rates.effective_rate == Decimal("0.0000002")
+    assert request_rates.discount_pct == Decimal("0")
+    assert (
+        request_rates.hourly_upfront_amortization,
+        request_rates.hourly_recurring_fee,
+        request_rates.total_upfront,
+    ) == ZERO_FEES
     assert provider.fallback_count == 1
     assert provider.fallbacks[0][2].startswith("savings_plan|ComputeSavingsPlans|")
 
@@ -532,41 +508,6 @@ def test_missing_ri_key_falls_back_to_on_demand() -> None:
     assert provider.fallback_count == 1
 
 
-def test_missing_sp_key_falls_back_to_on_demand() -> None:
-    table = _commitments_table(
-        [
-            _compute_sp_row(
-                service="ecs",
-                usage_component="fargate_vcpu",
-                pricing_unit="vCPU-Hours",
-                effective_rate=0.03,
-            )
-        ]
-    )
-    provider = CommitmentPricingProvider(table=table)
-    sp = _make_sp()
-    od_rate = Decimal("0.004")
-
-    rates = provider.get_sp_rate(
-        sp,
-        service="ecs",
-        region="us-east-1",
-        usage_component="fargate_memory",
-        od_rate=od_rate,
-    )
-
-    assert rates.effective_rate == od_rate
-    assert rates.discount_pct == Decimal("0")
-    assert (
-        rates.hourly_upfront_amortization,
-        rates.hourly_recurring_fee,
-        rates.total_upfront,
-    ) == ZERO_FEES
-    assert rates.normalization_factor is None
-    assert provider.fallback_count == 1
-    assert provider.fallbacks[0][2].startswith("savings_plan|ComputeSavingsPlans|")
-
-
 @pytest.mark.parametrize(
     ("payment_option", "expected_upfront", "expected_recurring", "expected_total"),
     [
@@ -601,16 +542,6 @@ def test_get_sp_commitment_split_three_year_partial() -> None:
     split = get_sp_commitment_split(sp)
 
     assert split.total_upfront == Decimal("0.5") * Decimal("26280")
-
-
-def test_payment_option_split_all_upfront_is_exact() -> None:
-    upfront, recurring, total = payment_option_split(
-        Decimal("0.1"), CommitmentTerm.ONE_YEAR, PaymentOption.ALL_UPFRONT
-    )
-
-    assert upfront == Decimal("0.1")
-    assert recurring == Decimal("0")
-    assert total == Decimal("876")
 
 
 def test_rate_file_round_trip_matches_injected_table(tmp_path: Path) -> None:

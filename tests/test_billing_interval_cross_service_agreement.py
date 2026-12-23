@@ -1,27 +1,15 @@
-"""Cross-service agreement between is_billable(resource=...) and
-is_billable(key=extract_billing_key(...)).
+"""Which states bill, for every service, asked both ways.
 
-billing_interval.is_billable() answers the same question two ways: given a
-live Resource, or given only the price-determining key tuple
-extract_billing_key() derives from one. tests/test_billing_interval.py and
-tests/test_billing_interval_properties.py cover each service's resource-based
-rule and (for EBS) the specific bug that motivated this file. This module
-instead sweeps one resource per service across every value of its
-service-specific sub-state and asserts the two call conventions never
-silently disagree.
+``is_billable()`` answers from a live resource or from the price-determining key
+tuple ``extract_billing_key()`` derives from one. This module sweeps one
+resource per service across every value of its sub-state, states which of them
+bill, and requires the two call forms to agree.
 
-Two services -- EBS and S3 -- cannot be answered from the key alone: their
-billability rule depends on ebs_state / s3_state, and extract_billing_key()
-does not include that sub-state in their key tuples (it is not itself a
-price-determining, i.e. cost-affecting, attribute). Changing the key to carry it was
-considered and rejected: EBS attach/detach flips ebs_state between AVAILABLE
-and IN_USE (both billable) with no other price-determining attribute
-changing, so adding it to the key would newly split CUR billing intervals on
-every attach/detach -- verified against scenarios/teaching/ec2_ebs_lifecycle.yaml
-(which exercises exactly this) by diffing CUR2Observer + GroundTruthObserver
-output before/after. For these two, is_billable(key=...) raises ValueError
-instead of silently returning a possibly-wrong boolean; this test asserts the
-raise rather than a specific boolean.
+EBS and S3 cannot be answered from the key alone: their rule needs
+``ebs_state`` / ``s3_state``, which the key leaves out on purpose. Adding it
+would split CUR billing intervals on every attach and detach, although neither
+changes the price. ``is_billable(key=...)`` must raise for those two rather
+than guess.
 """
 
 from __future__ import annotations
@@ -36,6 +24,8 @@ from curgen.billing_interval import extract_billing_key, is_billable
 from curgen.models import (
     APIGatewayResource,
     APIGatewayState,
+    BedrockResource,
+    BedrockState,
     CloudFrontDistributionResource,
     CloudFrontState,
     CloudWatchLogsResource,
@@ -88,9 +78,6 @@ T0 = datetime(2026, 1, 1)
 ACCOUNT_ID = "111122223333"
 REGION = "us-east-1"
 
-# Services whose key genuinely cannot answer the billability question (see
-# module docstring). is_billable(key=...) must raise for these rather than
-# return a boolean.
 NO_KEY_ANSWER = {"ebs", "s3"}
 
 
@@ -454,70 +441,86 @@ _CASES: dict[str, tuple[Callable[[Any], Resource], list[Any]]] = {
         ),
         list(APIGatewayState),
     ),
+    "bedrock": (
+        lambda st: _base(
+            BedrockResource,
+            "bedrock",
+            state=ResourceState.ACTIVE,
+            endpoint_name="e",
+            endpoint_arn="arn:e",
+            hourly_input_tokens=1000,
+            bedrock_state=st,
+        ),
+        list(BedrockState),
+    ),
+}
+
+#: The sub-states AWS bills, per case. Everything else in the sweep is free.
+#: In-place updates keep billing: treating the window as free cost a whole
+#: billed hour in CUR per update and a spurious dip in ground truth.
+_BILLABLE: dict[str, set[Any]] = {
+    "ec2": {ResourceState.RUNNING},
+    "ebs": {EBSState.AVAILABLE, EBSState.IN_USE},
+    "s3": {S3BucketState.ACTIVE},
+    "dynamodb": {ResourceState.ACTIVE, ResourceState.UPDATING},
+    "rds": {RDSState.AVAILABLE},
+    "eks_nodegroup": {EKSNodeGroupState.ACTIVE, EKSNodeGroupState.UPDATING},
+    "eks_cluster": {EKSClusterState.ACTIVE},
+    "ecs_service": {ECSServiceState.ACTIVE},
+    "ecs_service_zero_running": set(),
+    "ecs_task": {ECSTaskState.RUNNING},
+    "ecs_cluster": set(),  # the control plane is free
+    "elasticache": {ElastiCacheState.AVAILABLE, ElastiCacheState.MODIFYING},
+    "opensearch": {OpenSearchState.ACTIVE, OpenSearchState.PROCESSING},
+    "redshift": {RedshiftState.AVAILABLE},
+    "lambda": {LambdaState.ACTIVE},
+    "elb": {ResourceState.ACTIVE},
+    "sqs": {SQSQueueState.ACTIVE},
+    "sns": {SNSTopicState.ACTIVE},
+    "nat": {NATGatewayState.AVAILABLE},
+    "cloudwatchlogs": {CloudWatchLogsState.ACTIVE},
+    "cloudfront": {CloudFrontState.DEPLOYED},
+    "cloudfront_disabled": set(),
+    "kms": {KMSKeyState.ENABLED},
+    "secretsmanager": {SecretsManagerState.ACTIVE},
+    "apigateway": {APIGatewayState.ACTIVE, APIGatewayState.UPDATING},
+    "bedrock": {BedrockState.ACTIVE},
 }
 
 
-def _agreement_cases() -> list[tuple[str, Resource]]:
-    cases: list[tuple[str, Resource]] = []
-    for service, (builder, substates) in _CASES.items():
-        for substate in substates:
-            cases.append((service, builder(substate)))
-    return cases
+@pytest.mark.parametrize(
+    ("service", "substate"),
+    [
+        pytest.param(service, substate, id=f"{service}-{substate.name}")
+        for service, (_, substates) in _CASES.items()
+        for substate in substates
+    ],
+)
+def test_billable_substates_by_resource_and_by_key(service: str, substate: Any) -> None:
+    """Both call forms give the documented answer for every sub-state."""
+    build, _ = _CASES[service]
+    resource = build(substate)
+    expected = substate in _BILLABLE[service]
+    assert is_billable(resource=resource) is expected
 
-
-_AGREEMENT_CASES = _agreement_cases()
-_AGREEMENT_IDS = [
-    f"{service}[{getattr(r, 'state', '?')}]-#{i}" for i, (service, r) in enumerate(_AGREEMENT_CASES)
-]
-
-
-@pytest.mark.parametrize(("service", "resource"), _AGREEMENT_CASES, ids=_AGREEMENT_IDS)
-def test_is_billable_key_only_agrees_with_resource_dispatch(
-    service: str, resource: Resource
-) -> None:
-    """is_billable(resource=r) and is_billable(key=extract_billing_key(r))
-    must never silently disagree, for one resource per service swept across
-    every value of its service-specific sub-state.
-
-    EBS and S3 are the documented exception: their key cannot carry the
-    sub-state their billability depends on, so the key-only call must raise
-    instead of guessing (see module docstring).
-    """
-    by_resource = is_billable(resource=resource)
     key = extract_billing_key(resource)
-
-    base_service = service.removesuffix("_disabled").removesuffix("_zero_running")
-    if base_service in NO_KEY_ANSWER:
-        with pytest.raises(ValueError):
+    if service in NO_KEY_ANSWER:
+        with pytest.raises(ValueError, match="cannot determine"):
             is_billable(key=key)
-        return
-
-    by_key = is_billable(key=key)
-    assert by_resource == by_key, (
-        f"{service}: is_billable(resource=...)={by_resource} but is_billable(key={key})={by_key}"
-    )
+    else:
+        assert is_billable(key=key) is expected
 
 
-#: The transient state each in-place update action passes through, per service.
-#: AWS keeps billing throughout all of them.
-_UPDATE_WINDOW_STATES: dict[str, Any] = {
-    "dynamodb": ResourceState.UPDATING,  # update_table_capacity
-    "eks_nodegroup": EKSNodeGroupState.UPDATING,  # scale_eks_nodegroup
-    "elasticache": ElastiCacheState.MODIFYING,  # modify_elasticache_cluster
-    "opensearch": OpenSearchState.PROCESSING,  # update_opensearch_domain
-    "apigateway": APIGatewayState.UPDATING,  # update_api_gateway
-}
+@pytest.mark.parametrize("service", [name for name, states in _BILLABLE.items() if states])
+def test_a_terminated_resource_never_bills(service: str) -> None:
+    """A billable sub-state left behind on a dead resource must not keep billing."""
+    build, _ = _CASES[service]
+    resource = build(next(iter(_BILLABLE[service])))
+    resource.state = ResourceState.TERMINATED
+    assert not is_billable(resource=resource)
+    assert not is_billable(key=extract_billing_key(resource))
 
 
-@pytest.mark.parametrize(("service", "state"), list(_UPDATE_WINDOW_STATES.items()))
-def test_update_window_keeps_billing(service: str, state: Any) -> None:
-    """A resource mid-update is billable by both call forms.
-
-    Treating the window as free cost a whole billed hour in CUR per update
-    (updates fire on the hour, and CUR bills an hour by its state at that tick)
-    and a spurious negative ``cost_delta`` in ground truth.
-    """
-    builder, _ = _CASES[service]
-    resource = builder(state)
-    assert is_billable(resource=resource)
-    assert is_billable(key=extract_billing_key(resource))
+def test_no_key_is_not_billable() -> None:
+    assert not is_billable()
+    assert not is_billable(key=())

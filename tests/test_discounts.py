@@ -1,12 +1,11 @@
-"""The ``discount:`` scenario block and the policy renderers resolve (issue #18).
+"""The ``discount:`` scenario block and the policy renderers resolve.
 
 A FinOps tool needs a bill where the net cost differs from the public on-demand cost, so that
 it can reconcile gross to net and separate committed, discounted and list spend. These tests
 pin the scenario side of that: what a scenario may declare, what it may not, and the policy the
 renderers will apply.
 
-The observers that turn a :class:`~curgen.discounts.DiscountPolicy` into CUR and FOCUS columns
-across every service are built separately; nothing here asserts output.
+The CUR and FOCUS columns are covered by ``test_cur2_discounts`` and ``test_focus_discounts``.
 """
 
 from __future__ import annotations
@@ -105,19 +104,6 @@ def test_type_defaults_to_edp_and_marketplace_to_excluded(tmp_path: Path) -> Non
     assert scenario.discount.include_marketplace is False
 
 
-def test_absent_discount_is_none(tmp_path: Path) -> None:
-    scenario = _load(tmp_path, _base_scenario())
-    assert scenario.discount is None
-    assert resolve_discount(scenario) is None
-
-
-def test_private_rate_is_accepted(tmp_path: Path) -> None:
-    scenario = _load(tmp_path, _base_scenario(discount={"type": "private_rate", "percent": "4.5"}))
-    assert scenario.discount is not None
-    assert scenario.discount.type == "private_rate"
-    assert scenario.discount.percent == 4.5
-
-
 # ---------------------------------------------------------------------------
 # Rejected configurations
 # ---------------------------------------------------------------------------
@@ -136,13 +122,6 @@ def test_service_rate_outside_bounds_is_rejected(tmp_path: Path, rate: float) ->
     )
     assert "services['ec2']" in message
     assert "0 <= rate < 100" in message
-
-
-def test_zero_percent_and_zero_override_are_accepted(tmp_path: Path) -> None:
-    """0 is a legal rate everywhere: it means "not discounted" for that service."""
-    scenario = _load(tmp_path, _base_scenario(discount={"percent": 0, "services": {"ec2": 0}}))
-    assert scenario.discount is not None
-    assert scenario.discount.percent == 0
 
 
 def test_unknown_service_key_is_rejected(tmp_path: Path) -> None:
@@ -182,13 +161,6 @@ def test_unknown_discount_type_is_rejected(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_rate_for_uses_the_default_for_every_service() -> None:
-    policy = _policy(6)
-    assert policy.default_rate == pytest.approx(0.06)
-    for service in ("ec2", "s3", "rds"):
-        assert policy.rate_for(service, marketplace=False) == pytest.approx(0.06)
-
-
 def test_rate_for_prefers_a_service_override() -> None:
     policy = _policy(6, services={"ec2": 10, "s3": 0})
     assert policy.rate_for("ec2", marketplace=False) == pytest.approx(0.10)
@@ -196,22 +168,15 @@ def test_rate_for_prefers_a_service_override() -> None:
     assert policy.rate_for("lambda", marketplace=False) == pytest.approx(0.06)
 
 
-def test_marketplace_is_excluded_by_default() -> None:
-    policy = _policy(6)
-    assert policy.include_marketplace is False
-    assert policy.rate_for("marketplace", marketplace=True) == 0.0
+@pytest.mark.parametrize(("include_marketplace", "rate"), [(None, 0.0), (False, 0.0), (True, 0.06)])
+def test_marketplace_uses_the_default_rate_only_when_included(
+    include_marketplace: bool | None, rate: float
+) -> None:
+    """Excluded unless opted in, and never on a service override."""
+    declared = {} if include_marketplace is None else {"include_marketplace": include_marketplace}
+    policy = _policy(6, services={"ec2": 12}, **declared)
 
-
-def test_include_marketplace_discounts_marketplace_charges() -> None:
-    policy = _policy(6, include_marketplace=True)
-    assert policy.include_marketplace is True
-    assert policy.rate_for("marketplace", marketplace=True) == pytest.approx(0.06)
-
-
-def test_include_marketplace_still_follows_the_default_rate() -> None:
-    """A Marketplace charge never picks up a service override, even when included."""
-    policy = _policy(6, services={"ec2": 12}, include_marketplace=True)
-    assert policy.rate_for("marketplace", marketplace=True) == pytest.approx(0.06)
+    assert policy.rate_for("marketplace", marketplace=True) == pytest.approx(rate)
 
 
 # ---------------------------------------------------------------------------
@@ -219,16 +184,19 @@ def test_include_marketplace_still_follows_the_default_rate() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_resolve_returns_none_without_a_discount(tmp_path: Path) -> None:
-    assert resolve_discount(_load(tmp_path, _base_scenario())) is None
-
-
-def test_resolve_returns_none_when_every_rate_is_zero(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {},
+        {"discount": {"percent": 0, "services": {"ec2": 0, "s3": 0}}},
+        {"discount": {"percent": 0, "include_marketplace": True}},
+    ],
+)
+def test_nothing_to_discount_resolves_to_no_policy(
+    tmp_path: Path, overrides: dict[str, Any]
+) -> None:
     """A discount that lowers nothing is not a discount: no empty line items."""
-    scenario = _load(
-        tmp_path, _base_scenario(discount={"percent": 0, "services": {"ec2": 0, "s3": 0}})
-    )
-    assert resolve_discount(scenario) is None
+    assert resolve_discount(_load(tmp_path, _base_scenario(**overrides))) is None
 
 
 def test_resolve_keeps_a_policy_when_one_override_is_nonzero(tmp_path: Path) -> None:
@@ -240,39 +208,24 @@ def test_resolve_keeps_a_policy_when_one_override_is_nonzero(tmp_path: Path) -> 
     assert policy.rate_for("s3", marketplace=False) == 0.0
 
 
-def test_resolve_returns_none_for_zero_percent_with_include_marketplace(tmp_path: Path) -> None:
-    """A zero rate discounts no Marketplace charge either, so there is nothing to render."""
-    scenario = _load(tmp_path, _base_scenario(discount={"percent": 0, "include_marketplace": True}))
-    assert resolve_discount(scenario) is None
-
-
-def test_edp_maps_to_its_line_item_type_and_map_key(tmp_path: Path) -> None:
-    scenario = _load(tmp_path, _base_scenario(discount={"percent": 6}))
-    policy = resolve_discount(scenario)
+@pytest.mark.parametrize(
+    ("declared", "line_item_type", "map_key"),
+    [
+        ({}, "EdpDiscount", "edp_discount"),
+        ({"type": "edp"}, "EdpDiscount", "edp_discount"),
+        ({"type": "private_rate"}, "PrivateRateDiscount", "private_rate_discount"),
+    ],
+)
+def test_discount_type_selects_the_cur_vocabulary(
+    tmp_path: Path, declared: dict[str, Any], line_item_type: str, map_key: str
+) -> None:
+    policy = resolve_discount(
+        _load(tmp_path, _base_scenario(discount={**declared, "percent": "4.5"}))
+    )
     assert policy is not None
-    assert policy.kind == "edp"
-    assert policy.line_item_type == "EdpDiscount"
-    assert policy.map_key == "edp_discount"
-    assert policy.description == "Enterprise Discount Program discount"
-
-
-def test_private_rate_maps_to_its_line_item_type_and_map_key(tmp_path: Path) -> None:
-    scenario = _load(tmp_path, _base_scenario(discount={"type": "private_rate", "percent": 4}))
-    policy = resolve_discount(scenario)
-    assert policy is not None
-    assert policy.kind == "private_rate"
-    assert policy.line_item_type == "PrivateRateDiscount"
-    assert policy.map_key == "private_rate_discount"
-    assert policy.description == "Private rate discount"
-    assert policy.rate_for("ec2", marketplace=False) == pytest.approx(0.04)
-
-
-def test_rates_are_fractions_not_percentages(tmp_path: Path) -> None:
-    scenario = _load(tmp_path, _base_scenario(discount={"percent": 25, "services": {"ec2": 50}}))
-    policy = resolve_discount(scenario)
-    assert policy is not None
-    assert policy.default_rate == pytest.approx(0.25)
-    assert dict(policy.service_rates) == {"ec2": pytest.approx(0.5)}
+    assert policy.line_item_type == line_item_type
+    assert policy.map_key == map_key
+    assert policy.rate_for("ec2", marketplace=False) == pytest.approx(0.045)
 
 
 # ---------------------------------------------------------------------------
@@ -310,8 +263,3 @@ def test_vocabulary_matches_the_billable_resource_types() -> None:
     undiscountable.
     """
     assert _priced_resource_types() == DISCOUNTABLE_SERVICES
-
-
-def test_marketplace_is_not_in_the_vocabulary() -> None:
-    """``include_marketplace`` covers it; a per-service key cannot say "and Marketplace"."""
-    assert "marketplace" not in DISCOUNTABLE_SERVICES

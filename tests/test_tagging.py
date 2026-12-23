@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from curgen.tagging import (
 )
 
 PROJECT_ROOT = Path(__file__).parent.parent
+_START = datetime(2024, 1, 1)
 
 
 def _simulation(start: datetime = datetime(2024, 1, 1, 0, 0, 0)) -> SimulationConfig:
@@ -61,143 +63,73 @@ def _projector(
 
 
 class TestTaggingPolicyConfig:
-    """Schema validation for tagging_policy."""
-
-    def test_valid_full_policy(self) -> None:
-        """All declared knobs validate together."""
-        policy = TaggingPolicyConfig(
-            required_tags=["Environment", "Owner"],
-            default_tags={"Owner": "platform", "ManagedBy": "curgen"},
-            untagged_share=0.1,
-            missing_key_rate=0.2,
-            key_variants={"Environment": ["env", "ENV"]},
-            key_variant_share=0.3,
-            value_case_variant_share=0.4,
-            activation_days={"Environment": 7, "Owner": 0},
-        )
-        assert policy.required_tags == ["Environment", "Owner"]
-        assert policy.activation_days == {"Environment": 7, "Owner": 0}
+    """A policy that could not be applied fails on load instead of quietly doing nothing."""
 
     def test_production_realistic_full_loads(self) -> None:
-        """The bundled production scenario declares required + default tags only."""
+        """The bundled production scenario's policy reaches the projector unchanged."""
         scenario = load_scenario(str(PROJECT_ROOT / "scenarios" / "production_realistic_full.yaml"))
-        assert isinstance(scenario.tagging_policy, TaggingPolicyConfig)
+        assert scenario.tagging_policy is not None
         assert "Environment" in scenario.tagging_policy.required_tags
         assert scenario.tagging_policy.default_tags["ManagedBy"] == "CURGen"
         projector = resolve_tagging_policy(scenario)
         assert projector is not None
-        assert projector.policy is scenario.tagging_policy
+        assert projector.policy == scenario.tagging_policy
 
     @pytest.mark.parametrize(
-        ("field", "value"),
+        "field",
+        ["untagged_share", "missing_key_rate", "key_variant_share", "value_case_variant_share"],
+    )
+    def test_shares_are_probabilities(self, field: str) -> None:
+        variants = {"Environment": ["env"]}
+        for value in (0, 1):
+            TaggingPolicyConfig.model_validate({field: value, "key_variants": variants})
+        for value in (-0.1, 1.1):
+            with pytest.raises(ValidationError, match=field):
+                TaggingPolicyConfig.model_validate({field: value, "key_variants": variants})
+
+    @pytest.mark.parametrize(
+        ("policy", "message"),
         [
-            ("untagged_share", -0.1),
-            ("untagged_share", 1.1),
-            ("missing_key_rate", -0.1),
-            ("missing_key_rate", 1.1),
-            ("key_variant_share", -0.1),
-            ("key_variant_share", 1.1),
-            ("value_case_variant_share", -0.1),
-            ("value_case_variant_share", 1.1),
+            ({"required_tag": ["Team"]}, "Extra inputs"),
+            ({"required_tags": [""]}, "required_tags entries must be non-empty"),
+            ({"required_tags": ["Team", "Team"]}, "duplicate tag 'Team'"),
+            ({"required_tags": ["Name"]}, "required_tags may not include protected tag 'Name'"),
+            ({"required_tags": ["_cpu"]}, "required_tags may not include protected tag '_cpu'"),
+            ({"default_tags": {"": "x"}}, "default_tags keys must be non-empty"),
+            ({"default_tags": {"ecs-cluster": "x"}}, "default_tags may not include protected"),
+            ({"key_variants": {"": ["x"]}}, "key_variants keys must be non-empty"),
+            ({"key_variants": {"Name": ["name"]}}, "key_variants may not include protected"),
+            ({"key_variants": {"Team": []}}, "must list at least one variant"),
+            ({"key_variants": {"Team": [""]}}, "has an empty variant"),
+            ({"key_variants": {"Team": ["Name"]}}, "may not use protected variant 'Name'"),
+            ({"key_variants": {"Team": ["team", "team"]}}, "repeats variant 'team'"),
+            ({"key_variants": {"Team": ["Team"]}}, "may not list its own canonical"),
+            (
+                {"required_tags": ["Owner"], "key_variants": {"Team": ["Owner"]}},
+                "'Owner' collides with a canonical",
+            ),
+            (
+                {"default_tags": {"Owner": "x"}, "key_variants": {"Team": ["Owner"]}},
+                "'Owner' collides with a canonical",
+            ),
+            (
+                {"key_variants": {"Team": ["Owner"], "Owner": ["owner"]}},
+                "'Owner' collides with a canonical",
+            ),
+            (
+                {"key_variants": {"Team": ["t"], "Tier": ["t"]}},
+                "'t' appears under both 'Team' and 'Tier'",
+            ),
+            ({"key_variant_share": 0.5}, "key_variants is empty"),
+            ({"activation_days": {"": 1}}, "activation_days keys must be non-empty"),
+            ({"activation_days": {"Name": 1}}, "activation_days may not include protected"),
+            ({"activation_days": {"Team": 1}}, "'Team' must be listed in required_tags"),
+            ({"required_tags": ["Team"], "activation_days": {"Team": -1}}, "greater than or equal"),
         ],
     )
-    def test_share_out_of_range_rejected(self, field: str, value: float) -> None:
-        """Every probability must be within [0, 1]."""
-        with pytest.raises(ValidationError):
-            TaggingPolicyConfig(**{field: value})  # type: ignore[arg-type]
-
-    def test_extra_field_rejected(self) -> None:
-        """Unknown policy keys fail loudly rather than being ignored."""
-        with pytest.raises(ValidationError):
-            TaggingPolicyConfig.model_validate({"required_tags": ["Environment"], "typo": 1})
-
-    def test_duplicate_required_tags_rejected(self) -> None:
-        """A repeated required key is ambiguous and rejected."""
-        with pytest.raises(ValidationError):
-            TaggingPolicyConfig(required_tags=["Environment", "Environment"])
-
-    @pytest.mark.parametrize("key", ["Name", "ecs-cluster", "_cpu"])
-    def test_protected_required_tag_rejected(self, key: str) -> None:
-        """Protected keys cannot be policy targets."""
-        with pytest.raises(ValidationError):
-            TaggingPolicyConfig(required_tags=[key])
-
-    @pytest.mark.parametrize("key", ["Name", "ecs-cluster", "_memory"])
-    def test_protected_default_tag_rejected(self, key: str) -> None:
-        """Defaults cannot try to fill protected keys."""
-        with pytest.raises(ValidationError):
-            TaggingPolicyConfig(default_tags={key: "x"})
-
-    def test_protected_variant_rejected(self) -> None:
-        """A variant cannot rename a policy key to a protected spelling."""
-        with pytest.raises(ValidationError):
-            TaggingPolicyConfig(key_variants={"Environment": ["Name"]})
-
-    def test_variant_equals_own_canonical_rejected(self) -> None:
-        """A variant equal to its own canonical spelling is not a variant."""
-        with pytest.raises(ValidationError):
-            TaggingPolicyConfig(key_variants={"Environment": ["Environment"]})
-
-    def test_variant_collides_with_other_canonical_rejected(self) -> None:
-        """A variant cannot collide with any canonical key in the policy."""
-        with pytest.raises(ValidationError):
-            TaggingPolicyConfig(
-                required_tags=["Team"],
-                key_variants={"Environment": ["Team"]},
-            )
-
-    def test_variant_collides_with_key_variants_canonical_rejected(self) -> None:
-        """Union of required, default and key_variants keys is protected from variants."""
-        with pytest.raises(ValidationError):
-            TaggingPolicyConfig(
-                key_variants={"Environment": ["Owner"], "Owner": ["owner"]},
-            )
-
-    def test_duplicate_variant_within_list_rejected(self) -> None:
-        """A list cannot repeat a spelling."""
-        with pytest.raises(ValidationError):
-            TaggingPolicyConfig(key_variants={"Environment": ["env", "env"]})
-
-    def test_duplicate_variant_across_lists_rejected(self) -> None:
-        """Variant spellings are unique across the whole policy."""
-        with pytest.raises(ValidationError):
-            TaggingPolicyConfig(
-                key_variants={"Environment": ["env"], "CostCenter": ["env"]},
-            )
-
-    def test_empty_variant_list_rejected(self) -> None:
-        """A listed canonical key must advertise at least one spelling."""
-        with pytest.raises(ValidationError):
-            TaggingPolicyConfig(key_variants={"Environment": []})
-
-    def test_key_variant_share_without_variants_rejected(self) -> None:
-        """A nonzero variant share cannot silently no-op."""
-        with pytest.raises(ValidationError):
-            TaggingPolicyConfig(key_variant_share=0.5)
-
-    def test_activation_key_must_be_required(self) -> None:
-        """Activation only applies to cost-allocation required keys."""
-        with pytest.raises(ValidationError):
-            TaggingPolicyConfig(
-                required_tags=["Environment"],
-                activation_days={"Owner": 1},
-            )
-
-    def test_activation_negative_days_rejected(self) -> None:
-        """Activation days cannot be negative."""
-        with pytest.raises(ValidationError):
-            TaggingPolicyConfig(
-                required_tags=["Environment"],
-                activation_days={"Environment": -1},
-            )
-
-    def test_protected_activation_key_rejected(self) -> None:
-        """Protected keys never appear in activation gates."""
-        with pytest.raises(ValidationError):
-            TaggingPolicyConfig(
-                required_tags=["Name"],
-                activation_days={"Name": 1},
-            )
+    def test_unusable_policy_is_rejected(self, policy: dict[str, object], message: str) -> None:
+        with pytest.raises(ValidationError, match=message):
+            TaggingPolicyConfig.model_validate(policy)
 
 
 class TestProjectorSemantics:
@@ -572,28 +504,39 @@ class TestProjectorSemantics:
         entry = projector.tag_truth_entry(_resource(tags={"Environment": "prod"}))
         assert entry["activation"] == {"Environment": expected.isoformat()}
 
-    def test_projector_deterministic_same_seed(self) -> None:
-        """All knobs together project identically for the same seed and inputs."""
-        policy = TaggingPolicyConfig(
-            required_tags=["Environment", "Owner"],
-            default_tags={"Owner": "default-owner", "CostCenter": "cc"},
-            untagged_share=0.2,
-            missing_key_rate=0.3,
-            key_variants={"Environment": ["env", "ENV"]},
-            key_variant_share=0.5,
-            value_case_variant_share=0.5,
-            activation_days={"Environment": 1},
+    @pytest.mark.parametrize(
+        ("knob", "affected"),
+        [
+            ("untagged_share", lambda shown: shown == {}),
+            ("missing_key_rate", lambda shown: "Team" not in shown and "team" not in shown),
+            ("key_variant_share", lambda shown: "team" in shown),
+            ("value_case_variant_share", lambda shown: "Data" not in shown.values()),
+        ],
+    )
+    def test_share_is_the_fraction_of_resources_affected(
+        self, knob: str, affected: Callable[[dict[str, str]], bool]
+    ) -> None:
+        """A quarter means a quarter, not three quarters, and depends on the seed."""
+        policy = TaggingPolicyConfig.model_validate(
+            {"required_tags": ["Team"], "key_variants": {"Team": ["team"]}, knob: 0.25}
         )
-        first = _projector(policy, seed=7)
-        second = _projector(policy, seed=7)
-        ts = datetime(2024, 1, 3, 12, 0, 0)
-        for index in range(8):
-            resource = _resource(
-                resource_id=f"i-det-{index}",
-                tags={"Environment": "prod", "Owner": "team", "Team": "platform"},
-            )
-            assert first.project_tags(resource, ts) == second.project_tags(resource, ts)
-            assert first.tag_truth_entry(resource) == second.tag_truth_entry(resource)
+
+        def hits(seed: int) -> set[int]:
+            projector = _projector(policy, seed=seed)
+            return {
+                index
+                for index in range(2000)
+                if affected(
+                    projector.project_tags(_resource(f"i-{index}", {"Team": "Data"}), _START)
+                )
+            }
+
+        assert len(hits(1)) / 2000 == pytest.approx(0.25, abs=0.04)
+        assert hits(1) == hits(1) != hits(2)
+
+    def test_activation_timestamp_needs_a_gated_key(self) -> None:
+        with pytest.raises(KeyError, match="Team"):
+            _projector(TaggingPolicyConfig(required_tags=["Team"])).activation_timestamp("Team")
 
     def test_truth_document_sorted_by_resource_id(self) -> None:
         """The tag truth document lists resources sorted by ID with schema version."""

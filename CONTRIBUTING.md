@@ -261,7 +261,9 @@ A service touches these places, in order:
    `VALID_SELECTOR_KEYS`.
 6. **Observers** — CUR line items (`observers/cur2.py`, and `observers/focus.py`) and
    ground-truth cost rows.
-7. **Tests** — `tests/test_<svc>.py`, plus an entry in a scenario YAML.
+7. **Tests** — line-item prices and service-specific rules in `tests/test_<svc>.py`, a row in the
+   tables of `tests/test_service_billing.py`, `tests/test_service_lifecycles.py` and
+   `tests/test_service_guards.py`, plus an entry in a scenario YAML.
 
 Then run `uv run python scripts/gen_docs.py`. The action and selector references are generated
 from `VALID_ACTIONS` and `VALID_SELECTOR_KEYS`, so they update themselves; `make test` fails if

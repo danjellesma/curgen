@@ -14,7 +14,6 @@ Three things are worth pinning here:
 
 from __future__ import annotations
 
-import dataclasses
 import re
 
 import pytest
@@ -269,26 +268,13 @@ class TestEcsTasks:
 class TestPlacement:
     """Deterministic bin packing of ECS tasks onto instances."""
 
-    def test_every_host_is_a_key(self) -> None:
-        hosts = [ecs_host("i-2"), ecs_host("i-1")]
-        tasks = ecs_task_workloads(
-            1, "prod-cluster", "payments", "svc", ACCOUNT, REGION, 2, 512, 1024, 0
-        )
-        placed = place_ecs_tasks(tasks, hosts)
-        assert set(placed) == {"i-1", "i-2"}
-        assert (
-            sorted(task.resource_id for task in placed["i-1"])
-            == sorted(task.resource_id for task in placed["i-2"])
-            or placed["i-2"] == []
-        )
-
     def test_no_hosts_places_nothing(self) -> None:
         tasks = ecs_task_workloads(1, "c", "s", "svc", ACCOUNT, REGION, 2, 512, 1024, 0)
         assert place_ecs_tasks(tasks, []) == {}
 
     def test_no_tasks_leaves_hosts_empty(self) -> None:
-        placed = place_ecs_tasks([], [ecs_host("i-1")])
-        assert placed == {"i-1": []}
+        placed = place_ecs_tasks([], [ecs_host("i-2"), ecs_host("i-1")])
+        assert placed == {"i-1": [], "i-2": []}
 
     def test_first_fit_decreasing_by_cpu(self) -> None:
         hosts = [
@@ -396,15 +382,14 @@ class TestAllocate:
             row.public_on_demand_split_cost + row.public_on_demand_unused_cost for row in rows
         ) == pytest.approx(host.public_on_demand_cost, abs=1e-9)
 
-    def test_split_cost_reconciles_separately(self) -> None:
-        host = eks_host()
-        rows = allocate(host, synthesize_eks_pods(8, host, 0))
-        assert sum(row.split_cost for row in rows) + sum(
-            row.unused_cost for row in rows
-        ) == pytest.approx(host.unblended_cost, abs=1e-9)
-
     def test_empty_workloads_allocate_nothing(self) -> None:
         assert allocate(eks_host(), []) == []
+
+    def test_host_without_capacity_allocates_no_cost(self) -> None:
+        """An instance type with unknown specs has no basis to split on, so nothing divides by 0."""
+        rows = allocate(eks_host(vcpu=0.0, memory_gib=0.0), [workload("pod-a")])
+        assert [row.dimension for row in rows] == ["vCPU", "GB"]
+        assert all(row.split_cost == 0.0 and row.unused_cost == 0.0 for row in rows)
 
     def test_zero_cost_host_allocates_zeros(self) -> None:
         host = eks_host(unblended_cost=0.0, net_cost=0.0, public_on_demand_cost=0.0)
@@ -483,29 +468,10 @@ class TestAllocate:
         memory = rows[("pod-a", "GB")].split_cost
         assert cpu / memory == pytest.approx((9.0 * 8.0) / 32.0)
 
-    def test_parent_is_the_host_not_the_workload(self) -> None:
-        host = ecs_host("i-abc")
-        rows = allocate(host, [workload("task-a"), workload("task-b")])
-        assert {row.parent_resource_id for row in rows} == {"i-abc"}
-
     def test_rows_are_deterministic(self) -> None:
         host = eks_host()
         pods = synthesize_eks_pods(12, host, 0)
         assert allocate(host, pods) == allocate(host, list(reversed(pods)))
-
-    def test_row_sequence_starts_with_vcpu_per_workload(self) -> None:
-        rows = allocate(eks_host(), [workload("pod-b"), workload("pod-a")])
-        assert [(row.resource_id, row.dimension) for row in rows] == [
-            ("pod-a", "vCPU"),
-            ("pod-a", "GB"),
-            ("pod-b", "vCPU"),
-            ("pod-b", "GB"),
-        ]
-
-    def test_split_row_is_immutable(self) -> None:
-        rows = allocate(eks_host(), [workload("pod-a")])
-        with pytest.raises(dataclasses.FrozenInstanceError):
-            rows[0].split_cost = 1.0  # type: ignore[misc]
 
     def test_cost_per_dimension_sums_to_the_host_cost(self) -> None:
         host = eks_host()

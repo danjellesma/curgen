@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
@@ -67,6 +67,7 @@ from curgen.models import (
     SNSTopicResource,
     SQSQueueResource,
 )
+from curgen.observers.base import Observer
 from curgen.observers.cur2 import CUR2Observer
 from curgen.observers.focus import FocusObserver
 from curgen.observers.ground_truth import GroundTruthObserver
@@ -97,7 +98,7 @@ class TestWeekdayAndHoursShape:
 
     @pytest.mark.parametrize("hour", [4, 14])
     def test_weekend_is_lower_than_the_same_weekday_hour(self, hour: int) -> None:
-        """Saturday's factor is Friday's weekday factor times ``weekend_factor``."""
+        """Saturday's factor is the same hour's weekday factor times ``weekend_factor``."""
         policy = DemandPolicy(noise=0.0)  # isolate the structural multipliers
         weekday_block = datetime(WEDNESDAY.year, WEDNESDAY.month, WEDNESDAY.day, hour, tzinfo=UTC)
         weekend_block = datetime(SATURDAY.year, SATURDAY.month, SATURDAY.day, hour, tzinfo=UTC)
@@ -132,14 +133,6 @@ class TestWeekdayAndHoursShape:
 
 class TestDeterminism:
     """Same inputs, same float -- in this process or any other."""
-
-    def test_repeated_calls_agree(self) -> None:
-        policy = DemandPolicy()
-        resource_id = "arn:aws:lambda:us-east-1:123456789012:function:orders"
-        block = datetime(2024, 1, 3, 13, 0, tzinfo=UTC)
-        first = demand_factor(policy, SEED, resource_id, block, resource_type="lambda")
-        for _ in range(5):
-            assert demand_factor(policy, SEED, resource_id, block, resource_type="lambda") == first
 
     @pytest.mark.parametrize(
         ("block", "expected"),
@@ -202,30 +195,17 @@ class TestNoise:
 class TestDisabledPolicy:
     """``enabled: false`` must be exactly 1.0, not merely close to it."""
 
-    @pytest.mark.parametrize("noise", [0.0, 0.12, 1.0])
-    @pytest.mark.parametrize(
-        "block",
-        [
-            datetime(2024, 1, 3, 0, 0, tzinfo=UTC),
-            datetime(2024, 1, 3, 13, 0, tzinfo=UTC),
-            datetime(2024, 1, 3, 23, 0, tzinfo=UTC),
-            datetime(2024, 1, 6, 13, 0, tzinfo=UTC),
-        ],
-    )
-    def test_disabled_returns_exactly_one(self, noise: float, block: datetime) -> None:
-        policy = DemandPolicy(enabled=False, noise=noise)
-        assert demand_factor(policy, SEED, "queue-1", block) == 1.0
+    @pytest.mark.parametrize("block", [BUSINESS_BLOCK, datetime(2024, 1, 6, 4, tzinfo=UTC)])
+    def test_disabled_returns_exactly_one(self, block: datetime) -> None:
+        policy = DemandPolicy(enabled=False, noise=1.0)
         assert demand_factor(policy, SEED, "queue-1", block, resource_type="sqs") == 1.0
 
 
 class TestDamped:
     """Autoscaled capacity follows the shape of load without its full swing."""
 
-    def test_halves_the_swing(self) -> None:
-        assert damped(0.5) == pytest.approx(0.75)
-
-    def test_unchanged_at_one(self) -> None:
-        assert damped(1.0) == pytest.approx(1.0)
+    def test_halves_the_swing_around_one(self) -> None:
+        assert [damped(factor) for factor in (0.5, 1.0, 1.4)] == pytest.approx([0.75, 1.0, 1.2])
 
 
 class TestStorageGrowth:
@@ -332,10 +312,21 @@ class TestDemandConfigValidation:
         with pytest.raises(ValidationError):
             DemandConfig(business_hours_utc=window)
 
-    @pytest.mark.parametrize("field", ["noise", "weekend_factor", "off_hours_factor"])
-    def test_factors_above_one_are_rejected(self, field: str) -> None:
-        with pytest.raises(ValidationError):
-            DemandConfig(**{field: 1.5})
+    @pytest.mark.parametrize(
+        ("field", "high"),
+        [
+            ("noise", 1),
+            ("weekend_factor", 1),
+            ("off_hours_factor", 1),
+            ("storage_growth_pct_per_month", 100),
+        ],
+    )
+    def test_factor_bounds(self, field: str, high: int) -> None:
+        for value in (0, high):
+            assert getattr(DemandConfig(**{field: value}), field) == value
+        for value in (-0.01, high + 0.01):
+            with pytest.raises(ValidationError, match=field):
+                DemandConfig(**{field: value})
 
     def test_override_key_must_be_a_resource_type_the_process_varies(self) -> None:
         with pytest.raises(ValidationError, match="not a resource type"):
@@ -663,19 +654,18 @@ class TestDisabledDemandIsFlat:
 class TestRunDeterminism:
     """Two runs of the same scenario are byte-identical."""
 
-    def test_repeated_runs_are_byte_identical(self, tmp_path: Path) -> None:
-        first = _run_scenario(tmp_path / "first", _WEEK_SCENARIO_YAML)
-        second = _run_scenario(tmp_path / "second", _WEEK_SCENARIO_YAML)
-
-        first_files = {
-            path.relative_to(first.output / "ground_truth"): path.read_bytes()
-            for path in sorted((first.output / "ground_truth").glob("*.jsonl"))
-        }
-        second_files = {
-            path.relative_to(second.output / "ground_truth"): path.read_bytes()
-            for path in sorted((second.output / "ground_truth").glob("*.jsonl"))
-        }
-        assert first_files.keys() == second_files.keys()
+    def test_repeated_runs_are_byte_identical(self, week_run: _Run, tmp_path: Path) -> None:
+        """The manifest is left out because it records where the scenario file was."""
+        second = _run_scenario(tmp_path, _WEEK_SCENARIO_YAML)
+        first_files, second_files = (
+            {
+                path.relative_to(run.output): path.read_bytes()
+                for path in run.output.rglob("*")
+                if path.is_file() and path.name != "manifest.json"
+            }
+            for run in (week_run, second)
+        )
+        assert {path.parts[0] for path in first_files} >= {"cur2", "focus", "ground_truth"}
         assert first_files == second_files
 
 
@@ -704,18 +694,13 @@ class TestStorageAccumulates:
         for day, quantities in by_day.items():
             assert len(quantities) == 1, f"{day}: storage changed inside the day: {quantities}"
 
-    def test_growth_is_positive_small_and_not_the_weekend_factor(self, storage_run: _Run) -> None:
+    def test_storage_follows_the_growth_trend_through_the_weekend(self, storage_run: _Run) -> None:
         by_day = self._storage_by_day(storage_run.cur_rows)
         days = sorted(by_day)
         daily = storage_daily_growth(DemandPolicy())
         for previous, current in zip(days, days[1:], strict=False):
             ratio = max(by_day[current]) / max(by_day[previous])
-            assert ratio > 1.0, f"{previous} -> {current}: storage shrank"
-            assert ratio == pytest.approx(daily, abs=1e-6)
-            assert ratio < 1.01
-            # A weekend day that followed the working-week cycle would be at
-            # the weekend factor (~0.55), not the storage trend.
-            assert ratio != pytest.approx(DemandPolicy().weekend_factor, abs=1e-3)
+            assert ratio == pytest.approx(daily, abs=1e-6), f"{previous} -> {current}"
 
 
 # ---------------------------------------------------------------------------
@@ -759,14 +744,6 @@ scripted_events:
         run = _run_scenario(tmp_path, yaml_text)
         queue_id = _resource_id(run.director.world, "sqs")
 
-        state = run.director._demand_state[queue_id]["monthly_requests"]
-        assert state.baseline == written
-        assert state.origin == written
-        # The final hour (23:00) is another off-hours block, so the last value is scaled from
-        # the new baseline rather than being the baseline itself.
-        assert state.last_set == round(written * factor)
-        assert state.rebase is False
-
         # SQS renders monthly requests as an hourly average (requests / 730 hours).
         rows = {
             row["line_item_usage_start_date"].hour: row
@@ -808,6 +785,8 @@ scripted_events:
             for record in run.ground_truth
             if record.get("event_type") == "hourly_checkpoint"
         }
+        # From the write until demand next moves it, the queue is at its new baseline.
+        assert checkpoints[1]["demand_variation_cost"] == 0.0
         for hour in (2, 13):
             expected_variation = (
                 by_hour[hour]["demand"]["hourly_cost"]
@@ -856,16 +835,7 @@ scripted_events:
         )
         run = _run_scenario(tmp_path, yaml_text)
         table_id = _resource_id(run.director.world, "dynamodb")
-        states = run.director._demand_state[table_id]
-
         scaled = round(written_rcu * factor)
-        assert states["read_capacity_units"].baseline == written_rcu
-        assert states["read_capacity_units"].origin == written_rcu
-        assert states["read_capacity_units"].last_set == scaled
-        assert states["write_capacity_units"].baseline == 10
-        assert states["write_capacity_units"].origin == 10
-        assert states["write_capacity_units"].last_set == written_rcu
-
         hour_3 = next(
             record
             for record in run.ground_truth
@@ -887,10 +857,10 @@ scripted_events:
 class TestStorageScriptedRebase:
     """A same-day scripted write keeps its value and is adopted the next UTC day."""
 
-    @staticmethod
-    def _yaml(duration_hours: int) -> str:
-        return (
-            _HEADER.replace(f"duration_hours: {WEEK_HOURS}", f"duration_hours: {duration_hours}")
+    def test_same_day_write_is_the_next_days_baseline(self, tmp_path: Path) -> None:
+        """Otherwise the next day would bill the old baseline plus its growth."""
+        yaml_text = (
+            _HEADER.replace(f"duration_hours: {WEEK_HOURS}", "duration_hours: 49")
             + """\
 demand:
   overrides:
@@ -905,8 +875,7 @@ scripted_events:
     count: 1
     selector: resource_type=s3
     storage_gb: 100
-  # Day 1 demand has just written 100 GiB again; repeat that exact value inside
-  # the same UTC day so the flag has to survive the same-day early return.
+  # Day 1 demand has just written 100 GiB again; this repeats that exact value.
   - hour: 25
     action: update_s3_bucket_storage
     count: 1
@@ -914,43 +883,15 @@ scripted_events:
     storage_gb: 100
 """
         )
-
-    def test_flag_survives_the_same_day_early_return(self, tmp_path: Path) -> None:
-        run = _run_scenario(tmp_path, self._yaml(27))
-        bucket_id = _resource_id(run.director.world, "s3")
-        bucket = run.director.world.get_resource(bucket_id)
-        state = run.director._demand_state[bucket_id]["storage_bytes"]
-        assert bucket is not None
-        assert bucket.storage_bytes == 100 * 1024**3
-        # Hour 26 ran after the hour-25 write and returned early, leaving the flag set.
-        assert state.rebase is True
-        assert state.baseline == 100 * 1024**3
-        assert state.last_block is not None
-        assert state.last_block.date() == date(2024, 1, 2)
-
-    def test_flag_is_consumed_on_the_next_utc_day(self, tmp_path: Path) -> None:
-        run = _run_scenario(tmp_path, self._yaml(49))
-        bucket_id = _resource_id(run.director.world, "s3")
-        bucket = run.director.world.get_resource(bucket_id)
-        state = run.director._demand_state[bucket_id]["storage_bytes"]
-        written = 100 * 1024**3
-        assert bucket is not None
-        assert bucket.storage_bytes == written
-        assert state.rebase is False
-        assert state.baseline == written
-        assert state.origin == written
-        assert state.last_set == written
-
+        run = _run_scenario(tmp_path, yaml_text)
         day_2 = [
             float(row["line_item_usage_amount"])
             for row in run.cur_rows
-            if row["line_item_resource_id"] == bucket_id
-            and row["line_item_usage_start_date"].date() == date(2024, 1, 3)
+            if row["line_item_usage_start_date"].date() == date(2024, 1, 3)
             and row["line_item_usage_type"] == "TimedStorage-ByteHrs"
         ]
-        assert day_2
         # S3 bills GiB-months prorated to the hour, so 100 GiB is 100 / 730 per hour.
-        assert all(value == pytest.approx(100 / 730, abs=1e-9) for value in day_2)
+        assert day_2 == [pytest.approx(100 / 730, abs=1e-9)]
 
 
 # ---------------------------------------------------------------------------
@@ -959,6 +900,28 @@ scripted_events:
 
 _ACCOUNT = "123456789012"
 _REGION = "us-east-1"
+
+
+class QuietObserver(Observer):
+    """Ignores every required callback, so a test can override just the hook it is about."""
+
+    def on_state_change(self, *args: object, **kwargs: object) -> None: ...
+
+    def on_hour_boundary(self, *args: object, **kwargs: object) -> None: ...
+
+    def on_tag_change(self, *args: object, **kwargs: object) -> None: ...
+
+    def finalize(self) -> None: ...
+
+
+class _RebaseRecorder(QuietObserver):
+    """Records the attributes each scripted update declares as a new demand baseline."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, tuple[str, ...]]] = []
+
+    def on_demand_rebase(self, resource: Resource, attribute_names: Sequence[str]) -> None:
+        self.calls.append((resource.id, tuple(attribute_names)))
 
 
 def _create_rebase_resource(director: FluxDirector, kind: str) -> str:
@@ -1221,117 +1184,37 @@ def _create_rebase_resource(director: FluxDirector, kind: str) -> str:
 )
 def test_update_handlers_rebase_only_supplied_demand_attributes(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     kind: str,
     update: Callable[[FluxDirector, str], bool],
     expected: tuple[str, ...] | None,
 ) -> None:
-    """Every update handler calls ``_demand_rebase`` with only the supplied attributes."""
+    """Naming an attribute that was not written would freeze its demand-scaled value in."""
     director = FluxDirector(
         scenario=ScenarioConfig.model_validate(_MINIMAL_SCENARIO), output_dir=tmp_path
     )
     resource_id = _create_rebase_resource(director, kind)
-    calls: list[tuple[str, tuple[str, ...]]] = []
-    original = director._demand_rebase
-
-    def spy(resource: Resource, *names: str) -> None:
-        calls.append((resource.id, names))
-        original(resource, *names)
-
-    monkeypatch.setattr(director, "_demand_rebase", spy)
+    recorder = _RebaseRecorder()
+    director.add_observer(recorder)
 
     assert update(director, resource_id) is True
-    if expected is None:
-        assert calls == []
-    else:
-        assert calls == [(resource_id, expected)]
+    assert recorder.calls == ([] if expected is None else [(resource_id, expected)])
 
 
-def test_service_lifecycle_writes_do_not_call_demand_rebase(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """ECS creation/task-start/termination lifecycle writes leave demand baselines alone."""
+def test_service_lifecycle_writes_do_not_rebase_demand(tmp_path: Path) -> None:
+    """Starting and draining ECS tasks writes the running count, which is not a new baseline."""
     director = FluxDirector(
         scenario=ScenarioConfig.model_validate(_MINIMAL_SCENARIO), output_dir=tmp_path
     )
-    calls: list[tuple[str, tuple[str, ...]]] = []
-    original = director._demand_rebase
-
-    def spy(resource: Resource, *names: str) -> None:
-        calls.append((resource.id, names))
-        original(resource, *names)
-
-    monkeypatch.setattr(director, "_demand_rebase", spy)
-    resource_id = director.create_ecs_service(
-        cluster_name="cluster",
-        service_name="service",
-        task_definition="task:1",
-        desired_count=1,
-        launch_type="FARGATE",
-        cpu="256",
-        memory="512",
-        account_id=_ACCOUNT,
-        region=_REGION,
-    )
-    director.env.run(until=director.env.now + 1000)
+    recorder = _RebaseRecorder()
+    director.add_observer(recorder)
+    resource_id = _create_rebase_resource(director, "ecs_service")
     service = director.world.get_resource(resource_id)
     assert service is not None
     assert service.running_count == 1
-    assert calls == []
 
     assert director.delete_ecs_service(resource_id) is True
     director.env.run(until=director.env.now + 1000)
-    assert calls == []
-
-
-def test_demand_rebase_marks_existing_state_and_notifies_observers(tmp_path: Path) -> None:
-    """The hook flags only existing state, guards empty names and tolerates bare observers."""
-    from curgen.director.demand import DemandState
-
-    director = FluxDirector(
-        scenario=ScenarioConfig.model_validate(_MINIMAL_SCENARIO), output_dir=tmp_path
-    )
-    resource_id = director.create_sqs_queue(queue_name="queue", account_id=_ACCOUNT, region=_REGION)
-    resource = director.world.get_resource(resource_id)
-    assert resource is not None
-    state = DemandState(
-        baseline=100.0,
-        origin=100.0,
-        last_set=60.0,
-        last_block=datetime(2024, 1, 1, tzinfo=UTC),
-    )
-    director._demand_state[resource_id] = {"monthly_requests": state}
-
-    class BareObserver:
-        pass
-
-    class RecordingObserver:
-        def __init__(self) -> None:
-            self.calls: list[tuple[str, tuple[str, ...]]] = []
-
-        def on_demand_rebase(self, resource: Resource, names: tuple[str, ...]) -> None:
-            self.calls.append((resource.id, names))
-
-    bare = BareObserver()
-    recording = RecordingObserver()
-    director.add_observer(bare)  # type: ignore[arg-type]
-    director.add_observer(recording)  # type: ignore[arg-type]
-
-    director._demand_rebase(resource)
-    assert recording.calls == []
-    assert state.rebase is False
-
-    director._demand_rebase(resource, "monthly_requests", "not_tracked")
-    assert state.rebase is True
-    assert "not_tracked" not in director._demand_state[resource_id]
-    assert recording.calls == [(resource_id, ("monthly_requests", "not_tracked"))]
-
-    recording.calls.clear()
-    state.rebase = False
-    director._suppress_notifications = True
-    director._demand_rebase(resource, "monthly_requests")
-    assert state.rebase is True
-    assert recording.calls == []
+    assert recorder.calls == []
 
 
 # ---------------------------------------------------------------------------

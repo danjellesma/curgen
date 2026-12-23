@@ -1,24 +1,9 @@
 """Keep bundled presets from fighting the built-in demand curve.
 
-Issue #70: the serverless, ai-app and kubernetes presets used hand-written
-weekday business-hours ``patterns`` to move metered attributes that the demand
-process owns (Lambda invocations, API Gateway requests, Bedrock tokens and EKS
-node-group size).  Both mechanisms mutated the same model fields, so the
-pattern and the demand curve compounded or overwrote each other and the
-preset's spend drifted from the catalog.  The patterns were removed, leaving
-the demand curve as the only driver.
-
-These tests lock that in two ways:
-
-- Every bundled preset's recurring schedule patterns are checked against
-  :data:`curgen.director.demand.DEMAND_ATTRIBUTES`, so a new pattern that
-  writes a demand-owned attribute fails regardless of which service action it
-  uses.  A few actions name their parameter differently from the model field;
-  those aliases are listed explicitly below.
-- The serverless preset's weekday business-to-off-hours usage ratio for Lambda
-  and API Gateway is compared with the exact ratio predicted by
-  :mod:`curgen.demand`, which only holds when the demand curve is the sole
-  source of the daily swing.
+The demand process owns metered attributes such as Lambda invocations and Bedrock tokens.
+A preset pattern that also writes one applies the daily rhythm twice and moves the preset's
+spend away from the catalog. So no preset pattern may write a demand-owned attribute, and
+the serverless preset's usage must swing by exactly the ratio :mod:`curgen.demand` predicts.
 """
 
 from __future__ import annotations

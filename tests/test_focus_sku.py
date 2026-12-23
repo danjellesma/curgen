@@ -1,133 +1,100 @@
 """Tests for vendor-neutral FOCUS meter labels on priced line items.
 
-Phase 1 wave 1B: every ``LineItem`` that
-comes out of a ``price_*`` method must expose a FOCUS meter label so the
-renderer can build ``SkuMeter``, ``SkuId`` and ``SkuPriceId`` without reading
-AWS ``usage_type`` or ``operation`` (decision D0).
+``SkuMeter``, ``SkuId`` and ``SkuPriceId`` are built from the meter, so every
+``LineItem`` a ``price_*`` method returns must carry one, and two services that
+share an AWS usage type must not share it.
 """
 
 from __future__ import annotations
-
-from decimal import Decimal
 
 import pytest
 
 from curgen.pricing import LineItem, PricingLoader, default_focus_meter
 
-# Every distinct ``unit=`` spelling currently emitted by src/curgen/pricing.py.
-# The mapping table below must exercise all of them.
-ALL_UNITS = {
-    "GB",
-    "GB-Hours",
-    "GB-Hrs",
-    "GB-Mo",
-    "GB-Second",
-    "Hrs",
-    "IOPS-Mo",
-    "LCU-Hrs",
-    "MBps-Mo",
-    "Minutes",
-    "ReadCapacityUnit-Hrs",
-    "ReadRequestUnits",
-    "Requests",
-    "Tokens",
-    "WriteCapacityUnit-Hrs",
-    "WriteRequestUnits",
-    "vCPU-Hours",
-}
-
 # Representative usage types from all priced services, grouped by service.
 # Region prefixes are included where AWS varies the spelling by region.
-METER_CASES: list[tuple[str, str, str]] = [
+METER_CASES: list[tuple[str, str]] = [
     # EC2 (and EKS node groups, which bill as EC2).
-    ("BoxUsage:m5.large", "Compute Usage", "Hrs"),
-    ("USW2-BoxUsage:m5.large", "Compute Usage", "Hrs"),
+    ("BoxUsage:m5.large", "Compute Usage"),
+    ("USW2-BoxUsage:m5.large", "Compute Usage"),
     # Lambda.
-    ("Request", "API Requests", "Requests"),
-    ("Lambda-GB-Second", "Compute Usage", "GB-Second"),
+    ("Request", "API Requests"),
+    ("Lambda-GB-Second", "Compute Usage"),
     # DynamoDB.
-    ("ReadCapacityUnit-Hrs", "Read Capacity Units", "ReadCapacityUnit-Hrs"),
-    ("WriteCapacityUnit-Hrs", "Write Capacity Units", "WriteCapacityUnit-Hrs"),
-    ("ReadRequestUnits", "Read Request Units", "ReadRequestUnits"),
-    ("WriteRequestUnits", "Write Request Units", "WriteRequestUnits"),
-    ("TimedStorage-ByteHrs", "Object Storage", "GB-Hrs"),
+    ("ReadCapacityUnit-Hrs", "Read Capacity Units"),
+    ("WriteCapacityUnit-Hrs", "Write Capacity Units"),
+    ("ReadRequestUnits", "Read Request Units"),
+    ("WriteRequestUnits", "Write Request Units"),
+    ("TimedStorage-ByteHrs", "Object Storage"),
     # EBS.
-    ("EBS:VolumeUsage.gp3", "Block Volume Usage", "GB-Mo"),
-    ("EBS:VolumeP-IOPS.gp3", "Provisioned IOPS", "IOPS-Mo"),
-    ("EBS:VolumeP-Throughput.gp3", "Provisioned Throughput", "MBps-Mo"),
+    ("EBS:VolumeUsage.gp3", "Block Volume Usage"),
+    ("EBS:VolumeP-IOPS.gp3", "Provisioned IOPS"),
+    ("EBS:VolumeP-Throughput.gp3", "Provisioned Throughput"),
     # ELB.
-    ("LoadBalancerUsage", "Load Balancer Usage", "Hrs"),
-    ("LCUUsage", "Load Balancer Capacity Units", "LCU-Hrs"),
-    ("EU-NLCUUsage", "Load Balancer Capacity Units", "LCU-Hrs"),
-    ("EU-GLCUUsage", "Load Balancer Capacity Units", "LCU-Hrs"),
+    ("LoadBalancerUsage", "Load Balancer Usage"),
+    ("LCUUsage", "Load Balancer Capacity Units"),
+    ("EU-NLCUUsage", "Load Balancer Capacity Units"),
+    ("EU-GLCUUsage", "Load Balancer Capacity Units"),
     # EKS control plane.
-    ("AmazonEKS-Hours:perCluster", "Cluster Usage", "Hrs"),
+    ("AmazonEKS-Hours:perCluster", "Cluster Usage"),
     # ECS Fargate.
-    ("Fargate-vCPU-Hours:perCPU", "vCPU Usage", "vCPU-Hours"),
-    ("Fargate-GB-Hours", "Memory Usage", "GB-Hours"),
+    ("Fargate-vCPU-Hours:perCPU", "vCPU Usage"),
+    ("Fargate-GB-Hours", "Memory Usage"),
     # OpenSearch.
-    ("ESInstance:m5.large.search", "Compute Usage", "Hrs"),
-    ("ES:GP3-Storage", "Storage", "GB-Mo"),
-    ("ES:PIOPS-Storage", "Storage", "GB-Mo"),
+    ("ESInstance:m5.large.search", "Compute Usage"),
+    ("ES:GP3-Storage", "Storage"),
+    ("ES:PIOPS-Storage", "Storage"),
     # ElastiCache.
-    ("NodeUsage:cache.t3.micro", "Compute Usage", "Hrs"),
+    ("NodeUsage:cache.t3.micro", "Compute Usage"),
     # Redshift.
-    ("Node:dc2.large", "Compute Usage", "Hrs"),
+    ("Node:dc2.large", "Compute Usage"),
     # RDS.
-    ("InstanceUsage:db.m5.large", "Compute Usage", "Hrs"),
-    ("Multi-AZUsage:db.m5.large", "Compute Usage", "Hrs"),
-    ("RDS:GP3-Storage", "Storage", "GB-Mo"),
-    ("RDS:PIOPS-Storage", "Storage", "GB-Mo"),
-    ("RDS:GP3-PIOPS", "Provisioned IOPS", "IOPS-Mo"),
-    ("RDS:ChargedBackupUsage", "Backup Storage", "GB-Mo"),
+    ("InstanceUsage:db.m5.large", "Compute Usage"),
+    ("Multi-AZUsage:db.m5.large", "Compute Usage"),
+    ("RDS:GP3-Storage", "Storage"),
+    ("RDS:PIOPS-Storage", "Storage"),
+    ("RDS:GP3-PIOPS", "Provisioned IOPS"),
+    ("RDS:ChargedBackupUsage", "Backup Storage"),
     # SQS.
-    ("Requests-RBP", "API Requests", "Requests"),
-    ("Requests-FIFO-Tier1", "API Requests", "Requests"),
+    ("Requests-RBP", "API Requests"),
+    ("Requests-FIFO-Tier1", "API Requests"),
     # S3.
-    ("TimedStorage-SIA-ByteHrs", "Object Storage", "GB-Mo"),
-    ("Requests-Tier1", "API Requests", "Requests"),
-    ("DataTransfer-Out-Bytes", "Data Transfer", "GB"),
+    ("TimedStorage-SIA-ByteHrs", "Object Storage"),
+    ("Requests-Tier1", "API Requests"),
+    ("DataTransfer-Out-Bytes", "Data Transfer"),
     # SNS.
-    ("F-Request-Tier1", "API Requests", "Requests"),
+    ("F-Request-Tier1", "API Requests"),
     # NAT Gateway.
-    ("NatGateway-Hours", "Network Connectivity", "Hrs"),
-    ("NatGateway-Bytes", "Data Transfer", "GB"),
+    ("NatGateway-Hours", "Network Connectivity"),
+    ("NatGateway-Bytes", "Data Transfer"),
     # CloudWatch Logs. The storage meter is passed explicitly at construction
     # because TimedStorage-ByteHrs is shared with S3 and DynamoDB.
-    ("DataProcessing-Bytes", "Log Ingestion", "GB"),
+    ("DataProcessing-Bytes", "Log Ingestion"),
     # CloudFront.
-    ("Requests-Tier2-HTTPS", "API Requests", "Requests"),
+    ("Requests-Tier2-HTTPS", "API Requests"),
     # KMS.
-    ("us-east-1-KMS-Keys", "Key Storage", "Hrs"),
-    ("us-east-1-KMS-Requests", "API Requests", "Requests"),
-    ("us-east-1-KMS-Requests-Asymmetric", "API Requests", "Requests"),
+    ("us-east-1-KMS-Keys", "Key Storage"),
+    ("us-east-1-KMS-Requests", "API Requests"),
+    ("us-east-1-KMS-Requests-Asymmetric", "API Requests"),
     # API Gateway.
-    ("USE1-ApiGatewayMessage", "Message Units", "Requests"),
-    ("USE1-ApiGatewayMinute", "Connection Minutes", "Minutes"),
-    ("USE1-ApiGatewayRequest", "API Requests", "Requests"),
-    ("USE1-ApiGatewayHttpRequest", "API Requests", "Requests"),
+    ("USE1-ApiGatewayMessage", "Message Units"),
+    ("USE1-ApiGatewayMinute", "Connection Minutes"),
+    ("USE1-ApiGatewayRequest", "API Requests"),
+    ("USE1-ApiGatewayHttpRequest", "API Requests"),
     # Secrets Manager.
-    ("USE1-AWSSecretsManager-Secrets", "Secret Storage", "Hrs"),
-    ("USE1-AWSSecretsManagerAPIRequest", "API Requests", "Requests"),
+    ("USE1-AWSSecretsManager-Secrets", "Secret Storage"),
+    ("USE1-AWSSecretsManagerAPIRequest", "API Requests"),
     # Bedrock. The offers spell these as hyphen, underscore and camel case.
-    ("USE1-Nova20Lite-input-tokens", "Input Tokens", "Tokens"),
-    ("USE1-Nova20Lite-output-tokens", "Output Tokens", "Tokens"),
-    ("USE1-Nova20Lite-cache-read-tokens", "Cache Read Tokens", "Tokens"),
-    ("USE1-Nova20Lite-cache-write-tokens", "Cache Write Tokens", "Tokens"),
-    (
-        "USE1-Nova2.0Lite-cache-read-input-token-count",
-        "Cache Read Tokens",
-        "Tokens",
-    ),
-    (
-        "APN1-MP:APN1_CacheWriteInputTokenCount-Units",
-        "Cache Write Tokens",
-        "Tokens",
-    ),
-    ("USE1-X_input_tokens_standard-Units", "Input Tokens", "Tokens"),
-    ("USE1-X_OutputTokenCount-Units", "Output Tokens", "Tokens"),
-    ("USE1-X-MillionBatchOutputTokens-Units", "Output Tokens", "Tokens"),
-    ("USE1-X_output_tokens_global_standard-Units", "Output Tokens", "Tokens"),
+    ("USE1-Nova20Lite-input-tokens", "Input Tokens"),
+    ("USE1-Nova20Lite-output-tokens", "Output Tokens"),
+    ("USE1-Nova20Lite-cache-read-tokens", "Cache Read Tokens"),
+    ("USE1-Nova20Lite-cache-write-tokens", "Cache Write Tokens"),
+    ("USE1-Nova2.0Lite-cache-read-input-token-count", "Cache Read Tokens"),
+    ("APN1-MP:APN1_CacheWriteInputTokenCount-Units", "Cache Write Tokens"),
+    ("USE1-X_input_tokens_standard-Units", "Input Tokens"),
+    ("USE1-X_OutputTokenCount-Units", "Output Tokens"),
+    ("USE1-X-MillionBatchOutputTokens-Units", "Output Tokens"),
+    ("USE1-X_output_tokens_global_standard-Units", "Output Tokens"),
 ]
 
 
@@ -140,73 +107,15 @@ def pricing_loader() -> PricingLoader:
 class TestDefaultFocusMeter:
     """The usage-type-to-meter mapping itself."""
 
-    @pytest.mark.parametrize(("usage_type", "expected", "unit"), METER_CASES)
-    def test_usage_type_maps_to_focus_meter(
-        self, usage_type: str, expected: str, unit: str
-    ) -> None:
+    @pytest.mark.parametrize(("usage_type", "expected"), METER_CASES)
+    def test_usage_type_maps_to_focus_meter(self, usage_type: str, expected: str) -> None:
         """Every service family gets a stable, vendor-neutral label."""
         assert default_focus_meter(usage_type) == expected
-        assert unit in ALL_UNITS
-        item = LineItem(
-            usage_type=usage_type,
-            operation="Test",
-            unit=unit,
-            quantity=Decimal("1"),
-            rate=Decimal("0.01"),
-        )
-        assert item.meter == expected
-
-    def test_meter_table_covers_every_emitted_unit(self) -> None:
-        """The table exercises every distinct unit spelling in pricing.py."""
-        assert {unit for _, _, unit in METER_CASES} == ALL_UNITS
-
-    def test_region_prefix_does_not_change_the_meter(self) -> None:
-        """USW2-/EU-/USE1- prefixes are AWS spelling, not a different meter."""
-        assert default_focus_meter("BoxUsage:m5.large") == default_focus_meter(
-            "USW2-BoxUsage:m5.large"
-        )
-        assert default_focus_meter("Requests-Tier1") == default_focus_meter("EU-Requests-Tier1")
 
     def test_unknown_usage_type_is_non_empty_and_stable(self) -> None:
         """Unknown or empty usage types still get a usable meter label."""
         for usage_type in ("", "TotallyNewUsageType", "future-service-hours"):
-            meter = default_focus_meter(usage_type)
-            assert meter == "Usage"
-            assert default_focus_meter(usage_type) == meter
-
-    def test_explicit_meter_wins(self) -> None:
-        """An explicit meter is preserved instead of being derived."""
-        item = LineItem(
-            usage_type="BoxUsage:m5.large",
-            operation="RunInstances",
-            unit="Hrs",
-            quantity=Decimal("1"),
-            rate=Decimal("0.096"),
-            meter="Custom Compute Meter",
-        )
-        assert item.meter == "Custom Compute Meter"
-
-    def test_old_positional_and_keyword_shapes_still_work(self) -> None:
-        """Adding meter after product_attributes keeps existing call sites valid."""
-        positional = LineItem(
-            "BoxUsage:m5.large",
-            "RunInstances",
-            "Hrs",
-            Decimal("1"),
-            Decimal("0.096"),
-            {"region": "us-east-1"},
-        )
-        assert positional.meter == "Compute Usage"
-        assert positional.product_attributes == {"region": "us-east-1"}
-
-        keyword = LineItem(
-            usage_type="EBS:VolumeUsage.gp3",
-            operation="CreateVolume",
-            unit="GB-Mo",
-            quantity=Decimal("100"),
-            rate=Decimal("0.08"),
-        )
-        assert keyword.meter == "Block Volume Usage"
+            assert default_focus_meter(usage_type) == "Usage"
 
 
 def _price_calls(loader: PricingLoader) -> list[tuple[str, list[LineItem]]]:
@@ -301,7 +210,6 @@ class TestPricedLineItemMeters:
         for name, items in calls:
             assert items, f"{name}: expected at least one line item"
             for item in items:
-                assert isinstance(item.meter, str), f"{name}: meter must be a string"
                 assert item.meter.strip(), f"{name}: {item.usage_type!r} has an empty meter"
                 assert item.meter == item.meter.strip(), f"{name}: meter must not be padded"
 

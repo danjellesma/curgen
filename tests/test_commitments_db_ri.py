@@ -1,7 +1,6 @@
-"""Reserved Instance coverage for RDS, ElastiCache, OpenSearch and Redshift (WP-15).
+"""Reserved Instance coverage for RDS, ElastiCache, OpenSearch and Redshift.
 
-Milestone A taught :func:`curgen.commitments.ri_allocator.ri_covers_row` to
-match EC2. This module pins the per-service rules that followed:
+Pins the per-service rules of :func:`curgen.commitments.ri_allocator.ri_covers_row`:
 
 * RDS reservations are engine-scoped. MySQL, PostgreSQL and MariaDB flex across
   sizes inside a DB-instance family and ignore the deployment option, while
@@ -303,13 +302,6 @@ def test_rds_multi_az_ri_does_not_cover_other_engines_regions_accounts_or_usage(
     assert (
         ri_covers_row(ri, _row(usage_type="RDS:ChargedBackupUsage", instance_type=""), {}) is False
     )
-
-
-def test_rds_engine_isolation() -> None:
-    postgres = _ri("rds", "db.r5.large", engine="postgres", deployment_option="Multi-AZ")
-    mysql_row = _row(engine="mysql")
-
-    assert ri_covers_row(postgres, mysql_row, {}) is False
 
 
 @pytest.mark.parametrize("engine", ["oracle-ee", "sqlserver-ee"])
