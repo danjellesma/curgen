@@ -17,6 +17,10 @@ including some shipped presets; prices and schemas are unchanged.
   baseline RDS instance stopped, and it can be started again with `start_rds_instances`. (#105)
 - **The shipped baseline S3 buckets declare a size** (`saas_startup`, `mid_size_saas`,
   `organization` and `steady_estate`), so they bill storage instead of $0; their totals increase.
+- **`count` above 1 with an explicit name no longer crashes the run.** Log groups, S3 buckets, EKS
+  clusters, SQS queues, SNS topics, OpenSearch domains and Bedrock endpoints now add a suffix to
+  the name for each resource, as ECS already did. FIFO names still end in `.fifo`. A name with
+  `count: 1` is used as written. (#107)
 - **`mid_size_saas` declares the right cost for `forgotten_qa_databases`**: $1.50945 an hour, which
   is what the scenario bills, instead of $1.05. The bill is unchanged. (#106)
 - **`production_realistic_full` and `full_lifecycle_test` attach their node groups, services and

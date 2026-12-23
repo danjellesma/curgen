@@ -12,6 +12,8 @@ produces byte-identical output.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
+from random import Random
 from typing import Final
 
 #: Short service-ish words used as the leading part of a generated name.
@@ -67,3 +69,43 @@ def friendly_name(n: int, kind: str) -> str:
     template = _TEMPLATES[kind]
     word = _WORDS[n % len(_WORDS)]
     return template.format(word=word, suffix=f"{n:06x}")
+
+
+def batch_names(
+    name: str | None,
+    count: int,
+    generate: Callable[[], str],
+    rng: Random,
+    *,
+    fifo: bool = False,
+) -> Iterator[str]:
+    """Yield one resource name per instance created by a batch event.
+
+    A single explicit name is kept verbatim and consumes no random draws. When
+    ``count`` is greater than one an explicit name is treated as a base name
+    and each instance gets a fresh seeded hex suffix so a batch cannot collide
+    with itself. A trailing ``.fifo`` stays at the end (the suffix goes before
+    it) for FIFO SQS queues and SNS topics. With no explicit name ``generate``
+    is called once per instance, preserving today's random draws and output.
+
+    Args:
+        name: Configured name, or None/empty to generate one per instance.
+        count: Number of resources the event creates.
+        generate: Builds a fresh anonymous name with the action's existing
+            draws.
+        rng: Seeded world RNG supplying each batch suffix.
+        fifo: Whether the created resources are FIFO (SQS queue/SNS topic).
+
+    Returns:
+        An iterator yielding one name per resource, in creation order.
+    """
+    stripped = name[:-5] if name and name.endswith(".fifo") else name
+    has_fifo_suffix = fifo or (name is not None and name.endswith(".fifo"))
+    for _ in range(count):
+        if not name:
+            yield generate()
+        elif count == 1:
+            yield name
+        else:
+            suffix = rng.randbytes(4).hex()
+            yield f"{stripped}-{suffix}{'.fifo' if has_fifo_suffix else ''}"

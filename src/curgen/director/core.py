@@ -72,7 +72,7 @@ from curgen.models import (
     S3BucketResource,
     S3BucketState,
 )
-from curgen.naming import friendly_name
+from curgen.naming import batch_names, friendly_name
 from curgen.observers.base import DemandChangeDetail, Observer
 from curgen.pricing import PricingLoader
 from curgen.scenario import (
@@ -1348,9 +1348,14 @@ class FluxDirector(
                 extended_support = getattr(event, "extended_support", None) or False
                 tags = event.tags or {}
 
-                for _ in range(count):
+                for resolved_name in batch_names(
+                    cluster_name,
+                    count,
+                    self._generate_eks_cluster_name,
+                    self.world.random,
+                ):
                     self.create_eks_cluster(
-                        cluster_name=cluster_name or self._generate_eks_cluster_name(),
+                        cluster_name=resolved_name,
                         kubernetes_version=kubernetes_version,
                         account_id=account_id,
                         region=region,
@@ -1689,9 +1694,14 @@ class FluxDirector(
                     dedicated_master_count = 0
                 tags = event.tags or {}
 
-                for _ in range(count):
+                for resolved_name in batch_names(
+                    domain_name,
+                    count,
+                    self._generate_opensearch_domain_name,
+                    self.world.random,
+                ):
                     self.create_opensearch_domain(
-                        domain_name=domain_name or self._generate_opensearch_domain_name(),
+                        domain_name=resolved_name,
                         engine_version=engine_version,
                         instance_type=instance_type,
                         instance_count=instance_count,
@@ -1734,10 +1744,14 @@ class FluxDirector(
             elif event.action == "create_s3_buckets":
                 count = event.count or 1
                 account, region = self._resolve_placement(event.account_id)
-                for _ in range(count):
+                for resolved_name in batch_names(
+                    event.bucket_name,
+                    count,
+                    lambda: friendly_name(self.world.random.randint(100000, 999999), "bucket"),
+                    self.world.random,
+                ):
                     self.create_s3_bucket(
-                        bucket_name=event.bucket_name
-                        or friendly_name(self.world.random.randint(100000, 999999), "bucket"),
+                        bucket_name=resolved_name,
                         account_id=account.id,
                         region=region,
                         tags=event.tags or {},
@@ -1780,14 +1794,20 @@ class FluxDirector(
                 monthly_requests = event.monthly_requests
                 if monthly_requests is None:
                     monthly_requests = 1000000
-                for _ in range(count):
+                fifo_queue = event.fifo_queue or False
+                for resolved_name in batch_names(
+                    event.queue_name,
+                    count,
+                    lambda: friendly_name(self.world.random.randint(100000, 999999), "queue"),
+                    self.world.random,
+                    fifo=fifo_queue,
+                ):
                     self.create_sqs_queue(
-                        queue_name=event.queue_name
-                        or friendly_name(self.world.random.randint(100000, 999999), "queue"),
+                        queue_name=resolved_name,
                         account_id=account.id,
                         region=region,
                         tags=event.tags or {},
-                        fifo_queue=event.fifo_queue or False,
+                        fifo_queue=fifo_queue,
                         message_retention_seconds=message_retention_seconds,
                         visibility_timeout_seconds=visibility_timeout,
                         monthly_requests=monthly_requests,
@@ -1816,14 +1836,20 @@ class FluxDirector(
                 monthly_notifications = event.monthly_notifications
                 if monthly_notifications is None:
                     monthly_notifications = 100000
-                for _ in range(count):
+                fifo_topic = event.fifo_topic or False
+                for resolved_name in batch_names(
+                    event.topic_name,
+                    count,
+                    lambda: friendly_name(self.world.random.randint(100000, 999999), "topic"),
+                    self.world.random,
+                    fifo=fifo_topic,
+                ):
                     self.create_sns_topic(
-                        topic_name=event.topic_name
-                        or friendly_name(self.world.random.randint(100000, 999999), "topic"),
+                        topic_name=resolved_name,
                         account_id=account.id,
                         region=region,
                         tags=event.tags or {},
-                        fifo_topic=event.fifo_topic or False,
+                        fifo_topic=fifo_topic,
                         monthly_notifications=monthly_notifications,
                     )
 
@@ -1891,10 +1917,14 @@ class FluxDirector(
                     if event.ingested_bytes_per_month is not None
                     else 0
                 )
-                for _ in range(count):
+                for resolved_name in batch_names(
+                    event.log_group_name,
+                    count,
+                    lambda: friendly_name(self.world.random.randint(100000, 999999), "log-group"),
+                    self.world.random,
+                ):
                     self.create_log_group(
-                        log_group_name=event.log_group_name
-                        or friendly_name(self.world.random.randint(100000, 999999), "log-group"),
+                        log_group_name=resolved_name,
                         account_id=account.id,
                         region=region,
                         tags=event.tags or {},
@@ -2086,10 +2116,13 @@ class FluxDirector(
             elif event.action == "create_bedrock_endpoints":
                 count = event.count or 1
                 account, region = self._resolve_placement(event.account_id)
-                for _ in range(count):
-                    endpoint_name = getattr(event, "endpoint_name", None) or friendly_name(
-                        self.world.random.randint(100000, 999999), "bedrock"
-                    )
+                endpoint_name = getattr(event, "endpoint_name", None)
+                for resolved_name in batch_names(
+                    endpoint_name,
+                    count,
+                    lambda: friendly_name(self.world.random.randint(100000, 999999), "bedrock"),
+                    self.world.random,
+                ):
                     provider = getattr(event, "provider", None) or "Amazon"
                     model_id = (
                         getattr(event, "model_id", None)
@@ -2106,7 +2139,7 @@ class FluxDirector(
                     raw_cw = getattr(event, "hourly_cache_write_tokens", None)
                     hourly_cw = int(raw_cw) if raw_cw is not None else 0
                     self.create_bedrock_endpoint(
-                        endpoint_name=endpoint_name,
+                        endpoint_name=resolved_name,
                         account_id=account.id,
                         region=region,
                         provider=provider,
