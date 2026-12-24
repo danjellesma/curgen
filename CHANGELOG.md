@@ -6,11 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+**Output format change (spec 3.32):** every timestamp in `manifest.json` and ground truth now ends
+in `Z`, for example `2024-01-15T12:00:00Z`. Code that compares these strings, or compares the
+parsed values with time-zone-naive datetimes, needs updating. DuckDB's `read_json_auto` now types
+them as `TIMESTAMP WITH TIME ZONE`, so run `SET TimeZone='UTC'`. CUR 2.0, FOCUS and all values are
+unchanged, and `curgen score` still reads older runs. The rule for inputs and outputs is in
+[Timestamp Formats](docs/OUTPUT_FORMAT_SPEC.md#timestamp-formats). (#58)
+
+A scenario time with an offset is now converted to UTC at load, so its UTC days drive schedules and
+file names. A credit or refund date written as a time with an offset uses the UTC day and is
+rejected unless that is midnight; before, the offset was dropped.
+
 Bug fixes that correct wrong bills. **Output changes** for scenarios that hit one of these cases,
 including some shipped presets; prices and schemas are unchanged.
 
 ### Added
 
+- **Ground truth records Extended Support.** Each resource billed for RDS or EKS Extended Support
+  gets one `extended_support` record per billing period, with the engine version, support year,
+  vCPUs, hours and list-price cost of the surcharge lines. The new
+  `scenarios/teaching/extended_support.yaml` shows them beside standard-support peers. Runs with no
+  Extended Support charge are unchanged. (#63)
 - **Amazon Bedrock FOCUS rows follow FOCUS 1.5 AI model billing.** Token rows bill per
   `1000000 Tokens` with exact per-million unit prices while still reporting raw `Tokens` in
   `ConsumedQuantity`; `SkuPriceDetails` gains `TokenDirection`, `TokenCacheAction`,

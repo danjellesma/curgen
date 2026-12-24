@@ -195,8 +195,8 @@ def _is_rds_instance_hour_item(item: LineItem) -> bool:
     return any(prefix in item.usage_type for prefix in RDS_INSTANCE_USAGE_PREFIXES)
 
 
-def _is_rds_extended_support_item(item: LineItem) -> bool:
-    """Return whether a line item is an RDS Extended Support surcharge row."""
+def is_extended_support_item(item: LineItem) -> bool:
+    """Return whether a line item is an RDS or EKS Extended Support surcharge row."""
     return "extendedsupport:" in item.usage_type.lower() or item.operation == "ExtendedSupport"
 
 
@@ -226,7 +226,7 @@ def filter_rds_items_for_state(
     return [
         item
         for item in items
-        if not _is_rds_instance_hour_item(item) and not _is_rds_extended_support_item(item)
+        if not _is_rds_instance_hour_item(item) and not is_extended_support_item(item)
     ]
 
 

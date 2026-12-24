@@ -111,7 +111,7 @@ def _run_scenario(
 
 
 def _naive(dt: datetime) -> datetime:
-    """CUR timestamps are aware UTC and ground truth's are naive UTC; make them comparable."""
+    """CUR timestamps are aware UTC and parsed ground truth is made naive UTC; make them comparable."""
     return dt.replace(tzinfo=None) if dt.tzinfo is not None else dt
 
 
@@ -147,7 +147,9 @@ def test_simulation_invariants_hold(scenario: ScenarioConfig) -> None:
     terminated_at: dict[str, datetime] = {}
     for rec in gt_records:
         if rec.get("event_type") == "state_change" and rec.get("new_state") == "terminated":
-            terminated_at[str(rec["resource_id"])] = datetime.fromisoformat(str(rec["timestamp"]))
+            terminated_at[str(rec["resource_id"])] = datetime.fromisoformat(
+                str(rec["timestamp"]).removesuffix("Z")
+            )
 
     for row in rows:
         rid = str(row["line_item_resource_id"])

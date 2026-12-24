@@ -8,15 +8,23 @@ past its end-of-standard-support date, and EKS adds a flat
 
 from __future__ import annotations
 
+import json
+from collections import defaultdict
+from collections.abc import Sequence
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from curgen.cur2_files import read_cur2_table
+from curgen.director import FluxDirector
 from curgen.expansion import filter_rds_items_for_state
 from curgen.models import RDSResource, RDSState
+from curgen.observers.cur2 import CUR2Observer
+from curgen.observers.ground_truth import GroundTruthObserver
 from curgen.pricing import PricingLoader
+from curgen.scenario import load_scenario
 from tests.priced_run_helpers import tagged
 from tests.service_helpers import ACCOUNT, REGION, ServiceRun, make_director, rates, run_events
 
@@ -349,3 +357,227 @@ def test_creation_rejects_engines_without_extended_support(tmp_path: Path, engin
             region=REGION,
             extended_support=True,
         )
+
+
+TEACHING_PATH = Path(__file__).parent.parent / "scenarios" / "teaching" / "extended_support.yaml"
+
+
+def _records(ground_truth: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [r for r in ground_truth if r["event_type"] == "extended_support"]
+
+
+def _assert_records_match_bill(
+    records: Sequence[dict[str, Any]], cur_rows: Sequence[dict[str, Any]]
+) -> None:
+    """Every record and breakdown entry equals the surcharge lines CUR 2.0 rendered."""
+    billed: defaultdict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    for row in cur_rows:
+        usage_type = row["line_item_usage_type"]
+        if "extendedsupport" in usage_type.lower() and row["line_item_line_item_type"] == "Usage":
+            month = f"{row['line_item_usage_start_date']:%Y-%m}"
+            billed[row["line_item_resource_id"], month, usage_type].append(row)
+    recorded = {
+        (record["resource_id"], record["billing_period_start"][:7], entry["usage_type"]): entry
+        for record in records
+        for entry in record["breakdown"]
+    }
+    assert recorded.keys() == billed.keys()
+    for key, entry in recorded.items():
+        rows = billed[key]
+        assert entry["hours"] == len({row["line_item_usage_start_date"] for row in rows}), key
+        assert entry["cost"] == pytest.approx(
+            sum(row["line_item_unblended_cost"] for row in rows)
+        ), key
+        if entry["vcpu_hours"] is not None:
+            assert entry["vcpu_hours"] == pytest.approx(
+                sum(row["line_item_usage_amount"] for row in rows)
+            ), key
+    for record in records:
+        assert record["hours"] == sum(entry["hours"] for entry in record["breakdown"])
+        assert record["cost"] == pytest.approx(sum(e["cost"] for e in record["breakdown"]))
+    periods = [(r["resource_id"], r["billing_period_start"]) for r in records]
+    assert len(periods) == len(set(periods))
+
+
+def _run_scenario(
+    path: Path, output_dir: Path
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Run a scenario file and return its ``extended_support`` records and CUR 2.0 rows."""
+    scenario = load_scenario(path)
+    director = FluxDirector(scenario=scenario, output_dir=output_dir)
+    director.add_observer(
+        CUR2Observer(
+            output_dir=output_dir,
+            world_state=director.world,
+            pricing_loader=director.pricing_loader,
+            interval_ledger=director.interval_ledger,
+            scenario=scenario,
+            commitment_ledger=director.commitment_ledger,
+        )
+    )
+    director.add_observer(
+        GroundTruthObserver(
+            output_dir=output_dir,
+            world_state=director.world,
+            pricing_loader=director.pricing_loader,
+            commitment_ledger=director.commitment_ledger,
+        )
+    )
+    director.run()
+    ground_truth = [
+        json.loads(line)
+        for path in sorted((output_dir / "ground_truth").glob("*.jsonl"))
+        for line in path.read_text().splitlines()
+    ]
+    return _records(ground_truth), read_cur2_table(output_dir).to_pylist()
+
+
+@pytest.fixture(scope="module")
+def teaching(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The teaching scenario's ``extended_support`` records and CUR 2.0 rows."""
+    return _run_scenario(TEACHING_PATH, tmp_path_factory.mktemp("extended-support-teaching"))
+
+
+class TestExtendedSupportRecords:
+    """The ``extended_support`` ground truth record."""
+
+    def test_teaching_records_match_the_bill(
+        self, teaching: tuple[list[dict[str, Any]], list[dict[str, Any]]]
+    ) -> None:
+        records, cur_rows = teaching
+        _assert_records_match_bill(records, cur_rows)
+
+    def test_teaching_record_contents(
+        self, teaching: tuple[list[dict[str, Any]], list[dict[str, Any]]]
+    ) -> None:
+        """Three billed resources in each of two periods; the standard peers have none."""
+        records, _ = teaching
+        summary = [
+            (
+                r["billing_period_start"],
+                r["engine"],
+                r["engine_version"],
+                [(e["support_tier"], e["vcpus"], e["hours"]) for e in r["breakdown"]],
+                round(r["cost"], 6),
+            )
+            for r in records
+        ]
+        march, april = "2026-03-01T00:00:00Z", "2026-04-01T00:00:00Z"
+        assert sorted(summary, key=lambda s: (s[0], s[1])) == [
+            (march, "kubernetes", "1.30", [(None, None, 287)], 143.5),
+            (march, "mysql", "5.7.44", [("yr3", 2, 238)], 95.2),
+            (march, "postgres", "11.22", [("yr1_yr2", 4, 287)], 229.6),
+            (april, "kubernetes", "1.30", [(None, None, 216)], 108.0),
+            (april, "mysql", "5.7.44", [("yr3", 2, 216)], 86.4),
+            (april, "postgres", "11.22", [("yr3", 4, 120)], 192.0),
+        ]
+        assert {r["timestamp"] for r in records} == {"2026-03-20T00:00:00Z", april}
+
+    def test_cost_is_list_price_under_a_discount_and_a_reservation(
+        self,
+        tmp_path: Path,
+        teaching: tuple[list[dict[str, Any]], list[dict[str, Any]]],
+    ) -> None:
+        """Neither changes the record: it restates the unblended usage lines."""
+        contract = """
+discount:
+  type: edp
+  percent: 10
+
+commitments:
+  - type: reserved_instance
+    name: mysql-ri
+    service: rds
+    region: us-east-1
+    engine: mysql
+    instance_type: db.m5.large
+    count: 2
+    term: 1yr
+    payment_option: "No Upfront"
+"""
+        path = tmp_path / "scenario.yaml"
+        path.write_text(TEACHING_PATH.read_text() + contract)
+        records, cur_rows = _run_scenario(path, tmp_path / "out")
+
+        assert any(row["line_item_line_item_type"] == "DiscountedUsage" for row in cur_rows)
+        assert any(row["line_item_line_item_type"] == "EdpDiscount" for row in cur_rows)
+        _assert_records_match_bill(records, cur_rows)
+        assert records == teaching[0]
+
+    def test_mid_period_changes_match_the_bill(self, tmp_path: Path) -> None:
+        """Tier changes, partial hours, stops, deletions and the flag going off."""
+        rds = {
+            "hour": 0,
+            "action": "create_rds_instances",
+            "count": 1,
+            "db_instance_class": "db.m5.large",
+            "engine": "mysql",
+            "engine_version": "5.7",
+            "multi_az": True,
+            "extended_support": True,
+        }
+        on = {"selector": "tag:Svc=db"}
+        cluster = {"selector": "tag:Svc=cluster"}
+        run = run_events(
+            tmp_path,
+            [
+                {**rds, "tags": {"Svc": "db"}},
+                {
+                    "hour": 0,
+                    "action": "create_eks_clusters",
+                    "count": 1,
+                    "cluster_name": "main",
+                    "extended_support": True,
+                    "tags": {"Svc": "cluster"},
+                },
+                {
+                    "hour": 3,
+                    "action": "update_rds_extended_support",
+                    "extended_support_tier": "yr3",
+                    **on,
+                },
+                {"hour": 5, "action": "stop_rds_instances", **on},
+                {
+                    "hour": 6,
+                    "action": "update_eks_cluster_extended_support",
+                    "extended_support": False,
+                    **cluster,
+                },
+                {"hour": 8, "action": "start_rds_instances", **on},
+                {
+                    "hour": 9,
+                    "action": "update_eks_cluster_extended_support",
+                    "extended_support": True,
+                    **cluster,
+                },
+                {"hour": 12, "action": "delete_rds_instances", **on},
+                {"hour": 14, "action": "delete_eks_clusters", **cluster},
+            ],
+            hours=20,
+        )
+        records = _records(run.ground_truth)
+
+        _assert_records_match_bill(records, run.cur_rows)
+        (database,) = (r for r in records if r["resource_type"] == "rds")
+        assert [e["support_tier"] for e in database["breakdown"]] == ["yr1_yr2", "yr3"]
+        assert all(e["multi_az"] and e["vcpus"] == 2 for e in database["breakdown"])
+        assert database["hours"] < 12
+        # Without a surcharge the cluster hour still bills; the record excludes it.
+        (eks,) = (r for r in records if r["resource_type"] == "eks_cluster")
+        standard = [
+            row
+            for row in run.cur_rows
+            if row["line_item_usage_type"] == "AmazonEKS-Hours:perCluster"
+        ]
+        assert eks["hours"] < len(standard)
+        assert eks["cost"] == pytest.approx(0.5 * eks["hours"])
+
+    def test_no_record_without_extended_support(self, tmp_path: Path) -> None:
+        run = run_events(
+            tmp_path,
+            [{"hour": 0, "action": "create_eks_clusters", "count": 1, "cluster_name": "main"}],
+            hours=4,
+        )
+        assert _records(run.ground_truth) == []

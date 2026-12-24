@@ -11,6 +11,8 @@ This document defines the contract for CURGen's output directory structure and f
 | Version | Date | Changes |
 |---------|------|---------|
 | 3.35 | 2026-12-24 | FOCUS carries split cost allocation when `output.split_cost_allocation` / `--split-cost-allocation` is on. Each EKS node group and ECS-on-EC2 host charge is replaced by one row per pod or task, plus one row for unused capacity, and `AllocatedMethodId`, `AllocatedMethodDetails`, `AllocatedResourceId`, `AllocatedResourceName`, `AllocatedTags` and (1.5) `AllocatedServiceName` are filled on those rows. `ResourceId` stays the host, and costs and quantities still sum to exactly the unsplit charge. Runs with the option off are unchanged, as are CUR 2.0 and ground truth. The `kubernetes` preset has the option on, so its FOCUS output has more rows. See [Split cost allocation charges](#split-cost-allocation-charges). |
+| 3.33 | 2026-12-24 | Ground truth adds the `extended_support` record type: one per resource and billing period billed for RDS or EKS Extended Support, with the hours and list-price cost of the surcharge lines and a breakdown by usage type, instance class and Multi-AZ. Its timestamps are UTC with `Z`. Runs with no Extended Support charge are unchanged, as are CUR 2.0 and FOCUS. |
+| 3.32 | 2026-12-24 | **Output format change.** Every timestamp in `manifest.json` and ground truth (all record types and `tag_truth.json` `activation`) is UTC with a trailing `Z`, for example `2024-01-15T12:00:00Z`. Values and date-only fields are unchanged, as are CUR 2.0 and FOCUS. A scenario time with an offset is converted to UTC at load, and a date field given an offset uses the UTC day instead of dropping the offset. See [Timestamp Formats](#timestamp-formats). |
 | 3.31 | 2026-12-24 | EBS rows match the AWS Price List. gp3 throughput is billed in `GiBps-mo` (FOCUS `GiBps-Months`) instead of `MBps-Mo` (`MBps-Months`): usage is 1,024 times smaller and the rate 1,024 times larger, so costs are unchanged. The description still states the rate per MiBps-month, as AWS's does. EBS storage and IOPS descriptions use AWS's wording and region spelling for each volume type, for example `$0.005 per provisioned IOPS-month of gp3 - US East (N. Virginia)`. |
 | 3.30 | 2026-12-24 | A ground truth `state_change` record's `previous_state` always equals the `new_state` of the same resource's preceding `state_change` record. Transitions that pass through `stopping`, `deleting` or `UPDATING` (such as an RDS stop or an EKS node group scale) previously reported the state before the intermediate one, usually `active`. Re-pricing records (`demand`, `spot_price`) written during such a transition repeat the intermediate state. Costs, deltas, CUR 2.0 and FOCUS are unchanged. |
 | 3.29 | 2026-12-24 | Daily commitment rows written by `--fidelity aggregated` / `output.cur.aggregation_enabled` keep a summed column null when every hourly value behind it is null, instead of writing `0.0` (for example `reservation_effective_cost` on `SavingsPlanCoveredUsage`). Nullness now matches the hourly rows in the same file and `daily` granularity. Totals, and runs without aggregation or without commitments, are unchanged. |
@@ -688,7 +690,7 @@ ground_truth/ground_truth_{YYYY-MM-DD}.jsonl
 
 ### Record Types
 
-Every record except the commitment lifecycle records (`commitment_purchase`, `commitment_expiration`) and `marketplace_charge` (see below) shares this envelope: `timestamp` (ISO 8601, no `Z`), `event_type`, `resource_id`,
+Every record except the commitment lifecycle records (`commitment_purchase`, `commitment_expiration`), `marketplace_charge`, `billing_adjustment` and `extended_support` (see below) shares this envelope: `timestamp` (ISO 8601 UTC with `Z`), `event_type`, `resource_id`,
 `resource_type`, `cost_delta`, `cause`. `resource_type` is **the AWS service type** — `"ec2"`,
 `"ebs"`, `"lambda"`, `"elb"`, `"rds"`, `"s3"` — *not* a per-resource model name. There is no
 `"ec2_instance"`; match on `"ec2"`.
@@ -712,7 +714,7 @@ Individual record types then add their own fields:
 **State Change Event:**
 ```json
 {
-  "timestamp": "2024-01-15T12:00:00",
+  "timestamp": "2024-01-15T12:00:00Z",
   "event_type": "state_change",
   "resource_id": "i-0123456789abcdef0",
   "resource_type": "ec2",
@@ -735,7 +737,7 @@ adds a `demand` object explaining the re-pricing:
 
 ```json
 {
-  "timestamp": "2024-01-01T13:00:00",
+  "timestamp": "2024-01-01T13:00:00Z",
   "event_type": "state_change",
   "resource_id": "arn:aws:lambda:us-east-1:123456789012:function:orders",
   "resource_type": "lambda",
@@ -783,7 +785,7 @@ resource's records, and `interrupted` is absent on a Spot instance terminated no
 **Hourly Checkpoint:**
 ```json
 {
-  "timestamp": "2024-01-15T01:00:00",
+  "timestamp": "2024-01-15T01:00:00Z",
   "event_type": "hourly_checkpoint",
   "hour": 1,
   "active_resources": 10,
@@ -863,7 +865,7 @@ step on the bill.
 **Tag Change Event:**
 ```json
 {
-  "timestamp": "2024-01-15T12:00:00",
+  "timestamp": "2024-01-15T12:00:00Z",
   "event_type": "tag_change",
   "resource_id": "i-0123456789abcdef0",
   "resource_type": "ec2",
@@ -883,7 +885,7 @@ practice.
 **Commitment Event:**
 ```json
 {
-  "timestamp": "2024-01-01T00:00:00",
+  "timestamp": "2024-01-01T00:00:00Z",
   "event_type": "commitment_purchase",
   "commitment_id": "0a1b2c3d4e5f",
   "commitment_arn": "arn:aws:ec2:us-east-1:123456789012:reserved-instances/0a1b2c3d4e5f",
@@ -892,8 +894,8 @@ practice.
   "owner_account_id": "123456789012",
   "term": "1yr",
   "payment_option": "Partial Upfront",
-  "start_time": "2024-01-01T00:00:00",
-  "end_time": "2025-01-01T00:00:00",
+  "start_time": "2024-01-01T00:00:00Z",
+  "end_time": "2025-01-01T00:00:00Z",
   "cause": "scripted_event",
   "service": "ec2",
   "region": "us-east-1",
@@ -915,7 +917,7 @@ practice.
 | `owner_account_id` | Account the commitment belongs to |
 | `term` | Committed term, for example `1yr` or `3yr` |
 | `payment_option` | `All Upfront`, `Partial Upfront` or `No Upfront` |
-| `start_time` / `end_time` | ISO 8601 (no `Z`) term bounds |
+| `start_time` / `end_time` | ISO 8601 UTC term bounds with `Z` |
 | `cause` | Always `scripted_event` for a commitment lifecycle record |
 
 Reserved Instance records add `service`, `region`, `instance_type`, `count`, `scope` and
@@ -935,7 +937,7 @@ All Marketplace records also carry `subscription_name`, `billing_entity`, `produ
 
 ```json
 {
-  "timestamp": "2024-02-01T00:00:00",
+  "timestamp": "2024-02-01T00:00:00Z",
   "event_type": "marketplace_charge",
   "resource_id": "agmt-wksk8rnhzj1hiapqtdw1nda91",
   "resource_type": "marketplace_subscription",
@@ -1007,6 +1009,42 @@ All Marketplace records also carry `subscription_name`, `billing_entity`, `produ
 
 `tiers` lists every band of the plan's schedule, used or not, so `fee` is visible as its sum or the plan minimum, whichever is greater. `fee` is gross and `net_fee` applies the scenario discount; `credits_applied` and `fee_base` differ from `gross_base` only when the scenario sets `include_credits`. Hourly checkpoints exclude the support charge, so this record is the answer key for it.
 
+**Extended Support:** every resource billed for [RDS or EKS Extended Support](scenarios.md#extended-support) gets one record per billing period in which it was billed. A run with no surcharge line writes none.
+
+```json
+{
+  "timestamp": "2026-04-01T00:00:00Z",
+  "event_type": "extended_support",
+  "resource_id": "arn:aws:rds:us-east-1:100000000001:db:db-d11a6706",
+  "resource_type": "rds",
+  "billing_period_start": "2026-04-01T00:00:00Z",
+  "billing_period_end": "2026-05-01T00:00:00Z",
+  "account_id": "100000000001",
+  "region": "us-east-1",
+  "engine": "postgres",
+  "engine_version": "11.22",
+  "hours": 120,
+  "cost": 192.0,
+  "breakdown": [
+    {"support_tier": "yr3", "db_instance_class": "db.r5.xlarge", "multi_az": true, "vcpus": 4, "usage_type": "ExtendedSupport:Yr3:PostgreSQL11", "hours": 120, "vcpu_hours": 960, "cost": 192.0}
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `timestamp` | The later of the billing period start and the simulation start. |
+| `resource_type` | `rds` or `eks_cluster`. |
+| `engine`, `engine_version` | `mysql` or `postgres` and the database version; `kubernetes` and the cluster's version for EKS. |
+| `hours` | Hours in the period with a surcharge line. Hours follow the bill: a resource starting mid-hour is billed from the next hour, and one ending mid-hour is billed for that whole hour. |
+| `cost` | The surcharge alone, at list price: the sum of `line_item_unblended_cost` on the resource's Extended Support `Usage` lines in the period. It is before discounts, credits and tax. Commitments never cover these lines. |
+| `breakdown` | One entry per distinct usage type, instance class and Multi-AZ setting, in the order first billed, so a tier change within a period stays visible. `hours` and `cost` add up to the record's. |
+| `breakdown[].support_tier` | `yr1_yr2` or `yr3`; `null` for EKS, which has one rate. |
+| `breakdown[].db_instance_class`, `multi_az`, `vcpus` | The instance's shape; `vcpus` is the class's count, not doubled for Multi-AZ. All `null` for EKS. |
+| `breakdown[].vcpu_hours` | The billed `line_item_usage_amount`, doubled for Multi-AZ; `null` for EKS. |
+
+The cost excludes what the resource pays anyway: RDS instance hours, storage and IOPS, and the EKS `AmazonEKS-Hours:perCluster` hour, which is a separate meter. Unlike the support charge, the surcharge is already part of checkpoint totals and `state_change` deltas, so do not add this record to them. The record has no `cost_delta` or `cause`.
+
 ### Tag truth (`tag_truth.json`)
 
 When ground truth is enabled and the scenario declares a
@@ -1061,7 +1099,7 @@ Each entry in `resources`:
     "key_spellings": {"Environment": "env"},
     "value_cases": {"CostCenter": "INFRASTRUCTURE"}
   },
-  "activation": {"Application": "2024-01-08T00:00:00"}
+  "activation": {"Application": "2024-01-08T00:00:00Z"}
 }
 ```
 
@@ -1342,8 +1380,8 @@ Generated by `FluxDirector._generate_manifest()` (`src/curgen/director/core.py`)
   "scenario_path": "scenarios/teaching/cost_change_detection.yaml",
   "seed": 12345,
   "version": "0.8.0",
-  "start_time": "2024-01-01T00:00:00",
-  "end_time": "2024-01-08T00:00:00",
+  "start_time": "2024-01-01T00:00:00Z",
+  "end_time": "2024-01-08T00:00:00Z",
   "duration_hours": 168,
   "total_resources_created": 42,
   "total_events_executed": 156,
@@ -1429,12 +1467,42 @@ fields.
 
 ## Timestamp Formats
 
+CURGen has one time zone rule: **it reads UTC and writes UTC**. This section is the definition.
+
+**Inputs**
+
+- A scenario time with no zone is UTC. A time with an offset is converted to UTC, so
+  `2024-02-01T01:30:00+05:30` and `2024-01-31T20:00:00` describe the same run.
+- Dates are UTC days: credit `start` and `expires`, refund `date` and the CLI's `--start`. A time with an offset
+  given for a date field is converted to UTC too, and is rejected unless it lands on UTC midnight.
+- `patterns` schedules, `demand.business_hours_utc` and every per-day rule (Spot prices, demand
+  noise, seasonality, tag activation) use the UTC clock and calendar.
+- The one local zone is [`demand.cadence.timezone`](scenarios.md#the-business-cadence). It affects
+  only *when* usage happens under the `business` cadence. All output stays UTC.
+
+**Outputs**
+
+Every timestamp is UTC and marked as such, whatever the machine's time zone. Date-only values stay
+`YYYY-MM-DD`.
+
 | Location | Format | Example |
 |----------|--------|---------|
-| CUR dates | ISO 8601 + Z | `2024-01-15T00:00:00Z` |
-| Manifest times | ISO 8601 (no Z) | `2024-01-01T00:00:00` |
-| Ground truth | ISO 8601 (no Z) | `2024-01-15T12:00:00` |
-| `anomalies.json` `observed` | ISO 8601 UTC with Z, or null | `2024-03-06T14:00:45Z` |
+| CUR 2.0 and FOCUS Parquet columns | Timestamp with time zone UTC | `2024-01-15 00:00:00+00:00` |
+| CUR 2.0 and FOCUS strings and manifests | ISO 8601 UTC with Z | `2024-01-15T00:00:00Z` |
+| `manifest.json` times | ISO 8601 UTC with Z | `2024-01-01T00:00:00Z` |
+| Ground truth (every `.jsonl` record and `.json` document) | ISO 8601 UTC with Z, or null | `2024-01-15T12:00:00Z` |
+| Date-only values (ground truth `period`, credit `start`) | `YYYY-MM-DD` | `2024-01-15` |
+
+Before spec 3.32, `manifest.json`, ground truth records and `tag_truth.json` `activation` had no
+`Z`. Read such a value as UTC; `curgen score` does.
+
+**DuckDB** displays timestamps with a time zone in the machine's local zone, so a row near midnight
+can appear on another day or month. This applies to the Parquet columns and to ground truth read
+with `read_json_auto`. Set the session to UTC first (`curgen query` already does):
+
+```sql
+SET TimeZone='UTC';
+```
 
 ---
 
