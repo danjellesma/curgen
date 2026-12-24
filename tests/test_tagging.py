@@ -462,7 +462,7 @@ class TestProjectorSemantics:
         assert projector.project_tags(resource, after)["Environment"] == "prod"
 
         entry = projector.tag_truth_entry(resource)
-        assert entry["activation"] == {"Environment": "2024-01-02T00:00:00"}
+        assert entry["activation"] == {"Environment": "2024-01-02T00:00:00Z"}
         assert entry["projected"]["dropped_keys"] == []  # type: ignore[index]
 
     def test_activation_removes_default_and_variant_before_boundary(self) -> None:
@@ -487,7 +487,7 @@ class TestProjectorSemantics:
         assert shown_key in {"env", "ENV"}
         assert after[shown_key] in {"PROD", "Prod"}
         assert projector.tag_truth_entry(resource)["activation"] == {
-            "Environment": "2024-01-03T00:00:00"
+            "Environment": "2024-01-03T00:00:00Z"
         }
 
     def test_aware_scenario_boundaries_are_utc_aware(self) -> None:
@@ -502,7 +502,7 @@ class TestProjectorSemantics:
         expected = datetime(2024, 1, 3, tzinfo=UTC)
         assert projector.activation_timestamp("Environment") == expected
         entry = projector.tag_truth_entry(_resource(tags={"Environment": "prod"}))
-        assert entry["activation"] == {"Environment": expected.isoformat()}
+        assert entry["activation"] == {"Environment": "2024-01-03T00:00:00Z"}
 
     @pytest.mark.parametrize(
         ("knob", "affected"),

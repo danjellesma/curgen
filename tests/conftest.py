@@ -158,7 +158,7 @@ def reconstruct_ground_truth_resource_hours(
         if rec.get("event_type") != "state_change":
             continue
         resource_id = str(rec["resource_id"])
-        timestamp = datetime.fromisoformat(str(rec["timestamp"]))
+        timestamp = datetime.fromisoformat(str(rec["timestamp"]).removesuffix("Z"))
         cost_delta = float(rec["cost_delta"])  # type: ignore[arg-type]
         changes_by_resource.setdefault(resource_id, []).append((timestamp, cost_delta))
 
@@ -194,7 +194,7 @@ def reconstruct_ground_truth_hourly_totals(
     totals: dict[datetime, float] = {}
     for rec in records:
         if rec.get("event_type") == "hourly_checkpoint":
-            timestamp = datetime.fromisoformat(str(rec["timestamp"]))
+            timestamp = datetime.fromisoformat(str(rec["timestamp"]).removesuffix("Z"))
             totals[timestamp] = float(rec["total_expected_cost"])  # type: ignore[arg-type]
     return totals
 

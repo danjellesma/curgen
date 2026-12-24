@@ -57,6 +57,9 @@ the reserved `growth_curve` and `tech_mix` sections. See [baseline](#baseline) a
 
 ## `simulation`
 
+All scenario times and dates are UTC. See
+[Timestamp Formats](OUTPUT_FORMAT_SPEC.md#timestamp-formats) for how offsets are handled.
+
 ```yaml
 simulation:
   start_date: "2024-01-01T00:00:00"
@@ -985,7 +988,8 @@ the manifest's `expected_cost_changes`.
 
 `cadence.profile: business` replaces the business-hours step with a smooth, hourly-resolution,
 time-zone-aware curve. Each UTC hour is evaluated at its midpoint converted into the cadence time
-zone, so daylight-saving changes follow the local wall clock:
+zone, so daylight-saving changes follow the local wall clock. The zone affects only when usage
+happens; [all output stays UTC](OUTPUT_FORMAT_SPEC.md#timestamp-formats):
 
 - During local `hours` the hours factor is `1.0`; outside it is `off_hours_factor`.
 - `ramp_hours` eases between the two with a cosine curve over the hours before open and after
