@@ -54,6 +54,7 @@ from curgen.selector import validate_selector_string
 from curgen.spot import SpotConfig
 from curgen.support import SupportConfig, resolve_support
 from curgen.tagging import TaggingPolicyConfig, resolve_tagging_policy
+from curgen.timestamps import as_utc
 
 logger = logging.getLogger(__name__)
 
@@ -710,11 +711,23 @@ class SimulationConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    start_date: datetime = Field(..., description="Simulation start date (ISO 8601)")
+    start_date: datetime = Field(
+        ..., description="Simulation start date (ISO 8601). UTC; an offset is converted to UTC."
+    )
     duration_hours: int = Field(..., gt=0, le=8760, description="Duration in hours (max 1 year)")
     accounts: list[AccountConfig] = Field(
         ..., min_length=1, description="List of AWS accounts to simulate"
     )
+
+    @field_validator("start_date")
+    @classmethod
+    def convert_start_to_utc(cls, v: datetime) -> datetime:
+        """Convert an offset to UTC; a time with no zone is already UTC.
+
+        The simulation clock runs on this value, so its calendar days, and the
+        schedules counted from them, are UTC days.
+        """
+        return v if v.tzinfo is None else as_utc(v)
 
     @model_validator(mode="after")
     def validate_payer_account_hierarchy(self) -> SimulationConfig:
@@ -857,6 +870,13 @@ class GrowthCurve(BaseModel):
     growth_rate: float | None = Field(default=None, description="Growth rate")
     spike_multiplier: float | None = Field(default=None, gt=0, description="Spike multiplier")
     spike_start_date: datetime | None = Field(default=None, description="Spike start date")
+
+    @field_validator("spike_start_date")
+    @classmethod
+    def convert_spike_start_to_utc(cls, v: datetime | None) -> datetime | None:
+        """Convert an offset to UTC; a time with no zone is already UTC."""
+        return v if v is None or v.tzinfo is None else as_utc(v)
+
     spike_duration_days: int | None = Field(default=None, gt=0, description="Spike duration")
     churn_rate: float | None = Field(default=None, ge=0, le=1, description="Churn rate")
 

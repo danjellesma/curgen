@@ -86,6 +86,7 @@ from curgen.scenario import (
 from curgen.selector import select_resources
 from curgen.stochastic import StochasticEvent, StochasticPlanner
 from curgen.tagging import TaggingProjector, resolve_tagging_policy
+from curgen.timestamps import format_utc
 from curgen.world import WorldState
 from curgen.zones import validate_availability_zone
 
@@ -758,8 +759,8 @@ class DirectorCoreMixin:
             "scenario_path": self.scenario_path,
             "seed": self.scenario.seed,
             "version": __version__,
-            "start_time": start_time.isoformat(),
-            "end_time": end_time.isoformat(),
+            "start_time": format_utc(start_time),
+            "end_time": format_utc(end_time),
             "duration_hours": self.total_hours,
             "total_resources_created": self.total_resources_created,
             "total_events_executed": self.total_events_executed,

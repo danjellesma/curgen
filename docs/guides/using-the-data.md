@@ -7,9 +7,12 @@ printed at the end of a run.
 ## DuckDB
 
 `curgen query` is the shortest route. To use your own DuckDB session or script, read the files
-directly. `BILLING_PERIOD` comes from the directory name when you turn on Hive partitioning:
+directly. `BILLING_PERIOD` comes from the directory name when you turn on Hive partitioning. All
+[timestamps are UTC](../OUTPUT_FORMAT_SPEC.md#timestamp-formats), so set the session to UTC too:
 
 ```sql
+SET TimeZone='UTC';
+
 SELECT BILLING_PERIOD,
        line_item_product_code,
        ROUND(SUM(line_item_unblended_cost), 2) AS cost
