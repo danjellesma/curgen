@@ -1574,9 +1574,11 @@ class PricingLoader:
                     LineItem(
                         usage_type=ebs_throughput(volume_type, region),
                         operation="CreateVolume",
-                        unit="MBps-Mo",
-                        quantity=Decimal(str(effective_throughput)) / HOURS_PER_MONTH,
-                        rate=Decimal(str(throughput_monthly_rate)),
+                        unit="GiBps-mo",
+                        quantity=Decimal(str(effective_throughput))
+                        / Decimal("1024")
+                        / HOURS_PER_MONTH,
+                        rate=Decimal(str(throughput_monthly_rate)) * Decimal("1024"),
                         product_attributes=product_attributes,
                     ),
                 ],
@@ -1619,7 +1621,7 @@ class PricingLoader:
                     LineItem(
                         usage_type=ebs_throughput(volume_type, region),
                         operation="CreateVolume",
-                        unit="MBps-Mo",
+                        unit="GiBps-mo",
                         quantity=Decimal("0"),
                         rate=Decimal("0"),
                         product_attributes=product_attributes,

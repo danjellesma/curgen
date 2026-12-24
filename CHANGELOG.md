@@ -95,6 +95,11 @@ including some shipped presets; prices and schemas are unchanged.
 - **Ground truth state changes form an unbroken chain.** `previous_state` skipped the intermediate
   state on RDS stops, Redshift pauses, ECS deletes, and EKS, ElastiCache and OpenSearch updates. It
   now always matches the resource's preceding record. Costs are unchanged. (#125)
+- **gp3 throughput is billed in AWS's `GiBps-mo` unit** instead of `MBps-Mo`. Usage is 1,024 times
+  smaller and the rate 1,024 times larger, so costs are unchanged. FOCUS reports `GiBps-Months`.
+  (#122)
+- **EBS storage and IOPS descriptions use AWS's wording**, including the region spelling AWS uses
+  for each volume type. Rates and costs are unchanged. (#123)
 
 ### Changed
 

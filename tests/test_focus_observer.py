@@ -340,7 +340,7 @@ class TestServiceMetadataColumns:
         assert by_type["elb"] == {None}
 
     def test_consumed_and_pricing_units_use_focus_spelling(self, tmp_path: Path) -> None:
-        """CUR unit spellings such as Hrs/GB-Mo/IOPS-Mo/MBps-Mo are translated."""
+        """CUR unit spellings such as Hrs/GB-Mo/IOPS-Mo/GiBps-mo are translated."""
         ec2 = make_ec2("i-units")
         ebs = EBSResource(
             id="vol-units",
@@ -368,7 +368,7 @@ class TestServiceMetadataColumns:
             "Hours",
             "GB-Months",
             "IOPS-Months",
-            "MBps-Months",
+            "GiBps-Months",
         }
         assert pylist(table, "ConsumedUnit") == pylist(table, "PricingUnit")
 

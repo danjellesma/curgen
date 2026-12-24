@@ -224,7 +224,7 @@ FOCUS_UNIT_MAP: dict[str, str] = {
     "Hrs": "Hours",
     "IOPS-Mo": "IOPS-Months",
     "LCU-Hrs": "LCU-Hours",
-    "MBps-Mo": "MBps-Months",
+    "GiBps-mo": "GiBps-Months",
     "Minutes": "Minutes",
     "ReadCapacityUnit-Hrs": "ReadCapacityUnit-Hours",
     "ReadRequestUnits": "ReadRequestUnits",

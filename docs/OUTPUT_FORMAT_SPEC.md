@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.30
+**Version:** 3.31
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.31 | 2026-12-24 | EBS rows match the AWS Price List. gp3 throughput is billed in `GiBps-mo` (FOCUS `GiBps-Months`) instead of `MBps-Mo` (`MBps-Months`): usage is 1,024 times smaller and the rate 1,024 times larger, so costs are unchanged. The description still states the rate per MiBps-month, as AWS's does. EBS storage and IOPS descriptions use AWS's wording and region spelling for each volume type, for example `$0.005 per provisioned IOPS-month of gp3 - US East (N. Virginia)`. |
 | 3.30 | 2026-12-24 | A ground truth `state_change` record's `previous_state` always equals the `new_state` of the same resource's preceding `state_change` record. Transitions that pass through `stopping`, `deleting` or `UPDATING` (such as an RDS stop or an EKS node group scale) previously reported the state before the intermediate one, usually `active`. Re-pricing records (`demand`, `spot_price`) written during such a transition repeat the intermediate state. Costs, deltas, CUR 2.0 and FOCUS are unchanged. |
 | 3.29 | 2026-12-24 | Daily commitment rows written by `--fidelity aggregated` / `output.cur.aggregation_enabled` keep a summed column null when every hourly value behind it is null, instead of writing `0.0` (for example `reservation_effective_cost` on `SavingsPlanCoveredUsage`). Nullness now matches the hourly rows in the same file and `daily` granularity. Totals, and runs without aggregation or without commitments, are unchanged. |
 | 3.28 | 2026-12-23 | FOCUS renders Amazon Bedrock token charges as FOCUS 1.5 AI model billing: `ConsumedUnit` stays `Tokens` with raw token counts, while `PricingUnit` is `1000000 Tokens` and `PricingQuantity` plus the four unit-price columns are per million tokens (the block rate is computed exactly in Decimal before ten-decimal rounding, and costs are unchanged). `SkuPriceDetails` gains `TokenDirection`, `TokenCacheAction`, `ModelDeveloper`, `ModelFamily`, `ModelId` and `ModelVersion`; FOCUS 1.4 strips them and keeps only `x_` keys, while both versions keep the existing `x_*` properties. Bedrock `ServiceSubcategory` is now `Generative AI`; Bedrock `SkuId`s for cache rows and all Bedrock `SkuPriceId`s change. Cache tokens without a published price are reported as pricing fallbacks rather than silently dropped, and `ai-app` adds a cached support-agent endpoint. CUR 2.0, ground truth, prices and schemas are unchanged. |
