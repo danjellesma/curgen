@@ -30,6 +30,7 @@ from curgen.cur2_files import cur2_parquet_files, read_cur2_table
 from curgen.director import FluxDirector
 from curgen.models import EC2Resource, ResourceState
 from curgen.observers.cur2 import (
+    _DAILY_COMMITMENT_SUMMED_COLUMNS,
     CUR2Observer,
     _anchored_intervals,
     _daily_rows,
@@ -64,6 +65,16 @@ _ROLLUP_TYPES = frozenset(
 
 #: One-off purchase rows must never be merged into a day: they are point events.
 _ONE_TIME_FEE_TYPES = frozenset({"Fee", "SavingsPlanUpfrontFee"})
+
+#: Every CUR 2.0 column the daily commitment rollup sums, in output names.
+_SUMMED_OUTPUT_COLUMNS = tuple(
+    {
+        "quantity": "line_item_usage_amount",
+        "hourly_cost": "line_item_unblended_cost",
+        "public_on_demand_cost": "pricing_public_on_demand_cost",
+    }.get(name, name)
+    for name in _DAILY_COMMITMENT_SUMMED_COLUMNS
+)
 
 
 def _scenario(hours: int, *, start: datetime = T0, window_days: int = 1) -> ScenarioConfig:
@@ -679,6 +690,46 @@ class TestAggregatedCommitments:
             assert agg_cash == pytest.approx(cash, rel=1e-9, abs=1e-9), key
             assert agg_public_od == pytest.approx(public_od, rel=1e-9, abs=1e-9), key
             assert agg_quantity == pytest.approx(quantity, rel=1e-9, abs=1e-9), key
+
+    def test_daily_rows_preserve_hourly_nulls_and_totals(
+        self, runs: tuple[list[dict], list[dict]]
+    ) -> None:
+        """A daily column is null exactly when its hourly group is all null."""
+        full_rows, agg_rows = runs
+        hourly_by_group: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
+        for row in full_rows:
+            if row["line_item_line_item_type"] in _ROLLUP_TYPES:
+                hourly_by_group[_rollup_key(row)].append(row)
+
+        pre_cutoff = [
+            row
+            for row in agg_rows
+            if row["line_item_line_item_type"] in _ROLLUP_TYPES
+            and row["line_item_usage_start_date"] < _CUTOFF
+        ]
+        assert {
+            "DiscountedUsage",
+            "SavingsPlanCoveredUsage",
+            "SavingsPlanNegation",
+            "SavingsPlanRecurringFee",
+        } <= {row["line_item_line_item_type"] for row in pre_cutoff}
+
+        for daily in pre_cutoff:
+            key = _rollup_key(daily)
+            hourly = hourly_by_group[key]
+            assert hourly, key
+            for column in _SUMMED_OUTPUT_COLUMNS:
+                values = [row[column] for row in hourly if row[column] is not None]
+                if not values:
+                    assert daily[column] is None, (key, column, daily[column])
+                    continue
+                total = sum(values)
+                assert daily[column] == pytest.approx(total, rel=1e-9, abs=1e-9), (
+                    key,
+                    column,
+                    daily[column],
+                    total,
+                )
 
     def test_savings_plan_and_ri_identities_hold_after_rollup(
         self, runs: tuple[list[dict], list[dict]]
