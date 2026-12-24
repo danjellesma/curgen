@@ -1038,14 +1038,16 @@ class OutputConfig(BaseModel):
             ``cur.aggregation_enabled``/``--fidelity``: CUR output never changes.
             Has no effect unless ``focus_enabled`` is true.
             ``--focus-granularity`` on ``curgen run`` overrides it.
-        split_cost_allocation: Whether CUR 2.0 output carries split cost
+        split_cost_allocation: Whether CUR 2.0 and FOCUS output carry split cost
             allocation data for container hosts. Off by default. When on, an
             EKS node group's EC2 line items gain zero-cost ``AmazonEKS`` split
             rows (one per synthesized pod per vCPU and GB hour) and EC2
             instances tagged ``ecs-cluster`` gain zero-cost ``AmazonECS`` split
             rows for the tasks packed onto them, so the eleven
             ``split_line_item_*`` columns are populated and each host hour still
-            bills exactly what it billed before. Without it every
+            bills exactly what it billed before. FOCUS instead replaces each host
+            charge with its allocated charges and fills the ``Allocated*``
+            columns; its totals do not change either. Without it every
             ``split_line_item_*`` column stays null and the run writes exactly
             the rows, values and Parquet bytes it wrote before the feature: the
             eleven columns are always present in the pinned schema, and only
@@ -1070,7 +1072,7 @@ class OutputConfig(BaseModel):
     )
     split_cost_allocation: bool = Field(
         default=False,
-        description="Render CUR 2.0 split cost allocation rows for EKS and ECS container hosts",
+        description="Split EKS and ECS container host costs per pod and task in CUR 2.0 and FOCUS",
     )
 
     @field_validator("focus_versions")

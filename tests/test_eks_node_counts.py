@@ -18,9 +18,10 @@ from curgen.director import FluxDirector
 from curgen.expansion import get_interval_cur_metadata, get_interval_line_items
 from curgen.instance_specs import instance_spec
 from curgen.models import EKSNodeGroupResource
-from curgen.observers.cur2 import CUR2Observer, _node_group_capacity
+from curgen.observers.cur2 import CUR2Observer
 from curgen.pricing import PricingLoader, sum_line_items
 from curgen.scenario import ScenarioConfig
+from curgen.split_hosts import node_group_capacity
 
 ONE_TYPE = ["m5.large"]
 TWO_TYPES = ["m5.large", "m5.xlarge"]
@@ -186,5 +187,5 @@ def test_split_cost_capacity_counts_only_billed_nodes() -> None:
     m5_large = instance_spec("m5.large")
     types = ["m5.large", "m5.xlarge"]
 
-    assert _node_group_capacity(types, 0) == (0.0, 0.0)
-    assert _node_group_capacity(types, 1) == (m5_large.vcpu, m5_large.memory_gib)
+    assert node_group_capacity(types, 0) == (0.0, 0.0)
+    assert node_group_capacity(types, 1) == (m5_large.vcpu, m5_large.memory_gib)

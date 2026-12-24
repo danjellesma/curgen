@@ -1208,7 +1208,8 @@ output:
   container hosts: one zero-cost `AmazonEKS` row per pod per vCPU and GB hour on an EKS node
   group, and one zero-cost `AmazonECS` row per task per vCPU and GB hour on an EC2 instance whose
   `ecs-cluster` tag names a cluster running an EC2-launch service. The `split_line_item_*` columns
-  are filled on those rows and stay null everywhere else. Costs, ground truth and FOCUS output are
+  are filled on those rows and stay null everywhere else. FOCUS output replaces each host charge with
+  one row per pod or task, plus one for unused capacity. Costs and ground truth are
   unchanged; `--split-cost-allocation` turns it on for a run and `--no-split-cost-allocation`
   forces it off.
 - **`cur.restated_bill`** (opt-in; `enabled` defaults to `false`) — replay each billing period as

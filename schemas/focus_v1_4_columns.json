@@ -3,7 +3,7 @@
     "column_name": "AllocatedMethodDetails",
     "type": "JSON",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "level": "Recommended",
     "group": "Dimension / Metric",
     "description": "A set of properties describing how resources are allocated in data generator-defined split cost allocation."
@@ -12,7 +12,7 @@
     "column_name": "AllocatedMethodId",
     "type": "String",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "level": "Conditional",
     "group": "Dimension",
     "description": "A unique identifier defining the method of data generator-calculated split cost allocation."
@@ -21,7 +21,7 @@
     "column_name": "AllocatedResourceId",
     "type": "String",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "level": "Conditional",
     "group": "Dimension",
     "description": "The identifier of the object to which cost is allocated in data generator-calculated split cost allocation."
@@ -30,7 +30,7 @@
     "column_name": "AllocatedResourceName",
     "type": "String",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "level": "Conditional",
     "group": "Dimension",
     "description": "The display name of the object to which cost is allocated in data generator-calculated split cost allocation."
@@ -39,7 +39,7 @@
     "column_name": "AllocatedTags",
     "type": "JSON",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "level": "Conditional",
     "group": "Dimension",
     "description": "A set of tags assigned to tag sources that are applicable to allocated charges in data generator-calculated split cost allocation."

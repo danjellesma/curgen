@@ -31,7 +31,7 @@ Earlier, in 0.6.0:
   [AWS Support plan fees](scenarios.md#support) and
   [Marketplace subscriptions](scenarios.md#marketplace_subscriptions).
 - **More of what real bills charge for.** RDS and EKS extended support,
-  [inter-AZ data transfer](scenarios.md#inter-az-data-transfer) and opt-in CUR 2.0 split cost
+  [inter-AZ data transfer](scenarios.md#inter-az-data-transfer) and opt-in split cost
   allocation for EKS pods and ECS tasks.
 - **Realistic demand.** Non-EC2 usage follows a [demand curve](scenarios.md#demand) by default,
   with an optional time-zone-aware business-hours cadence, yearly seasonality, a growth trend and
