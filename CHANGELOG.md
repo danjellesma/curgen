@@ -89,6 +89,9 @@ including some shipped presets; prices and schemas are unchanged.
 - **The gp3 throughput line item description names the right unit.** It said `per GiBps-month` for a
   rate that is per MiBps-month, and now uses AWS's wording, `$0.04 per provisioned MiBps-month of
   gp3`. Costs are unchanged. (#108)
+- **`--fidelity aggregated` keeps empty commitment columns null.** Daily Savings Plan and
+  reservation rows wrote `0.0` in cost columns that are null on the hourly rows, so `IS NULL`
+  gave different answers within one file. Totals are unchanged. (#129)
 
 ### Changed
 

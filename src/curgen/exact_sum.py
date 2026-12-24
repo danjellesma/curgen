@@ -47,8 +47,8 @@ def exact_sum(expr: pl.Expr, *, scale: int = EXACT_SCALE, preserve_nulls: bool =
 
     Polars sums an all-null group to ``0.0``. With ``preserve_nulls=True`` an
     all-null group yields ``null`` instead, matching the hourly rows it rolls up
-    (the daily granularity path needs this). The default keeps the historical
-    ``0.0`` result so existing aggregated output stays byte-identical.
+    (the commitment day rollup needs this). The default keeps ``0.0``, for
+    callers whose values are never null.
 
     Args:
         expr: The per-row value to total, typically a per-row product such as

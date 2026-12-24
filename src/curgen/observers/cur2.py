@@ -2962,11 +2962,10 @@ _DAILY_COMMITMENT_PASSTHROUGH_TYPES = frozenset({"Fee", "SavingsPlanUpfrontFee",
 
 #: Additive frame columns a day rollup sums. Everything else -- identity,
 #: pricing metadata and commitment attribution -- is a group key, so a rate,
-#: tag or commitment change mid-day stays its own row. Nullable money columns
-#: are null on a daily row when every hourly value in its group is null; Polars
-#: ``sum`` returns ``0.0`` for an all-null group, so the daily granularity path
-#: passes ``preserve_nulls=True`` (see :func:`curgen.exact_sum.exact_sum`). The
-#: aggregated ``--fidelity`` path keeps its historical output.
+#: tag or commitment change mid-day stays its own row. Nullable columns are
+#: null on a daily row when every hourly value in its group is null, at both
+#: granularities; Polars ``sum`` returns ``0.0`` for an all-null group, so the
+#: rollup passes ``preserve_nulls=True`` (see :func:`curgen.exact_sum.exact_sum`).
 _DAILY_COMMITMENT_SUMMED_COLUMNS = [
     "quantity",
     "hourly_cost",
@@ -3023,8 +3022,6 @@ def _daily_commitment_sort_key(columns: Sequence[str]) -> list[str]:
 def _daily_commitment_rows(
     frame: pl.DataFrame,
     tag_set_of: Mapping[int, int],
-    *,
-    preserve_nulls: bool = False,
 ) -> pl.DataFrame:
     """Roll one day-aligned window of commitment rows up to one row per UTC day.
 
@@ -3034,6 +3031,7 @@ def _daily_commitment_rows(
     :func:`_daily_rows` applies, but over already-allocated rows so RI/SP
     coverage and tallies are exactly what the hourly path produced. Fee rows
     pass through, since a purchase is a point event rather than a daily total.
+    A summed column is null when every hourly value in its group is null.
 
     ``tag_set`` and ``day`` exist only to group; the returned frame carries
     exactly ``frame.columns`` so it concatenates with hourly blocks.
@@ -3043,10 +3041,6 @@ def _daily_commitment_rows(
             :func:`_commitment_row_frame`.
         tag_set_of: ``interval_idx`` -> tag-set id (see
             :class:`_CommitmentRenderContext`); unknown indices map to -1.
-        preserve_nulls: Keep an all-null summed column null instead of ``0.0``.
-            The daily granularity path sets this so its nullness matches the
-            hourly run; the aggregated ``--fidelity`` path keeps its historical
-            ``0.0`` output.
 
     Returns:
         The window's rows, fee rows first-class and usage rows rolled up, in
@@ -3079,9 +3073,10 @@ def _daily_commitment_rows(
     ]
     rolled = tagged.group_by(group_key).agg(
         # Fixed-point sums: identical rows add to the same total in any
-        # reduction order (see :mod:`curgen.exact_sum`).
+        # reduction order, and an all-null group stays null rather than 0.0
+        # (see :mod:`curgen.exact_sum`).
         *(
-            exact_sum(pl.col(name), preserve_nulls=preserve_nulls)
+            exact_sum(pl.col(name), preserve_nulls=True)
             for name in _DAILY_COMMITMENT_SUMMED_COLUMNS
         ),
         interval_idx=pl.col("interval_idx").min(),
@@ -5023,8 +5018,9 @@ class CUR2Observer(Observer):
         (see :func:`_daily_commitment_rows`), while the last
         ``hourly_window_days`` days stay hourly, mirroring the zero-commitment
         fast path in :meth:`_period_rows`; daily granularity rolls every
-        hourly row up and keeps an all-null summed column null in the daily
-        result so its nullness matches the hourly run.
+        hourly row up. A rolled-up column stays null when every hourly value
+        in its group is null, at both granularities, matching the hourly rows
+        it replaces.
 
         Args:
             anchored: Anchored intervals with a ``tag_set`` column.
@@ -5093,11 +5089,7 @@ class CUR2Observer(Observer):
             for window_start, window_end in iter_day_aligned_windows(start, split, width):
                 hourly = allocate_rows(window_start, window_end)
                 rows = self._merge_split_rows(
-                    _daily_commitment_rows(
-                        hourly,
-                        context.tag_set_of,
-                        preserve_nulls=self._granularity == "daily",
-                    ),
+                    _daily_commitment_rows(hourly, context.tag_set_of),
                     hourly,
                 )
                 if rows.height:
