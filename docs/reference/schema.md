@@ -169,12 +169,12 @@ FOCUS columns also carry the specification's requirement level — `Mandatory`, 
 
 ## FOCUS v1.4 — 65 columns
 
-55 in scope, 10 present-but-null. File: `schemas/focus_v1_4_columns.json`.
+60 in scope, 5 present-but-null. File: `schemas/focus_v1_4_columns.json`.
 
 | Group | In scope / total | Columns |
 |---|---|---|
-| `Dimension` | 43 / 51 | `AllocatedMethodId`, `AllocatedResourceId`, `AllocatedResourceName`, `AllocatedTags`, `AvailabilityZone`, `BillingAccountId`, `BillingAccountName`, `BillingAccountType`, `BillingCurrency`, `BillingPeriodEnd`, `BillingPeriodStart`, `CapacityReservationId`, `CapacityReservationStatus`, `ChargeCategory`, `ChargeClass`, `ChargeDescription`, `ChargeFrequency`, `ChargePeriodEnd`, `ChargePeriodStart`, `CommitmentDiscountCategory`, `CommitmentDiscountId`, `CommitmentDiscountName`, `CommitmentDiscountStatus`, `CommitmentDiscountType`, `CommitmentDiscountUnit`, `CommitmentProgramEligibilityDetails`, `ConsumedUnit`, `HostProviderName`, `InvoiceDetailId`, `InvoiceId`, `InvoiceIssuerName`, `PricingCategory`, `PricingCurrency`, `PricingUnit`, `RegionId`, `RegionName`, `ResourceId`, `ResourceName`, `ResourceType`, `ServiceCategory`, `ServiceName`, `ServiceProviderName`, `ServiceSubcategory`, `SkuId`, `SkuMeter`, `SkuPriceDetails`, `SkuPriceId`, `SubAccountId`, `SubAccountName`, `SubAccountType`, `Tags` |
-| `Dimension / Metric` | 0 / 2 | `AllocatedMethodDetails`, `ContractApplied` |
+| `Dimension` | 47 / 51 | `AllocatedMethodId`, `AllocatedResourceId`, `AllocatedResourceName`, `AllocatedTags`, `AvailabilityZone`, `BillingAccountId`, `BillingAccountName`, `BillingAccountType`, `BillingCurrency`, `BillingPeriodEnd`, `BillingPeriodStart`, `CapacityReservationId`, `CapacityReservationStatus`, `ChargeCategory`, `ChargeClass`, `ChargeDescription`, `ChargeFrequency`, `ChargePeriodEnd`, `ChargePeriodStart`, `CommitmentDiscountCategory`, `CommitmentDiscountId`, `CommitmentDiscountName`, `CommitmentDiscountStatus`, `CommitmentDiscountType`, `CommitmentDiscountUnit`, `CommitmentProgramEligibilityDetails`, `ConsumedUnit`, `HostProviderName`, `InvoiceDetailId`, `InvoiceId`, `InvoiceIssuerName`, `PricingCategory`, `PricingCurrency`, `PricingUnit`, `RegionId`, `RegionName`, `ResourceId`, `ResourceName`, `ResourceType`, `ServiceCategory`, `ServiceName`, `ServiceProviderName`, `ServiceSubcategory`, `SkuId`, `SkuMeter`, `SkuPriceDetails`, `SkuPriceId`, `SubAccountId`, `SubAccountName`, `SubAccountType`, `Tags` |
+| `Dimension / Metric` | 1 / 2 | `AllocatedMethodDetails`, `ContractApplied` |
 | `Metric` | 12 / 12 | `BilledCost`, `CommitmentDiscountQuantity`, `ConsumedQuantity`, `ContractedCost`, `ContractedUnitPrice`, `EffectiveCost`, `ListCost`, `ListUnitPrice`, `PricingCurrencyContractedUnitPrice`, `PricingCurrencyEffectiveCost`, `PricingCurrencyListUnitPrice`, `PricingQuantity` |
 
 <details>
@@ -182,11 +182,11 @@ FOCUS columns also carry the specification's requirement level — `Mandatory`, 
 
 | Column | Type | Level | In scope | Description |
 |---|---|---|---|---|
-| `AllocatedMethodDetails` | `JSON` | Recommended | no | A set of properties describing how resources are allocated in data generator-defined split cost allocation. |
-| `AllocatedMethodId` | `String` | Conditional | no | A unique identifier defining the method of data generator-calculated split cost allocation. |
-| `AllocatedResourceId` | `String` | Conditional | no | The identifier of the object to which cost is allocated in data generator-calculated split cost allocation. |
-| `AllocatedResourceName` | `String` | Conditional | no | The display name of the object to which cost is allocated in data generator-calculated split cost allocation. |
-| `AllocatedTags` | `JSON` | Conditional | no | A set of tags assigned to tag sources that are applicable to allocated charges in data generator-calculated split cost allocation. |
+| `AllocatedMethodDetails` | `JSON` | Recommended | yes | A set of properties describing how resources are allocated in data generator-defined split cost allocation. |
+| `AllocatedMethodId` | `String` | Conditional | yes | A unique identifier defining the method of data generator-calculated split cost allocation. |
+| `AllocatedResourceId` | `String` | Conditional | yes | The identifier of the object to which cost is allocated in data generator-calculated split cost allocation. |
+| `AllocatedResourceName` | `String` | Conditional | yes | The display name of the object to which cost is allocated in data generator-calculated split cost allocation. |
+| `AllocatedTags` | `JSON` | Conditional | yes | A set of tags assigned to tag sources that are applicable to allocated charges in data generator-calculated split cost allocation. |
 | `AvailabilityZone` | `String` | Recommended | yes | A host-provider-assigned identifier for a physically separated and isolated area within a Region that provides high availability and fault tolerance. |
 | `BilledCost` | `Decimal` | Mandatory | yes | Cost of a charge as invoiced by the invoice issuer in a given billing period. |
 | `BillingAccountId` | `String` | Mandatory | yes | The identifier assigned to a billing account by the invoice issuer. |
@@ -252,12 +252,12 @@ FOCUS columns also carry the specification's requirement level — `Mandatory`, 
 
 ## FOCUS v1.5 — 69 columns
 
-55 in scope, 14 present-but-null. File: `schemas/focus_v1_5_columns.json`.
+61 in scope, 8 present-but-null. File: `schemas/focus_v1_5_columns.json`.
 
 | Group | In scope / total | Columns |
 |---|---|---|
-| `Dimension` | 43 / 55 | `AllocatedMethodId`, `AllocatedResourceId`, `AllocatedResourceName`, `AllocatedServiceName`, `AllocatedTags`, `AvailabilityZone`, `BillingAccountId`, `BillingAccountName`, `BillingAccountType`, `BillingCurrency`, `BillingPeriodEnd`, `BillingPeriodStart`, `CapacityReservationId`, `CapacityReservationStatus`, `ChargeCategory`, `ChargeClass`, `ChargeDescription`, `ChargeFrequency`, `ChargePeriodEnd`, `ChargePeriodStart`, `CommitmentDiscountCategory`, `CommitmentDiscountId`, `CommitmentDiscountName`, `CommitmentDiscountStatus`, `CommitmentDiscountType`, `CommitmentDiscountUnit`, `CommitmentProgramEligibilityDetails`, `ConsumedUnit`, `CredentialId`, `HostProviderName`, `InvoiceDetailId`, `InvoiceId`, `InvoiceIssuerName`, `PricingCategory`, `PricingCurrency`, `PricingUnit`, `PrincipalId`, `RegionId`, `RegionName`, `RequesterDetails`, `ResourceId`, `ResourceName`, `ResourceType`, `ServiceCategory`, `ServiceName`, `ServiceProviderName`, `ServiceSubcategory`, `SkuId`, `SkuMeter`, `SkuPriceDetails`, `SkuPriceId`, `SubAccountId`, `SubAccountName`, `SubAccountType`, `Tags` |
-| `Dimension / Metric` | 0 / 2 | `AllocatedMethodDetails`, `ContractApplied` |
+| `Dimension` | 48 / 55 | `AllocatedMethodId`, `AllocatedResourceId`, `AllocatedResourceName`, `AllocatedServiceName`, `AllocatedTags`, `AvailabilityZone`, `BillingAccountId`, `BillingAccountName`, `BillingAccountType`, `BillingCurrency`, `BillingPeriodEnd`, `BillingPeriodStart`, `CapacityReservationId`, `CapacityReservationStatus`, `ChargeCategory`, `ChargeClass`, `ChargeDescription`, `ChargeFrequency`, `ChargePeriodEnd`, `ChargePeriodStart`, `CommitmentDiscountCategory`, `CommitmentDiscountId`, `CommitmentDiscountName`, `CommitmentDiscountStatus`, `CommitmentDiscountType`, `CommitmentDiscountUnit`, `CommitmentProgramEligibilityDetails`, `ConsumedUnit`, `CredentialId`, `HostProviderName`, `InvoiceDetailId`, `InvoiceId`, `InvoiceIssuerName`, `PricingCategory`, `PricingCurrency`, `PricingUnit`, `PrincipalId`, `RegionId`, `RegionName`, `RequesterDetails`, `ResourceId`, `ResourceName`, `ResourceType`, `ServiceCategory`, `ServiceName`, `ServiceProviderName`, `ServiceSubcategory`, `SkuId`, `SkuMeter`, `SkuPriceDetails`, `SkuPriceId`, `SubAccountId`, `SubAccountName`, `SubAccountType`, `Tags` |
+| `Dimension / Metric` | 1 / 2 | `AllocatedMethodDetails`, `ContractApplied` |
 | `Metric` | 12 / 12 | `BilledCost`, `CommitmentDiscountQuantity`, `ConsumedQuantity`, `ContractedCost`, `ContractedUnitPrice`, `EffectiveCost`, `ListCost`, `ListUnitPrice`, `PricingCurrencyContractedUnitPrice`, `PricingCurrencyEffectiveCost`, `PricingCurrencyListUnitPrice`, `PricingQuantity` |
 
 <details>
@@ -265,12 +265,12 @@ FOCUS columns also carry the specification's requirement level — `Mandatory`, 
 
 | Column | Type | Level | In scope | Description |
 |---|---|---|---|---|
-| `AllocatedMethodDetails` | `JSON` | Recommended | no | A set of properties describing how resources are allocated in data generator-defined split cost allocation. |
-| `AllocatedMethodId` | `String` | Conditional | no | A unique identifier defining the method of data generator-calculated split cost allocation. |
-| `AllocatedResourceId` | `String` | Conditional | no | The identifier of the object to which cost is allocated in data generator-calculated split cost allocation. |
-| `AllocatedResourceName` | `String` | Conditional | no | The display name of the object to which cost is allocated in data generator-calculated split cost allocation. |
-| `AllocatedServiceName` | `String` | Conditional | no | The display name of the service to which cost is allocated in data generator-calculated split cost allocation. |
-| `AllocatedTags` | `JSON` | Conditional | no | A set of tags assigned to tag sources that are applicable to allocated charges in data generator-calculated split cost allocation. |
+| `AllocatedMethodDetails` | `JSON` | Recommended | yes | A set of properties describing how resources are allocated in data generator-defined split cost allocation. |
+| `AllocatedMethodId` | `String` | Conditional | yes | A unique identifier defining the method of data generator-calculated split cost allocation. |
+| `AllocatedResourceId` | `String` | Conditional | yes | The identifier of the object to which cost is allocated in data generator-calculated split cost allocation. |
+| `AllocatedResourceName` | `String` | Conditional | yes | The display name of the object to which cost is allocated in data generator-calculated split cost allocation. |
+| `AllocatedServiceName` | `String` | Conditional | yes | The display name of the service to which cost is allocated in data generator-calculated split cost allocation. |
+| `AllocatedTags` | `JSON` | Conditional | yes | A set of tags assigned to tag sources that are applicable to allocated charges in data generator-calculated split cost allocation. |
 | `AvailabilityZone` | `String` | Recommended | yes | A host-provider-assigned identifier for a physically separated and isolated area within a Region that provides high availability and fault tolerance. |
 | `BilledCost` | `Decimal` | Mandatory | yes | Cost of a charge as invoiced by the invoice issuer in a given billing period. |
 | `BillingAccountId` | `String` | Mandatory | yes | The identifier assigned to a billing account by the invoice issuer. |

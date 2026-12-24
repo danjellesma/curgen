@@ -39,6 +39,12 @@ including some shipped presets; prices and schemas are unchanged.
   allocation rows, and its totals match the hourly run. The default stays hourly, and
   `--fidelity aggregated` still mixes daily and hourly rows unless you add it. (#28)
 
+- **FOCUS carries split cost allocation.** With `--split-cost-allocation` (or
+  `output.split_cost_allocation: true`), each EKS node group and ECS-on-EC2 host charge is replaced by
+  one row per pod or task plus one for unused capacity, with the `Allocated*` columns filled. The
+  shares are the ones CUR 2.0 reports, and FOCUS totals do not change. Output is unchanged with the
+  option off. The `kubernetes` preset has it on, so its FOCUS output has more rows. (#55)
+
 ### Fixed
 
 - **Bedrock cache tokens with no cache price are reported as a pricing fallback.** They are still

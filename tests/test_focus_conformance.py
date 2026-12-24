@@ -3,7 +3,8 @@
 Checks the allowed-value enums, the cross-column rules and that exactly the
 columns the pinned schema marks ``in_scope`` carry values. Two shipped scenarios
 cover multi-service rows and payer/member naming; an inline one adds Reserved
-Instances and Savings Plans, whose columns are null without commitments.
+Instances and Savings Plans, whose columns are null without commitments, and
+another adds container hosts with split cost allocation on.
 """
 
 from __future__ import annotations
@@ -88,6 +89,40 @@ scripted_events:
     memory_mb: 256
 """
 
+#: An ECS cluster on EC2 with split cost allocation on, for the ``Allocated*``
+#: columns.
+SPLIT_COST_SCENARIO_YAML = """\
+scenario_name: focus-split-cost-coverage
+company: Test Corp
+seed: 42
+simulation:
+  start_date: 2024-01-01T00:00:00
+  duration_hours: 4
+  accounts:
+    - id: "123456789012"
+      name: Production
+      regions: [us-east-1]
+output:
+  split_cost_allocation: true
+scripted_events:
+  - hour: 0
+    action: launch_instances
+    count: 1
+    instance_type: m5.large
+    tags: {ecs-cluster: coverage-ecs}
+  - hour: 0
+    action: create_ecs_clusters
+    count: 1
+    cluster_name: coverage-ecs
+  - hour: 0
+    action: create_ecs_services
+    count: 1
+    cluster_name: coverage-ecs
+    task_definition: coverage:1
+    desired_size: 2
+    launch_type: EC2
+"""
+
 CONSOLIDATED_PAYER_NAME = "Payer"
 CONSOLIDATED_MEMBER_NAMES = {
     "200000000000": "Prod",
@@ -102,13 +137,16 @@ def datasets(tmp_path_factory: pytest.TempPathFactory) -> dict[str, FocusDataset
     base = tmp_path_factory.mktemp("focus_conformance")
     commitments = base / "commitments.yaml"
     commitments.write_text(COMMITMENT_SCENARIO_YAML, encoding="utf-8")
+    split_cost = base / "split_cost.yaml"
+    split_cost.write_text(SPLIT_COST_SCENARIO_YAML, encoding="utf-8")
+    scenarios = {**SCENARIOS, "commitments": commitments, "split_cost": split_cost}
     return {
         name: read_focus_dataset(run_focus_scenario(path, base / name))
-        for name, path in {**SCENARIOS, "commitments": commitments}.items()
+        for name, path in scenarios.items()
     }
 
 
-@pytest.fixture(params=[*SCENARIOS, "commitments"])
+@pytest.fixture(params=[*SCENARIOS, "commitments", "split_cost"])
 def rows(request: pytest.FixtureRequest, datasets: dict[str, FocusDataset]) -> list[dict[str, Any]]:
     """Rows from one scenario, parametrised over the matrix."""
     return datasets[request.param].rows

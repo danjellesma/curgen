@@ -151,7 +151,6 @@ from curgen.hourly import (
     rechunk,
     window_width,
 )
-from curgen.instance_specs import instance_spec
 from curgen.line_item_descriptions import describe_usage
 from curgen.marketplace import (
     MARKETPLACE_BILLING_ENTITY,
@@ -162,7 +161,7 @@ from curgen.marketplace import (
 from curgen.observers.base import Observer
 from curgen.parallel import ordered_map, resolve_jobs
 from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, settings_for_compression, write_batches
-from curgen.pricing import LineItem, nodes_per_instance_type
+from curgen.pricing import LineItem
 from curgen.restated_bill import (
     snapshot_data_path,
     snapshot_schedule,
@@ -173,11 +172,20 @@ from curgen.schemas import cur2_schema
 from curgen.split_cost import (
     Host,
     SplitRow,
-    Workload,
     allocate,
-    ecs_task_workloads,
     place_ecs_tasks,
     synthesize_eks_pods,
+)
+from curgen.split_hosts import (
+    EcsHostSpan,
+    EksNodeGroupSpan,
+    HostSpan,
+    SplitContext,
+    build_split_context,
+    container_host,
+    ecs_cluster_tasks,
+    hour_index_of,
+    span_at,
 )
 from curgen.support import (
     SUPPORT_PRODUCT_CODE_PREFIX,
@@ -3414,93 +3422,6 @@ class _HostCost:
     operation: str
 
 
-@dataclass(frozen=True)
-class _EksNodeGroupSpan:
-    """An EKS node group's capacity over one closed billing interval.
-
-    The tag list and Availability Zone are resolved once here, per interval,
-    rather than once per billed hour: they can only change when the interval
-    does, and a node group can span hundreds of hours.
-    """
-
-    start: datetime
-    end: datetime
-    account_id: str
-    region: str
-    cluster_name: str
-    vcpu: float
-    memory_gib: float
-    node_count: int
-    tags: tuple[tuple[str, str], ...]
-    availability_zone: str | None
-
-
-@dataclass(frozen=True)
-class _EcsHostSpan:
-    """One EC2 instance's capacity, as an ECS cluster host, over one interval."""
-
-    start: datetime
-    end: datetime
-    account_id: str
-    region: str
-    cluster_name: str
-    vcpu: float
-    memory_gib: float
-    tags: tuple[tuple[str, str], ...]
-    availability_zone: str | None
-
-
-@dataclass(frozen=True)
-class _EcsServiceSpan:
-    """An EC2-launch ECS service's task shape over one closed interval."""
-
-    start: datetime
-    end: datetime
-    cluster_name: str
-    service_name: str
-    resource_id: str
-    running_count: int
-    cpu: str
-    memory: str
-
-
-#: Any host span: the two span types share the ``start``/``end`` pair.
-_Span = _EksNodeGroupSpan | _EcsHostSpan
-
-
-@dataclass(frozen=True)
-class _SplitContext:
-    """Everything the split cost pass needs, resolved once per run.
-
-    Host *costs* are deliberately absent: they are read from each rendered
-    window's own rows, so a Reserved Instance or Savings Plan that covered a
-    host hour is reflected in the split and no run-wide (host, hour) mapping has
-    to be materialised.
-
-    Attributes:
-        sim_start: Start of the simulation window, the origin of ``hour_index``.
-        eks_hosts: Node group ARN -> its capacity spans, in interval order.
-        ecs_hosts: ``(account, region, cluster)`` -> instance ID -> capacity
-            spans. Only instances whose customer tag ``ecs-cluster`` names a
-            cluster that runs an EC2-launch service.
-        ecs_cluster_of: Instance ID -> the cluster key it is a host of, so a
-            rendered EC2 row can be recognised as an ECS host without scanning
-            every cluster.
-        ecs_services: ``(account, region, cluster)`` -> EC2-launch service spans.
-    """
-
-    sim_start: datetime
-    eks_hosts: dict[str, tuple[_EksNodeGroupSpan, ...]]
-    ecs_hosts: dict[tuple[str, str, str], dict[str, tuple[_EcsHostSpan, ...]]]
-    ecs_cluster_of: dict[str, tuple[str, str, str]]
-    ecs_services: dict[tuple[str, str, str], tuple[_EcsServiceSpan, ...]]
-
-    @property
-    def has_hosts(self) -> bool:
-        """Whether the run has any container host to split at all."""
-        return bool(self.eks_hosts or self.ecs_hosts)
-
-
 def _column_or_null(frame: pl.DataFrame, name: str) -> pl.Expr:
     """Return ``name`` as a float expression, or a typed null when the frame lacks it.
 
@@ -3626,65 +3547,11 @@ def _host_hour_costs(
     }
 
 
-def _hour_index(sim_start: datetime, hour: datetime) -> int:
-    """Return ``hour``'s offset in whole hours from the simulation start."""
-    return int((hour - sim_start) // timedelta(hours=1))
-
-
-def _eks_cluster_from_nodegroup_arn(resource_id: str) -> str:
-    """Return the cluster name embedded in a node group ARN.
-
-    A node group ARN is
-    ``arn:aws:eks:{region}:{account}:nodegroup/{cluster}/{group}/{uuid}``.
-    """
-    parts = resource_id.split("/")
-    return parts[1] if len(parts) > 1 else ""
-
-
-def _ecs_names_from_service_arn(resource_id: str) -> tuple[str, str]:
-    """Return ``(cluster, service)`` names from an ECS service ARN."""
-    parts = resource_id.split("/")
-    if len(parts) >= 3:
-        return parts[-2], parts[-1]
-    return "", parts[-1] if parts else ""
-
-
-def _node_group_capacity(instance_types: Sequence[str], desired_size: int) -> tuple[float, float]:
-    """Total vCPU and memory of a node group, over pricing's node distribution.
-
-    Capacity follows :func:`curgen.pricing.nodes_per_instance_type`, the split the
-    bill uses, or the synthesized pods would not fit the nodes actually paid for.
-
-    Args:
-        instance_types: The node group's instance types.
-        desired_size: The node group's desired node count.
-
-    Returns:
-        ``(vcpu, memory_gib)`` summed over all nodes.
-    """
-    vcpu = 0.0
-    memory_gib = 0.0
-    node_counts = nodes_per_instance_type(len(instance_types), desired_size)
-    for instance_type, nodes in zip(instance_types, node_counts, strict=True):
-        spec = instance_spec(instance_type)
-        vcpu += spec.vcpu * nodes
-        memory_gib += spec.memory_gib * nodes
-    return vcpu, memory_gib
-
-
-def _span_at(spans: Sequence[_Span], hour: datetime) -> _Span | None:
-    """Return the span covering ``hour``, or ``None``."""
-    for span in spans:
-        if span.start <= hour < span.end:
-            return span
-    return None
-
-
 def _split_row_records(
     rows: Sequence[SplitRow],
     *,
     host: Host,
-    span: _Span,
+    span: HostSpan,
     cost: _HostCost,
     hour: datetime,
     kind: str,
@@ -3988,7 +3855,7 @@ class CUR2Observer(Observer):
         )
         #: Per-run split cost state, built at finalize and only when the flag is
         #: on, so a default run does no split cost work at all.
-        self._split_context: _SplitContext | None = None
+        self._split_context: SplitContext | None = None
         #: ``interval_idx`` of the tag-less sentinel interval every split cost
         #: row points at (see :meth:`_split_rows_for_block`).
         self._split_tag_index = 0
@@ -4081,7 +3948,7 @@ class CUR2Observer(Observer):
         or not.
 
         With ``output.split_cost_allocation``, the per-run split cost state is
-        resolved here (see :meth:`_build_split_context`) and each window's
+        resolved here (see :func:`curgen.split_hosts.build_split_context`) and each window's
         zero-cost ``AmazonEKS`` / ``AmazonECS`` rows are merged into its blocks
         as they render, so at most one window of them is resident at a time.
 
@@ -4157,7 +4024,7 @@ class CUR2Observer(Observer):
             # them and the renderer falls back to the row's own list.
             self._split_tag_index = max(tags_by_interval, default=-1) + 1
             tags_by_interval[self._split_tag_index] = ()
-            self._split_context = self._build_split_context(intervals)
+            self._split_context = build_split_context(intervals, self._sim_start)
 
         # One accumulator for the whole run: credits carry across periods, and
         # refund resource IDs are validated against every period before any
@@ -4594,117 +4461,8 @@ class CUR2Observer(Observer):
             marketplace_codes=tuple(sorted(self._marketplace_products)),
         )
 
-    def _build_split_context(self, intervals: Sequence[BillingInterval]) -> _SplitContext:
-        """Resolve every container host in the run, from the interval ledger alone.
-
-        Node groups and ECS services come from their closed intervals, and ECS
-        hosts from EC2 intervals whose customer tag ``ecs-cluster`` names a
-        cluster that runs an EC2-launch service in the same account and region.
-        Each span resolves its tag list and Availability Zone once, so the
-        per-window work is a lookup rather than a re-resolution.
-
-        Host costs are not gathered here: they come from the rendered rows of
-        each window (see :func:`_host_hour_costs`), which is what makes the split
-        reflect the amortized cost a commitment actually covered.
-
-        Args:
-            intervals: The billable intervals, in ``interval_idx`` order.
-
-        Returns:
-            The per-run split cost context.
-        """
-        eks_hosts: dict[str, list[_EksNodeGroupSpan]] = {}
-        ecs_services: dict[tuple[str, str, str], list[_EcsServiceSpan]] = {}
-        cluster_keys: set[tuple[str, str, str]] = set()
-        for interval in intervals:
-            service = interval.resource_type
-            if service in ("eks_nodegroup", "nodegroup"):
-                instance_types = (
-                    list(interval.key[4])
-                    if len(interval.key) > 4 and isinstance(interval.key[4], (list, tuple))
-                    else ["t3.medium"]
-                )
-                desired_size = int(interval.key[5]) if len(interval.key) > 5 else 2
-                vcpu, memory_gib = _node_group_capacity(instance_types, desired_size)
-                eks_hosts.setdefault(interval.resource_id, []).append(
-                    _EksNodeGroupSpan(
-                        start=_ensure_utc(interval.start_time),
-                        end=_ensure_utc(interval.end_time),
-                        account_id=interval.account_id,
-                        region=interval.region,
-                        cluster_name=_eks_cluster_from_nodegroup_arn(interval.resource_id),
-                        vcpu=vcpu,
-                        memory_gib=memory_gib,
-                        node_count=max(desired_size, 0),
-                        tags=tuple(sorted(filter_customer_tags(dict(interval.tags)).items())),
-                        availability_zone=resolve_availability_zone(
-                            interval.resource_id, interval.region, interval.availability_zone
-                        ),
-                    )
-                )
-            elif service == "ecs_service":
-                # Fargate tasks are not split: AWS allocates only EC2-hosted
-                # container capacity, and a Fargate task's cost is already its
-                # own line item.
-                launch_type = str(interval.key[4]) if len(interval.key) > 4 else "FARGATE"
-                if launch_type != "EC2":
-                    continue
-                cluster_name, service_name = _ecs_names_from_service_arn(interval.resource_id)
-                cluster_key = (interval.account_id, interval.region, cluster_name)
-                cluster_keys.add(cluster_key)
-                ecs_services.setdefault(cluster_key, []).append(
-                    _EcsServiceSpan(
-                        start=_ensure_utc(interval.start_time),
-                        end=_ensure_utc(interval.end_time),
-                        cluster_name=cluster_name,
-                        service_name=service_name,
-                        resource_id=interval.resource_id,
-                        running_count=int(interval.key[5]) if len(interval.key) > 5 else 1,
-                        cpu=str(interval.key[6]) if len(interval.key) > 6 else "256",
-                        memory=str(interval.key[7]) if len(interval.key) > 7 else "512",
-                    )
-                )
-        ecs_hosts: dict[tuple[str, str, str], dict[str, list[_EcsHostSpan]]] = {}
-        ecs_cluster_of: dict[str, tuple[str, str, str]] = {}
-        for interval in intervals:
-            if interval.resource_type != "ec2":
-                continue
-            tagged_cluster = dict(interval.tags).get("ecs-cluster")
-            if not tagged_cluster:
-                continue
-            cluster_key = (interval.account_id, interval.region, tagged_cluster)
-            if cluster_key not in cluster_keys:
-                continue
-            spec = instance_spec(str(interval.key[3]) if len(interval.key) > 3 else "")
-            ecs_hosts.setdefault(cluster_key, {}).setdefault(interval.resource_id, []).append(
-                _EcsHostSpan(
-                    start=_ensure_utc(interval.start_time),
-                    end=_ensure_utc(interval.end_time),
-                    account_id=interval.account_id,
-                    region=interval.region,
-                    cluster_name=tagged_cluster,
-                    vcpu=spec.vcpu,
-                    memory_gib=spec.memory_gib,
-                    tags=tuple(sorted(filter_customer_tags(dict(interval.tags)).items())),
-                    availability_zone=resolve_availability_zone(
-                        interval.resource_id, interval.region, interval.availability_zone
-                    ),
-                )
-            )
-            ecs_cluster_of.setdefault(interval.resource_id, cluster_key)
-        return _SplitContext(
-            sim_start=self._sim_start,
-            eks_hosts={name: tuple(spans) for name, spans in eks_hosts.items()},
-            ecs_hosts={
-                key: {name: tuple(spans) for name, spans in hosts.items()}
-                for key, hosts in ecs_hosts.items()
-            },
-            ecs_cluster_of=ecs_cluster_of,
-            ecs_services={key: tuple(spans) for key, spans in ecs_services.items()},
-        )
-
     def _eks_split_rows(
-        self, context: _SplitContext, costs: Mapping[tuple[str, datetime], _HostCost]
+        self, context: SplitContext, costs: Mapping[tuple[str, datetime], _HostCost]
     ) -> list[dict[str, Any]]:
         """Render one window's EKS split rows, one node group hour at a time.
 
@@ -4721,24 +4479,20 @@ class CUR2Observer(Observer):
             spans = context.eks_hosts.get(resource_id)
             if not spans:
                 continue
-            span = _span_at(spans, hour)
-            if not isinstance(span, _EksNodeGroupSpan):
+            span = span_at(spans, hour)
+            if not isinstance(span, EksNodeGroupSpan):
                 continue
             cost = costs[key]
-            host = Host(
-                resource_id=resource_id,
-                account_id=span.account_id,
-                region=span.region,
-                kind="eks",
-                cluster_name=span.cluster_name,
-                vcpu=span.vcpu,
-                memory_gib=span.memory_gib,
-                unblended_cost=cost.effective,
+            host = container_host(
+                resource_id,
+                span,
+                effective_cost=cost.effective,
                 net_cost=cost.net,
                 public_on_demand_cost=cost.public_on_demand,
-                node_count=span.node_count,
             )
-            workloads = synthesize_eks_pods(self._seed, host, _hour_index(context.sim_start, hour))
+            workloads = synthesize_eks_pods(
+                self._seed, host, hour_index_of(context.sim_start, hour)
+            )
             records.extend(
                 _split_row_records(
                     allocate(host, workloads),
@@ -4753,7 +4507,7 @@ class CUR2Observer(Observer):
         return records
 
     def _ecs_split_rows(
-        self, context: _SplitContext, costs: Mapping[tuple[str, datetime], _HostCost]
+        self, context: SplitContext, costs: Mapping[tuple[str, datetime], _HostCost]
     ) -> list[dict[str, Any]]:
         """Render one window's ECS split rows, one cluster hour at a time.
 
@@ -4770,7 +4524,7 @@ class CUR2Observer(Observer):
             CUR 2.0 row dicts for every task on every host hour.
         """
         hosts_by_cluster_hour: dict[
-            tuple[tuple[str, str, str], datetime], list[tuple[str, _EcsHostSpan, _HostCost]]
+            tuple[tuple[str, str, str], datetime], list[tuple[str, EcsHostSpan, _HostCost]]
         ] = {}
         for key in sorted(costs):
             resource_id, hour = key
@@ -4780,8 +4534,8 @@ class CUR2Observer(Observer):
             spans = context.ecs_hosts.get(cluster_key, {}).get(resource_id)
             if not spans:
                 continue
-            span = _span_at(spans, hour)
-            if not isinstance(span, _EcsHostSpan):
+            span = span_at(spans, hour)
+            if not isinstance(span, EcsHostSpan):
                 continue
             hosts_by_cluster_hour.setdefault((cluster_key, hour), []).append(
                 (resource_id, span, costs[key])
@@ -4789,39 +4543,16 @@ class CUR2Observer(Observer):
 
         records: list[dict[str, Any]] = []
         for cluster_key, hour in sorted(hosts_by_cluster_hour):
-            hour_index = _hour_index(context.sim_start, hour)
-            tasks: list[Workload] = []
-            for service in context.ecs_services.get(cluster_key, ()):
-                if not service.start <= hour < service.end:
-                    continue
-                tasks.extend(
-                    ecs_task_workloads(
-                        self._seed,
-                        service.cluster_name,
-                        service.service_name,
-                        service.resource_id,
-                        cluster_key[0],
-                        cluster_key[1],
-                        service.running_count,
-                        service.cpu,
-                        service.memory,
-                        hour_index,
-                    )
-                )
+            tasks = ecs_cluster_tasks(context, self._seed, cluster_key, hour)
             if not tasks:
                 continue
             host_objects: dict[str, Host] = {}
-            host_spans: dict[str, tuple[_EcsHostSpan, _HostCost]] = {}
+            host_spans: dict[str, tuple[EcsHostSpan, _HostCost]] = {}
             for resource_id, span, cost in hosts_by_cluster_hour[(cluster_key, hour)]:
-                host_objects[resource_id] = Host(
-                    resource_id=resource_id,
-                    account_id=span.account_id,
-                    region=span.region,
-                    kind="ecs",
-                    cluster_name=span.cluster_name,
-                    vcpu=span.vcpu,
-                    memory_gib=span.memory_gib,
-                    unblended_cost=cost.effective,
+                host_objects[resource_id] = container_host(
+                    resource_id,
+                    span,
+                    effective_cost=cost.effective,
                     net_cost=cost.net,
                     public_on_demand_cost=cost.public_on_demand,
                 )

@@ -145,7 +145,7 @@ def test_focus_v1_5_is_v1_4_plus_four_conditional_columns() -> None:
         assert added[name] == column, f"{name} changed between FOCUS v1.4 and v1.5"
     for name in new_names:
         assert added[name]["nullable"] is True
-        assert added[name]["in_scope"] is False
+        assert added[name]["in_scope"] is (name == "AllocatedServiceName")
         assert added[name]["level"] == "Conditional"
         assert added[name]["group"] == "Dimension"
         assert added[name]["type"] in {"String", "JSON"}
