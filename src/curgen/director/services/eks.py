@@ -140,9 +140,9 @@ class EKSDirectorMixin(DirectorCoreMixin):
 
         # EKS cluster creation takes 10-15 minutes, simulate with 60-180 seconds
         delay_seconds = self.world.random.randint(60, 180)
-        self.env.process(self._transition_eks_cluster_to_active(cluster_arn, delay_seconds))
+        self.env.process(self._transition_eks_cluster_to_active(resource.id, delay_seconds))
 
-        return cluster_arn
+        return resource.id
 
     def _transition_eks_cluster_to_active(
         self, resource_id: str, delay_seconds: int

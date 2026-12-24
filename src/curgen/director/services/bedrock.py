@@ -138,9 +138,9 @@ class BedrockDirectorMixin(DirectorCoreMixin):
 
         # Transition to ACTIVE after a short delay (2 to 10 seconds)
         delay_seconds = self.world.random.randint(2, 10)
-        self.env.process(self._transition_bedrock_to_active(endpoint_arn, delay_seconds))
+        self.env.process(self._transition_bedrock_to_active(resource.id, delay_seconds))
 
-        return endpoint_arn
+        return resource.id
 
     def _transition_bedrock_to_active(
         self, resource_id: str, delay_seconds: int

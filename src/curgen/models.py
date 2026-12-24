@@ -11,6 +11,8 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, Field, model_validator
 
+from curgen.lifetimes import split_lifetime_id
+
 
 class ResourceState(StrEnum):
     """Valid states for AWS resources following the EC2 state machine.
@@ -75,7 +77,9 @@ class Resource(BaseModel):
     """Base class for all AWS resources in the simulation.
 
     Attributes:
-        id: Unique resource identifier (e.g., i-0123456789abcdef0).
+        id: Unique identifier within the simulation (e.g., i-0123456789abcdef0). It is the
+            AWS ID, except on a resource that reuses the ID of a deleted one (see
+            :mod:`curgen.lifetimes`). Key state by it, but write :attr:`aws_id` to output.
         resource_type: The AWS service type (e.g., 'ec2', 's3', 'rds').
         account_id: AWS account ID that owns this resource.
         region: AWS region where the resource exists.
@@ -96,6 +100,16 @@ class Resource(BaseModel):
     availability_zone: str | None = Field(
         default=None, description="Scenario-pinned Availability Zone (None derives it)"
     )
+
+    @property
+    def aws_id(self) -> str:
+        """Return the ID AWS reports, shared by every lifetime of a reused name."""
+        return split_lifetime_id(self.id)[0]
+
+    @property
+    def lifetime(self) -> int:
+        """Return which resource with this AWS ID this is, counting from 1."""
+        return split_lifetime_id(self.id)[1]
 
 
 class DataTransferResource(Resource):

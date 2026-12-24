@@ -130,9 +130,9 @@ class LambdaDirectorMixin(DirectorCoreMixin):
         )
 
         delay_seconds = self.world.random.randint(5, 15)
-        self.env.process(self._transition_lambda_to_active(resource_id, delay_seconds))
+        self.env.process(self._transition_lambda_to_active(resource.id, delay_seconds))
 
-        return resource_id
+        return resource.id
 
     def _transition_lambda_to_active(
         self, resource_id: str, delay_seconds: int

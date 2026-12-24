@@ -11,7 +11,12 @@ from contextlib import contextmanager
 from datetime import datetime
 from random import Random
 
+from curgen.lifetimes import lifetime_id
 from curgen.models import EC2Resource, Resource, ResourceState, StateTransition
+
+
+class ResourceExistsError(ValueError):
+    """A resource was created under an ID that an existing resource still holds."""
 
 
 class WorldState:
@@ -22,7 +27,8 @@ class WorldState:
     truth for resource state during simulation.
 
     Attributes:
-        resources: Dictionary of resources keyed by resource ID.
+        resources: Dictionary of resources keyed by ``Resource.id``. Deleted resources stay
+            in it, terminated.
         current_time: Current simulation time.
         random: Seeded random number generator for deterministic simulation.
         commitment_random: Independent seeded RNG used only for commitment
@@ -60,6 +66,8 @@ class WorldState:
         # changes. Used by delayed transitions that run in their own SimPy
         # process after the cause's context has exited.
         self._change_causes: dict[str, str] = {}
+        # AWS ID -> number of resources created under it, for reused IDs only.
+        self._lifetimes: dict[str, int] = {}
 
     @contextmanager
     def pinned_availability_zone(self, zone: str | None) -> Iterator[None]:
@@ -123,14 +131,28 @@ class WorldState:
         :meth:`pinned_availability_zone` block, which must be set before the resource
         is stored so the interval ledger and every renderer see the same zone.
 
+        An ID whose previous resource is terminated can be used again, as on AWS. The new
+        resource then gets an ``id`` of its own (see :mod:`curgen.lifetimes`), so callers
+        must read ``resource.id`` back afterwards rather than keep the ID they built.
+
         Args:
-            resource: The resource to add.
+            resource: The resource to add. Its ``id`` is updated when it reuses one.
 
         Raises:
-            ValueError: If a resource with the same ID already exists.
+            ResourceExistsError: If a resource with the same ID exists and is not
+                terminated, including one that is still being deleted.
         """
         if resource.id in self.resources:
-            raise ValueError(f"Resource {resource.id} already exists")
+            aws_id = resource.id
+            lifetime = self._lifetimes.get(aws_id, 1)
+            latest = self.resources.get(lifetime_id(aws_id, lifetime))
+            if latest is not None and latest.state != ResourceState.TERMINATED:
+                raise ResourceExistsError(
+                    f"Resource {aws_id} already exists (state: {latest.state.value}). "
+                    "Its name can be used again only once its deletion has finished."
+                )
+            self._lifetimes[aws_id] = lifetime + 1
+            resource.id = lifetime_id(aws_id, lifetime + 1)
         if self._pinned_availability_zone is not None and resource.availability_zone is None:
             resource.availability_zone = self._pinned_availability_zone
         self.resources[resource.id] = resource

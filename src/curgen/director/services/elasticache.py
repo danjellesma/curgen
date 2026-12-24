@@ -133,9 +133,9 @@ class ElastiCacheDirectorMixin(DirectorCoreMixin):
 
         # ElastiCache cluster creation takes 5-10 minutes, simulate with 30-90 seconds
         delay_seconds = self.world.random.randint(30, 90)
-        self.env.process(self._transition_elasticache_to_available(cluster_arn, delay_seconds))
+        self.env.process(self._transition_elasticache_to_available(resource.id, delay_seconds))
 
-        return cluster_arn
+        return resource.id
 
     def _transition_elasticache_to_available(
         self, resource_id: str, delay_seconds: int

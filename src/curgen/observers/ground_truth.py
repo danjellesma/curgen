@@ -70,6 +70,7 @@ from curgen.expansion import (
     get_interval_cur_metadata,
     get_interval_line_items,
 )
+from curgen.lifetimes import split_lifetime_id
 from curgen.marketplace import (
     MARKETPLACE_BILLING_ENTITY,
     MARKETPLACE_SERVICE,
@@ -501,7 +502,7 @@ class GroundTruthObserver(Observer):
                         purchase_option="spot",
                         spot_price_multiplier=resource.spot_price_multiplier,
                         availability_zone=resolve_availability_zone(
-                            resource.id, resource.region, resource.availability_zone
+                            resource.aws_id, resource.region, resource.availability_zone
                         ),
                     )
                 )
@@ -843,7 +844,7 @@ class GroundTruthObserver(Observer):
             target = resource.model_copy(update=updates)
         hour_start = self.world_state.current_time
         interval = BillingInterval(
-            resource_id=target.id,
+            resource_id=target.aws_id,
             resource_type=target.resource_type,
             account_id=target.account_id,
             region=target.region,
@@ -1087,7 +1088,7 @@ class GroundTruthObserver(Observer):
             if not is_billable(resource=resource):
                 continue
             interval = BillingInterval(
-                resource_id=resource.id,
+                resource_id=resource.aws_id,
                 resource_type=resource.resource_type,
                 account_id=resource.account_id,
                 region=resource.region,
@@ -1100,7 +1101,7 @@ class GroundTruthObserver(Observer):
             meta = get_interval_cur_metadata(interval, self.pricing_loader, include_pricing=False)
             region = interval.region
             availability_zone = (
-                resolve_availability_zone(resource.id, region, resource.availability_zone)
+                resolve_availability_zone(resource.aws_id, region, resource.availability_zone)
                 if meta.product_code in _ZONAL_PRODUCT_CODES and region
                 else None
             )
@@ -1552,7 +1553,7 @@ class GroundTruthObserver(Observer):
         record: dict[str, object] = {
             "timestamp": timestamp.isoformat(),
             "event_type": "state_change",
-            "resource_id": resource.id,
+            "resource_id": resource.aws_id,
             "resource_type": resource.resource_type,
             "previous_state": old_state.value,
             "new_state": new_state.value,
@@ -1889,7 +1890,7 @@ class GroundTruthObserver(Observer):
         record: dict[str, object] = {
             "timestamp": timestamp.isoformat(),
             "event_type": "tag_change",
-            "resource_id": resource.id,
+            "resource_id": resource.aws_id,
             "resource_type": resource.resource_type,
             "added_tags": added_tags,
             "modified_tags": modified_tags,
@@ -2075,7 +2076,9 @@ class GroundTruthObserver(Observer):
             "first_change_at": first_change_at,
             "cost_delta_per_hour": cost_delta_per_hour,
             "ended_at": ended_at,
-            "resource_ids": resource_ids,
+            "resource_ids": sorted(
+                {split_lifetime_id(resource_id)[0] for resource_id in resource_ids}
+            ),
             "product_codes": sorted(
                 {product_code_for_resource_type(resource_type) for resource_type, _ in slices}
             ),

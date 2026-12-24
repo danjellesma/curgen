@@ -421,7 +421,7 @@ def ecs_task_workloads(
         seed: Scenario seed or seed phase string.
         cluster_name: ECS cluster name, used in the ARN and the tags.
         service_name: ECS service name; also the workload's namespace.
-        service_resource_id: The service's own resource ID, part of every task hash.
+        service_resource_id: The service's own ``Resource.id``, part of every task hash.
         account_id: AWS account ID.
         region: AWS region code.
         desired_count: Replica count; one workload per replica.

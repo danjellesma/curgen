@@ -132,9 +132,9 @@ class RedshiftDirectorMixin(DirectorCoreMixin):
 
         # Redshift cluster creation takes 10-20 minutes, simulate with 60-180 seconds
         delay_seconds = self.world.random.randint(60, 180)
-        self.env.process(self._transition_redshift_to_available(cluster_arn, delay_seconds))
+        self.env.process(self._transition_redshift_to_available(resource.id, delay_seconds))
 
-        return cluster_arn
+        return resource.id
 
     def _transition_redshift_to_available(
         self, resource_id: str, delay_seconds: int

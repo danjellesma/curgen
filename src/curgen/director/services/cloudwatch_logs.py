@@ -130,9 +130,9 @@ class CloudWatchLogsDirectorMixin(DirectorCoreMixin):
 
         # CloudWatch Logs log groups are created almost instantly (1-5 seconds)
         delay_seconds = self.world.random.randint(1, 5)
-        self.env.process(self._transition_cloudwatchlogs_to_active(log_group_arn, delay_seconds))
+        self.env.process(self._transition_cloudwatchlogs_to_active(resource.id, delay_seconds))
 
-        return log_group_arn
+        return resource.id
 
     def _transition_cloudwatchlogs_to_active(
         self, resource_id: str, delay_seconds: int

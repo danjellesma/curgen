@@ -1,10 +1,11 @@
-"""Two creates that build the same fixed resource name fail at load time (#126).
+"""Creating a fixed resource name that is certain to be in use fails at load (#126).
 
 A create action with an explicit name builds the resource ID from that name, so
-the second create raises ``ValueError: Resource ... already exists`` mid-run.
-Deleted resources stay in the world as terminated, so deleting the first one
-does not free the name. These tests cover the load-time rejection, the cases
-that must still load, and proof that bypassing the check lets the run crash.
+creating it while the first resource exists stops the run. A delete frees the name
+(#138; ``test_name_reuse.py`` covers what such runs produce), so only creates with no
+delete between them that could have worked are rejected. These tests cover the load-time
+rejection, the cases that must still load, and proof that bypassing the check lets the
+run fail.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import yaml
 from curgen import cli
 from curgen.director import FluxDirector
 from curgen.scenario import ScenarioConfig, ScenarioValidationError, load_scenario
+from curgen.world import ResourceExistsError
 
 ACCOUNT_A = "123456789012"
 ACCOUNT_B = "210987654321"
@@ -160,12 +162,11 @@ def test_recurring_pattern_with_fixed_name_is_rejected(
     delete_action: str,
     extra_events: list[dict[str, Any]],
 ) -> None:
-    """A daily pattern creating the same fixed name twice is one load error."""
+    """A daily pattern creating a fixed name it never deletes is one load error."""
     pattern = {
         "name": "recur",
-        "schedule": "daily 00:00-01:00",
+        "schedule": "daily 00:00",
         "actions_on_start": [{"action": action, **name_fields, "tags": {"test": "recur"}}],
-        "actions_on_end": [{"action": delete_action, "selector": "tag:test=recur"}],
     }
     error = _load_error(tmp_path, _scenario(events=extra_events, patterns=[pattern]))
 
@@ -174,8 +175,42 @@ def test_recurring_pattern_with_fixed_name_is_rejected(
     assert f"{action} (pattern 'recur') at hour 24" in message
     assert f"reuses {name_field} {name!r}" in message
     assert "already created at hour 0 (pattern 'recur')" in message
-    assert "even after it is deleted" in message
+    assert f"no {delete_action} event that could remove it" in message
     assert f"leave {name_field} out" in message
+
+
+@pytest.mark.parametrize("selector", ["tag:test=recur", "name", None])
+@pytest.mark.parametrize(
+    ("action", "name_fields", "name_field", "name", "delete_action", "extra_events"),
+    _RECURRING_CASES,
+)
+def test_recurring_pattern_that_deletes_its_fixed_name_is_allowed(
+    tmp_path: Path,
+    action: str,
+    name_fields: dict[str, Any],
+    name_field: str,
+    name: str,
+    delete_action: str,
+    extra_events: list[dict[str, Any]],
+    selector: str | None,
+) -> None:
+    delete = {"action": delete_action}
+    if selector is not None:
+        delete["selector"] = f"{name_field}={name}" if selector == "name" else selector
+    pattern = {
+        "name": "recur",
+        "schedule": "daily 00:00-01:00",
+        "actions_on_start": [{"action": action, **name_fields, "tags": {"test": "recur"}}],
+        "actions_on_end": [delete],
+    }
+    path = _write(tmp_path, _scenario(events=extra_events, patterns=[pattern]))
+    director = FluxDirector(scenario=load_scenario(str(path)), output_dir=tmp_path / "out")
+
+    director.run()
+
+    created = [r for r in director.world.resources.values() if getattr(r, name_field, "") == name]
+    assert [r.lifetime for r in created] == [1, 2]
+    assert len({r.aws_id for r in created}) == 1
 
 
 def test_two_scripted_events_with_same_fixed_name_are_rejected(tmp_path: Path) -> None:
@@ -229,28 +264,121 @@ def test_two_baseline_buckets_with_same_name_are_rejected(tmp_path: Path) -> Non
     assert "baseline.resources[0]" in error.errors[0]
 
 
-def test_create_delete_create_is_rejected_and_says_so(tmp_path: Path) -> None:
-    error = _load_error(
-        tmp_path,
-        _scenario(
-            events=[
-                {
-                    "hour": 0,
-                    "action": "create_s3_buckets",
-                    "bucket_name": "cycle",
-                    "tags": {"test": "cycle"},
-                },
-                {"hour": 1, "action": "delete_s3_buckets", "selector": "tag:test=cycle"},
-                {"hour": 2, "action": "create_s3_buckets", "bucket_name": "cycle"},
-            ]
+_CREATE = {"action": "create_s3_buckets", "bucket_name": "cycle", "tags": {"test": "cycle"}}
+_DELETE = {"action": "delete_s3_buckets", "selector": "bucket_name=cycle"}
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        pytest.param([(0, _CREATE), (1, _DELETE), (2, _CREATE)], id="by-name"),
+        pytest.param(
+            [(0, _CREATE), (1, {**_DELETE, "selector": "tag:test=cycle"}), (2, _CREATE)],
+            id="by-tag",
         ),
-    )
+        pytest.param(
+            # The tag may have been added during the run, so this cannot be ruled out.
+            [(0, _CREATE), (1, {**_DELETE, "selector": "tag:test=other"}), (2, _CREATE)],
+            id="by-tag-the-create-does-not-set",
+        ),
+        pytest.param(
+            [(0, _CREATE), (1, {"action": "delete_s3_buckets"}), (2, _CREATE)], id="no-selector"
+        ),
+        pytest.param(
+            [(0, _CREATE), (1, _DELETE), (2, _CREATE), (3, _DELETE), (4, _CREATE)],
+            id="three-lifetimes",
+        ),
+    ],
+)
+def test_name_that_a_delete_may_have_freed_is_allowed(
+    tmp_path: Path, events: list[tuple[int, dict[str, Any]]]
+) -> None:
+    path = _write(tmp_path, _scenario(events=[{"hour": h, **event} for h, event in events]))
+
+    assert len(load_scenario(str(path)).scripted_events) == len(events)
+
+
+@pytest.mark.parametrize(
+    ("events", "first_hour", "second_hour"),
+    [
+        pytest.param([(0, _CREATE), (0, _DELETE), (2, _CREATE)], 0, 2, id="still-creating"),
+        pytest.param([(0, _CREATE), (2, _DELETE), (2, _CREATE)], 0, 2, id="still-deleting"),
+        pytest.param([(0, _CREATE), (2, _CREATE), (3, _DELETE)], 0, 2, id="deleted-later"),
+        pytest.param(
+            [(0, _CREATE), (1, {**_DELETE, "selector": "bucket_name=other"}), (2, _CREATE)],
+            0,
+            2,
+            id="other-name",
+        ),
+        pytest.param(
+            [
+                (0, _CREATE),
+                (1, {**_DELETE, "selector": "tag:test=cycle, bucket_name=other"}),
+                (2, _CREATE),
+            ],
+            0,
+            2,
+            id="other-name-in-compound-selector",
+        ),
+        pytest.param(
+            [(0, _CREATE), (1, {"action": "delete_sqs_queues"}), (2, _CREATE)],
+            0,
+            2,
+            id="other-type",
+        ),
+        pytest.param(
+            [(0, _CREATE), (1, _DELETE), (2, _CREATE), (3, _CREATE)], 2, 3, id="third-create"
+        ),
+    ],
+)
+def test_name_that_no_delete_can_have_freed_is_rejected(
+    tmp_path: Path,
+    events: list[tuple[int, dict[str, Any]]],
+    first_hour: int,
+    second_hour: int,
+) -> None:
+    raw = _scenario(events=[{"hour": h, **event} for h, event in events])
+    error = _load_error(tmp_path, raw)
 
     assert len(error.errors) == 1
-    message = error.errors[0]
-    assert "create_s3_buckets at hour 2" in message
-    assert "already created at hour 0" in message
-    assert "even after it is deleted" in message
+    assert f"create_s3_buckets at hour {second_hour} reuses" in error.errors[0]
+    assert f"already created at hour {first_hour}." in error.errors[0]
+    # Every rejected scenario really does fail when run.
+    director = FluxDirector(ScenarioConfig.model_validate(raw), output_dir=tmp_path / "out")
+    with pytest.raises(ResourceExistsError, match=f"at hour {second_hour} "):
+        director.run()
+
+
+@pytest.mark.parametrize(
+    ("delete_hour", "create_hour", "allowed"), [(0, 1, True), (1, 1, False), (None, 1, False)]
+)
+def test_baseline_bucket_name_is_free_only_after_a_delete(
+    tmp_path: Path, delete_hour: int | None, create_hour: int, allowed: bool
+) -> None:
+    """A baseline bucket is active from the start, so hour 0 can already delete it."""
+    events = [] if delete_hour is None else [{"hour": delete_hour, **_DELETE}]
+    raw = _scenario(
+        baseline=[{"service": "s3", "bucket_name": "cycle"}],
+        events=[*events, {"hour": create_hour, **_CREATE}],
+        hours=4,
+    )
+    if not allowed:
+        assert len(_load_error(tmp_path, raw).errors) == 1
+        return
+    config = load_scenario(str(_write(tmp_path, raw)))
+    FluxDirector(scenario=config, output_dir=tmp_path / "out").run()
+
+
+def test_fifo_topic_is_matched_by_the_name_it_gets(tmp_path: Path) -> None:
+    """The ``.fifo`` suffix is added to the topic, so selectors see it too."""
+    create = {"action": "create_sns_topics", "topic_name": "alerts", "fifo_topic": True}
+
+    def events(selector: str) -> list[dict[str, Any]]:
+        delete = {"action": "delete_sns_topics", "selector": selector}
+        return [{"hour": 0, **create}, {"hour": 1, **delete}, {"hour": 2, **create}]
+
+    load_scenario(str(_write(tmp_path, _scenario(events=events("topic_name=alerts.fifo")))))
+    assert _load_error(tmp_path, _scenario(events=events("topic_name=alerts")))
 
 
 @pytest.mark.parametrize(

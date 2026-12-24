@@ -86,7 +86,7 @@ from curgen.scenario import (
 from curgen.selector import select_resources
 from curgen.stochastic import StochasticEvent, StochasticPlanner
 from curgen.tagging import TaggingProjector, resolve_tagging_policy
-from curgen.world import WorldState
+from curgen.world import ResourceExistsError, WorldState
 from curgen.zones import validate_availability_zone
 
 if TYPE_CHECKING:
@@ -957,7 +957,7 @@ class FluxDirector(
                 "hour": event.hour,
                 "action": event.action,
                 "selector": event.selector,
-                "resource_id": resource.id,
+                "resource_id": resource.aws_id,
                 "resource_type": resource.resource_type,
                 "state": resource.state.value,
             }
@@ -2343,10 +2343,18 @@ class FluxDirector(
 
         Args:
             hour: The simulation hour (0-indexed).
+
+        Raises:
+            ResourceExistsError: If an event creates a resource whose name is still in use.
         """
         events = self._get_events_for_hour(hour)
         for event in events:
-            self._run_scripted_event(event)
+            try:
+                self._run_scripted_event(event)
+            except ResourceExistsError as exc:
+                raise ResourceExistsError(
+                    f"scripted event at hour {event.hour} (action={event.action}): {exc}"
+                ) from exc
 
     def _hour_tick_process(self) -> Generator[simpy.Event]:
         """SimPy process that advances simulation hour by hour.

@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, get_args
 
+from curgen.lifetimes import lifetime_id, split_lifetime_id
 from curgen.models import (
     APIGatewayResource,
     APIGatewayState,
@@ -928,7 +929,7 @@ class BillingInterval:
     """Represents a closed billing interval for a resource.
 
     Attributes:
-        resource_id: Unique identifier of the resource.
+        resource_id: The resource's AWS ID, as it appears in the bill.
         resource_type: AWS service type of the resource (e.g. 'ec2', 's3').
         account_id: AWS account ID owning the resource.
         region: AWS region where the resource is located.
@@ -943,6 +944,8 @@ class BillingInterval:
         availability_zone: The resource's scenario-pinned zone, or ``None`` when the
             zone is derived from the resource ID. Resolve it with
             :func:`curgen.zones.resolve_availability_zone`.
+        lifetime: Which resource with this ``resource_id`` billed, counting from 1. Above 1
+            only when a deleted resource's name was reused (see :mod:`curgen.lifetimes`).
     """
 
     resource_id: str
@@ -955,6 +958,12 @@ class BillingInterval:
     is_billable: bool
     tags: tuple[tuple[str, str], ...] = ()
     availability_zone: str | None = None
+    lifetime: int = 1
+
+    @property
+    def world_id(self) -> str:
+        """Return the ``Resource.id`` of the resource that billed, unique per lifetime."""
+        return lifetime_id(self.resource_id, self.lifetime)
 
     @property
     def duration_hours(self) -> float:
@@ -965,6 +974,9 @@ class BillingInterval:
 @dataclass(frozen=True)
 class ActiveInterval:
     """Represents an active (open) billing interval currently in progress.
+
+    ``resource_id`` is the simulation's own ``Resource.id``; closing the interval converts
+    it to the AWS ID and lifetime a :class:`BillingInterval` carries.
 
     ``tag_snapshot`` holds the sorted full canonical ``resource.tags`` mapping at
     the time the interval was opened when a tagging projector is configured, so
@@ -995,8 +1007,9 @@ class ActiveInterval:
 
     def close(self, end_time: datetime) -> BillingInterval:
         """Close this interval at end_time and return the closed BillingInterval."""
+        aws_id, lifetime = split_lifetime_id(self.resource_id)
         return BillingInterval(
-            self.resource_id,
+            aws_id,
             self.resource_type,
             self.account_id,
             self.region,
@@ -1006,6 +1019,7 @@ class ActiveInterval:
             self.is_billable,
             self.tags,
             self.availability_zone,
+            lifetime,
         )
 
 
@@ -1096,11 +1110,12 @@ class IntervalLedger:
             merged.append((start, tags))
 
         pieces: list[BillingInterval] = []
+        aws_id, lifetime = split_lifetime_id(active.resource_id)
         for index, (start, tags) in enumerate(merged):
             piece_end = merged[index + 1][0] if index + 1 < len(merged) else end_time
             pieces.append(
                 BillingInterval(
-                    resource_id=active.resource_id,
+                    resource_id=aws_id,
                     resource_type=active.resource_type,
                     account_id=active.account_id,
                     region=active.region,
@@ -1110,6 +1125,7 @@ class IntervalLedger:
                     is_billable=active.is_billable,
                     tags=tags,
                     availability_zone=active.availability_zone,
+                    lifetime=lifetime,
                 )
             )
         return pieces
@@ -1325,14 +1341,15 @@ class IntervalLedger:
         """Return closed intervals, optionally filtered by resource_id.
 
         Args:
-            resource_id: Optional resource ID filter.
+            resource_id: Optional ``Resource.id`` filter, which selects one lifetime of a
+                reused name.
 
         Returns:
             List of closed intervals matching the filter.
         """
         if resource_id is None:
             return list(self._closed_intervals)
-        return [i for i in self._closed_intervals if i.resource_id == resource_id]
+        return [i for i in self._closed_intervals if i.world_id == resource_id]
 
 
 # Alias for compatibility

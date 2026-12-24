@@ -134,9 +134,9 @@ class S3DirectorMixin(DirectorCoreMixin):
 
         # S3 bucket creation is typically fast (5-10 seconds)
         delay_seconds = self.world.random.randint(5, 10)
-        self.env.process(self._transition_s3_bucket_to_active(bucket_arn, delay_seconds))
+        self.env.process(self._transition_s3_bucket_to_active(resource.id, delay_seconds))
 
-        return bucket_arn
+        return resource.id
 
     def _transition_s3_bucket_to_active(
         self, resource_id: str, delay_seconds: int

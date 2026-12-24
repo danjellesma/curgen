@@ -1,22 +1,21 @@
-"""Load-time detection of create actions that reuse one fixed resource name.
+"""Load-time detection of create actions that reuse a fixed name still in use.
 
-Some create actions build a resource's ID from an explicit name, so creating the
-same name twice raises ``ValueError: Resource ... already exists`` in
-``WorldState.add_resource`` part-way through a run. Deleted resources are kept
-in the world state as terminated, so deleting the first resource does not free
-the name.
+Some create actions build a resource's ID from an explicit name. A name can be used
+again once its resource is deleted, but creating it while that resource exists raises
+``ResourceExistsError`` in ``WorldState.add_resource`` part-way through a run.
 
 This module checks the fully compiled event list (hand-authored events, pattern
-expansions and anomaly events) plus baseline resources for two creates that are
-certain to build the same resource ID. It only rejects what would definitely
-crash at run time today: unnamed creates, batch creates whose names get random
-suffixes, unresolvable placements and ECS services that name no cluster are
-skipped.
+expansions and anomaly events) plus baseline resources for two creates that build the
+same resource ID with no delete between them that could free the name. It only rejects
+what is certain to fail: unnamed creates, batch creates whose names get random suffixes,
+unresolvable placements and ECS services that name no cluster are skipped, and any delete
+that might have picked the resource counts as having freed the name. If it turns out not
+to have, the run stops with that error.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
@@ -55,12 +54,26 @@ class _Create:
     origin: str | None
     baseline_index: int | None = None
 
+    @property
+    def delete_action(self) -> str:
+        """The action that can delete the created resource."""
+        if self.baseline_index is not None:
+            return "delete_s3_buckets"
+        return self.action.replace("create_", "delete_", 1)
+
+    @property
+    def selector_name(self) -> str:
+        """The resource's name as a selector sees it, normalized like the ID."""
+        if self.action == "create_sns_topics":
+            return self.resource_id.rsplit(":", 1)[1]
+        return self.name
+
 
 def find_create_name_collisions(
     config: ScenarioConfig,
     origins: Mapping[int, str] | None = None,
 ) -> list[str]:
-    """Return one error per resource ID that creates more than once.
+    """Return one error per resource ID created again while it is certain to exist.
 
     Args:
         config: The scenario after patterns and anomalies have been compiled
@@ -70,18 +83,24 @@ def find_create_name_collisions(
 
     Returns:
         Validation error messages, one per colliding resource ID, in the order
-        the second creation appears.
+        the second creation runs.
     """
-    first_by_id: dict[str, _Create] = {}
+    # Same-hour events run in list order, which a stable sort by hour keeps.
+    events = sorted(config.scripted_events, key=lambda event: event.hour)
+    previous_by_id: dict[str, _Create] = {}
     errors_by_id: dict[str, str] = {}
 
     def consider(create: _Create) -> None:
-        first = first_by_id.get(create.resource_id)
-        if first is None:
-            first_by_id[create.resource_id] = create
-            return
-        if create.resource_id not in errors_by_id:
-            errors_by_id[create.resource_id] = _format_error(first, create)
+        # Only the latest create matters: the run has already failed if an earlier one
+        # still held the name when that create ran.
+        previous = previous_by_id.get(create.resource_id)
+        previous_by_id[create.resource_id] = create
+        if (
+            previous is not None
+            and create.resource_id not in errors_by_id
+            and not _may_be_deleted_between(previous, create, events)
+        ):
+            errors_by_id[create.resource_id] = _format_error(previous, create)
 
     for index, resource in enumerate(_baseline_resources(config)):
         resolved = _resolve_baseline(resource, config)
@@ -101,7 +120,7 @@ def find_create_name_collisions(
         )
 
     event_labels = origins or {}
-    for event in config.scripted_events:
+    for event in events:
         resolved = _resolve_event(event, config)
         if resolved is None:
             continue
@@ -118,6 +137,48 @@ def find_create_name_collisions(
         )
 
     return list(errors_by_id.values())
+
+
+def _may_be_deleted_between(
+    first: _Create, second: _Create, events: Sequence[ScriptedEvent]
+) -> bool:
+    """Whether some delete could remove ``first`` before ``second`` runs.
+
+    Events run on the hour, and these services take seconds to minutes (always under an
+    hour) to finish creating or deleting. So a delete in the same hour as ``first`` is
+    refused because the resource is still being created, and one in the same hour as
+    ``second`` is still in progress when ``second`` runs. A baseline resource is active
+    from the start, so a delete at hour 0 does work on it.
+
+    Args:
+        first: The create that holds the name.
+        second: The later create that wants it.
+        events: Every scripted event.
+
+    Returns:
+        True unless no delete between them can match ``first``. A selector is ruled out
+        only by the resource's name, the one attribute that cannot change during a run.
+    """
+    if second.hour is None:
+        return False
+    created_hour = -1 if first.hour is None else first.hour
+    return any(
+        event.action == first.delete_action
+        and created_hour < event.hour < second.hour
+        and _selector_allows_name(event.selector, first.name_field, first.selector_name)
+        for event in events
+    )
+
+
+def _selector_allows_name(selector: str | None, name_field: str, name: str) -> bool:
+    """Whether a selector could match a resource called ``name``."""
+    if selector is None:
+        return True
+    for part in selector.split(","):
+        key, _, value = part.partition("=")
+        if key.strip() == name_field and value.strip() != name:
+            return False
+    return True
 
 
 def _baseline_resources(config: ScenarioConfig) -> list[BaselineResource]:
@@ -294,12 +355,18 @@ def _format_error(first: _Create, second: _Create) -> str:
         first_label = f"before hour 0 by baseline.resources[{first.baseline_index}]"
     else:
         first_label = f"at hour {first.hour}{_origin_text(first.origin)}"
-    return (
+    message = (
         f"{second_label} reuses {second.name_field} {second.name!r} "
         f"({second.resource_id}), already created {first_label}. "
-        "A name can be created only once per scenario, even after it is deleted. "
-        f"Use a different name, or leave {second.name_field} out to generate one."
     )
+    if second.baseline_index is None:
+        message += (
+            f"The first one still exists then, because no {first.delete_action} event that "
+            "could remove it runs between those hours. Delete it in an hour between them, use "
+        )
+    else:
+        message += "Use "
+    return message + (f"a different name, or leave {second.name_field} out to generate one.")
 
 
 def _origin_text(origin: str | None) -> str:
