@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from curgen import usage_types
+from curgen.ai_models import model_identity
 from curgen.data import PRICING_JSON
 from curgen.usage_types import (
     always_short,
@@ -42,6 +43,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_HOURLY_PRICE = 0.10
 DEFAULT_BEDROCK_INPUT_PRICE = 1.0  # USD per million tokens
 DEFAULT_BEDROCK_OUTPUT_PRICE = 3.0  # USD per million tokens
+#: Units in one FOCUS price block for Bedrock tokens (prices are per million).
+_BEDROCK_PRICING_BLOCK = 1_000_000
 #: EKS extended-support surcharge per cluster-hour, on top of the cluster hour.
 DEFAULT_EKS_EXTENDED_SUPPORT_HOURLY_PRICE = 0.50
 #: RDS Extended Support rates per vCPU-hour, keyed by pricing-artifact key.
@@ -160,12 +163,12 @@ _FOCUS_METER_RULES: tuple[tuple[str, str], ...] = (
     ("apigateway", "API Requests"),
     # Bedrock token metres; the usage type embeds the model name and uses
     # hyphen, underscore and camel-case spellings across offers.
-    ("-cache-read", "Cache Read Tokens"),
-    ("_cache_read", "Cache Read Tokens"),
-    ("cacheread", "Cache Read Tokens"),
-    ("-cache-write", "Cache Write Tokens"),
-    ("_cache_write", "Cache Write Tokens"),
-    ("cachewrite", "Cache Write Tokens"),
+    ("-cache-read", "Cache Read Input Tokens"),
+    ("_cache_read", "Cache Read Input Tokens"),
+    ("cacheread", "Cache Read Input Tokens"),
+    ("-cache-write", "Cache Write Input Tokens"),
+    ("_cache_write", "Cache Write Input Tokens"),
+    ("cachewrite", "Cache Write Input Tokens"),
     ("-input-tokens", "Input Tokens"),
     ("_input_tokens", "Input Tokens"),
     ("inputtokencount", "Input Tokens"),
@@ -222,9 +225,17 @@ class LineItem:
     """One line item representing a priced usage component for a resource over an interval.
 
     usage_type and operation are AWS vocabulary required for CUR/CUR 2.0 rendering.
-    The FOCUS renderer derives from ``meter``, ``unit``, ``quantity``, ``rate`` and
-    ``product_attributes``. An empty ``meter`` is filled from
-    :func:`default_focus_meter` in ``__post_init__``; an explicit label wins.
+    The FOCUS renderer derives from ``meter``, ``unit``, ``quantity``, ``rate``,
+    ``product_attributes``, ``pricing_block`` and ``focus_properties``. An empty
+    ``meter`` is filled from :func:`default_focus_meter` in ``__post_init__``; an
+    explicit label wins.
+
+    ``pricing_block`` is the number of units one FOCUS price block covers (1 for
+    every service except Amazon Bedrock tokens, which price by 1,000,000). The
+    FOCUS renderer scales the block rate and pricing quantity by it and hashes
+    them into ``SkuPriceId``; CUR 2.0 ignores it. ``focus_properties`` are
+    FOCUS-defined ``SkuPriceDetails`` properties (such as ``TokenDirection``),
+    emitted by the FOCUS renderer only and folded into ``SkuPriceDetails``.
     """
 
     usage_type: str
@@ -235,6 +246,8 @@ class LineItem:
     product_attributes: dict[str, str] = field(default_factory=dict)
     meter: str = ""
     public_on_demand_rate: Decimal | None = None
+    pricing_block: int = 1
+    focus_properties: dict[str, str] = field(default_factory=dict)
 
     @property
     def on_demand_rate(self) -> Decimal:
@@ -4812,8 +4825,9 @@ class PricingLoader:
             provider: Model provider (e.g., 'Amazon', 'Anthropic', 'Meta').
             model: Model name (e.g., 'Nova 2.0 Lite', 'Claude 3 Haiku').
             tier: Pricing tier ('standard', 'batch', 'global_standard', 'global_batch').
-            input_tokens_per_hour: Estimated input tokens consumed per hour.
-            output_tokens_per_hour: Estimated output tokens consumed per hour.
+            input_tokens_per_hour: Estimated hourly input tokens neither read from
+                nor written to the prompt cache (AWS's ``inputTokens``).
+            output_tokens_per_hour: Estimated hourly output/generation tokens.
             cache_read_tokens_per_hour: Optional prompt cache read tokens per hour.
             cache_write_tokens_per_hour: Optional prompt cache write tokens per hour.
             region: AWS region.
@@ -4852,6 +4866,29 @@ class PricingLoader:
             "model": model,
             "tier": tier,
         }
+        base_props = {"ModelDeveloper": provider, "ModelId": model}
+        identity = model_identity(model)
+        if identity is not None:
+            base_props["ModelFamily"] = identity.family
+            if identity.version is not None:
+                base_props["ModelVersion"] = identity.version
+
+        # Cache prices decide whether the ordinary input meter can say
+        # "Uncached": only when the price book separates both cache reads and
+        # cache writes from input does that meter cover input tokens that never
+        # touched the cache.
+        cache_read_found, cache_read_reason, cache_read_rate = self._traverse(
+            "bedrock", region, "models", provider, model, tier, "cache_read_per_million"
+        )
+        cache_write_found, cache_write_reason, cache_write_rate = self._traverse(
+            "bedrock", region, "models", provider, model, tier, "cache_write_per_million"
+        )
+        has_both_cache_prices = (
+            cache_read_found
+            and cache_read_rate is not None
+            and cache_write_found
+            and cache_write_rate is not None
+        )
 
         # Look up input token rate & usage type
         found_in, _, in_rate = self._traverse(
@@ -4874,6 +4911,9 @@ class PricingLoader:
             in_usage_val = str(in_usage)
 
         if input_tokens_per_hour > 0:
+            input_props = {**base_props, "TokenDirection": "Input"}
+            if has_both_cache_prices:
+                input_props["TokenCacheAction"] = "Uncached"
             items.append(
                 LineItem(
                     usage_type=in_usage_val,
@@ -4882,6 +4922,9 @@ class PricingLoader:
                     quantity=Decimal(input_tokens_per_hour),
                     rate=Decimal(str(in_rate_val)) / Decimal("1000000"),
                     product_attributes=product_attrs,
+                    meter="Input Tokens",
+                    pricing_block=_BEDROCK_PRICING_BLOCK,
+                    focus_properties=input_props,
                 )
             )
 
@@ -4914,47 +4957,84 @@ class PricingLoader:
                     quantity=Decimal(output_tokens_per_hour),
                     rate=Decimal(str(out_rate_val)) / Decimal("1000000"),
                     product_attributes=product_attrs,
+                    meter="Output Tokens",
+                    pricing_block=_BEDROCK_PRICING_BLOCK,
+                    focus_properties={**base_props, "TokenDirection": "Output"},
                 )
             )
 
         # Optional cache read tokens
         if cache_read_tokens_per_hour > 0:
-            found_cr, _, cr_rate = self._traverse(
-                "bedrock", region, "models", provider, model, tier, "cache_read_per_million"
-            )
             _, _, cr_usage = self._traverse(
                 "bedrock", region, "models", provider, model, tier, "cache_read_usagetype"
             )
-            if found_cr and cr_rate is not None and cr_usage is not None:
+            if cache_read_found and cache_read_rate is not None and cr_usage is not None:
                 items.append(
                     LineItem(
                         usage_type=str(cr_usage),
                         operation="InvokeModel",
                         unit="Tokens",
                         quantity=Decimal(cache_read_tokens_per_hour),
-                        rate=Decimal(str(cr_rate)) / Decimal("1000000"),
+                        rate=Decimal(str(cache_read_rate)) / Decimal("1000000"),
                         product_attributes=product_attrs,
+                        meter="Cache Read Input Tokens",
+                        pricing_block=_BEDROCK_PRICING_BLOCK,
+                        focus_properties={
+                            **base_props,
+                            "TokenDirection": "Input",
+                            "TokenCacheAction": "Read",
+                        },
                     )
+                )
+            else:
+                reason = (
+                    f"cache read tokens are not billed: {cache_read_reason or 'cache_read_per_million absent'}"
+                    if not cache_read_found or cache_read_rate is None
+                    else "cache read tokens are not billed: cache_read_usagetype absent"
+                )
+                self._record_fallback(
+                    "bedrock",
+                    region,
+                    f"models.{provider}.{model}.{tier}.cache_read_per_million",
+                    0.0,
+                    reason=reason,
                 )
 
         # Optional cache write tokens
         if cache_write_tokens_per_hour > 0:
-            found_cw, _, cw_rate = self._traverse(
-                "bedrock", region, "models", provider, model, tier, "cache_write_per_million"
-            )
             _, _, cw_usage = self._traverse(
                 "bedrock", region, "models", provider, model, tier, "cache_write_usagetype"
             )
-            if found_cw and cw_rate is not None and cw_usage is not None:
+            if cache_write_found and cache_write_rate is not None and cw_usage is not None:
                 items.append(
                     LineItem(
                         usage_type=str(cw_usage),
                         operation="InvokeModel",
                         unit="Tokens",
                         quantity=Decimal(cache_write_tokens_per_hour),
-                        rate=Decimal(str(cw_rate)) / Decimal("1000000"),
+                        rate=Decimal(str(cache_write_rate)) / Decimal("1000000"),
                         product_attributes=product_attrs,
+                        meter="Cache Write Input Tokens",
+                        pricing_block=_BEDROCK_PRICING_BLOCK,
+                        focus_properties={
+                            **base_props,
+                            "TokenDirection": "Input",
+                            "TokenCacheAction": "Write",
+                        },
                     )
+                )
+            else:
+                reason = (
+                    f"cache write tokens are not billed: {cache_write_reason or 'cache_write_per_million absent'}"
+                    if not cache_write_found or cache_write_rate is None
+                    else "cache write tokens are not billed: cache_write_usagetype absent"
+                )
+                self._record_fallback(
+                    "bedrock",
+                    region,
+                    f"models.{provider}.{model}.{tier}.cache_write_per_million",
+                    0.0,
+                    reason=reason,
                 )
 
         return items

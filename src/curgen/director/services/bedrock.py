@@ -90,7 +90,9 @@ class BedrockDirectorMixin(DirectorCoreMixin):
             provider: Model provider (e.g., 'Amazon', 'Anthropic', 'Meta').
             model_id: Model name/identifier (e.g., 'Nova 2.0 Lite', 'Claude 3 Haiku').
             tier: Pricing tier ('standard', 'batch', 'global_standard', 'global_batch').
-            hourly_input_tokens: Estimated hourly input/prompt tokens.
+            hourly_input_tokens: Estimated hourly input/prompt tokens that are
+                neither read from nor written to the prompt cache (AWS's
+                ``inputTokens``); cache reads and writes are counted separately.
             hourly_output_tokens: Estimated hourly output/generation tokens.
             hourly_cache_read_tokens: Estimated hourly prompt cache read tokens.
             hourly_cache_write_tokens: Estimated hourly prompt cache write tokens.
@@ -263,7 +265,8 @@ class BedrockDirectorMixin(DirectorCoreMixin):
             provider: Optional new model provider.
             model_id: Optional new model ID.
             tier: Optional new tier.
-            hourly_input_tokens: Optional new input token rate.
+            hourly_input_tokens: Optional new input token rate: tokens neither
+                read from nor written to the prompt cache (AWS's ``inputTokens``).
             hourly_output_tokens: Optional new output token rate.
             hourly_cache_read_tokens: Optional new cache read token rate.
             hourly_cache_write_tokens: Optional new cache write token rate.

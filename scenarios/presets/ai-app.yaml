@@ -44,6 +44,7 @@ scripted_events:
   # Core Bedrock inference endpoints (Prod)
   - {hour: 0, action: create_bedrock_endpoints, account_id: '595982294056', count: 1, endpoint_name: prod-assistant-primary, provider: Amazon, model_id: "Nova 2.0 Pro", tier: standard, hourly_input_tokens: 7500000, hourly_output_tokens: 1500000, tags: {team: ai-platform, env: prod, service: primary-chat, CostCenter: CC-910}}
   - {hour: 0, action: create_bedrock_endpoints, account_id: '595982294056', count: 1, endpoint_name: prod-search-embed, provider: Amazon, model_id: "Nova 2.0 Lite", tier: standard, hourly_input_tokens: 4000000, hourly_output_tokens: 800000, tags: {team: ai-platform, env: prod, service: rag-search, CostCenter: CC-910}}
+  - {hour: 0, action: create_bedrock_endpoints, account_id: '595982294056', count: 1, endpoint_name: prod-support-agent, provider: Anthropic, model_id: "Claude Haiku 5.5", tier: standard, hourly_input_tokens: 400000, hourly_output_tokens: 200000, hourly_cache_read_tokens: 6000000, hourly_cache_write_tokens: 600000, tags: {team: ai-platform, env: prod, service: support-agent, CostCenter: CC-910}}
 
   # Bedrock inference endpoints (Dev)
   - {hour: 0, action: create_bedrock_endpoints, account_id: '495932028895', count: 1, endpoint_name: dev-eval-endpoint, provider: Anthropic, model_id: "Claude 3 Haiku", tier: standard, hourly_input_tokens: 300000, hourly_output_tokens: 60000, tags: {team: ai-platform, env: dev, service: eval-pipeline, CostCenter: CC-990}}

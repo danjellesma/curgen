@@ -82,7 +82,7 @@ FOCUS_SERVICE_INFO: dict[str, FocusServiceInfo] = {
     "AWSKMS": FocusServiceInfo("AWS Key Management Service", "Security", "Secret Management"),
     "AmazonApiGateway": FocusServiceInfo("Amazon API Gateway", "Integration", "API Management"),
     "AWSSecretsManager": FocusServiceInfo("AWS Secrets Manager", "Security", "Secret Management"),
-    "AmazonBedrock": FocusServiceInfo("Amazon Bedrock", "AI and Machine Learning", "AI Platforms"),
+    "AmazonBedrock": FocusServiceInfo("Amazon Bedrock", "AI and Machine Learning", "Generative AI"),
 }
 
 #: Lower-cased view of :data:`FOCUS_SERVICE_INFO` for the lookup below. Derived,

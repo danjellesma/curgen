@@ -92,5 +92,5 @@ presets:
     summary: "An AI-first product using Amazon Bedrock for foundation model inference, with daily rhythms and a model swap."
     duration_days: 30
     monthly_spend_usd: 11000
-    resources: 45
+    resources: 46
 
