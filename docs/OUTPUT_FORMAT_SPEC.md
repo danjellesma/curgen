@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.27
+**Version:** 3.28
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.28 | 2026-12-23 | FOCUS renders Amazon Bedrock token charges as FOCUS 1.5 AI model billing: `ConsumedUnit` stays `Tokens` with raw token counts, while `PricingUnit` is `1000000 Tokens` and `PricingQuantity` plus the four unit-price columns are per million tokens (the block rate is computed exactly in Decimal before ten-decimal rounding, and costs are unchanged). `SkuPriceDetails` gains `TokenDirection`, `TokenCacheAction`, `ModelDeveloper`, `ModelFamily`, `ModelId` and `ModelVersion`; FOCUS 1.4 strips them and keeps only `x_` keys, while both versions keep the existing `x_*` properties. Bedrock `ServiceSubcategory` is now `Generative AI`; Bedrock `SkuId`s for cache rows and all Bedrock `SkuPriceId`s change. Cache tokens without a published price are reported as pricing fallbacks rather than silently dropped, and `ai-app` adds a cached support-agent endpoint. CUR 2.0, ground truth, prices and schemas are unchanged. |
 | 3.27 | 2026-12-23 | CUR 2.0 can use one time granularity throughout via `output.cur.granularity` / `--cur-granularity hourly\|daily` (default `hourly`). `daily` rolls every hourly row, including commitment-covered and split cost allocation rows, up to its UTC day in every billing period, and wins over `output.cur.aggregation_enabled` / `--fidelity aggregated` (`hourly_window_days` then has no effect). Hourly stays the default and keeps earlier output byte-for-byte, including the mixed `--fidelity aggregated` file. Split cost allocation rows roll up with their host rows in `daily` mode, with `split_line_item_split_usage_ratio` recomputed for the day; rows that are not hourly (`Fee`, `SavingsPlanUpfrontFee`, `RIFee`, credits, refunds, tax, support and monthly Marketplace fees) pass through unchanged. `manifest.json` records `output.cur.granularity` only when it is `daily`. |
 | 3.26 | 2026-12-23 | Ground truth's `state_change` and `tag_change` records report the change's actual `cause` instead of always `scripted_event`: `stochastic_event` for events on the `stochastic_events` timeline and their delayed transitions, `automatic_restart` for the RDS seven-day automatic restart and its delayed completion, and `scripted_event` for scenario `scripted_events`, scenario-declared traffic flows or direct calls. Delayed transitions inherit the cause that started them. Existing `demand`/`spot_price` causes, commitment lifecycle, Marketplace and support causes, costs and deltas are unchanged. |
 | 3.25 | 2026-12-22 | EC2 Spot instances are simulated, priced from a scenario-declared `spot:` block (no built-in default). CUR 2.0 renders `SpotUsage:<type>` (`Usage`) with the region prefix, an approximate `:SVnnn` operation suffix, the Spot rate in unblended cost/rate and the on-demand rate in `pricing_public_on_demand_cost`/`rate`; `pricing_term` stays `On-Demand`, `pricing_purchase_option` stays null and no product market option is added (AWS's published queries identify Spot by usage type). FOCUS renders Spot with `PricingCategory="Dynamic"` and all cost columns at the Spot rate. Ground truth's EC2 Spot `state_change`/`tag_change` records add `purchase_option: "spot"`, interrupted instances add `interrupted: true`, and a daily Spot re-pricing is a `state_change` with `cause: "spot_price"` that never counts as an anomaly effect. A run without Spot is byte-identical. |
@@ -491,6 +492,32 @@ One difference from CUR remains:
 
 EC2 Spot usage rows carry `PricingCategory="Dynamic"`. The Spot rate is the published market price for this dataset, so `ListUnitPrice`, `ListCost`, `ContractedUnitPrice`, `ContractedCost`, `BilledCost` and `EffectiveCost` are all at the Spot rate (and the `PricingCurrency*` twins match). Spot rows are never covered by a commitment, so their seven `CommitmentDiscount*` columns stay null. A declared discount still nets the billed, contracted and effective figures while `ListCost` stays at the Spot rate.
 
+### AI token rows
+
+Amazon Bedrock token charges follow FOCUS 1.5 AI model billing. Four `SkuMeter` values identify the token kind: `Input Tokens`, `Output Tokens`, `Cache Read Input Tokens` and `Cache Write Input Tokens`.
+
+| Column | Bedrock token row |
+|---|---|
+| `ConsumedUnit`, `ConsumedQuantity` | `Tokens`, and the raw token count |
+| `PricingUnit`, `PricingQuantity` | `1000000 Tokens`, and tokens divided by 1,000,000 |
+| `ListUnitPrice`, `ContractedUnitPrice`, `PricingCurrency*UnitPrice` | USD per 1,000,000 tokens |
+
+The block rate is computed in `Decimal` before any ten-decimal rounding or float conversion, so an exact list price such as `$0.00875` per million tokens is not rounded to `$0.0088`. Costs are unchanged: `PricingQuantity * unit price` equals the token cost, and `ConsumedQuantity == PricingQuantity * 1000000`.
+
+`SkuPriceDetails` carries both the existing `x_Provider`, `x_Model`, `x_Tier`, `x_Region` and `x_Meter` keys and the FOCUS-defined model properties:
+
+| Property | Value on a token row |
+|---|---|
+| `TokenDirection` | `Input` on input, cache read and cache write rows; `Output` on output rows |
+| `TokenCacheAction` | `Read` on cache read and `Write` on cache write; on the input row `Uncached` only when the model/tier/region prices both cache reads and cache writes separately, otherwise omitted; never on output rows |
+| `ModelDeveloper` | The provider |
+| `ModelId` | The model name as billed |
+| `ModelFamily`, `ModelVersion` | From a curated model table. Models with no distinct version (for example `Nova Micro`, `Command R`, `gpt-oss-*`) omit `ModelVersion`; unknown models omit both |
+
+FOCUS 1.4 does not define these six properties and requires non-FOCUS keys to start with `x_`, so v1.4 files omit them while v1.5 files carry them; every other shared column is identical between the two versions. `ServiceSubcategory` for `AmazonBedrock` is `Generative AI` under `AI and Machine Learning`.
+
+`hourly_input_tokens` counts input tokens that were neither read from nor written to the prompt cache (AWS's `inputTokens`), so uncached input, cache reads and cache writes never double-count a token. Cache tokens with no published price for that model, tier and region emit no row; the run records a pricing fallback (which `--strict` rejects) instead of dropping them silently.
+
 ### Commitment charges
 
 A commitment-aware run renders up to four row shapes from the same ledger CUR uses:
@@ -561,7 +588,7 @@ FOCUS output is complete for what CURGen simulates. Everything below follows fro
 
 **Charge categories.** Rows are `Usage` and `Purchase` (see [Commitment charges](#commitment-charges)), plus `Credit`, `Adjustment` and `Tax` when the scenario declares credits, refunds or tax (see [Credit, refund and tax charges](#credit-refund-and-tax-charges)). `ChargeClass` stays null everywhere, because CURGen never corrects a closed billing period.
 
-**Service identity.** `ServiceName`, `ServiceCategory` and `ServiceSubcategory` follow the AWS product code CUR 2.0 emits as `line_item_product_code`, the same way AWS's own FOCUS export names services. Every row billed under `AmazonEC2` is therefore `Amazon Elastic Compute Cloud` / `Compute` / `Virtual Machines` -- EC2 instances, EBS volumes, NAT Gateways and EKS node groups alike. `AmazonEKS` is `Amazon Elastic Kubernetes Service` (the control plane), and `AmazonECS` is `Amazon Elastic Container Service`. Marketplace rows keep the listing's product name. `SkuId` is derived from the service name, among other inputs, so it changes wherever the service name does; match FOCUS to CUR 2.0 on `ResourceId`.
+**Service identity.** `ServiceName`, `ServiceCategory` and `ServiceSubcategory` follow the AWS product code CUR 2.0 emits as `line_item_product_code`, the same way AWS's own FOCUS export names services. Every row billed under `AmazonEC2` is therefore `Amazon Elastic Compute Cloud` / `Compute` / `Virtual Machines` -- EC2 instances, EBS volumes, NAT Gateways and EKS node groups alike. `AmazonEKS` is `Amazon Elastic Kubernetes Service` (the control plane), `AmazonECS` is `Amazon Elastic Container Service`, and `AmazonBedrock` is `Amazon Bedrock` / `AI and Machine Learning` / `Generative AI`. Marketplace rows keep the listing's product name. `SkuId` is derived from the service name, among other inputs, so it changes wherever the service name does; match FOCUS to CUR 2.0 on `ResourceId`.
 
 **Validation.** The upstream `focus-validator` (run by `make focus-validate`) targets the 1.4 rule set and passes except for two rules that ask for `PublisherName` and `ProviderName`. Neither is part of the 65-column FOCUS v1.4 or 69-column v1.5 Cost and Usage dataset. The validator pins older DuckDB and Polars versions than CURGen uses, so it runs in an isolated `uvx` environment; it validates the v1.4 file, so run with `--focus-version 1.4` for that check.
 

@@ -47,6 +47,7 @@ if TYPE_CHECKING:
 
     from curgen.billing_interval import BillingInterval
     from curgen.commitments.models import CommitmentLedger
+    from curgen.commitments.records import AllocatedUsageRow
     from curgen.expansion import _IntervalCURMetadata
     from curgen.pricing import LineItem, PricingLoader
 
@@ -59,6 +60,7 @@ __all__ = [
     "instance_type_from_usage_type",
     "resolve_ri_on_demand_rates",
     "ri_scope_attributes",
+    "usage_join_key",
 ]
 
 #: CUR product codes whose usage is sold per Availability Zone: this set decides
@@ -192,6 +194,24 @@ def _to_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=UTC)
     return value.astimezone(UTC)
+
+
+def usage_join_key(item: LineItem | AllocatedUsageRow) -> str:
+    """Return the private join key shared by a line item and its allocated row.
+
+    The allocator copies a line item's AWS usage type onto its allocated rows,
+    so FOCUS can match an ``AllocatedUsageRow`` back to the ``LineItem`` it
+    came from without naming AWS/CUR vocabulary itself. The value is used only
+    as an internal lookup key and is never emitted in FOCUS output.
+
+    Args:
+        item: A priced ``LineItem`` or an ``AllocatedUsageRow`` derived from
+            one.
+
+    Returns:
+        The usage-type string joining the two sides.
+    """
+    return str(item.usage_type)
 
 
 def _first_billed_hour(start: datetime) -> datetime:

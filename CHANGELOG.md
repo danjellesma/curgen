@@ -11,6 +11,13 @@ including some shipped presets; prices and schemas are unchanged.
 
 ### Added
 
+- **Amazon Bedrock FOCUS rows follow FOCUS 1.5 AI model billing.** Token rows bill per
+  `1000000 Tokens` with exact per-million unit prices while still reporting raw `Tokens` in
+  `ConsumedQuantity`; `SkuPriceDetails` gains `TokenDirection`, `TokenCacheAction`,
+  `ModelDeveloper`, `ModelFamily`, `ModelId` and `ModelVersion`, and `ServiceSubcategory` becomes
+  `Generative AI`. FOCUS 1.4 output keeps only the `x_` keys. Bedrock cache rows' `SkuId`s and
+  every Bedrock `SkuPriceId` change; costs, CUR 2.0, ground truth, prices and schemas are
+  unchanged. The `ai-app` preset adds a cached support-agent endpoint.
 - **`--cur-granularity daily`** (or `output.cur.granularity: daily`) writes the whole CUR 2.0 export
   with one row per UTC day, as an AWS daily export does. It covers commitment and split cost
   allocation rows, and its totals match the hourly run. The default stays hourly, and
@@ -18,6 +25,10 @@ including some shipped presets; prices and schemas are unchanged.
 
 ### Fixed
 
+- **Bedrock cache tokens with no cache price are reported as a pricing fallback.** They are still
+  not billed, but the run summary now shows them and `--strict` catches them.
+- **FOCUS no longer labels Bedrock input tokens as output tokens** in scenarios with commitments,
+  for models that charge the same rate for both (such as Llama 3.3 70B). Costs were right.
 - **Baseline resources apply the usage settings they accept**: `lcu_hours` on ELB, `iops` on RDS,
   `storage_gb` and `storage_class` on S3 buckets, `bucket_name` on S3 (only when `count: 1`), and
   `storage_gb` on DynamoDB as a synonym for `storage_gb_ddb`. `state: stopped` now starts a

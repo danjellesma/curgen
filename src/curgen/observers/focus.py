@@ -108,6 +108,7 @@ from curgen.commitments.adapter import (
     build_interval_line_items,
     build_window_usage_rows,
     resolve_ri_on_demand_rates,
+    usage_join_key,
 )
 from curgen.commitments.engine import WindowAllocationResult, allocate_window
 from curgen.commitments.models import (
@@ -490,6 +491,8 @@ _INTERVAL_USAGE_DTYPE: dict[str, Any] = {
     "sku_id": pl.String,
     "sku_price_id": pl.String,
     "sku_details": pl.String,
+    "pricing_quantity": pl.String,
+    "pricing_rate": pl.String,
     "interval_idx": pl.Int64,
     "is_spot": pl.Boolean,
 }
@@ -513,22 +516,31 @@ class _IntervalUsage:
             reaches a FOCUS column; the adjustment calculation keys charges by
             it, so all three renderers agree on what a tax entry taxes.
         quantity: Real usage quantity for this line item (FOCUS
-            ``ConsumedQuantity``/``PricingQuantity`` -- this simulator does
-            not distinguish the two).
-        rate: Per-unit rate for this line item (FOCUS ``ListUnitPrice``).
-            ``hourly_cost == quantity * rate``.
+            ``ConsumedQuantity``; this simulator does not distinguish consumed
+            and pricing quantities before pricing blocks).
+        rate: Per-unit rate for this line item (FOCUS ``ListUnitPrice`` before a
+            pricing block). ``hourly_cost == quantity * rate``.
         hourly_cost: Cost for one hour of this line item's usage.
         consumed_unit: FOCUS ``ConsumedUnit``, from the line item's real unit
             translated through :func:`curgen.focus_metadata.focus_unit`
             (for example ``GB-Mo`` becomes ``GB-Months``), not a hardcoded
             ``"Hours"``.
-        pricing_unit: FOCUS ``PricingUnit``, same source as ``consumed_unit``.
+        pricing_unit: FOCUS ``PricingUnit``: the consumed unit, or the unit
+            prefixed with the line item's pricing block when it prices in
+            blocks (``Tokens`` becomes ``1000000 Tokens`` on Bedrock rows).
         sku_meter: Vendor-neutral meter label for ``SkuMeter``.
         sku_id: Stable, vendor-neutral ``SkuId`` derived from the service,
             meter and functionality attributes (region and price excluded).
         sku_price_id: ``SkuPriceId`` derived from ``sku_id`` plus the
-            price-list inputs (region, FOCUS unit and exact rate).
+            price-list inputs (region, FOCUS pricing unit and exact price-block
+            rate).
         sku_details: Compact JSON ``SkuPriceDetails`` for the price-list entry.
+        pricing_quantity: Exact decimal string of ``quantity / pricing_block``
+            when the line item prices in blocks; empty when the FOCUS pricing
+            quantity equals the consumed quantity.
+        pricing_rate: Exact decimal string of ``rate * pricing_block`` when the
+            line item prices in blocks, computed in Decimal before any rounding
+            or float conversion; empty when the pricing rate equals ``rate``.
         interval_idx: Position of the source interval in the finalize-time
             ``intervals`` list, threaded through the Polars expansion so each
             hourly row can be traced back to the interval's tags (see
@@ -558,6 +570,8 @@ class _IntervalUsage:
     sku_id: str
     sku_price_id: str
     sku_details: str
+    pricing_quantity: str
+    pricing_rate: str
     interval_idx: int
     availability_zone_pin: str | None = None
     is_spot: bool = False
@@ -688,6 +702,20 @@ _SKU_DETAIL_CUSTOM_KEYS: dict[str, str] = {
     "tier": "x_Tier",
 }
 
+#: FOCUS 1.5 AI model billing keys in ``SkuPriceDetails``. FOCUS 1.4 does not
+#: define them and requires non-FOCUS keys to start with ``"x_"``, so the 1.4
+#: projection drops them while 1.5 carries them.
+_FOCUS_AI_MODEL_PROPERTIES: frozenset[str] = frozenset(
+    {
+        "TokenDirection",
+        "TokenCacheAction",
+        "ModelDeveloper",
+        "ModelFamily",
+        "ModelId",
+        "ModelVersion",
+    }
+)
+
 
 def _pascal_case(name: str) -> str:
     """Convert an attribute key to PascalCase for an ``x_`` details key."""
@@ -708,17 +736,24 @@ def _sku_detail_key(name: str) -> str:
     return f"x_{_pascal_case(name)}"
 
 
-def _sku_price_details(meter: str, product_attributes: Mapping[str, str]) -> str:
+def _sku_price_details(
+    meter: str,
+    product_attributes: Mapping[str, str],
+    focus_properties: Mapping[str, str] | None = None,
+) -> str:
     """Build compact JSON ``SkuPriceDetails`` for a line item.
 
     FOCUS-defined keys are used where they exist (``InstanceType``,
     ``StorageClass``); every other functional attribute becomes an
-    ``x_``-prefixed PascalCase key. ``x_Meter`` is always present so the
-    column is never null.
+    ``x_``-prefixed PascalCase key. Line items may also carry FOCUS-defined
+    properties directly (the AI model billing keys on Bedrock rows), which are
+    emitted unchanged. ``x_Meter`` is always present so the column is never
+    null.
 
     Args:
         meter: Vendor-neutral meter label for the line item.
         product_attributes: The line item's product attributes.
+        focus_properties: FOCUS-defined properties to merge verbatim, if any.
 
     Returns:
         A compact JSON object string with sorted keys.
@@ -728,6 +763,9 @@ def _sku_price_details(meter: str, product_attributes: Mapping[str, str]) -> str
     # a meaningful property of the entry, so include it as ``x_Region``.
     for name, value in sorted(product_attributes.items()):
         details[_sku_detail_key(name)] = str(value)
+    if focus_properties:
+        for name, value in sorted(focus_properties.items()):
+            details[name] = str(value)
     return _canonical_json(details)
 
 
@@ -741,9 +779,10 @@ def _interval_usage_items(
     items) and :func:`curgen.expansion.get_interval_line_items` for the
     priced side (real quantity/unit/rate per component). By design,
     this only ever reads a :class:`~curgen.pricing.LineItem`'s ``meter``,
-    ``unit``, ``quantity``, ``rate`` and vendor-neutral
-    ``product_attributes`` -- never its ``usage_type``/``operation``, which
-    are AWS/CUR vocabulary that must not leak into FOCUS output.
+    ``unit``, ``quantity``, ``rate``, ``pricing_block``, ``focus_properties``
+    and vendor-neutral ``product_attributes`` -- never its
+    ``usage_type``/``operation``, which are AWS/CUR vocabulary that must not
+    leak into FOCUS output.
 
     Args:
         interval: The closed billing interval to resolve.
@@ -764,6 +803,17 @@ def _interval_usage_items(
         sku_meter = item.meter
         sku_id = _stable_sku_id(meta.service_name, sku_meter, item.product_attributes)
         unit = focus_unit(item.unit)
+        if item.pricing_block == 1:
+            pricing_unit = unit
+            pricing_quantity = ""
+            pricing_rate = ""
+            sku_price_rate = item.rate
+        else:
+            block = Decimal(item.pricing_block)
+            pricing_unit = f"{item.pricing_block} {unit}"
+            pricing_quantity = format(item.quantity / block, "f")
+            sku_price_rate = item.rate * block
+            pricing_rate = format(sku_price_rate, "f")
         items.append(
             _IntervalUsage(
                 resource_id=interval.resource_id,
@@ -780,11 +830,17 @@ def _interval_usage_items(
                 rate=float(item.rate),
                 hourly_cost=float(item.cost),
                 consumed_unit=unit,
-                pricing_unit=unit,
+                pricing_unit=pricing_unit,
                 sku_meter=sku_meter,
                 sku_id=sku_id,
-                sku_price_id=_stable_sku_price_id(sku_id, interval.region, unit, item.rate),
-                sku_details=_sku_price_details(sku_meter, item.product_attributes),
+                sku_price_id=_stable_sku_price_id(
+                    sku_id, interval.region, pricing_unit, sku_price_rate
+                ),
+                sku_details=_sku_price_details(
+                    sku_meter, item.product_attributes, item.focus_properties
+                ),
+                pricing_quantity=pricing_quantity,
+                pricing_rate=pricing_rate,
                 interval_idx=interval_idx,
                 availability_zone_pin=interval.availability_zone,
                 is_spot=(
@@ -970,6 +1026,16 @@ def _build_focus_table(
     costs = [Decimal(f"{value:.10f}") for value in hourly_costs]
     quantities = [Decimal(f"{value:.10f}") for value in hourly["quantity"].to_list()]
     rates = [Decimal(f"{value:.10f}") for value in hourly["rate"].to_list()]
+    raw_pricing_quantities = hourly["pricing_quantity"].to_list()
+    raw_pricing_rates = hourly["pricing_rate"].to_list()
+    pricing_quantities = [
+        _quantize(Decimal(value)) if value else quantity
+        for value, quantity in zip(raw_pricing_quantities, quantities, strict=True)
+    ]
+    unit_prices = [
+        _quantize(Decimal(value)) if value else rate
+        for value, rate in zip(raw_pricing_rates, rates, strict=True)
+    ]
     starts = hourly["usage_start"].to_list()
     ends = hourly["usage_end"].to_list()
     interval_idxs = hourly["interval_idx"].to_list()
@@ -1055,23 +1121,23 @@ def _build_focus_table(
         "ConsumedQuantity": quantities,
         "ConsumedUnit": consumed_units,
         "ContractedCost": costs,
-        "ContractedUnitPrice": rates,
+        "ContractedUnitPrice": unit_prices,
         "EffectiveCost": costs,
         "HostProviderName": [_DEFAULT_HOST_PROVIDER] * n,
         "InvoiceDetailId": detail_ids,
         "InvoiceId": [invoice_id] * n,
         "InvoiceIssuerName": [_DEFAULT_INVOICE_ISSUER] * n,
         "ListCost": costs,
-        "ListUnitPrice": rates,
+        "ListUnitPrice": unit_prices,
         "PricingCategory": [
             _PRICING_CATEGORY_DYNAMIC if is_spot else _DEFAULT_PRICING_CATEGORY
             for is_spot in hourly["is_spot"].to_list()
         ],
         "PricingCurrency": [_DEFAULT_CURRENCY] * n,
-        "PricingCurrencyContractedUnitPrice": rates,
+        "PricingCurrencyContractedUnitPrice": unit_prices,
         "PricingCurrencyEffectiveCost": costs,
-        "PricingCurrencyListUnitPrice": rates,
-        "PricingQuantity": quantities,
+        "PricingCurrencyListUnitPrice": unit_prices,
+        "PricingQuantity": pricing_quantities,
         "PricingUnit": pricing_units,
         "RegionId": region_codes,
         "RegionName": region_names,
@@ -1105,7 +1171,7 @@ def _build_focus_table(
         discounted: dict[str, list[Decimal]] = {
             column: list(costs) for column in _DISCOUNTED_COST_COLUMNS
         }
-        discounted.update({column: list(rates) for column in _CONTRACTED_UNIT_PRICE_COLUMNS})
+        discounted.update({column: list(unit_prices) for column in _CONTRACTED_UNIT_PRICE_COLUMNS})
         for index, resource_type in enumerate(resource_types):
             fraction = _discount_fraction(discount, resource_type)
             if fraction <= _ZERO_COST:
@@ -1184,13 +1250,80 @@ def _iter_focus_tables(
     yield from ordered_map(render, offset_chunks(), jobs)
 
 
+def _strip_ai_model_properties(table: pa.Table) -> pa.Table:
+    """Drop FOCUS 1.5 AI model properties from a table's ``SkuPriceDetails``.
+
+    FOCUS 1.4 does not define ``TokenDirection``, ``TokenCacheAction``,
+    ``ModelDeveloper``, ``ModelFamily``, ``ModelId`` or ``ModelVersion`` and
+    requires custom keys to begin with ``"x_"``. Values are parsed as JSON (not
+    matched by regex), and each distinct value in the column's Arrow dictionary
+    is transformed once so a large table of repeated SKU details stays cheap.
+    A table with none of these keys is returned untouched.
+
+    Args:
+        table: A table with the render base version's schema.
+
+    Returns:
+        The table with non-FOCUS AI model keys removed from ``SkuPriceDetails``,
+        or the original table when there is nothing to remove.
+    """
+    index = table.schema.get_field_index("SkuPriceDetails")
+    if index < 0:
+        return table
+    column = table.column(index)
+    transformed: dict[str, str] = {}
+    changed = False
+    new_chunks: list[Any] = []
+    for chunk in column.chunks:
+        encoded = chunk.dictionary_encode()
+        new_unique: list[str | None] = []
+        chunk_changed = False
+        for raw in encoded.dictionary.to_pylist():
+            if raw is None:
+                new_unique.append(None)
+                continue
+            cached = transformed.get(raw)
+            if cached is not None:
+                new_unique.append(cached)
+                if cached != raw:
+                    chunk_changed = True
+                    changed = True
+                continue
+            parsed = json.loads(raw)
+            filtered = {
+                key: value for key, value in parsed.items() if key not in _FOCUS_AI_MODEL_PROPERTIES
+            }
+            if len(filtered) == len(parsed):
+                updated = raw
+            else:
+                updated = _canonical_json(filtered)
+                chunk_changed = True
+                changed = True
+            transformed[raw] = updated
+            new_unique.append(updated)
+        if chunk_changed:
+            new_chunk = pa.DictionaryArray.from_arrays(
+                encoded.indices,
+                pa.array(new_unique, type=pa.string()),
+            ).cast(chunk.type)
+        else:
+            new_chunk = chunk
+        new_chunks.append(new_chunk)
+    if not changed:
+        return table
+    field = table.schema.field(index)
+    return table.set_column(index, field, pa.chunked_array(new_chunks, type=column.type))
+
+
 def _project_focus_table(table: pa.Table, version: str) -> pa.Table:
     """Project a rendered FOCUS table into one spec version's pinned schema.
 
     Every column the renderer populates exists in every supported version, so a
     version projection only has to select that version's columns in pinned
     order and append typed nulls for columns it adds. The four Conditional
-    columns FOCUS v1.5 adds are therefore present and always null.
+    columns FOCUS v1.5 adds are therefore present and always null. FOCUS 1.4
+    also strips the v1.5 AI model billing properties out of ``SkuPriceDetails``
+    because it does not define them.
 
     Args:
         table: A table built with the render base version's schema.
@@ -1201,6 +1334,8 @@ def _project_focus_table(table: pa.Table, version: str) -> pa.Table:
         A table with exactly ``version``'s pinned schema and the same row count
         and values for the columns both schemas share.
     """
+    if version == "1.4":
+        table = _strip_ai_model_properties(table)
     schema = focus_schema(version)
     if table.schema.names == schema.names:
         return table
@@ -1547,10 +1682,10 @@ class _CommitmentRenderContext:
     discount: DiscountPolicy | None = None
 
     def sku_identity(
-        self, interval_idx: int, pricing_unit: str, rate: Decimal
+        self, interval_idx: int, usage_key: str, pricing_unit: str, rate: Decimal
     ) -> _SkuIdentity | None:
         """Return the FOCUS SKU identity of the line item a usage row came from."""
-        return self.sku_index.lookup(interval_idx, pricing_unit, rate)
+        return self.sku_index.lookup(interval_idx, usage_key, pricing_unit, rate)
 
 
 @dataclass(frozen=True)
@@ -1561,11 +1696,17 @@ class _SkuIdentity:
         sku_id: Stable ``SkuId`` (survives price changes).
         sku_meter: ``SkuMeter`` label.
         sku_details: Compact JSON ``SkuPriceDetails`` payload.
+        pricing_block: Units in one FOCUS price block for the component.
+        pricing_rate: Exact price-block rate when ``pricing_block != 1``, so the
+            commitment path computes the same unit price and ``SkuPriceId`` as
+            the plain path without a float round-trip; ``None`` otherwise.
     """
 
     sku_id: str
     sku_meter: str
     sku_details: str
+    pricing_block: int = 1
+    pricing_rate: Decimal | None = None
 
 
 def _rate_key(rate: Decimal) -> str:
@@ -1581,21 +1722,26 @@ class _SkuIndex:
     values, which do not carry the line item's meter or product attributes --
     the two inputs ``SkuId`` is derived from. The renderer therefore indexes the
     identities it resolved at expansion time and looks each allocated row up by
-    ``(interval_idx, pricing unit, rate)``: an interval's line items differ in
-    unit or rate in every service this simulator models, so the lookup is
-    unambiguous. ``by_unit`` is the fallback for the pathological case where two
-    line items share both.
+    ``(interval_idx, usage_key, pricing unit, rate)``. ``usage_key`` is the
+    private join key from :func:`curgen.commitments.adapter.usage_join_key`
+    (the source line item's AWS usage type), never emitted in FOCUS output: two
+    components can cost the same per unit (for example Bedrock input and output
+    tokens at $0.72 per million), so the rate alone does not distinguish them.
+    ``by_unit`` is the fallback for the pathological case where two line items
+    share all four inputs.
     """
 
-    by_rate: dict[tuple[int, str, str], _SkuIdentity]
-    by_unit: dict[tuple[int, str], _SkuIdentity]
+    by_rate: dict[tuple[int, str, str, str], _SkuIdentity]
+    by_unit: dict[tuple[int, str, str], _SkuIdentity]
 
-    def lookup(self, interval_idx: int, pricing_unit: str, rate: Decimal) -> _SkuIdentity | None:
+    def lookup(
+        self, interval_idx: int, usage_key: str, pricing_unit: str, rate: Decimal
+    ) -> _SkuIdentity | None:
         """Return the SKU identity of the line item a row was allocated from."""
-        identity = self.by_rate.get((interval_idx, pricing_unit, _rate_key(rate)))
+        identity = self.by_rate.get((interval_idx, usage_key, pricing_unit, _rate_key(rate)))
         if identity is not None:
             return identity
-        return self.by_unit.get((interval_idx, pricing_unit))
+        return self.by_unit.get((interval_idx, usage_key, pricing_unit))
 
 
 def _build_sku_index(items: Iterable[IntervalLineItem], pricing_loader: PricingLoader) -> _SkuIndex:
@@ -1614,8 +1760,8 @@ def _build_sku_index(items: Iterable[IntervalLineItem], pricing_loader: PricingL
     Returns:
         The lookup tables :class:`_SkuIndex` exposes.
     """
-    by_rate: dict[tuple[int, str, str], _SkuIdentity] = {}
-    by_unit: dict[tuple[int, str], _SkuIdentity] = {}
+    by_rate: dict[tuple[int, str, str, str], _SkuIdentity] = {}
+    by_unit: dict[tuple[int, str, str], _SkuIdentity] = {}
     service_name_by_interval: dict[int, str] = {}
     for resolved in items:
         item = resolved.item
@@ -1625,14 +1771,20 @@ def _build_sku_index(items: Iterable[IntervalLineItem], pricing_loader: PricingL
                 resolved.interval, pricing_loader
             ).service_name
             service_name_by_interval[resolved.interval_idx] = service_name
+        pricing_rate = item.rate * Decimal(item.pricing_block) if item.pricing_block != 1 else None
         identity = _SkuIdentity(
             sku_id=_stable_sku_id(service_name, item.meter, item.product_attributes),
             sku_meter=item.meter,
-            sku_details=_sku_price_details(item.meter, item.product_attributes),
+            sku_details=_sku_price_details(
+                item.meter, item.product_attributes, item.focus_properties
+            ),
+            pricing_block=item.pricing_block,
+            pricing_rate=pricing_rate,
         )
         unit = focus_unit(item.unit)
-        by_rate[(resolved.interval_idx, unit, _rate_key(item.rate))] = identity
-        by_unit.setdefault((resolved.interval_idx, unit), identity)
+        usage_key = usage_join_key(item)
+        by_rate[(resolved.interval_idx, usage_key, unit, _rate_key(item.rate))] = identity
+        by_unit.setdefault((resolved.interval_idx, usage_key, unit), identity)
     return _SkuIndex(by_rate=by_rate, by_unit=by_unit)
 
 
@@ -1861,9 +2013,22 @@ def _usage_row_values(
     # that price. Other rows keep the public on-demand rate on List/Contracted.
     list_rate = row.unblended_rate if ec2_spot else row.public_on_demand_rate
     list_cost = row.unblended_cost if ec2_spot else row.public_on_demand_cost
-    identity = context.sku_identity(row.interval_idx, unit, list_rate)
+    identity = context.sku_identity(row.interval_idx, usage_join_key(row), unit, list_rate)
+    pricing_block = identity.pricing_block if identity is not None else 1
+    if pricing_block != 1:
+        pricing_unit = f"{pricing_block} {unit}"
+        pricing_quantity = _quantize(row.quantity / Decimal(pricing_block))
+        unit_price_rate = (
+            identity.pricing_rate
+            if identity is not None and identity.pricing_rate is not None
+            else list_rate * Decimal(pricing_block)
+        )
+    else:
+        pricing_unit = unit
+        pricing_quantity = _quantize(row.quantity)
+        unit_price_rate = list_rate
     sku = (
-        _sku_columns(identity, region=region, unit=unit, rate=list_rate)
+        _sku_columns(identity, region=region, unit=pricing_unit, rate=unit_price_rate)
         if identity is not None
         else {"SkuId": None, "SkuMeter": None, "SkuPriceDetails": None, "SkuPriceId": None}
     )
@@ -1898,17 +2063,17 @@ def _usage_row_values(
         "ChargeFrequency": _FREQUENCY_USAGE_BASED,
         "ChargePeriodStart": row.usage_start,
         "ChargePeriodEnd": row.usage_end,
-        "PricingUnit": unit,
-        "PricingQuantity": _quantize(row.quantity),
+        "PricingUnit": pricing_unit,
+        "PricingQuantity": pricing_quantity,
         "ConsumedUnit": unit,
         "ConsumedQuantity": _quantize(row.quantity),
         "PricingCurrencyEffectiveCost": _quantize(row.effective_cost),
         "EffectiveCost": _quantize(row.effective_cost),
-        "PricingCurrencyListUnitPrice": _quantize(list_rate),
-        "ListUnitPrice": _quantize(list_rate),
+        "PricingCurrencyListUnitPrice": _quantize(unit_price_rate),
+        "ListUnitPrice": _quantize(unit_price_rate),
         "ListCost": _quantize(list_cost),
-        "PricingCurrencyContractedUnitPrice": _quantize(list_rate),
-        "ContractedUnitPrice": _quantize(list_rate),
+        "PricingCurrencyContractedUnitPrice": _quantize(unit_price_rate),
+        "ContractedUnitPrice": _quantize(unit_price_rate),
         "ContractedCost": _quantize(list_cost),
         "BilledCost": _ZERO_COST,
     }

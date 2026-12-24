@@ -93,6 +93,7 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   [`discount`](scenarios.md#discount) declared, that eligible amount and that tax base are the
   charge after the discount, though a discount on an upfront fee never lowers the credit-eligible
   amount. See [Credits, refunds and tax](OUTPUT_FORMAT_SPEC.md#credit-refund-and-tax-line-items).
+- **Amazon Bedrock prompt caching uses one cache price per model.** Each model, tier and region carries at most one cache-read and one cache-write rate in the snapshot, so a separate 1-hour cache price is not modelled; cache writes use the snapshot's cache-write rate. Cache tokens with no published price for that model, tier and region are not billed: the row is omitted and the run reports a pricing fallback (which `--strict` rejects) instead of dropping them silently. `hourly_input_tokens` means tokens neither read from nor written to the prompt cache (AWS's `inputTokens`), so uncached input, cache reads and cache writes never count the same token twice.
 - **AWS Support fees are opt-in and monthly.** A scenario can declare a `support:` plan (see
   [Scenarios](scenarios.md#support)); CUR 2.0 then gains one plan-fee `Usage` row per billing
   period. The fee is the greater of the plan minimum or the tiered percentage of the period's gross
