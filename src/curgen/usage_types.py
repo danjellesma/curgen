@@ -14,6 +14,10 @@ carry the edge-geography prefix (``US-``, ``EU-``, ``JP-`` ...) for the geograph
 the region's CloudFront rates come from; see
 ``curgen.pricing._CLOUDFRONT_EDGE_PREFIX_BY_REGION``.
 
+Data transfer between regions names both of them, billing region first
+(``USE1-USE2-AWS-Out-Bytes``), and spells out us-east-1 as ``USE1``; see
+:func:`inter_region_transfer`.
+
 The prefix table was derived from the AWS Price List ``usagetype`` and
 ``regionCode`` pairs for the 36 standard regions in ``pricing/aws_pricing.json``.
 Local Zones, Wavelength Zones and Outposts are not modeled.
@@ -134,6 +138,30 @@ def always_short(base: str, region: str) -> str:
     """
     prefix = "USE1" if region == "us-east-1" else REGION_PREFIX.get(region, "")
     return f"{prefix}-{base}" if prefix else base
+
+
+def inter_region_transfer(region: str, other_region: str, *, outbound: bool) -> str:
+    """Name one side of a data transfer between two regions.
+
+    AWS puts the region being billed first on both sides, so traffic from
+    us-east-2 to ap-south-1 is ``USE2-APS3-AWS-Out-Bytes`` in us-east-2 and
+    ``APS3-USE2-AWS-In-Bytes`` in ap-south-1.
+
+    Args:
+        region: The region this side bills in.
+        other_region: The region at the other end.
+        outbound: Whether ``region`` sends the traffic.
+
+    Returns:
+        The usage type, e.g. ``USE1-EU-AWS-Out-Bytes``.
+    """
+    direction = "Out" if outbound else "In"
+    return always_short(always_short(f"AWS-{direction}-Bytes", other_region), region)
+
+
+def inter_region_transfer_type(*, outbound: bool) -> str:
+    """Return AWS's ``transferType`` for one side of an inter-region transfer."""
+    return "InterRegion Outbound" if outbound else "InterRegion Inbound"
 
 
 def region_name(base: str, region: str) -> str:
