@@ -18,6 +18,7 @@ from curgen.models import Resource, ResourceState
 from curgen.world import WorldState
 
 if TYPE_CHECKING:
+    from curgen.billing_interval import IntervalLedger
     from curgen.commitments.models import Commitment
 
 
@@ -127,6 +128,20 @@ class Observer(ABC):
             timestamp: The simulation time when the change occurred.
         """
         ...
+
+    def bind_billing_ledger(  # noqa: B027 - optional hook, no-op by default
+        self,
+        interval_ledger: IntervalLedger,
+        simulation_start: datetime,
+    ) -> None:
+        """Receive the director's billing interval ledger before the run starts.
+
+        The ledger is still empty of closed intervals here; read it at finalize.
+
+        Args:
+            interval_ledger: The ledger every bill renderer expands.
+            simulation_start: The first instant of the simulation window.
+        """
 
     def bind_anomaly_tracking(  # noqa: B027 - optional hook, no-op by default
         self,
