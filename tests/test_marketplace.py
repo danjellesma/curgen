@@ -481,11 +481,11 @@ class TestGroundTruth:
             if r.get("resource_type") == "marketplace_subscription"
         ]
         assert events == [
-            ("2024-01-30T06:00:00", "state_change", "observability", 0.75),
-            ("2024-01-30T12:00:00", "state_change", "vulnerability-scanner", 0.0),
-            ("2024-01-30T12:00:00", "marketplace_charge", "vulnerability-scanner", None),
-            ("2024-02-01T00:00:00", "marketplace_charge", "vulnerability-scanner", None),
-            ("2024-02-02T06:00:00", "state_change", "observability", -0.75),
+            ("2024-01-30T06:00:00Z", "state_change", "observability", 0.75),
+            ("2024-01-30T12:00:00Z", "state_change", "vulnerability-scanner", 0.0),
+            ("2024-01-30T12:00:00Z", "marketplace_charge", "vulnerability-scanner", None),
+            ("2024-02-01T00:00:00Z", "marketplace_charge", "vulnerability-scanner", None),
+            ("2024-02-02T06:00:00Z", "state_change", "observability", -0.75),
         ]
         charges = [r for r in _ground_truth(run_dir) if r["event_type"] == "marketplace_charge"]
         assert {(r["amount"], r["billing_entity"], r["seller"]) for r in charges} == {
@@ -505,7 +505,7 @@ class TestGroundTruth:
         checkpoints = [r for r in _ground_truth(run_dir) if r["event_type"] == "hourly_checkpoint"]
         assert len(checkpoints) == 96
         for checkpoint in checkpoints:
-            expected = billed.get(checkpoint["timestamp"], 0.0)
+            expected = billed.get(checkpoint["timestamp"].removesuffix("Z"), 0.0)
             assert abs(checkpoint["marketplace_cost"] - expected) < TOLERANCE, checkpoint
 
     def test_reconciles_with_itself(self, tmp_path: Path) -> None:

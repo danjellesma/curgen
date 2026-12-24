@@ -116,6 +116,7 @@ from curgen.support import (
     credit_total_for_period,
 )
 from curgen.tagging import TaggingProjector
+from curgen.timestamps import format_utc
 from curgen.world import WorldState
 from curgen.zones import resolve_availability_zone
 
@@ -1550,7 +1551,7 @@ class GroundTruthObserver(Observer):
         self._last_recorded_state[resource.id] = new_state
 
         record: dict[str, object] = {
-            "timestamp": timestamp.isoformat(),
+            "timestamp": format_utc(timestamp),
             "event_type": "state_change",
             "resource_id": resource.id,
             "resource_type": resource.resource_type,
@@ -1640,7 +1641,7 @@ class GroundTruthObserver(Observer):
             active_resources = len(self.world_state.get_active_resources())
 
             record: dict[str, object] = {
-                "timestamp": timestamp.isoformat(),
+                "timestamp": format_utc(timestamp),
                 "event_type": "hourly_checkpoint",
                 "hour": hour,
                 "active_resources": active_resources,
@@ -1680,7 +1681,7 @@ class GroundTruthObserver(Observer):
         active_resources = len(self.world_state.get_active_resources())
 
         record = {
-            "timestamp": timestamp.isoformat(),
+            "timestamp": format_utc(timestamp),
             "event_type": "hourly_checkpoint",
             "hour": hour,
             "active_resources": active_resources,
@@ -1731,7 +1732,7 @@ class GroundTruthObserver(Observer):
                 else 0.0
             )
             record: dict[str, object] = {
-                "timestamp": timestamp.isoformat(),
+                "timestamp": format_utc(timestamp),
                 "event_type": "marketplace_charge" if kind == "charge" else "state_change",
                 "resource_id": subscription.agreement_id,
                 "resource_type": "marketplace_subscription",
@@ -1810,7 +1811,7 @@ class GroundTruthObserver(Observer):
         """
         is_ri = isinstance(commitment, ReservedInstanceCommitment)
         record: dict[str, object] = {
-            "timestamp": timestamp.isoformat(),
+            "timestamp": format_utc(timestamp),
             "event_type": event_type,
             "commitment_id": commitment.commitment_id,
             "commitment_arn": commitment.arn,
@@ -1819,8 +1820,8 @@ class GroundTruthObserver(Observer):
             "owner_account_id": commitment.owner_account_id,
             "term": commitment.term.value,
             "payment_option": commitment.payment_option.value,
-            "start_time": commitment.start_time.isoformat(),
-            "end_time": commitment.end_time.isoformat(),
+            "start_time": format_utc(commitment.start_time),
+            "end_time": format_utc(commitment.end_time),
             "cause": "scripted_event",
         }
 
@@ -1887,7 +1888,7 @@ class GroundTruthObserver(Observer):
                 removed_tags.append(key)
 
         record: dict[str, object] = {
-            "timestamp": timestamp.isoformat(),
+            "timestamp": format_utc(timestamp),
             "event_type": "tag_change",
             "resource_id": resource.id,
             "resource_type": resource.resource_type,
@@ -2004,11 +2005,6 @@ class GroundTruthObserver(Observer):
         else:
             observation.ended_at = None
 
-    @classmethod
-    def _format_utc(cls, timestamp: datetime) -> str:
-        """Format a timestamp as an ISO UTC string ending in ``Z``."""
-        return cls._ensure_utc(timestamp).isoformat().replace("+00:00", "Z")
-
     def _observed_entry(self, index: int, anomaly: object) -> dict[str, object]:
         """Build the ``observed`` object for one anomaly definition."""
         events = getattr(anomaly, "events", None) or []
@@ -2039,10 +2035,10 @@ class GroundTruthObserver(Observer):
             first_change_at: str | None = (
                 None
                 if observation.first_change_at is None
-                else self._format_utc(observation.first_change_at)
+                else format_utc(observation.first_change_at)
             )
             ended_at: str | None = (
-                None if observation.ended_at is None else self._format_utc(observation.ended_at)
+                None if observation.ended_at is None else format_utc(observation.ended_at)
             )
             cost_delta_per_hour: float | None = observation.cost_delta_per_hour
             resource_ids = sorted(observation.resource_ids)
@@ -2189,7 +2185,7 @@ class GroundTruthObserver(Observer):
             but null on the records where they do not apply.
         """
         return {
-            "timestamp": record.usage_start.isoformat(),
+            "timestamp": format_utc(record.usage_start),
             "event_type": "billing_adjustment",
             "category": record.category.value,
             "name": record.name,
@@ -2231,7 +2227,7 @@ class GroundTruthObserver(Observer):
             SIX_PLACES, rounding=ROUND_HALF_UP
         )
         return {
-            "timestamp": max(period[0], self._sim_start).isoformat(),
+            "timestamp": format_utc(max(period[0], self._sim_start)),
             "event_type": "support_charge",
             "resource_id": self._support.billing_account,
             "resource_type": "support",
@@ -2239,8 +2235,8 @@ class GroundTruthObserver(Observer):
             "cause": "support_plan",
             "plan": charge.plan.value,
             "billing_account": self._support.billing_account,
-            "billing_period_start": period[0].isoformat(),
-            "billing_period_end": period[1].isoformat(),
+            "billing_period_start": format_utc(period[0]),
+            "billing_period_end": format_utc(period[1]),
             "gross_base": float(charge.gross_base),
             "credits_applied": float(charge.credits_applied),
             "fee_base": float(charge.fee_base),
