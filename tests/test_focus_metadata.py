@@ -188,6 +188,7 @@ class TestUnitMapping:
         assert focus_unit("GB-Mo") == "GB-Months"
         assert focus_unit("LCU-Hrs") == "LCU-Hours"
         assert focus_unit("GB-Second") == "GB-Seconds"
+        assert focus_unit("GiBps-mo") == "GiBps-Months"
         assert focus_unit("vCPU-Hours") == "vCPU-Hours"
 
 

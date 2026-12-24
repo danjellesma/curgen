@@ -121,14 +121,13 @@ _CASES: list[tuple[dict[str, Any], str]] = [
         "AmazonEC2",
         "USE1-EBS:VolumeUsage.gp3",
         0.08,
-        "$0.08 per GB-month of General Purpose SSD (gp3) provisioned storage "
-        "- US East (N. Virginia)",
+        "$0.08 per GB-month of General Purpose (gp3) provisioned storage - US East (N. Virginia)",
     ),
     _case(
         "AmazonEC2",
         "EBS:VolumeUsage",
         0.05,
-        "$0.05 per GB-month of Magnetic provisioned storage - US East (N. Virginia)",
+        "$0.05 per GB-month of Magnetic provisioned storage - US East (Northern Virginia)",
     ),
     _case(
         "AmazonEC2",
@@ -141,19 +140,18 @@ _CASES: list[tuple[dict[str, Any], str]] = [
         "AmazonEC2",
         "EBS:VolumeUsage.xyz",
         0.07,
-        "$0.07 per GB-month of xyz provisioned storage - US East (N. Virginia)",
+        "$0.07 per GB-month of xyz provisioned storage - US East (Northern Virginia)",
     ),
     _case(
         "AmazonEC2",
         "EBS:VolumeP-IOPS.gp3",
         0.005,
-        "$0.005 per IOPS-month of General Purpose SSD (gp3) provisioned IOPS "
-        "- US East (N. Virginia)",
+        "$0.005 per provisioned IOPS-month of gp3 - US East (N. Virginia)",
     ),
     _case(
         "AmazonEC2",
         "EBS:VolumeP-Throughput.gp3",
-        0.04,
+        40.96,
         "$0.04 per provisioned MiBps-month of gp3 - US East (N. Virginia)",
     ),
     _case(
@@ -581,7 +579,7 @@ _CASES: list[tuple[dict[str, Any], str]] = [
         "AmazonEC2",
         "EBS:VolumeUsage.gp3",
         0.08,
-        "$0.08 per GB-month of General Purpose SSD (gp3) provisioned storage - mars-north-1",
+        "$0.08 per GB-month of General Purpose (gp3) provisioned storage - mars-north-1",
         region="mars-north-1",
     ),
 ]
@@ -628,3 +626,203 @@ def test_unrecognised_usage_type_gets_the_generic_wording(product_code: str) -> 
         region="us-east-1",
     )
     assert description == "$0.05 per Units for NewMeter - US East (N. Virginia)"
+
+
+@pytest.mark.parametrize(
+    ("usage_type", "rate", "expected"),
+    [
+        (
+            "EBS:VolumeUsage.gp3",
+            0.08,
+            "$0.08 per GB-month of General Purpose (gp3) provisioned storage "
+            "- US East (N. Virginia)",
+        ),
+        (
+            "EBS:VolumeUsage.gp2",
+            0.10,
+            "$0.10 per GB-month of General Purpose SSD (gp2) provisioned storage "
+            "- US East (Northern Virginia)",
+        ),
+        (
+            "EBS:VolumeUsage.io1",
+            0.125,
+            "$0.125 per GB-month of Provisioned IOPS SSD (io1) provisioned storage "
+            "- US East (Northern Virginia)",
+        ),
+        (
+            "EBS:VolumeUsage.piops",
+            0.125,
+            "$0.125 per GB-month of Provisioned IOPS SSD (io1) provisioned storage "
+            "- US East (Northern Virginia)",
+        ),
+        (
+            "EBS:VolumeUsage.io2",
+            0.125,
+            "$0.125 per GB-month of Provisioned IOPS SSD (io2) provisioned storage "
+            "- US East (Northern Virginia)",
+        ),
+        (
+            "EBS:VolumeUsage.st1",
+            0.045,
+            "$0.045 per GB-month of Throughput Optimized HDD (st1) provisioned storage "
+            "- US East (Northern Virginia)",
+        ),
+        (
+            "EBS:VolumeUsage.sc1",
+            0.015,
+            "$0.015 per GB-month of Cold HDD (sc1) provisioned storage "
+            "- US East (Northern Virginia)",
+        ),
+        (
+            "EBS:VolumeUsage",
+            0.05,
+            "$0.05 per GB-month of Magnetic provisioned storage - US East (Northern Virginia)",
+        ),
+        (
+            "EBS:VolumeP-IOPS.gp3",
+            0.005,
+            "$0.005 per provisioned IOPS-month of gp3 - US East (N. Virginia)",
+        ),
+        (
+            "EBS:VolumeP-IOPS.piops",
+            0.065,
+            "$0.065 per IOPS-month provisioned - US East (Northern Virginia)",
+        ),
+        (
+            "EBS:VolumeP-IOPS.io1",
+            0.065,
+            "$0.065 per IOPS-month provisioned - US East (Northern Virginia)",
+        ),
+        (
+            "EBS:VolumeP-IOPS.io2",
+            0.065,
+            "$0.065 per IOPS-month provisioned (io2) - US East (Northern Virginia)",
+        ),
+    ],
+)
+def test_ebs_description_matches_aws_wording_for_every_volume_type(
+    usage_type: str, rate: float, expected: str
+) -> None:
+    """Storage and IOPS wordings match AWS's published PriceDescription text."""
+    assert (
+        describe_usage(
+            product_code="AmazonEC2",
+            usage_type=usage_type,
+            operation="CreateVolume",
+            pricing_unit="GB-Mo",
+            rate=rate,
+            region="us-east-1",
+        )
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("region", "non_gp3_name", "gp3_name"),
+    [
+        ("us-east-1", "US East (Northern Virginia)", "US East (N. Virginia)"),
+        ("us-east-2", "US East (Ohio)", "US East (Ohio)"),
+        ("us-west-2", "US West (Oregon)", "US West (Oregon)"),
+        ("eu-west-1", "EU (Ireland)", "EU (Ireland)"),
+        ("eu-central-1", "EU (Frankfurt)", "EU (Frankfurt)"),
+        ("ap-southeast-1", "Asia Pacific (Singapore)", "Asia Pacific (Singapore)"),
+        ("ap-northeast-1", "Asia Pacific (Tokyo)", "Asia Pacific (Tokyo)"),
+        ("sa-east-1", "South America (Sao Paulo)", "South America (Sao Paulo)"),
+    ],
+)
+def test_ebs_region_spellings_for_required_regions(
+    region: str, non_gp3_name: str, gp3_name: str
+) -> None:
+    """gp2 storage, gp3 storage and io1 IOPS use each required region's AWS spelling."""
+    gp2 = describe_usage(
+        product_code="AmazonEC2",
+        usage_type="EBS:VolumeUsage.gp2",
+        operation="CreateVolume",
+        pricing_unit="GB-Mo",
+        rate=0.10,
+        region=region,
+    )
+    assert gp2 == (
+        f"$0.10 per GB-month of General Purpose SSD (gp2) provisioned storage - {non_gp3_name}"
+    )
+    gp3 = describe_usage(
+        product_code="AmazonEC2",
+        usage_type="EBS:VolumeUsage.gp3",
+        operation="CreateVolume",
+        pricing_unit="GB-Mo",
+        rate=0.08,
+        region=region,
+    )
+    assert gp3 == (f"$0.08 per GB-month of General Purpose (gp3) provisioned storage - {gp3_name}")
+    io1 = describe_usage(
+        product_code="AmazonEC2",
+        usage_type="EBS:VolumeP-IOPS.piops",
+        operation="CreateVolume",
+        pricing_unit="IOPS-Mo",
+        rate=0.065,
+        region=region,
+    )
+    assert io1 == f"$0.065 per IOPS-month provisioned - {non_gp3_name}"
+
+
+@pytest.mark.parametrize(
+    ("region", "non_gp3_name", "gp3_name"),
+    [
+        ("us-west-1", "US West (Northern California)", "US West (N. California)"),
+        ("us-gov-east-1", "AWS GovCloud (US)", "AWS GovCloud (US-East)"),
+        ("us-gov-west-1", "AWS GovCloud (US)", "AWS GovCloud (US-West)"),
+        ("eu-central-2", "EU (Zurich)", "EU (Zurich)"),
+    ],
+)
+def test_ebs_region_spelling_overrides(region: str, non_gp3_name: str, gp3_name: str) -> None:
+    """AWS's legacy US, GovCloud and Zurich spellings differ between gp3 and other rows."""
+    gp2 = describe_usage(
+        product_code="AmazonEC2",
+        usage_type="EBS:VolumeUsage.gp2",
+        operation="CreateVolume",
+        pricing_unit="GB-Mo",
+        rate=0.10,
+        region=region,
+    )
+    assert gp2.endswith(f" - {non_gp3_name}")
+    gp3 = describe_usage(
+        product_code="AmazonEC2",
+        usage_type="EBS:VolumeUsage.gp3",
+        operation="CreateVolume",
+        pricing_unit="GB-Mo",
+        rate=0.08,
+        region=region,
+    )
+    assert gp3.endswith(f" - {gp3_name}")
+    io1 = describe_usage(
+        product_code="AmazonEC2",
+        usage_type="EBS:VolumeP-IOPS.piops",
+        operation="CreateVolume",
+        pricing_unit="IOPS-Mo",
+        rate=0.065,
+        region=region,
+    )
+    assert io1.endswith(f" - {non_gp3_name}")
+
+
+@pytest.mark.parametrize(
+    ("region", "expected_name"),
+    [
+        ("eu-north-1", "EU (Stockholm)"),
+        ("eu-south-1", "EU (Milan)"),
+        ("eu-west-2", "EU (London)"),
+        ("eu-west-3", "EU (Paris)"),
+    ],
+)
+def test_ebs_base_region_names_match_aws_price_list(region: str, expected_name: str) -> None:
+    """The remaining EBS base names use AWS's EU spelling for gp3 and non-gp3 rows."""
+    for usage_type, rate in (("EBS:VolumeUsage.gp3", 0.08), ("EBS:VolumeUsage.gp2", 0.10)):
+        description = describe_usage(
+            product_code="AmazonEC2",
+            usage_type=usage_type,
+            operation="CreateVolume",
+            pricing_unit="GB-Mo",
+            rate=rate,
+            region=region,
+        )
+        assert description.endswith(f" - {expected_name}")

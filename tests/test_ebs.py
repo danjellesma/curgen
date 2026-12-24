@@ -6,11 +6,13 @@ shared by every service and attribute bounds are in test_service_guards.py.
 
 from __future__ import annotations
 
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from curgen.director import FluxDirector
+from curgen.line_item_descriptions import describe_usage
 from curgen.models import EBSResource, EBSState
 from curgen.pricing import PricingLoader
 from tests.service_helpers import (
@@ -52,11 +54,37 @@ def test_gp3_bills_only_performance_above_the_free_baseline(
             ),
             (
                 "EBS:VolumeP-Throughput.gp3",
-                "MBps-Mo",
-                billed_mbps / HOURS_PER_MONTH,
-                rate["throughput_price_per_mbps_month"],
+                "GiBps-mo",
+                billed_mbps / 1024 / HOURS_PER_MONTH,
+                rate["throughput_price_per_mbps_month"] * 1024,
             ),
         ],
+    )
+
+
+def test_gp3_throughput_is_billed_in_gibps_month_at_the_exact_converted_rate() -> None:
+    """75 MiB/s above baseline for one hour is 75/1024 GiBps-mo at 1024x the per-MiBps rate."""
+    loader = PricingLoader()
+    items = loader.price_ebs("gp3", 730, iops=3000, throughput=200, region="us-east-1")
+    throughput = items[2]
+    assert throughput.usage_type == "EBS:VolumeP-Throughput.gp3"
+    assert throughput.unit == "GiBps-mo"
+    assert throughput.quantity == Decimal("75") / Decimal("1024") / Decimal(HOURS_PER_MONTH)
+    assert throughput.rate == Decimal("40.96")
+    assert float(throughput.cost) == pytest.approx(75 / HOURS_PER_MONTH * 0.04)
+    assert loader.get_ebs_hourly_price(
+        "gp3", 730, iops=3000, throughput=200, region="us-east-1"
+    ) == pytest.approx(0.08 + 75 / HOURS_PER_MONTH * 0.04)
+    assert (
+        describe_usage(
+            product_code="AmazonEC2",
+            usage_type=throughput.usage_type,
+            operation=throughput.operation,
+            pricing_unit=throughput.unit,
+            rate=float(throughput.rate),
+            region="us-east-1",
+        )
+        == "$0.04 per provisioned MiBps-month of gp3 - US East (N. Virginia)"
     )
 
 
