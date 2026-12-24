@@ -13,6 +13,11 @@ A scenario that declares an AWS Support plan gets one ``support_charge`` record
 per billing period, the answer key for the plan fee CUR 2.0 renders. Its
 checkpoints, like the adjustment ones, exclude the support charge so the record
 and the plan minimum are not double counted.
+
+Every resource billed for RDS or EKS Extended Support gets one
+``extended_support`` record per billing period, summarising the surcharge lines
+of the bill. Unlike the support charge, those lines are part of the checkpoint
+totals and state change deltas, so the record restates them.
 """
 
 from __future__ import annotations
@@ -24,7 +29,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TextIO
+from typing import TYPE_CHECKING, Any, NamedTuple, TextIO
+
+import polars as pl
 
 if TYPE_CHECKING:
     from curgen.commitments.engine import HourAllocationResult, HourCommitmentSummary
@@ -41,7 +48,12 @@ from curgen.adjustments import (
     initial_state,
     validate_refund_resources,
 )
-from curgen.billing_interval import BillingInterval, extract_billing_key, is_billable
+from curgen.billing_interval import (
+    BillingInterval,
+    IntervalLedger,
+    extract_billing_key,
+    is_billable,
+)
 from curgen.billing_periods import calendar_billing_periods
 from curgen.commitments.adapter import (
     instance_type_from_usage_type,
@@ -69,7 +81,9 @@ from curgen.expansion import (
     filter_rds_items_for_state,
     get_interval_cur_metadata,
     get_interval_line_items,
+    is_extended_support_item,
 )
+from curgen.hourly import anchored_intervals
 from curgen.marketplace import (
     MARKETPLACE_BILLING_ENTITY,
     MARKETPLACE_SERVICE,
@@ -106,7 +120,7 @@ from curgen.models import (
     SQSQueueResource,
 )
 from curgen.observers.base import DemandChangeDetail, Observer
-from curgen.pricing import PricingLoader, sum_line_items
+from curgen.pricing import LineItem, PricingLoader, sum_line_items
 from curgen.scenario import SimulationConfig
 from curgen.service_names import product_code_for_resource_type, service_for_resource_type
 from curgen.support import (
@@ -147,6 +161,34 @@ _UPFRONT_FEE_LINE_ITEM_TYPES = frozenset({"Fee", "SavingsPlanUpfrontFee"})
 _COMMITMENT_ACTIONS = frozenset(
     {"expire_commitment", "purchase_reserved_instance", "purchase_savings_plan"}
 )
+
+
+_HOUR = timedelta(hours=1)
+
+
+class _SurchargeSpan(NamedTuple):
+    """One Extended Support line item over one billing interval."""
+
+    start_time: datetime
+    end_time: datetime
+    line: int
+
+
+_SURCHARGE_SPAN_DTYPE: dict[str, Any] = {
+    "start_time": pl.Datetime("us", "UTC"),
+    "end_time": pl.Datetime("us", "UTC"),
+    "line": pl.Int64,
+}
+
+
+def _has_extended_support(interval: BillingInterval) -> bool:
+    """Whether an interval's billing key turns Extended Support on.
+
+    RDS keys carry the flag at slot 11 and EKS cluster keys at slot 4 (see
+    :func:`~curgen.billing_interval.extract_billing_key`).
+    """
+    slot = {"rds": 11, "eks_cluster": 4}.get(interval.resource_type)
+    return slot is not None and interval.is_billable and bool(interval.key[slot])
 
 
 @dataclass
@@ -282,6 +324,7 @@ class GroundTruthObserver(Observer):
         self._write_buffer: list[str] = []
         self._write_buffer_chars = 0
         self._anomaly_definitions: Sequence[object] = []
+        self._interval_ledger: IntervalLedger | None = None
         self._resource_origin: Mapping[str, int | None] | None = None
         self._anomaly_event_stats: Mapping[int, Mapping[str, int]] | None = None
         self._anomaly_states: dict[int, _AnomalyObservation] = {}
@@ -1938,6 +1981,20 @@ class GroundTruthObserver(Observer):
         self._resource_origin = resource_origin
         self._anomaly_event_stats = event_stats
 
+    def bind_billing_ledger(
+        self,
+        interval_ledger: IntervalLedger,
+        simulation_start: datetime,
+    ) -> None:
+        """Keep the director's ledger for the ``extended_support`` records.
+
+        Args:
+            interval_ledger: The ledger every bill renderer expands.
+            simulation_start: The first instant of the simulation window.
+        """
+        self._interval_ledger = interval_ledger
+        self._sim_start = self._ensure_utc(simulation_start)
+
     def _observation_for(self, anomaly_index: int) -> _AnomalyObservation:
         """Return the mutable observation state for one anomaly index."""
         observation = self._anomaly_states.get(anomaly_index)
@@ -2362,11 +2419,142 @@ class GroundTruthObserver(Observer):
             self._ensure_file_for_date(datetime.fromisoformat(str(record["timestamp"])))
             self._write_record(record)
 
+    def _extended_support_records(self) -> list[dict[str, object]]:
+        """Build one record per resource and billing period billed for Extended Support.
+
+        The surcharge lines come from :func:`~curgen.expansion.get_interval_line_items`
+        and their hours from :func:`~curgen.hourly.anchored_intervals`, the two
+        steps CUR 2.0 renders the same ledger with. Cost is at the public rate,
+        before discounts, as CUR 2.0's ``line_item_unblended_cost`` on the usage
+        row is. Commitments never cover these lines.
+
+        Returns:
+            The records, ordered by billing period then resource ID.
+        """
+        if self._interval_ledger is None or self._sim_start is None:
+            return []
+        lines: list[tuple[BillingInterval, LineItem]] = [
+            (interval, item)
+            for interval in self._interval_ledger.closed_intervals
+            if _has_extended_support(interval)
+            for item in get_interval_line_items(interval, self.pricing_loader)
+            if is_extended_support_item(item)
+        ]
+        if not lines:
+            return []
+        spans = anchored_intervals(
+            [
+                _SurchargeSpan(
+                    self._ensure_utc(interval.start_time),
+                    self._ensure_utc(interval.end_time),
+                    index,
+                )
+                for index, (interval, _) in enumerate(lines)
+            ],
+            _SURCHARGE_SPAN_DTYPE,
+        ).sort("start_hour", "line")
+        if spans.is_empty():
+            return []
+        periods = calendar_billing_periods(
+            min(spans["start_hour"].to_list()), max(spans["end_time"].to_list())
+        )
+        records: list[dict[str, object]] = []
+        for period_start, period_end in periods:
+            # resource id -> segment key -> [first line, billed hours]
+            resources: dict[str, dict[tuple[str, str, bool], list[Any]]] = {}
+            for span in spans.iter_rows(named=True):
+                first = max(span["start_hour"], period_start)
+                last = min(span["end_time"], period_end)
+                if first >= last:
+                    continue
+                interval, item = lines[span["line"]]
+                db_class = str(interval.key[5]) if interval.resource_type == "rds" else ""
+                multi_az = interval.resource_type == "rds" and bool(interval.key[9])
+                segments = resources.setdefault(interval.resource_id, {})
+                segment = segments.setdefault(
+                    (item.usage_type, db_class, multi_az), [span["line"], 0]
+                )
+                # Hour starts h with first <= h < last, as in the hourly expansion.
+                segment[1] += -((first - last) // _HOUR)
+            records.extend(
+                self._extended_support_record(
+                    [(lines[line], hours) for line, hours in resources[resource_id].values()],
+                    period_start,
+                    period_end,
+                )
+                for resource_id in sorted(resources)
+            )
+        return records
+
+    def _extended_support_record(
+        self,
+        segments: Sequence[tuple[tuple[BillingInterval, LineItem], int]],
+        period_start: datetime,
+        period_end: datetime,
+    ) -> dict[str, object]:
+        """Build one resource's ``extended_support`` record for one billing period.
+
+        Args:
+            segments: ``((interval, surcharge line), billed hours)`` per distinct
+                usage type and instance shape, in the order first billed.
+            period_start: Start of the billing period.
+            period_end: Exclusive end of the billing period.
+
+        Returns:
+            The record to write.
+        """
+        assert self._sim_start is not None  # guarded by the caller
+        interval = segments[0][0][0]
+        is_rds = interval.resource_type == "rds"
+        if is_rds:
+            engine, engine_version = str(interval.key[4]), str(interval.key[10])
+        else:
+            cluster = self.world_state.resources[interval.resource_id]
+            assert isinstance(cluster, EKSClusterResource)
+            engine, engine_version = "kubernetes", cluster.kubernetes_version
+        breakdown: list[dict[str, object]] = []
+        total_hours = 0
+        total_cost = Decimal(0)
+        for (span_interval, item), hours in segments:
+            key = span_interval.key
+            vcpus = self.pricing_loader.get_rds_vcpu_count(str(key[5])) if is_rds else None
+            cost = item.cost * hours
+            total_hours += hours
+            total_cost += cost
+            breakdown.append(
+                {
+                    "support_tier": str(key[12]) if is_rds else None,
+                    "db_instance_class": str(key[5]) if is_rds else None,
+                    "multi_az": bool(key[9]) if is_rds else None,
+                    "vcpus": vcpus,
+                    "usage_type": item.usage_type,
+                    "hours": hours,
+                    "vcpu_hours": int(item.quantity) * hours if is_rds else None,
+                    "cost": float(cost),
+                }
+            )
+        return {
+            "timestamp": format_utc(max(period_start, self._sim_start)),
+            "event_type": "extended_support",
+            "resource_id": interval.resource_id,
+            "resource_type": interval.resource_type,
+            "billing_period_start": format_utc(period_start),
+            "billing_period_end": format_utc(period_end),
+            "account_id": interval.account_id,
+            "region": interval.region,
+            "engine": engine,
+            "engine_version": engine_version,
+            "hours": total_hours,
+            "cost": float(total_cost),
+            "breakdown": breakdown,
+        }
+
     def finalize(self) -> None:
         """Finalize and flush all output data.
 
         Writes anomaly metadata if anomaly definitions were set, then any
-        credit, refund, tax and AWS Support billing records, then closes the
+        credit, refund, tax and AWS Support billing records, then any
+        ``extended_support`` records, then closes the
         currently open output file. The hourly checkpoints keep their meaning
         throughout: their totals are the run's charges *before* adjustments and
         before the support plan fee, and the ``billing_adjustment`` and
@@ -2381,6 +2569,10 @@ class GroundTruthObserver(Observer):
 
         if not self._adjustments.is_empty or self._support is not None:
             self._write_billing_records()
+
+        for record in self._extended_support_records():
+            self._ensure_file_for_date(datetime.fromisoformat(str(record["timestamp"])))
+            self._write_record(record)
 
         self.write_contract_truth()
 

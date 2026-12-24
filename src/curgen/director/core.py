@@ -3122,6 +3122,7 @@ class FluxDirector(
         self._initialize_baseline()
 
         for observer in self.observers:
+            observer.bind_billing_ledger(self._interval_ledger, self.scenario.simulation.start_date)
             observer.bind_anomaly_tracking(self._resource_origin, self._anomaly_event_stats)
 
         # Start the hour tick process (must start first for deterministic ordering)

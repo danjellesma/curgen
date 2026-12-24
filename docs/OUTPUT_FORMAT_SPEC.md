@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.32
+**Version:** 3.33
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.33 | 2026-12-24 | Ground truth adds the `extended_support` record type: one per resource and billing period billed for RDS or EKS Extended Support, with the hours and list-price cost of the surcharge lines and a breakdown by usage type, instance class and Multi-AZ. Its timestamps are UTC with `Z`. Runs with no Extended Support charge are unchanged, as are CUR 2.0 and FOCUS. |
 | 3.32 | 2026-12-24 | **Output format change.** Every timestamp in `manifest.json` and ground truth (all record types and `tag_truth.json` `activation`) is UTC with a trailing `Z`, for example `2024-01-15T12:00:00Z`. Values and date-only fields are unchanged, as are CUR 2.0 and FOCUS. A scenario time with an offset is converted to UTC at load, and a date field given an offset uses the UTC day instead of dropping the offset. See [Timestamp Formats](#timestamp-formats). |
 | 3.31 | 2026-12-24 | EBS rows match the AWS Price List. gp3 throughput is billed in `GiBps-mo` (FOCUS `GiBps-Months`) instead of `MBps-Mo` (`MBps-Months`): usage is 1,024 times smaller and the rate 1,024 times larger, so costs are unchanged. The description still states the rate per MiBps-month, as AWS's does. EBS storage and IOPS descriptions use AWS's wording and region spelling for each volume type, for example `$0.005 per provisioned IOPS-month of gp3 - US East (N. Virginia)`. |
 | 3.30 | 2026-12-24 | A ground truth `state_change` record's `previous_state` always equals the `new_state` of the same resource's preceding `state_change` record. Transitions that pass through `stopping`, `deleting` or `UPDATING` (such as an RDS stop or an EKS node group scale) previously reported the state before the intermediate one, usually `active`. Re-pricing records (`demand`, `spot_price`) written during such a transition repeat the intermediate state. Costs, deltas, CUR 2.0 and FOCUS are unchanged. |
@@ -652,7 +653,7 @@ ground_truth/ground_truth_{YYYY-MM-DD}.jsonl
 
 ### Record Types
 
-Every record except the commitment lifecycle records (`commitment_purchase`, `commitment_expiration`) and `marketplace_charge` (see below) shares this envelope: `timestamp` (ISO 8601, no `Z`), `event_type`, `resource_id`,
+Every record except the commitment lifecycle records (`commitment_purchase`, `commitment_expiration`), `marketplace_charge`, `billing_adjustment` and `extended_support` (see below) shares this envelope: `timestamp` (ISO 8601 UTC with `Z`), `event_type`, `resource_id`,
 `resource_type`, `cost_delta`, `cause`. `resource_type` is **the AWS service type** — `"ec2"`,
 `"ebs"`, `"lambda"`, `"elb"`, `"rds"`, `"s3"` — *not* a per-resource model name. There is no
 `"ec2_instance"`; match on `"ec2"`.
@@ -879,7 +880,7 @@ practice.
 | `owner_account_id` | Account the commitment belongs to |
 | `term` | Committed term, for example `1yr` or `3yr` |
 | `payment_option` | `All Upfront`, `Partial Upfront` or `No Upfront` |
-| `start_time` / `end_time` | ISO 8601 (no `Z`) term bounds |
+| `start_time` / `end_time` | ISO 8601 UTC term bounds with `Z` |
 | `cause` | Always `scripted_event` for a commitment lifecycle record |
 
 Reserved Instance records add `service`, `region`, `instance_type`, `count`, `scope` and
@@ -970,6 +971,42 @@ All Marketplace records also carry `subscription_name`, `billing_entity`, `produ
 ```
 
 `tiers` lists every band of the plan's schedule, used or not, so `fee` is visible as its sum or the plan minimum, whichever is greater. `fee` is gross and `net_fee` applies the scenario discount; `credits_applied` and `fee_base` differ from `gross_base` only when the scenario sets `include_credits`. Hourly checkpoints exclude the support charge, so this record is the answer key for it.
+
+**Extended Support:** every resource billed for [RDS or EKS Extended Support](scenarios.md#extended-support) gets one record per billing period in which it was billed. A run with no surcharge line writes none.
+
+```json
+{
+  "timestamp": "2026-04-01T00:00:00Z",
+  "event_type": "extended_support",
+  "resource_id": "arn:aws:rds:us-east-1:100000000001:db:db-d11a6706",
+  "resource_type": "rds",
+  "billing_period_start": "2026-04-01T00:00:00Z",
+  "billing_period_end": "2026-05-01T00:00:00Z",
+  "account_id": "100000000001",
+  "region": "us-east-1",
+  "engine": "postgres",
+  "engine_version": "11.22",
+  "hours": 120,
+  "cost": 192.0,
+  "breakdown": [
+    {"support_tier": "yr3", "db_instance_class": "db.r5.xlarge", "multi_az": true, "vcpus": 4, "usage_type": "ExtendedSupport:Yr3:PostgreSQL11", "hours": 120, "vcpu_hours": 960, "cost": 192.0}
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `timestamp` | The later of the billing period start and the simulation start. |
+| `resource_type` | `rds` or `eks_cluster`. |
+| `engine`, `engine_version` | `mysql` or `postgres` and the database version; `kubernetes` and the cluster's version for EKS. |
+| `hours` | Hours in the period with a surcharge line. Hours follow the bill: a resource starting mid-hour is billed from the next hour, and one ending mid-hour is billed for that whole hour. |
+| `cost` | The surcharge alone, at list price: the sum of `line_item_unblended_cost` on the resource's Extended Support `Usage` lines in the period. It is before discounts, credits and tax. Commitments never cover these lines. |
+| `breakdown` | One entry per distinct usage type, instance class and Multi-AZ setting, in the order first billed, so a tier change within a period stays visible. `hours` and `cost` add up to the record's. |
+| `breakdown[].support_tier` | `yr1_yr2` or `yr3`; `null` for EKS, which has one rate. |
+| `breakdown[].db_instance_class`, `multi_az`, `vcpus` | The instance's shape; `vcpus` is the class's count, not doubled for Multi-AZ. All `null` for EKS. |
+| `breakdown[].vcpu_hours` | The billed `line_item_usage_amount`, doubled for Multi-AZ; `null` for EKS. |
+
+The cost excludes what the resource pays anyway: RDS instance hours, storage and IOPS, and the EKS `AmazonEKS-Hours:perCluster` hour, which is a separate meter. Unlike the support charge, the surcharge is already part of checkpoint totals and `state_change` deltas, so do not add this record to them. The record has no `cost_delta` or `cause`.
 
 ### Tag truth (`tag_truth.json`)
 

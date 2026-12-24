@@ -22,6 +22,11 @@ including some shipped presets; prices and schemas are unchanged.
 
 ### Added
 
+- **Ground truth records Extended Support.** Each resource billed for RDS or EKS Extended Support
+  gets one `extended_support` record per billing period, with the engine version, support year,
+  vCPUs, hours and list-price cost of the surcharge lines. The new
+  `scenarios/teaching/extended_support.yaml` shows them beside standard-support peers. Runs with no
+  Extended Support charge are unchanged. (#63)
 - **Amazon Bedrock FOCUS rows follow FOCUS 1.5 AI model billing.** Token rows bill per
   `1000000 Tokens` with exact per-million unit prices while still reporting raw `Tokens` in
   `ConsumedQuantity`; `SkuPriceDetails` gains `TokenDirection`, `TokenCacheAction`,
