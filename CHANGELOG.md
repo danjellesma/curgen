@@ -100,6 +100,9 @@ including some shipped presets; prices and schemas are unchanged.
   (#122)
 - **EBS storage and IOPS descriptions use AWS's wording**, including the region spelling AWS uses
   for each volume type. Rates and costs are unchanged. (#123)
+- **Reusing a fixed resource name is now a load error** instead of a crash partway through the run.
+  This covers recurring patterns, scripted events, anomalies and baseline S3 buckets, and the
+  message names both creates. A name cannot be reused after a delete either. (#126)
 
 ### Changed
 

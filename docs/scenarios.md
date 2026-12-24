@@ -167,7 +167,10 @@ A create action with an explicit name (`bucket_name`, `queue_name`, `topic_name`
 verbatim when `count` is 1 or omitted. With `count` above 1 the name is treated as a base and
 each created resource gets a seeded hex suffix, so one batch can never collide with itself; for
 FIFO SQS queues and SNS topics the suffix goes before the trailing `.fifo`. Leaving the name out
-keeps the existing generated-name behaviour unchanged.
+keeps the existing generated-name behaviour unchanged. Two creates that are certain to build the
+same resource ID are rejected at load time, counting compiled patterns and anomalies as well as
+scripted events and baseline resources. A name can be created only once per scenario even after
+that resource is deleted, so leave the name out or give each creation a different one.
 
 Every action, with descriptions: [`reference/actions.md`](reference/actions.md).
 Every selector key: [`reference/selectors.md`](reference/selectors.md).

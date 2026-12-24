@@ -3310,6 +3310,7 @@ def load_scenario(path: str) -> ScenarioConfig:
     global _suppress_unknown_field_warnings
     previous_suppression = _suppress_unknown_field_warnings
     _suppress_unknown_field_warnings = True
+    origins: dict[int, str] = {}
     try:
         try:
             config = ScenarioConfig.model_validate(raw_data)
@@ -3334,18 +3335,25 @@ def load_scenario(path: str) -> ScenarioConfig:
             additional_events: list[ScriptedEvent] = []
 
             if config.patterns:
-                pattern_events = compile_patterns(
-                    config.patterns,
-                    config.simulation.start_date,
-                    config.simulation.duration_hours,
-                )
-                additional_events.extend(pattern_events)
+                for pattern in config.patterns:
+                    pattern_events = compile_patterns(
+                        [pattern],
+                        config.simulation.start_date,
+                        config.simulation.duration_hours,
+                    )
+                    for event in pattern_events:
+                        origins[id(event)] = f"pattern {pattern.name!r}"
+                    additional_events.extend(pattern_events)
 
             if config.anomalies:
                 anomaly_events = compile_anomalies(
                     config.anomalies,
                     config.simulation.duration_hours,
                 )
+                for event in anomaly_events:
+                    anomaly_index = event._anomaly_index
+                    if anomaly_index is not None:
+                        origins[id(event)] = f"anomaly {config.anomalies[anomaly_index].name!r}"
                 additional_events.extend(anomaly_events)
 
             if additional_events:
@@ -3355,5 +3363,11 @@ def load_scenario(path: str) -> ScenarioConfig:
                 config.scripted_events = all_events
     finally:
         _suppress_unknown_field_warnings = previous_suppression
+
+    from curgen.name_collisions import find_create_name_collisions
+
+    collision_errors = find_create_name_collisions(config, origins)
+    if collision_errors:
+        raise ScenarioValidationError(path, collision_errors)
 
     return config

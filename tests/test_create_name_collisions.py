@@ -1,0 +1,624 @@
+"""Two creates that build the same fixed resource name fail at load time (#126).
+
+A create action with an explicit name builds the resource ID from that name, so
+the second create raises ``ValueError: Resource ... already exists`` mid-run.
+Deleted resources stay in the world as terminated, so deleting the first one
+does not free the name. These tests cover the load-time rejection, the cases
+that must still load, and proof that bypassing the check lets the run crash.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from curgen import cli
+from curgen.director import FluxDirector
+from curgen.scenario import ScenarioConfig, ScenarioValidationError, load_scenario
+
+ACCOUNT_A = "123456789012"
+ACCOUNT_B = "210987654321"
+
+
+def _scenario(
+    *,
+    events: list[dict[str, Any]] | None = None,
+    patterns: list[dict[str, Any]] | None = None,
+    baseline: list[dict[str, Any]] | None = None,
+    hours: int = 48,
+    accounts: list[dict[str, Any]] | None = None,
+    start_date: str = "2024-01-15T00:00:00Z",
+) -> dict[str, Any]:
+    scenario: dict[str, Any] = {
+        "company": "TestCo",
+        "seed": 42,
+        "simulation": {
+            "start_date": start_date,
+            "duration_hours": hours,
+            "accounts": accounts or [{"id": ACCOUNT_A, "name": "A", "regions": ["us-east-1"]}],
+        },
+        "demand": {"enabled": False},
+        "scripted_events": events or [],
+        "patterns": patterns or [],
+    }
+    if baseline is not None:
+        scenario["baseline"] = {"resources": baseline}
+    return scenario
+
+
+def _write(tmp_path: Path, scenario: dict[str, Any], name: str = "scenario.yaml") -> Path:
+    path = tmp_path / name
+    path.write_text(yaml.safe_dump(scenario), encoding="utf-8")
+    return path
+
+
+def _load_error(tmp_path: Path, scenario: dict[str, Any]) -> ScenarioValidationError:
+    path = _write(tmp_path, scenario)
+    with pytest.raises(ScenarioValidationError) as exc_info:
+        load_scenario(str(path))
+    return exc_info.value
+
+
+_RECURRING_CASES = [
+    pytest.param(
+        "create_s3_buckets",
+        {"bucket_name": "fixed-bucket"},
+        "bucket_name",
+        "fixed-bucket",
+        "delete_s3_buckets",
+        [],
+        id="s3",
+    ),
+    pytest.param(
+        "create_sqs_queues",
+        {"queue_name": "fixed-queue"},
+        "queue_name",
+        "fixed-queue",
+        "delete_sqs_queues",
+        [],
+        id="sqs",
+    ),
+    pytest.param(
+        "create_sns_topics",
+        {"topic_name": "fixed-topic"},
+        "topic_name",
+        "fixed-topic",
+        "delete_sns_topics",
+        [],
+        id="sns",
+    ),
+    pytest.param(
+        "create_log_groups",
+        {"log_group_name": "/fixed/logs"},
+        "log_group_name",
+        "/fixed/logs",
+        "delete_log_groups",
+        [],
+        id="log-group",
+    ),
+    pytest.param(
+        "create_eks_clusters",
+        {"cluster_name": "fixed-eks"},
+        "cluster_name",
+        "fixed-eks",
+        "delete_eks_clusters",
+        [],
+        id="eks-cluster",
+    ),
+    pytest.param(
+        "create_opensearch_domains",
+        {"domain_name": "fixed-domain"},
+        "domain_name",
+        "fixed-domain",
+        "delete_opensearch_domains",
+        [],
+        id="opensearch",
+    ),
+    pytest.param(
+        "create_ecs_clusters",
+        {"cluster_name": "fixed-ecs-cluster"},
+        "cluster_name",
+        "fixed-ecs-cluster",
+        "delete_ecs_clusters",
+        [],
+        id="ecs-cluster",
+    ),
+    pytest.param(
+        "create_ecs_services",
+        {"cluster_name": "base-cluster", "service_name": "fixed-service"},
+        "service_name",
+        "fixed-service",
+        "delete_ecs_services",
+        [{"hour": 0, "action": "create_ecs_clusters", "cluster_name": "base-cluster"}],
+        id="ecs-service",
+    ),
+    pytest.param(
+        "create_bedrock_endpoints",
+        {"endpoint_name": "fixed-endpoint"},
+        "endpoint_name",
+        "fixed-endpoint",
+        "delete_bedrock_endpoints",
+        [],
+        id="bedrock",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("action", "name_fields", "name_field", "name", "delete_action", "extra_events"),
+    _RECURRING_CASES,
+)
+def test_recurring_pattern_with_fixed_name_is_rejected(
+    tmp_path: Path,
+    action: str,
+    name_fields: dict[str, Any],
+    name_field: str,
+    name: str,
+    delete_action: str,
+    extra_events: list[dict[str, Any]],
+) -> None:
+    """A daily pattern creating the same fixed name twice is one load error."""
+    pattern = {
+        "name": "recur",
+        "schedule": "daily 00:00-01:00",
+        "actions_on_start": [{"action": action, **name_fields, "tags": {"test": "recur"}}],
+        "actions_on_end": [{"action": delete_action, "selector": "tag:test=recur"}],
+    }
+    error = _load_error(tmp_path, _scenario(events=extra_events, patterns=[pattern]))
+
+    assert len(error.errors) == 1
+    message = error.errors[0]
+    assert f"{action} (pattern 'recur') at hour 24" in message
+    assert f"reuses {name_field} {name!r}" in message
+    assert "already created at hour 0 (pattern 'recur')" in message
+    assert "even after it is deleted" in message
+    assert f"leave {name_field} out" in message
+
+
+def test_two_scripted_events_with_same_fixed_name_are_rejected(tmp_path: Path) -> None:
+    error = _load_error(
+        tmp_path,
+        _scenario(
+            events=[
+                {"hour": 0, "action": "create_s3_buckets", "bucket_name": "dup"},
+                {"hour": 1, "action": "create_s3_buckets", "bucket_name": "dup"},
+            ]
+        ),
+    )
+
+    assert len(error.errors) == 1
+    message = error.errors[0]
+    assert "create_s3_buckets at hour 1" in message
+    assert "bucket_name 'dup' (arn:aws:s3:::dup)" in message
+    assert "already created at hour 0." in message
+    assert "pattern" not in message
+
+
+def test_baseline_bucket_clashing_with_create_is_rejected(tmp_path: Path) -> None:
+    error = _load_error(
+        tmp_path,
+        _scenario(
+            baseline=[{"service": "s3", "bucket_name": "shared-bucket"}],
+            events=[{"hour": 2, "action": "create_s3_buckets", "bucket_name": "shared-bucket"}],
+        ),
+    )
+
+    assert len(error.errors) == 1
+    message = error.errors[0]
+    assert "create_s3_buckets at hour 2" in message
+    assert "bucket_name 'shared-bucket'" in message
+    assert "already created before hour 0 by baseline.resources[0]" in message
+
+
+def test_two_baseline_buckets_with_same_name_are_rejected(tmp_path: Path) -> None:
+    error = _load_error(
+        tmp_path,
+        _scenario(
+            baseline=[
+                {"service": "s3", "bucket_name": "same-bucket"},
+                {"service": "s3", "bucket_name": "same-bucket"},
+            ]
+        ),
+    )
+
+    assert len(error.errors) == 1
+    assert "baseline.resources[1]" in error.errors[0]
+    assert "baseline.resources[0]" in error.errors[0]
+
+
+def test_create_delete_create_is_rejected_and_says_so(tmp_path: Path) -> None:
+    error = _load_error(
+        tmp_path,
+        _scenario(
+            events=[
+                {
+                    "hour": 0,
+                    "action": "create_s3_buckets",
+                    "bucket_name": "cycle",
+                    "tags": {"test": "cycle"},
+                },
+                {"hour": 1, "action": "delete_s3_buckets", "selector": "tag:test=cycle"},
+                {"hour": 2, "action": "create_s3_buckets", "bucket_name": "cycle"},
+            ]
+        ),
+    )
+
+    assert len(error.errors) == 1
+    message = error.errors[0]
+    assert "create_s3_buckets at hour 2" in message
+    assert "already created at hour 0" in message
+    assert "even after it is deleted" in message
+
+
+@pytest.mark.parametrize(
+    "create",
+    [
+        {"action": "create_s3_buckets"},
+        {"action": "create_sqs_queues"},
+        {"action": "create_sns_topics"},
+        {"action": "create_log_groups"},
+    ],
+    ids=["s3", "sqs", "sns", "log-group"],
+)
+def test_unnamed_recurring_creates_are_allowed(tmp_path: Path, create: dict[str, Any]) -> None:
+    pattern = {
+        "name": "unnamed",
+        "schedule": "daily 00:00",
+        "actions_on_start": [create],
+    }
+    path = _write(tmp_path, _scenario(patterns=[pattern]))
+    config = load_scenario(str(path))
+
+    assert len(config.scripted_events) == 2
+
+
+def test_count_above_one_recurring_create_is_allowed(tmp_path: Path) -> None:
+    pattern = {
+        "name": "batch",
+        "schedule": "daily 00:00",
+        "actions_on_start": [{"action": "create_s3_buckets", "count": 2, "bucket_name": "batch"}],
+    }
+    path = _write(tmp_path, _scenario(patterns=[pattern]))
+    config = load_scenario(str(path))
+    director = FluxDirector(scenario=config, output_dir=tmp_path / "out")
+
+    director.run()
+
+    assert len(director.world.resources) == 4
+
+
+def test_pattern_firing_only_once_with_fixed_name_is_allowed(tmp_path: Path) -> None:
+    pattern = {
+        "name": "once",
+        "schedule": "daily 00:00",
+        "actions_on_start": [{"action": "create_s3_buckets", "bucket_name": "once"}],
+    }
+    path = _write(tmp_path, _scenario(patterns=[pattern], hours=24))
+    config = load_scenario(str(path))
+
+    assert len(config.scripted_events) == 1
+
+
+@pytest.mark.parametrize(
+    "create",
+    [
+        {"action": "create_sqs_queues", "queue_name": "shared"},
+        {"action": "create_sns_topics", "topic_name": "shared"},
+        {"action": "create_log_groups", "log_group_name": "/shared"},
+        {"action": "create_eks_clusters", "cluster_name": "shared"},
+        {"action": "create_opensearch_domains", "domain_name": "shared"},
+        {"action": "create_ecs_clusters", "cluster_name": "shared"},
+        {"action": "create_bedrock_endpoints", "endpoint_name": "shared"},
+    ],
+    ids=["sqs", "sns", "log-group", "eks-cluster", "opensearch", "ecs-cluster", "bedrock"],
+)
+def test_same_name_in_different_accounts_is_allowed(tmp_path: Path, create: dict[str, Any]) -> None:
+    accounts = [
+        {"id": ACCOUNT_A, "name": "A", "regions": ["us-east-1"]},
+        {"id": ACCOUNT_B, "name": "B", "regions": ["us-west-2"]},
+    ]
+    path = _write(
+        tmp_path,
+        _scenario(
+            accounts=accounts,
+            events=[
+                {"hour": 0, **create, "account_id": ACCOUNT_A},
+                {"hour": 1, **create, "account_id": ACCOUNT_B},
+            ],
+        ),
+    )
+    config = load_scenario(str(path))
+
+    assert len(config.scripted_events) == 2
+
+
+def test_s3_bucket_name_collides_across_accounts(tmp_path: Path) -> None:
+    accounts = [
+        {"id": ACCOUNT_A, "name": "A", "regions": ["us-east-1"]},
+        {"id": ACCOUNT_B, "name": "B", "regions": ["us-west-2"]},
+    ]
+    error = _load_error(
+        tmp_path,
+        _scenario(
+            accounts=accounts,
+            events=[
+                {
+                    "hour": 0,
+                    "action": "create_s3_buckets",
+                    "bucket_name": "global-bucket",
+                    "account_id": ACCOUNT_A,
+                },
+                {
+                    "hour": 1,
+                    "action": "create_s3_buckets",
+                    "bucket_name": "global-bucket",
+                    "account_id": ACCOUNT_B,
+                },
+            ],
+        ),
+    )
+
+    assert len(error.errors) == 1
+    assert "arn:aws:s3:::global-bucket" in error.errors[0]
+
+
+@pytest.mark.parametrize(
+    "create",
+    [
+        {"action": "create_functions"},
+        {"action": "create_tables"},
+        {"action": "create_rds_instances"},
+        {"action": "create_secrets", "secret_name": "fixed-secret"},
+        {"action": "create_api_gateways", "api_name": "fixed-api"},
+    ],
+    ids=["lambda", "dynamodb", "rds", "secrets", "api-gateway"],
+)
+def test_services_with_generated_ids_are_allowed(tmp_path: Path, create: dict[str, Any]) -> None:
+    pattern = {
+        "name": "generated",
+        "schedule": "daily 00:00",
+        "actions_on_start": [create],
+    }
+    path = _write(tmp_path, _scenario(patterns=[pattern]))
+    config = load_scenario(str(path))
+
+    assert len(config.scripted_events) == 2
+
+
+def test_sns_fifo_normalisation_collides_with_literal_fifo_name(tmp_path: Path) -> None:
+    error = _load_error(
+        tmp_path,
+        _scenario(
+            events=[
+                {
+                    "hour": 0,
+                    "action": "create_sns_topics",
+                    "topic_name": "alerts",
+                    "fifo_topic": True,
+                },
+                {
+                    "hour": 1,
+                    "action": "create_sns_topics",
+                    "topic_name": "alerts.fifo",
+                    "fifo_topic": False,
+                },
+            ]
+        ),
+    )
+
+    assert len(error.errors) == 1
+    assert "arn:aws:sns:us-east-1:123456789012:alerts.fifo" in error.errors[0]
+
+
+def test_ecs_service_naming_no_cluster_is_skipped(tmp_path: Path) -> None:
+    """Which cluster it joins, if any, is only known during the run."""
+    pattern = {
+        "name": "no-cluster",
+        "schedule": "daily 00:00",
+        "actions_on_start": [{"action": "create_ecs_services", "service_name": "svc"}],
+    }
+    config = load_scenario(str(_write(tmp_path, _scenario(patterns=[pattern]))))
+
+    assert len(config.scripted_events) == 2
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        pytest.param([], id="missing-cluster"),
+        pytest.param(
+            [
+                {"hour": 0, "action": "create_ecs_clusters", "cluster_name": "gone"},
+                {"hour": 1, "action": "delete_ecs_clusters"},
+            ],
+            id="deleted-cluster",
+        ),
+    ],
+)
+def test_ecs_service_is_rejected_whether_or_not_its_cluster_exists(
+    tmp_path: Path, events: list[dict[str, Any]]
+) -> None:
+    """The run creates a service for any named cluster, so the second one crashes."""
+    pattern = {
+        "name": "svc",
+        "schedule": "daily 00:00",
+        "actions_on_start": [
+            {"action": "create_ecs_services", "cluster_name": "gone", "service_name": "svc"}
+        ],
+    }
+    path = _write(tmp_path, _scenario(events=events, patterns=[pattern]))
+
+    with pytest.raises(ScenarioValidationError) as exc_info:
+        load_scenario(str(path))
+
+    assert len(exc_info.value.errors) == 1
+    assert "service/gone/svc" in exc_info.value.errors[0]
+
+
+def test_named_eks_nodegroups_are_allowed_with_a_cluster(tmp_path: Path) -> None:
+    """Node group ARNs add a random ID suffix, so a fixed name never collides."""
+    pattern = {
+        "name": "nodegroups",
+        "schedule": "daily 00:00-01:00",
+        "actions_on_start": [
+            {
+                "action": "create_eks_nodegroups",
+                "cluster_name": "ng-cluster",
+                "nodegroup_name": "fixed-nodegroup",
+                "tags": {"test": "ng"},
+            }
+        ],
+        "actions_on_end": [{"action": "delete_eks_nodegroups", "selector": "tag:test=ng"}],
+    }
+    path = _write(
+        tmp_path,
+        _scenario(
+            events=[{"hour": 0, "action": "create_eks_clusters", "cluster_name": "ng-cluster"}],
+            patterns=[pattern],
+        ),
+    )
+    config = load_scenario(str(path))
+    director = FluxDirector(scenario=config, output_dir=tmp_path / "out")
+
+    director.run()
+
+    nodegroups = [
+        r for r in director.world.resources.values() if r.resource_type == "eks_nodegroup"
+    ]
+    assert len(nodegroups) == 2
+
+
+def _scenario_with_anomaly(events: list[dict[str, Any]]) -> dict[str, Any]:
+    scenario = _scenario(events=events)
+    scenario["anomalies"] = [
+        {
+            "name": "leak",
+            "day": 1,
+            "hour": 0,
+            "description": "test anomaly",
+            "severity": "medium",
+            "events": [{"action": "create_s3_buckets", "bucket_name": "anomaly-bucket"}],
+        }
+    ]
+    return scenario
+
+
+def test_anomaly_create_colliding_with_scripted_event_is_rejected(tmp_path: Path) -> None:
+    error = _load_error(
+        tmp_path,
+        _scenario_with_anomaly(
+            events=[{"hour": 0, "action": "create_s3_buckets", "bucket_name": "anomaly-bucket"}]
+        ),
+    )
+
+    assert len(error.errors) == 1
+    message = error.errors[0]
+    assert "create_s3_buckets (anomaly 'leak') at hour 24" in message
+    assert "already created at hour 0." in message
+
+
+def test_duration_override_runs_the_collision_check(tmp_path: Path) -> None:
+    pattern = {
+        "name": "daily",
+        "schedule": "daily 00:00",
+        "actions_on_start": [{"action": "create_s3_buckets", "bucket_name": "overridden"}],
+    }
+    path = _write(tmp_path, _scenario(patterns=[pattern], hours=24))
+    assert len(load_scenario(str(path)).scripted_events) == 1
+
+    with pytest.raises(ScenarioValidationError) as exc_info:
+        cli.apply_overrides(str(path), days=2, start=None)
+
+    message = exc_info.value.errors[0]
+    assert "at hour 24" in message
+    assert "already created at hour 0" in message
+
+
+def test_start_override_runs_the_collision_check(tmp_path: Path) -> None:
+    pattern = {
+        "name": "weekly",
+        "schedule": "mondays 00:00",
+        "actions_on_start": [{"action": "create_s3_buckets", "bucket_name": "weekly"}],
+    }
+    # Tuesday start: only the second Monday (hour 144) falls in 192 hours.
+    path = _write(
+        tmp_path,
+        _scenario(patterns=[pattern], hours=192, start_date="2024-01-16T00:00:00Z"),
+    )
+    assert len(load_scenario(str(path)).scripted_events) == 1
+
+    with pytest.raises(ScenarioValidationError) as exc_info:
+        cli.apply_overrides(str(path), days=None, start="2024-01-15")
+
+    message = exc_info.value.errors[0]
+    assert "at hour 168" in message
+    assert "already created at hour 0" in message
+
+
+@pytest.mark.parametrize(
+    ("events", "match"),
+    [
+        pytest.param(
+            [
+                {"hour": 0, "action": "create_s3_buckets", "bucket_name": "bypass"},
+                {"hour": 1, "action": "create_s3_buckets", "bucket_name": "bypass"},
+            ],
+            r"Resource arn:aws:s3:::bypass already exists",
+            id="s3",
+        ),
+        pytest.param(
+            [
+                {"hour": 0, "action": "create_sqs_queues", "queue_name": "bypass"},
+                {"hour": 1, "action": "create_sqs_queues", "queue_name": "bypass"},
+            ],
+            r"Resource arn:aws:sqs:us-east-1:123456789012:bypass already exists",
+            id="sqs",
+        ),
+        pytest.param(
+            [
+                {"hour": 0, "action": "create_ecs_clusters", "cluster_name": "bypass-cluster"},
+                {
+                    "hour": 0,
+                    "action": "create_ecs_services",
+                    "cluster_name": "bypass-cluster",
+                    "service_name": "bypass-service",
+                },
+                {
+                    "hour": 1,
+                    "action": "create_ecs_services",
+                    "cluster_name": "bypass-cluster",
+                    "service_name": "bypass-service",
+                },
+            ],
+            r"Resource arn:aws:ecs:us-east-1:123456789012:service/bypass-cluster/"
+            r"bypass-service already exists",
+            id="ecs-service",
+        ),
+        pytest.param(
+            [
+                {
+                    "hour": hour,
+                    "action": "create_ecs_services",
+                    "cluster_name": "ghost",
+                    "service_name": "bypass-service",
+                }
+                for hour in (0, 1)
+            ],
+            r"Resource arn:aws:ecs:us-east-1:123456789012:service/ghost/"
+            r"bypass-service already exists",
+            id="ecs-service-missing-cluster",
+        ),
+    ],
+)
+def test_bypassing_the_check_really_crashes_the_run(
+    tmp_path: Path, events: list[dict[str, Any]], match: str
+) -> None:
+    """Constructing ScenarioConfig directly skips load_scenario's check."""
+    scenario = ScenarioConfig.model_validate(_scenario(events=events, hours=2))
+    director = FluxDirector(scenario=scenario, output_dir=tmp_path / "out")
+
+    with pytest.raises(ValueError, match=match):
+        director.run()
