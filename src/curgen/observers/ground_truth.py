@@ -304,6 +304,10 @@ class GroundTruthObserver(Observer):
         # `_billed_cost_delta` for why per-event deltas cannot be derived from
         # the state transition alone.
         self._billed_cost: dict[str, float] = {}
+        # resource id -> new_state of its latest state_change record. Some services
+        # announce an intermediate state (UPDATING, STOPPING) without storing it on the
+        # resource, so the next event's old_state would skip it.
+        self._last_recorded_state: dict[str, ResourceState] = {}
         # resource_id -> {demand attribute: (baseline, last demand-written value)}.
         # A resource enters only when the demand process first re-prices it (or
         # changes one of its attributes again), so a run with demand disabled or
@@ -1515,10 +1519,15 @@ class GroundTruthObserver(Observer):
     ) -> None:
         """Write one ``state_change`` record for ``resource``.
 
+        ``previous_state`` is always the ``new_state`` of the resource's preceding
+        record, so replaying the stream never meets a gap. ``old_state`` is used only
+        for the first record. Re-pricing records change no state, so they repeat the
+        last recorded one on both sides.
+
         Args:
             resource: The resource the event is about. Its current attributes are what the
                 cost delta is computed from.
-            old_state: The state before the event.
+            old_state: The state before the event, for a resource with no earlier record.
             new_state: The state after the event.
             timestamp: The simulation time when the event occurred.
             cause: Why this record exists: ``"scripted_event"`` for a scripted lifecycle
@@ -1533,8 +1542,12 @@ class GroundTruthObserver(Observer):
         self._ensure_file_for_date(timestamp)
 
         cost_delta = self._billed_cost_delta(resource, known_cost_now=known_cost_now)
-        if cause not in ("demand", "spot_price"):
+        old_state = self._last_recorded_state.get(resource.id, old_state)
+        if cause in ("demand", "spot_price"):
+            new_state = old_state
+        else:
             self._track_anomaly_state_change(resource, timestamp, cost_delta)
+        self._last_recorded_state[resource.id] = new_state
 
         record: dict[str, object] = {
             "timestamp": timestamp.isoformat(),

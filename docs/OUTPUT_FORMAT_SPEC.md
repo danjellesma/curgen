@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.29
+**Version:** 3.30
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.30 | 2026-12-24 | A ground truth `state_change` record's `previous_state` always equals the `new_state` of the same resource's preceding `state_change` record. Transitions that pass through `stopping`, `deleting` or `UPDATING` (such as an RDS stop or an EKS node group scale) previously reported the state before the intermediate one, usually `active`. Re-pricing records (`demand`, `spot_price`) written during such a transition repeat the intermediate state. Costs, deltas, CUR 2.0 and FOCUS are unchanged. |
 | 3.29 | 2026-12-24 | Daily commitment rows written by `--fidelity aggregated` / `output.cur.aggregation_enabled` keep a summed column null when every hourly value behind it is null, instead of writing `0.0` (for example `reservation_effective_cost` on `SavingsPlanCoveredUsage`). Nullness now matches the hourly rows in the same file and `daily` granularity. Totals, and runs without aggregation or without commitments, are unchanged. |
 | 3.28 | 2026-12-23 | FOCUS renders Amazon Bedrock token charges as FOCUS 1.5 AI model billing: `ConsumedUnit` stays `Tokens` with raw token counts, while `PricingUnit` is `1000000 Tokens` and `PricingQuantity` plus the four unit-price columns are per million tokens (the block rate is computed exactly in Decimal before ten-decimal rounding, and costs are unchanged). `SkuPriceDetails` gains `TokenDirection`, `TokenCacheAction`, `ModelDeveloper`, `ModelFamily`, `ModelId` and `ModelVersion`; FOCUS 1.4 strips them and keeps only `x_` keys, while both versions keep the existing `x_*` properties. Bedrock `ServiceSubcategory` is now `Generative AI`; Bedrock `SkuId`s for cache rows and all Bedrock `SkuPriceId`s change. Cache tokens without a published price are reported as pricing fallbacks rather than silently dropped, and `ai-app` adds a cached support-agent endpoint. CUR 2.0, ground truth, prices and schemas are unchanged. |
 | 3.27 | 2026-12-23 | CUR 2.0 can use one time granularity throughout via `output.cur.granularity` / `--cur-granularity hourly\|daily` (default `hourly`). `daily` rolls every hourly row, including commitment-covered and split cost allocation rows, up to its UTC day in every billing period, and wins over `output.cur.aggregation_enabled` / `--fidelity aggregated` (`hourly_window_days` then has no effect). Hourly stays the default and keeps earlier output byte-for-byte, including the mixed `--fidelity aggregated` file. Split cost allocation rows roll up with their host rows in `daily` mode, with `split_line_item_split_usage_ratio` recomputed for the day; rows that are not hourly (`Fee`, `SavingsPlanUpfrontFee`, `RIFee`, credits, refunds, tax, support and monthly Marketplace fees) pass through unchanged. `manifest.json` records `output.cur.granularity` only when it is `daily`. |
@@ -686,7 +687,8 @@ Individual record types then add their own fields:
 ```
 
 `cause` is the trigger that produced this change, not always `scripted_event`; see the
-`cause` values table above.
+`cause` values table above. `previous_state` equals the `new_state` of the resource's preceding
+`state_change` record, so a resource's records form an unbroken chain.
 
 **Demand Change Event:** the demand process (see [`demand`](scenarios.md#demand) in the scenario
 reference) re-prices metered attributes on a schedule without changing a resource's state. It

@@ -92,6 +92,9 @@ including some shipped presets; prices and schemas are unchanged.
 - **`--fidelity aggregated` keeps empty commitment columns null.** Daily Savings Plan and
   reservation rows wrote `0.0` in cost columns that are null on the hourly rows, so `IS NULL`
   gave different answers within one file. Totals are unchanged. (#129)
+- **Ground truth state changes form an unbroken chain.** `previous_state` skipped the intermediate
+  state on RDS stops, Redshift pauses, ECS deletes, and EKS, ElastiCache and OpenSearch updates. It
+  now always matches the resource's preceding record. Costs are unchanged. (#125)
 
 ### Changed
 
