@@ -604,6 +604,23 @@ def _platform_premium_rows(premiums: dict[str, Any]) -> list[str]:
     return [_table(["Instance type", "Operating system / tenancy", "USD per hour added"], rows)]
 
 
+def _inter_region_rows(rates: dict[str, Any]) -> list[str]:
+    """Render ``data_transfer.inter_region_per_gb``: a row per source region.
+
+    Exceptions are grouped by rate, because one rate usually covers a whole geography.
+    """
+    rows = []
+    for source, entry in sorted(rates.items()):
+        by_rate: dict[float, list[str]] = {}
+        for destination, rate in sorted(entry.get("exceptions", {}).items()):
+            by_rate.setdefault(rate, []).append(f"`{destination}`")
+        exceptions = [f"{_fmt(rate)}: {', '.join(to)}" for rate, to in sorted(by_rate.items())]
+        if entry.get("unpriced"):
+            exceptions.append(f"no AWS rate: {', '.join(f'`{to}`' for to in entry['unpriced'])}")
+        rows.append([f"`{source}`", _fmt(entry["default"]), "; ".join(exceptions) or "—"])
+    return [_table(["From region", "USD per GB sent", "Destinations that differ"], rows)]
+
+
 def gen_pricing() -> Path:
     """Generate ``docs/reference/pricing.md`` from ``pricing/aws_pricing.json``."""
     data = json.loads(PRICING_PATH.read_text())
@@ -742,6 +759,20 @@ def gen_pricing() -> Path:
         "CURGen falls back to the Linux rate and records a pricing fallback.",
         "",
         *_platform_premium_rows(data.get("platform_premiums", {})),
+        "",
+    ]
+
+    data_transfer: dict[str, Any] = data.get("data_transfer", {})
+    sections += [
+        "## Data transfer",
+        "",
+        "Traffic between Availability Zones of one region costs "
+        f"**{_fmt(data_transfer.get('regional_per_gb'))}** USD per GB in each direction, in every "
+        "region. Traffic between regions is charged once, to the sending region, at the rate "
+        "below; the receiving region's usage is free. A destination that is not listed as "
+        "different costs the source region's usual rate.",
+        "",
+        *_inter_region_rows(data_transfer.get("inter_region_per_gb", {})),
         "",
     ]
 
@@ -927,8 +958,8 @@ def gen_pricing_schema() -> Path:
         "direction. `scripts/import_pricing.py` validates a new pricing artifact against it "
         "before the artifact replaces the bundled one.",
         "",
-        "Paths are relative to `services.<service>.<region>`, except the `platform_premiums` and "
-        "`global` sections, which are top-level siblings of `services`. `<key>` is a map key: an "
+        "Paths are relative to `services.<service>.<region>`, except the `platform_premiums`, "
+        "`data_transfer` and `global` sections, which are top-level siblings of `services`. `<key>` is a map key: an "
         "instance type, engine, node type or memory size. **Required** means a complete region "
         "block must carry the key unless the artifact lists it in `provenance.omitted`; *planned* "
         "keys are requested but not read yet. Each exported service's AWS offer must be dated in "
@@ -949,6 +980,23 @@ def gen_pricing_schema() -> Path:
             _table(
                 ["Path", "Required", "Unit", "Bounds"],
                 _schema_rows(premiums, schema, "platform_premiums", False, False),
+            ),
+            "",
+        ]
+
+    data_transfer = schema["properties"].get("data_transfer")
+    if data_transfer is not None:
+        sections += [
+            "## `data_transfer`",
+            "",
+            "Top-level and not per service: what traffic between Availability Zones and between "
+            "regions costs. The first `<key>` under `inter_region_per_gb` is the source region and "
+            "the one under `exceptions` a destination. A source region can also list `unpriced` "
+            "destinations, which AWS publishes no rate for; they bill `default` with a diagnostic.",
+            "",
+            _table(
+                ["Path", "Required", "Unit", "Bounds"],
+                _schema_rows(data_transfer, schema, "data_transfer", False, False),
             ),
             "",
         ]

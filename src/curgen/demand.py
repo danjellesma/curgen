@@ -96,7 +96,7 @@ DEMAND_VARIABLE_SERVICES: frozenset[str] = frozenset(
 #: only the metered attributes listed for that type are varied.
 DEMAND_FIXED_SERVICES: Mapping[str, str] = {
     "data_transfer": (
-        "Billed per GB from the declared inter-AZ flow's gb_per_hour, which the flow and its "
+        "Billed per GB from the declared traffic flow's gb_per_hour, which the flow and its "
         "pattern already drive."
     ),
     "ebs": (

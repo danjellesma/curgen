@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.31
+**Version:** 3.34
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.34 | 2026-12-24 | Scenario-declared [inter-region transfer](scenarios.md#inter-region-data-transfer) adds `AmazonEC2` `<SRC>-<DST>-AWS-Out-Bytes` rows and free `<DST>-<SRC>-AWS-In-Bytes` rows, which fill the `product_from_*` / `product_to_*` columns and a `transferType` key in the `product` map. Their ground truth records carry `transfer_type`, `from_region_code`, `to_region_code` and `gb_per_hour`. Inter-AZ rows now fill `product_from_*` / `product_to_*` in runs with commitments too, where they were null. Other output is unchanged. |
 | 3.31 | 2026-12-24 | EBS rows match the AWS Price List. gp3 throughput is billed in `GiBps-mo` (FOCUS `GiBps-Months`) instead of `MBps-Mo` (`MBps-Months`): usage is 1,024 times smaller and the rate 1,024 times larger, so costs are unchanged. The description still states the rate per MiBps-month, as AWS's does. EBS storage and IOPS descriptions use AWS's wording and region spelling for each volume type, for example `$0.005 per provisioned IOPS-month of gp3 - US East (N. Virginia)`. |
 | 3.30 | 2026-12-24 | A ground truth `state_change` record's `previous_state` always equals the `new_state` of the same resource's preceding `state_change` record. Transitions that pass through `stopping`, `deleting` or `UPDATING` (such as an RDS stop or an EKS node group scale) previously reported the state before the intermediate one, usually `active`. Re-pricing records (`demand`, `spot_price`) written during such a transition repeat the intermediate state. Costs, deltas, CUR 2.0 and FOCUS are unchanged. |
 | 3.29 | 2026-12-24 | Daily commitment rows written by `--fidelity aggregated` / `output.cur.aggregation_enabled` keep a summed column null when every hourly value behind it is null, instead of writing `0.0` (for example `reservation_effective_cost` on `SavingsPlanCoveredUsage`). Nullness now matches the hourly rows in the same file and `daily` granularity. Totals, and runs without aggregation or without commitments, are unchanged. |
@@ -294,7 +295,7 @@ Pinned `type` strings map to pyarrow types as follows (see `src/curgen/schemas.p
 
 **Derived identifiers.** `product_sku`, `product_instanceSKU`, `pricing_rate_code` and `pricing_rate_id` are stable hashes of the fields AWS documents (a SKU is `ProductCode + UsageType + Operation`), not AWS's own identifiers. `product_product_family` values are CURGen's display labels for each simulated service (`Storage` for EBS rows, which bill under `AmazonEC2`, and `Compute Instance` for EC2 instance rows). The `product` map carries matching keys: `sku`, `servicecode`, `location`, `locationType`, `operation`, `usagetype`, `pricingUnit`, `productFamily`, `instanceFamily`, `instanceSKU`, plus the service attributes (`instanceType`, `volumeType`, `loadbalancerType`, `memory`, `billingMode`). Marketplace rows add `product_name` (see [AWS Marketplace line items](#aws-marketplace-line-items)).
 
-`line_item_availability_zone` is populated only for zonal products (EC2 including NAT Gateway, EBS, RDS, ElastiCache, OpenSearch and Redshift) and is a real zone of the row's region — derived from the resource ID, so fixed by the seed and spread across the region's zones, or pinned per resource group by the scenario; regional and global products leave it null. Scenario-declared [inter-AZ transfer](scenarios.md#inter-az-data-transfer) rows are `AmazonEC2` `DataTransfer-Regional-Bytes` usage, and `line_item_availability_zone` carries the source zone on the sender row and the destination zone on its receiver row. They are also the only rows that populate the six `product_from_location`, `product_from_location_type`, `product_from_region_code`, `product_to_location`, `product_to_location_type` and `product_to_region_code` columns, which identify the two zones and region on those rows and are null on every other row. The instance fields (`product_instance_type`, `product_instance_family`, `product_instanceSKU`) are likewise populated only where the product has an instance type.
+`line_item_availability_zone` is populated only for zonal products (EC2 including NAT Gateway, EBS, RDS, ElastiCache, OpenSearch and Redshift) and is a real zone of the row's region — derived from the resource ID, so fixed by the seed and spread across the region's zones, or pinned per resource group by the scenario; regional and global products leave it null. Scenario-declared [inter-AZ transfer](scenarios.md#inter-az-data-transfer) rows are `AmazonEC2` `DataTransfer-Regional-Bytes` usage, and `line_item_availability_zone` carries the source zone on the sender row and the destination zone on its receiver row. Scenario-declared [inter-region transfer](scenarios.md#inter-region-data-transfer) rows are `AmazonEC2` too: `USE1-USE2-AWS-Out-Bytes` in the sending region and a free `USE2-USE1-AWS-In-Bytes` in the receiving one, each in its own resource's zone, with an empty `line_item_operation`. Transfer rows are the only ones that populate the six `product_from_location`, `product_from_location_type`, `product_from_region_code`, `product_to_location`, `product_to_location_type` and `product_to_region_code` columns. An inter-AZ row names the two zones, source first. An inter-region row names the two regions by their AWS price list names (`US East (N. Virginia)`, type `AWS Region`), and like the price list puts the billed region in `product_from_*` on both rows; its `product` map adds `transferType` (`InterRegion Outbound` or `InterRegion Inbound`). FOCUS carries the same values in `SkuPriceDetails` as `x_TransferType`, `x_FromRegionCode` and `x_ToRegionCode`. The instance fields (`product_instance_type`, `product_instance_family`, `product_instanceSKU`) are likewise populated only where the product has an instance type.
 
 ### Credit, refund and tax line items
 
@@ -396,6 +397,9 @@ EBS is not an AWS product code. AWS bills EBS storage, provisioned IOPS and prov
 - DynamoDB: `ReadCapacityUnit-Hrs` / `WriteCapacityUnit-Hrs` (provisioned),
   `ReadRequestUnits` / `WriteRequestUnits` (on-demand), `TimedStorage-ByteHrs` (storage)
 - NAT Gateway: `NatGateway-Hours` / `NatGateway-Bytes`
+- Data transfer: `DataTransfer-Regional-Bytes` between Availability Zones;
+  `USE1-USE2-AWS-Out-Bytes` / `USE2-USE1-AWS-In-Bytes` between regions, which always name both
+  regions, the billed one first, and spell us-east-1 as `USE1`
 - S3: `TimedStorage-ByteHrs` (storage; each class has its own base name, for example
   `TimedStorage-SIA-ByteHrs`, and the `product` map carries `storageClass`),
   `Requests-Tier1` / `Requests-Tier2` (requests), `DataTransfer-Out-Bytes` (transfer)
@@ -660,7 +664,7 @@ Every record except the commitment lifecycle records (`commitment_purchase`, `co
 
 | `cause` | Meaning |
 |---|---|
-| `scripted_event` | A scenario `scripted_events` action, a direct director call, or a scenario-declared inter-AZ traffic flow. Also the fallback when no cause was recorded. |
+| `scripted_event` | A scenario `scripted_events` action, a direct director call, or a scenario-declared traffic flow. Also the fallback when no cause was recorded. |
 | `stochastic_event` | An event executed from the scenario's `stochastic_events` timeline. A later scripted change to the same resource reports `scripted_event` again. |
 | `automatic_restart` | The RDS seven-day automatic restart of a stopped instance. |
 | `demand` | Demand-driven re-pricing, written as a `state_change` with the state repeated (see Demand Change Event below). |
@@ -1283,6 +1287,13 @@ the priced attributes**, so a consumer can tell *what* changed without cross-ref
 | Lambda | `function_name`, `runtime`, `memory_mb` |
 | DynamoDB | `table_name`, `billing_mode`, `read_capacity_units`, `write_capacity_units` |
 | RDS | `db_instance_identifier`, `db_instance_class`, `engine`, `multi_az` |
+| Inter-region data transfer | `transfer_type`, `from_region_code`, `to_region_code`, `gb_per_hour` |
+
+An inter-region flow has one `data_transfer` resource per side, so its records give GB and dollars
+by transfer type: `gb_per_hour` is the hourly volume from that record on, and `cost_delta` is its
+change in cost, always 0 for `InterRegion Inbound`. A new record is written whenever the volume
+changes, and one with `new_state` `terminated` ends the flow. `from_region_code` is the region the
+data leaves on both sides. Inter-AZ records do not carry these fields.
 
 The EC2 record above is not the general shape — **parse defensively** and treat any field
 outside the common envelope as optional.

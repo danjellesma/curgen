@@ -7,10 +7,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 Bug fixes that correct wrong bills. **Output changes** for scenarios that hit one of these cases,
-including some shipped presets; prices and schemas are unchanged.
+including some shipped presets; existing prices and output schemas are unchanged.
 
 ### Added
 
+- **Inter-region data transfer.** A scenario can declare `traffic.inter_region` flows between two
+  regions. The sending region bills `<SRC>-<DST>-AWS-Out-Bytes` at AWS's rate for that pair (for
+  example $0.01/GB between us-east-1 and us-east-2, $0.02/GB from us-east-1 to most others) and the
+  receiving region gets the matching `<DST>-<SRC>-AWS-In-Bytes` row at $0. CUR 2.0 and FOCUS name both
+  regions, and ground truth records the GB and cost of each side. The new
+  `teaching/inter_region_traffic.yaml` shows three pair rates. Rates for all 36 regions come from the
+  AWSDataTransfer offer of 2026-12-10 and add 7 KB to the pricing snapshot (schema 2.6.0). Output of
+  existing scenarios is unchanged. (#64)
 - **Amazon Bedrock FOCUS rows follow FOCUS 1.5 AI model billing.** Token rows bill per
   `1000000 Tokens` with exact per-million unit prices while still reporting raw `Tokens` in
   `ConsumedQuantity`; `SkuPriceDetails` gains `TokenDirection`, `TokenCacheAction`,
@@ -25,6 +33,8 @@ including some shipped presets; prices and schemas are unchanged.
 
 ### Fixed
 
+- **Inter-AZ transfer rows keep their `product_from_*` and `product_to_*` columns when a scenario has
+  commitments.** They were null in any run with a Reserved Instance or Savings Plan. Costs were right.
 - **Bedrock cache tokens with no cache price are reported as a pricing fallback.** They are still
   not billed, but the run summary now shows them and `--strict` catches them.
 - **FOCUS no longer labels Bedrock input tokens as output tokens** in scenarios with commitments,
