@@ -277,7 +277,7 @@ tagging_policy:
                 "Application",
                 "ManagedBy",
             }
-            assert entry["activation"] == {"Environment": "2024-01-02T00:00:00"}
+            assert entry["activation"] == {"Environment": "2024-01-02T00:00:00Z"}
 
         policy_jsonl = sorted((policy_out / "ground_truth").glob("*.jsonl"))
         no_policy_jsonl = sorted((no_policy_out / "ground_truth").glob("*.jsonl"))

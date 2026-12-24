@@ -124,8 +124,8 @@ Non-EC2 usage follows a weekly and business-hours demand curve by default.
 Convertible RI exchanges, capacity reservations and Spot-managed EKS/ECS capacity are not
 modelled. Prices are a dated snapshot, not live. FOCUS output is opt-in and defaults to v1.5
 (69 columns; v1.4 with 65 is still selectable with `--focus-version 1.4`). It leaves null the
-columns for features its FOCUS renderer does not model (split cost allocation, capacity
-reservations, contracts, corrections); see its
+columns for features its FOCUS renderer does not model (capacity reservations, contracts,
+corrections); see its
 [known gaps](https://github.com/danjellesma/curgen/blob/main/docs/OUTPUT_FORMAT_SPEC.md#known-gaps).
 See [Limitations](https://github.com/danjellesma/curgen/blob/main/docs/limitations.md)
 for the full list and the 21 services covered.

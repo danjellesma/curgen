@@ -205,7 +205,8 @@ AWS's way of attributing a container host's cost to the pods or tasks that ran o
 `split_line_item_*` columns. CURGen renders it opt-in (`output.split_cost_allocation` /
 `--split-cost-allocation`): each EKS node-group hour and each ECS-on-EC2 host hour gains zero-cost
 `AmazonEKS` / `AmazonECS` rows carrying the allocation, so grouping by workload totals the host's
-bill while invoice totals stay put. The pod and task inventory is synthesized, not simulated; see
+bill while invoice totals stay put. FOCUS replaces the host's charge with one row per workload and one
+for unused capacity, using its `Allocated*` columns. The pod and task inventory is synthesized, not simulated; see
 [Split cost allocation](OUTPUT_FORMAT_SPEC.md#split-cost-allocation-opt-in) for what is and is not
 modelled.
 

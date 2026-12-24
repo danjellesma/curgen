@@ -54,6 +54,7 @@ from curgen.selector import validate_selector_string
 from curgen.spot import SpotConfig
 from curgen.support import SupportConfig, resolve_support
 from curgen.tagging import TaggingPolicyConfig, resolve_tagging_policy
+from curgen.timestamps import as_utc
 from curgen.usage_types import REGION_PREFIX
 
 logger = logging.getLogger(__name__)
@@ -711,11 +712,23 @@ class SimulationConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    start_date: datetime = Field(..., description="Simulation start date (ISO 8601)")
+    start_date: datetime = Field(
+        ..., description="Simulation start date (ISO 8601). UTC; an offset is converted to UTC."
+    )
     duration_hours: int = Field(..., gt=0, le=8760, description="Duration in hours (max 1 year)")
     accounts: list[AccountConfig] = Field(
         ..., min_length=1, description="List of AWS accounts to simulate"
     )
+
+    @field_validator("start_date")
+    @classmethod
+    def convert_start_to_utc(cls, v: datetime) -> datetime:
+        """Convert an offset to UTC; a time with no zone is already UTC.
+
+        The simulation clock runs on this value, so its calendar days, and the
+        schedules counted from them, are UTC days.
+        """
+        return v if v.tzinfo is None else as_utc(v)
 
     @model_validator(mode="after")
     def validate_payer_account_hierarchy(self) -> SimulationConfig:
@@ -858,6 +871,13 @@ class GrowthCurve(BaseModel):
     growth_rate: float | None = Field(default=None, description="Growth rate")
     spike_multiplier: float | None = Field(default=None, gt=0, description="Spike multiplier")
     spike_start_date: datetime | None = Field(default=None, description="Spike start date")
+
+    @field_validator("spike_start_date")
+    @classmethod
+    def convert_spike_start_to_utc(cls, v: datetime | None) -> datetime | None:
+        """Convert an offset to UTC; a time with no zone is already UTC."""
+        return v if v is None or v.tzinfo is None else as_utc(v)
+
     spike_duration_days: int | None = Field(default=None, gt=0, description="Spike duration")
     churn_rate: float | None = Field(default=None, ge=0, le=1, description="Churn rate")
 
@@ -1039,14 +1059,16 @@ class OutputConfig(BaseModel):
             ``cur.aggregation_enabled``/``--fidelity``: CUR output never changes.
             Has no effect unless ``focus_enabled`` is true.
             ``--focus-granularity`` on ``curgen run`` overrides it.
-        split_cost_allocation: Whether CUR 2.0 output carries split cost
+        split_cost_allocation: Whether CUR 2.0 and FOCUS output carry split cost
             allocation data for container hosts. Off by default. When on, an
             EKS node group's EC2 line items gain zero-cost ``AmazonEKS`` split
             rows (one per synthesized pod per vCPU and GB hour) and EC2
             instances tagged ``ecs-cluster`` gain zero-cost ``AmazonECS`` split
             rows for the tasks packed onto them, so the eleven
             ``split_line_item_*`` columns are populated and each host hour still
-            bills exactly what it billed before. Without it every
+            bills exactly what it billed before. FOCUS instead replaces each host
+            charge with its allocated charges and fills the ``Allocated*``
+            columns; its totals do not change either. Without it every
             ``split_line_item_*`` column stays null and the run writes exactly
             the rows, values and Parquet bytes it wrote before the feature: the
             eleven columns are always present in the pinned schema, and only
@@ -1071,7 +1093,7 @@ class OutputConfig(BaseModel):
     )
     split_cost_allocation: bool = Field(
         default=False,
-        description="Render CUR 2.0 split cost allocation rows for EKS and ECS container hosts",
+        description="Split EKS and ECS container host costs per pod and task in CUR 2.0 and FOCUS",
     )
 
     @field_validator("focus_versions")

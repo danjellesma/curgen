@@ -1078,7 +1078,8 @@ def build_parser() -> argparse.ArgumentParser:
             "Render CUR 2.0 split cost allocation rows for EKS node groups and EC2 "
             "instances tagged ecs-cluster: one zero-cost AmazonEKS/AmazonECS row per "
             "synthesized pod or task per vCPU and GB hour, with the split_line_item_* "
-            "columns filled. Invoice totals are unchanged. "
+            "columns filled. FOCUS output splits each host charge into one row per pod or "
+            "task, plus one for unused capacity. Totals are unchanged. "
             "--no-split-cost-allocation forces it off. Default: the scenario's "
             "output.split_cost_allocation, which is off unless set"
         ),

@@ -36,7 +36,7 @@ the hourly run and the default `hourly` output is unchanged.
 
 ## Split cost allocation
 
-CUR 2.0 can attribute a container host's cost to the pods or tasks that ran on it, the way AWS's
+CURGen can attribute a container host's cost to the pods or tasks that ran on it, the way AWS's
 split cost allocation data does. It is **off by default**:
 
 ```bash
@@ -47,7 +47,7 @@ In a scenario, set `output.split_cost_allocation: true`; `--no-split-cost-alloca
 off. The `kubernetes` preset has it on, because it runs both an EKS estate and a small ECS-on-EC2
 batch fleet.
 
-What you get, per host hour:
+What you get in CUR 2.0, per host hour:
 
 - **One row per pod on an EKS node group**, per vCPU and GB hour. The node group's nodes bill as
   aggregated `AmazonEC2` `BoxUsage` line items, so each split row's
@@ -64,7 +64,22 @@ public on-demand bases. `Σ(split_cost + unused_cost)` for one host hour equals 
 covering the host is carried through at what it actually cost — and the `net_` columns use the net
 effective figures, so a scenario [`discount`](../scenarios.md#discount) lowers the net split while the
 gross one stays put. Grouping by pod or task therefore still totals the host's cost, and because the
-rows cost nothing, invoice totals, ground truth and FOCUS output are unchanged.
+rows cost nothing, invoice totals and ground truth are unchanged.
+
+With `--focus` as well, FOCUS reports the same split the way its spec asks: the host's charge is
+replaced by one row per pod or task plus one for unused capacity. `ResourceId` is still the host and
+`AllocatedResourceId` is the pod or task. The rows carry the money, so FOCUS totals do not change
+either, but there are many more rows. This finds what each workload cost, with unused capacity as
+its own line:
+
+```sql
+SELECT ResourceId, coalesce(AllocatedResourceName, 'unused') AS workload,
+       sum(EffectiveCost) AS cost
+FROM focus WHERE AllocatedMethodId IS NOT NULL GROUP BY 1, 2 ORDER BY cost DESC
+```
+
+See [Split cost allocation charges](../OUTPUT_FORMAT_SPEC.md#split-cost-allocation-charges) for the
+columns and the method.
 
 The workload inventory is synthesized: pods, their request sizes and their per-hour usage are
 derived from the scenario seed and the host's resource ID, and ECS tasks from each service's
@@ -201,8 +216,9 @@ changes a CUR byte.
   `Committed` pricing categories, `Used` and `Unused` commitment statuses, and its three cost bases
   reconcile to the CUR 2.0 totals. A scenario that declares a discount is modelled as reduced
   pricing inside each charge, and one that declares credits, refunds or tax also carries the
-  `Credit`, `Adjustment` and `Tax` charge categories. Capacity reservations and split cost
-  allocation remain out of scope; their columns are present but null.
+  `Credit`, `Adjustment` and `Tax` charge categories. Capacity reservations remain out of scope;
+  their columns are present but null. The `Allocated*` columns are filled only with
+  [split cost allocation](#split-cost-allocation) on.
   Each run writes a `focus/README.md` that repeats this and names the version(s) written, and
   [Known gaps](../OUTPUT_FORMAT_SPEC.md#known-gaps) has the full list.
 - **It is off by default.** FOCUS adds CPU time and output size to every run, and most CURGen

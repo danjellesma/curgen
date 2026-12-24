@@ -58,9 +58,12 @@ whose `state_change` has `cause: "demand"`.
 
 ## Find the cost changes
 
-`curgen query` only registers the CUR and FOCUS views, so read the JSONL with DuckDB directly:
+`curgen query` only registers the CUR and FOCUS views, so read the JSONL with DuckDB directly
+(in [UTC](../OUTPUT_FORMAT_SPEC.md#timestamp-formats)):
 
 ```sql
+SET TimeZone='UTC';
+
 SELECT hour, timestamp, cost_delta_from_previous_hour AS delta, changes_this_hour
 FROM read_json_auto('<run_dir>/ground_truth/ground_truth_*.jsonl', union_by_name = true)
 WHERE event_type = 'hourly_checkpoint'

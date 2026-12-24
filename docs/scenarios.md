@@ -57,6 +57,9 @@ the reserved `growth_curve` and `tech_mix` sections. See [baseline](#baseline) a
 
 ## `simulation`
 
+All scenario times and dates are UTC. See
+[Timestamp Formats](OUTPUT_FORMAT_SPEC.md#timestamp-formats) for how offsets are handled.
+
 ```yaml
 simulation:
   start_date: "2024-01-01T00:00:00"
@@ -1024,7 +1027,8 @@ the manifest's `expected_cost_changes`.
 
 `cadence.profile: business` replaces the business-hours step with a smooth, hourly-resolution,
 time-zone-aware curve. Each UTC hour is evaluated at its midpoint converted into the cadence time
-zone, so daylight-saving changes follow the local wall clock:
+zone, so daylight-saving changes follow the local wall clock. The zone affects only when usage
+happens; [all output stays UTC](OUTPUT_FORMAT_SPEC.md#timestamp-formats):
 
 - During local `hours` the hours factor is `1.0`; outside it is `off_hours_factor`.
 - `ramp_hours` eases between the two with a cosine curve over the hours before open and after
@@ -1076,6 +1080,21 @@ a schedule, for example a lower `off_hours_factor`. EC2 is different: `launch_in
 `terminate_instances` patterns are instance on/off automation in UTC wall-clock time that the
 demand process never varies, so because the curve does not move EC2, those schedules may be
 offset from the demand hours.
+
+## Extended Support
+
+RDS (MySQL and PostgreSQL only) and EKS can bill an Extended Support surcharge. CURGen holds no
+support calendar, so it is off until a scenario turns it on: set `extended_support: true` on a
+create event or an RDS baseline resource, and for RDS pick the pricing year with
+`extended_support_tier` (`yr1_yr2`, the default, or `yr3`). The `update_rds_extended_support` and
+`update_eks_cluster_extended_support` actions change either one later in a run.
+
+The surcharge is its own line beside the usual ones: RDS bills it per vCPU-hour, doubled for
+Multi-AZ, and stops it while the instance is stopped; EKS adds it per cluster-hour on top of the
+standard cluster hour. Ground truth summarises it in
+[`extended_support` records](OUTPUT_FORMAT_SPEC.md#2-ground-truth).
+`teaching/extended_support.yaml` is the worked example. ElastiCache and OpenSearch Extended Support
+are not modelled.
 
 ## `support`
 
@@ -1247,7 +1266,8 @@ output:
   container hosts: one zero-cost `AmazonEKS` row per pod per vCPU and GB hour on an EKS node
   group, and one zero-cost `AmazonECS` row per task per vCPU and GB hour on an EC2 instance whose
   `ecs-cluster` tag names a cluster running an EC2-launch service. The `split_line_item_*` columns
-  are filled on those rows and stay null everywhere else. Costs, ground truth and FOCUS output are
+  are filled on those rows and stay null everywhere else. FOCUS output replaces each host charge with
+  one row per pod or task, plus one for unused capacity. Costs and ground truth are
   unchanged; `--split-cost-allocation` turns it on for a run and `--no-split-cost-allocation`
   forces it off.
 - **`cur.restated_bill`** (opt-in; `enabled` defaults to `false`) — replay each billing period as
@@ -1342,6 +1362,7 @@ not examples.
 | `teaching/consolidated_commitments.yaml` | RI and SP sharing across a payer hierarchy |
 | `teaching/marketplace.yaml` | Hourly and monthly AWS Marketplace subscriptions that a Savings Plan never covers, across a month boundary |
 | `teaching/billing_adjustments.yaml` | Two credits (filtered, expiring, carried across a month), a refund, and AWS plus Marketplace tax |
+| `teaching/extended_support.yaml` | RDS MySQL 5.7 and PostgreSQL 11 and an EKS cluster on Extended Support beside standard-support peers, across a month boundary |
 | `teaching/edp_discount.yaml` | An EDP discount with a per-service override, applied to usage and a Savings Plan fee but not to Marketplace |
 | `teaching/spot_instances.yaml` | On-demand baseline with a Savings Plan, a Spot fleet with daily price variation, and an interruption plus replacement launch |
 | `teaching/commitment_anomalies.yaml` | Three labelled commitment anomalies: RI expiry, underutilised RI after rightsizing, instance-family drift missing an EC2 Instance SP |
