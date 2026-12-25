@@ -253,7 +253,9 @@ A service touches these places, in order:
    check fails if you do.
 3. **`director/services/<svc>.py`** — `create_*` / `delete_*` / `modify_*` methods plus
    `_transition_*` SimPy callbacks on a new `<Svc>DirectorMixin(DirectorCoreMixin)`; mirror an
-   existing service. Then add the mixin to `FluxDirector`'s base classes and add a dispatch
+   existing service. After `world.add_resource(resource)`, pass `resource.id` to every timer and
+   return it, not the ARN you built: a reused name gets an internal ID (`curgen/lifetimes.py`).
+   Output uses `resource.aws_id`. Then add the mixin to `FluxDirector`'s base classes and add a dispatch
    branch in `_execute_scripted_event`.
 4. **`scenario.py`** — add the action names to `VALID_ACTIONS`, and any new per-service fields.
    `ScriptedEvent` is `extra="allow"`, so an unknown field still loads, but it is recorded as an

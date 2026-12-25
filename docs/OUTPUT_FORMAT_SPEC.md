@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.35
+**Version:** 3.36
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.36 | 2026-12-24 | A scenario can delete a resource and create it again under the same fixed name, so one resource ID can now belong to several resources, one after the other. In ground truth, the first `state_change` record after a `terminated` one with the same ID starts the new resource's own chain, and `tag_truth.json` has one entry per resource, each with a `created_at` when they share an ID. Output of scenarios that do not reuse a name is unchanged. |
 | 3.35 | 2026-12-24 | FOCUS carries split cost allocation when `output.split_cost_allocation` / `--split-cost-allocation` is on. Each EKS node group and ECS-on-EC2 host charge is replaced by one row per pod or task, plus one row for unused capacity, and `AllocatedMethodId`, `AllocatedMethodDetails`, `AllocatedResourceId`, `AllocatedResourceName`, `AllocatedTags` and (1.5) `AllocatedServiceName` are filled on those rows. `ResourceId` stays the host, and costs and quantities still sum to exactly the unsplit charge. Runs with the option off are unchanged, as are CUR 2.0 and ground truth. The `kubernetes` preset has the option on, so its FOCUS output has more rows. See [Split cost allocation charges](#split-cost-allocation-charges). |
 | 3.34 | 2026-12-24 | Scenario-declared [inter-region transfer](scenarios.md#inter-region-data-transfer) adds `AmazonEC2` `<SRC>-<DST>-AWS-Out-Bytes` rows and free `<DST>-<SRC>-AWS-In-Bytes` rows, which fill the `product_from_*` / `product_to_*` columns and a `transferType` key in the `product` map. Their ground truth records carry `transfer_type`, `from_region_code`, `to_region_code` and `gb_per_hour`. Inter-AZ rows now fill `product_from_*` / `product_to_*` in runs with commitments too, where they were null. Other output is unchanged. |
 | 3.33 | 2026-12-24 | Ground truth adds the `extended_support` record type: one per resource and billing period billed for RDS or EKS Extended Support, with the hours and list-price cost of the surcharge lines and a breakdown by usage type, instance class and Multi-AZ. Its timestamps are UTC with `Z`. Runs with no Extended Support charge are unchanged, as are CUR 2.0 and FOCUS. |
@@ -734,6 +735,12 @@ Individual record types then add their own fields:
 `cause` values table above. `previous_state` equals the `new_state` of the resource's preceding
 `state_change` record, so a resource's records form an unbroken chain.
 
+When a scenario deletes a resource and creates it again under the same fixed name, both report the
+same `resource_id`. The first one's chain ends with `new_state` `terminated`, and the next record
+with that ID starts the new resource's chain, with its creation state on both sides. The bill works
+the same way as on AWS: the ID is all the rows have in common, and a daily export merges the two
+into one row for a day on which their usage, rate and tags are identical.
+
 **Demand Change Event:** the demand process (see [`demand`](scenarios.md#demand) in the scenario
 reference) re-prices metered attributes on a schedule without changing a resource's state. It
 writes a `state_change` with the state repeated on both sides and `cause` `"demand"`. The record
@@ -1013,7 +1020,7 @@ All Marketplace records also carry `subscription_name`, `billing_entity`, `produ
 
 `tiers` lists every band of the plan's schedule, used or not, so `fee` is visible as its sum or the plan minimum, whichever is greater. `fee` is gross and `net_fee` applies the scenario discount; `credits_applied` and `fee_base` differ from `gross_base` only when the scenario sets `include_credits`. Hourly checkpoints exclude the support charge, so this record is the answer key for it.
 
-**Extended Support:** every resource billed for [RDS or EKS Extended Support](scenarios.md#extended-support) gets one record per billing period in which it was billed. A run with no surcharge line writes none.
+**Extended Support:** every resource billed for [RDS or EKS Extended Support](scenarios.md#extended-support) gets one record per billing period in which it was billed. A run with no surcharge line writes none. When a fixed name is reused, each resource gets its own record, in creation order.
 
 ```json
 {
@@ -1110,6 +1117,7 @@ Each entry in `resources`:
 | Field | Meaning |
 |---|---|
 | `resource_id`, `resource_type`, `account_id` | The resource's identity |
+| `created_at` | ISO timestamp the resource was created. Present only when a reused name gives several entries the same `resource_id`; they are listed in creation order |
 | `canonical_tags` | The resource's non-underscore canonical tags, including `Name` and `ecs-cluster` |
 | `true_allocation` | Required key mapped to its canonical value, or `null` when the resource never canonically had that key |
 | `projected.untagged` | Whether the `untagged_share` rule applied |

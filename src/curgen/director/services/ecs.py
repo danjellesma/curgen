@@ -109,9 +109,9 @@ class ECSDirectorMixin(DirectorCoreMixin):
         )
 
         delay_seconds = self.world.random.randint(5, 15)
-        self.env.process(self._transition_ecs_cluster_to_active(cluster_arn, delay_seconds))
+        self.env.process(self._transition_ecs_cluster_to_active(resource.id, delay_seconds))
 
-        return cluster_arn
+        return resource.id
 
     def _transition_ecs_cluster_to_active(
         self, resource_id: str, delay_seconds: int
@@ -288,9 +288,9 @@ class ECSDirectorMixin(DirectorCoreMixin):
 
         # Schedule tasks to become running
         delay_seconds = self.world.random.randint(10, 30)
-        self.env.process(self._transition_ecs_service_tasks_running(service_arn, delay_seconds))
+        self.env.process(self._transition_ecs_service_tasks_running(resource.id, delay_seconds))
 
-        return service_arn
+        return resource.id
 
     def _transition_ecs_service_tasks_running(
         self,

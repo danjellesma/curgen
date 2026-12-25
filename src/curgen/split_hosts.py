@@ -75,7 +75,7 @@ class EcsServiceSpan:
     end: datetime
     cluster_name: str
     service_name: str
-    resource_id: str
+    world_id: str  # unique per lifetime, so a re-created service starts new tasks
     running_count: int
     cpu: str
     memory: str
@@ -237,7 +237,7 @@ def build_split_context(intervals: Sequence[BillingInterval], sim_start: datetim
                     end=_ensure_utc(interval.end_time),
                     cluster_name=cluster_name,
                     service_name=service_name,
-                    resource_id=interval.resource_id,
+                    world_id=interval.world_id,
                     running_count=int(interval.key[5]) if len(interval.key) > 5 else 1,
                     cpu=str(interval.key[6]) if len(interval.key) > 6 else "256",
                     memory=str(interval.key[7]) if len(interval.key) > 7 else "512",
@@ -343,7 +343,7 @@ def ecs_cluster_tasks(
                 seed,
                 service.cluster_name,
                 service.service_name,
-                service.resource_id,
+                service.world_id,
                 cluster_key[0],
                 cluster_key[1],
                 service.running_count,

@@ -982,7 +982,7 @@ def _build_focus_table(
     *,
     tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
     accounts: Mapping[str, ResolvedAccount],
-    resources: Mapping[str, Resource],
+    resources: Mapping[int, Resource],
     billing_period: tuple[datetime, datetime],
     invoice_id: str,
     row_offset: int = 0,
@@ -1008,7 +1008,7 @@ def _build_focus_table(
         accounts: Resolved scenario accounts keyed by account ID (see
             :func:`curgen.scenario.resolve_accounts`), supplying the billing
             and sub-account IDs, names and types.
-        resources: Live world resources keyed by ID. Used to recover
+        resources: Live world resources keyed by ``interval_idx``. Used to recover
             user-assigned display names; resources that were pruned fall back
             to the ARN resolver in :mod:`curgen.focus_names`.
         billing_period: The calendar month's ``(start, exclusive end)``, the
@@ -1081,7 +1081,7 @@ def _build_focus_table(
     sku_details = [str(v) for v in hourly["sku_details"].to_list()]
     resource_names = [
         resource_display_name(
-            resource=resources.get(resource_id),
+            resource=resources.get(idx),
             resource_id=resource_id,
             resource_type=resource_type,
             tags=dict(tags_by_interval.get(idx, ())),
@@ -1198,7 +1198,7 @@ def _iter_focus_tables(
     *,
     tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
     accounts: Mapping[str, ResolvedAccount],
-    resources: Mapping[str, Resource],
+    resources: Mapping[int, Resource],
     billing_period: tuple[datetime, datetime],
     invoice_id: str,
     row_offset: int = 0,
@@ -1220,7 +1220,7 @@ def _iter_focus_tables(
         tags_by_interval: Filtered, sorted customer tags keyed by
             ``interval_idx``.
         accounts: Resolved scenario accounts keyed by account ID.
-        resources: Live world resources keyed by ID.
+        resources: Live world resources keyed by ``interval_idx``.
         billing_period: The calendar month's ``(start, exclusive end)``.
         invoice_id: Deterministic invoice ID for this billing period.
         row_offset: Rows already emitted earlier in this period's file.
@@ -2097,7 +2097,7 @@ def _usage_row_values(
     context: _CommitmentRenderContext,
     tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
     accounts: Mapping[str, ResolvedAccount],
-    resources: Mapping[str, Resource],
+    resources: Mapping[int, Resource],
 ) -> dict[str, Any]:
     """Render one allocated usage row as FOCUS columns.
 
@@ -2107,7 +2107,7 @@ def _usage_row_values(
         context: Per-run commitment rendering state.
         tags_by_interval: Tags in force for each interval.
         accounts: Resolved scenario accounts.
-        resources: Live world resources, for display names.
+        resources: The resource behind each interval, for display names.
 
     Returns:
         The row's FOCUS column values.
@@ -2143,7 +2143,7 @@ def _usage_row_values(
         else {"SkuId": None, "SkuMeter": None, "SkuPriceDetails": None, "SkuPriceId": None}
     )
     resource_name = resource_display_name(
-        resource=resources.get(row.resource_id),
+        resource=resources.get(row.interval_idx),
         resource_id=row.resource_id,
         resource_type=row.service,
         tags=dict(tags or ()),
@@ -2446,7 +2446,7 @@ def _window_rows(
     context: _CommitmentRenderContext,
     tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
     accounts: Mapping[str, ResolvedAccount],
-    resources: Mapping[str, Resource],
+    resources: Mapping[int, Resource],
 ) -> list[dict[str, Any]]:
     """Turn one window's allocation into FOCUS rows, in a deterministic order.
 
@@ -2463,7 +2463,7 @@ def _window_rows(
         context: Per-run commitment rendering state.
         tags_by_interval: Tags in force for each interval.
         accounts: Resolved scenario accounts.
-        resources: Live world resources, for display names.
+        resources: The resource behind each interval, for display names.
 
     Returns:
         The window's FOCUS column dicts, ready to be tabulated.
@@ -3219,7 +3219,13 @@ class FocusObserver(Observer):
         # may no longer hold a resource that billed earlier (a terminated EC2
         # instance is pruned), which is fine: the name resolver falls back to
         # an ARN-derived name where one is genuine and returns null otherwise.
-        resources_by_id = self.world_state.resources
+        # Keyed by interval because a reused name gives two resources one ID.
+        world_resources = self.world_state.resources
+        resources_by_interval = {
+            idx: world_resources[interval.world_id]
+            for idx, interval in enumerate(intervals)
+            if interval.world_id in world_resources
+        }
 
         # One accumulator for the whole run when the scenario declares
         # adjustments: credits carry across periods, and a refund naming a
@@ -3242,7 +3248,7 @@ class FocusObserver(Observer):
                         anchored,
                         width,
                         tags_by_interval=tags_by_interval,
-                        resources=resources_by_id,
+                        resources=resources_by_interval,
                         accumulator=accumulator,
                         allocator=allocator,
                     )
@@ -3261,7 +3267,7 @@ class FocusObserver(Observer):
                         rechunk(windows, _RENDER_CHUNK_ROWS),
                         tags_by_interval=tags_by_interval,
                         accounts=self._accounts,
-                        resources=resources_by_id,
+                        resources=resources_by_interval,
                         billing_period=period,
                         invoice_id=self.invoice_id(period[0]),
                         row_offset=0,
@@ -3296,7 +3302,7 @@ class FocusObserver(Observer):
                 commitment_width,
                 context,
                 tags_by_interval=tags_by_interval,
-                resources=resources_by_id,
+                resources=resources_by_interval,
                 accumulator=accumulator,
                 allocator=allocator,
             )
@@ -3487,7 +3493,7 @@ class FocusObserver(Observer):
         width: timedelta,
         *,
         tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
-        resources: Mapping[str, Resource],
+        resources: Mapping[int, Resource],
         accumulator: BaseCostAccumulator | None = None,
         allocator: FocusSplitAllocator | None = None,
     ) -> Iterator[pa.Table]:
@@ -3504,7 +3510,7 @@ class FocusObserver(Observer):
             anchored: Anchored intervals from :func:`curgen.hourly.anchored_intervals`.
             width: Preferred window width.
             tags_by_interval: Tags in force for each interval.
-            resources: Live world resources, for display names.
+            resources: The resource behind each interval, for display names.
             accumulator: The run's adjustment accumulator, if any.
             allocator: The run's split cost allocator, if any.
 
@@ -3643,7 +3649,7 @@ class FocusObserver(Observer):
         context: _CommitmentRenderContext,
         *,
         tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
-        resources: Mapping[str, Resource],
+        resources: Mapping[int, Resource],
         accumulator: BaseCostAccumulator | None = None,
         allocator: FocusSplitAllocator | None = None,
     ) -> Iterator[pa.Table]:
@@ -3666,7 +3672,7 @@ class FocusObserver(Observer):
             width: Allocation window width.
             context: Per-run commitment rendering state.
             tags_by_interval: Tags in force for each interval.
-            resources: Live world resources, for display names.
+            resources: The resource behind each interval, for display names.
             accumulator: The run's adjustment accumulator, if any.
             allocator: The run's split cost allocator, if any.
 

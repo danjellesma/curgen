@@ -174,7 +174,7 @@ class TrafficDirectorMixin(DirectorCoreMixin):
                 return False
             representative = min(group, key=lambda item: item.id)
             zone = resolve_availability_zone(
-                representative.id, region, representative.availability_zone
+                representative.aws_id, region, representative.availability_zone
             )
             if zone is None:
                 self._record_traffic_skip(
@@ -337,7 +337,7 @@ class TrafficDirectorMixin(DirectorCoreMixin):
         representatives: dict[str, Resource] = {}
         for resource in sorted(resources, key=lambda item: item.id):
             zone = resolve_availability_zone(
-                resource.id, resource.region, resource.availability_zone
+                resource.aws_id, resource.region, resource.availability_zone
             )
             if zone is not None and zone not in representatives:
                 representatives[zone] = resource

@@ -147,9 +147,9 @@ class OpenSearchDirectorMixin(DirectorCoreMixin):
 
         # OpenSearch domain creation takes 15-30 minutes, simulate with 60-180 seconds
         delay_seconds = self.world.random.randint(60, 180)
-        self.env.process(self._transition_opensearch_to_active(domain_arn, delay_seconds))
+        self.env.process(self._transition_opensearch_to_active(resource.id, delay_seconds))
 
-        return domain_arn
+        return resource.id
 
     def _transition_opensearch_to_active(
         self, resource_id: str, delay_seconds: int

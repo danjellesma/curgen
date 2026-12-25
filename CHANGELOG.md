@@ -46,6 +46,9 @@ including some shipped presets; existing prices and output schemas are unchanged
   with one row per UTC day, as an AWS daily export does. It covers commitment and split cost
   allocation rows, and its totals match the hourly run. The default stays hourly, and
   `--fidelity aggregated` still mixes daily and hourly rows unless you add it. (#28)
+- **A fixed resource name can be used again after its resource is deleted**, as on AWS, including by
+  a recurring pattern. Both resources report the same ID, and each keeps its own tags, settings,
+  cost and ground truth history. (#138)
 
 - **FOCUS carries split cost allocation.** With `--split-cost-allocation` (or
   `output.split_cost_allocation: true`), each EKS node group and ECS-on-EC2 host charge is replaced by
@@ -132,9 +135,10 @@ including some shipped presets; existing prices and output schemas are unchanged
   (#122)
 - **EBS storage and IOPS descriptions use AWS's wording**, including the region spelling AWS uses
   for each volume type. Rates and costs are unchanged. (#123)
-- **Reusing a fixed resource name is now a load error** instead of a crash partway through the run.
-  This covers recurring patterns, scripted events, anomalies and baseline S3 buckets, and the
-  message names both creates. A name cannot be reused after a delete either. (#126)
+- **Creating a fixed resource name that is still in use is now a load error** instead of a crash
+  partway through the run. This covers recurring patterns, scripted events, anomalies and baseline
+  S3 buckets, and the message names both creates. If it depends on what a delete's selector picks,
+  the run stops with an error that names the event. (#126, #138)
 
 ### Changed
 

@@ -489,7 +489,7 @@ class TaggingProjector:
         canonical = _canonical_customer_tags(resource.tags)
         projection = self._project_from_tags(resource.id, resource.tags)
         return {
-            "resource_id": resource.id,
+            "resource_id": resource.aws_id,
             "resource_type": resource.resource_type,
             "account_id": resource.account_id,
             "canonical_tags": dict(sorted(canonical.items())),
@@ -517,13 +517,21 @@ class TaggingProjector:
 
         Returns:
             The document with schema version, policy echo and resources sorted by
-            resource ID.
+            resource ID. Resources that share an ID because its name was reused are in
+            creation order, and each carries a ``created_at`` to tell them apart.
         """
-        ordered = sorted(resources, key=lambda resource: resource.id)
+        ordered = sorted(resources, key=lambda resource: (resource.aws_id, resource.lifetime))
+        reused_ids = {resource.aws_id for resource in ordered if resource.lifetime > 1}
+        entries = []
+        for resource in ordered:
+            entry = self.tag_truth_entry(resource)
+            if resource.aws_id in reused_ids:
+                entry["created_at"] = format_utc(resource.created_at)
+            entries.append(entry)
         return {
             "schema_version": 1,
             "tagging_policy": self.policy.model_dump(mode="json"),
-            "resources": [self.tag_truth_entry(resource) for resource in ordered],
+            "resources": entries,
         }
 
 

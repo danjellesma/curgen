@@ -155,9 +155,9 @@ class SQSDirectorMixin(DirectorCoreMixin):
 
         # SQS queue creation is nearly instant, simulate with 1-5 seconds delay
         delay_secs = self.world.random.randint(1, 5)
-        self.env.process(self._transition_sqs_to_active(queue_arn, delay_secs))
+        self.env.process(self._transition_sqs_to_active(resource.id, delay_secs))
 
-        return queue_arn
+        return resource.id
 
     def _transition_sqs_to_active(
         self, resource_id: str, delay_seconds: int

@@ -84,6 +84,7 @@ from curgen.expansion import (
     is_extended_support_item,
 )
 from curgen.hourly import anchored_intervals
+from curgen.lifetimes import split_lifetime_id
 from curgen.marketplace import (
     MARKETPLACE_BILLING_ENTITY,
     MARKETPLACE_SERVICE,
@@ -547,7 +548,7 @@ class GroundTruthObserver(Observer):
                         purchase_option="spot",
                         spot_price_multiplier=resource.spot_price_multiplier,
                         availability_zone=resolve_availability_zone(
-                            resource.id, resource.region, resource.availability_zone
+                            resource.aws_id, resource.region, resource.availability_zone
                         ),
                     )
                 )
@@ -889,7 +890,7 @@ class GroundTruthObserver(Observer):
             target = resource.model_copy(update=updates)
         hour_start = self.world_state.current_time
         interval = BillingInterval(
-            resource_id=target.id,
+            resource_id=target.aws_id,
             resource_type=target.resource_type,
             account_id=target.account_id,
             region=target.region,
@@ -1133,7 +1134,7 @@ class GroundTruthObserver(Observer):
             if not is_billable(resource=resource):
                 continue
             interval = BillingInterval(
-                resource_id=resource.id,
+                resource_id=resource.aws_id,
                 resource_type=resource.resource_type,
                 account_id=resource.account_id,
                 region=resource.region,
@@ -1146,7 +1147,7 @@ class GroundTruthObserver(Observer):
             meta = get_interval_cur_metadata(interval, self.pricing_loader, include_pricing=False)
             region = interval.region
             availability_zone = (
-                resolve_availability_zone(resource.id, region, resource.availability_zone)
+                resolve_availability_zone(resource.aws_id, region, resource.availability_zone)
                 if meta.product_code in _ZONAL_PRODUCT_CODES and region
                 else None
             )
@@ -1598,7 +1599,7 @@ class GroundTruthObserver(Observer):
         record: dict[str, object] = {
             "timestamp": format_utc(timestamp),
             "event_type": "state_change",
-            "resource_id": resource.id,
+            "resource_id": resource.aws_id,
             "resource_type": resource.resource_type,
             "previous_state": old_state.value,
             "new_state": new_state.value,
@@ -1946,7 +1947,7 @@ class GroundTruthObserver(Observer):
         record: dict[str, object] = {
             "timestamp": format_utc(timestamp),
             "event_type": "tag_change",
-            "resource_id": resource.id,
+            "resource_id": resource.aws_id,
             "resource_type": resource.resource_type,
             "added_tags": added_tags,
             "modified_tags": modified_tags,
@@ -2141,7 +2142,9 @@ class GroundTruthObserver(Observer):
             "first_change_at": first_change_at,
             "cost_delta_per_hour": cost_delta_per_hour,
             "ended_at": ended_at,
-            "resource_ids": resource_ids,
+            "resource_ids": sorted(
+                {split_lifetime_id(resource_id)[0] for resource_id in resource_ids}
+            ),
             "product_codes": sorted(
                 {product_code_for_resource_type(resource_type) for resource_type, _ in slices}
             ),
@@ -2473,7 +2476,7 @@ class GroundTruthObserver(Observer):
         )
         records: list[dict[str, object]] = []
         for period_start, period_end in periods:
-            # resource id -> segment key -> [first line, billed hours]
+            # world id (one per lifetime) -> segment key -> [first line, billed hours]
             resources: dict[str, dict[tuple[str, str, bool], list[Any]]] = {}
             for span in spans.iter_rows(named=True):
                 first = max(span["start_hour"], period_start)
@@ -2483,7 +2486,7 @@ class GroundTruthObserver(Observer):
                 interval, item = lines[span["line"]]
                 db_class = str(interval.key[5]) if interval.resource_type == "rds" else ""
                 multi_az = interval.resource_type == "rds" and bool(interval.key[9])
-                segments = resources.setdefault(interval.resource_id, {})
+                segments = resources.setdefault(interval.world_id, {})
                 segment = segments.setdefault(
                     (item.usage_type, db_class, multi_az), [span["line"], 0]
                 )
@@ -2522,7 +2525,7 @@ class GroundTruthObserver(Observer):
         if is_rds:
             engine, engine_version = str(interval.key[4]), str(interval.key[10])
         else:
-            cluster = self.world_state.resources[interval.resource_id]
+            cluster = self.world_state.resources[interval.world_id]
             assert isinstance(cluster, EKSClusterResource)
             engine, engine_version = "kubernetes", cluster.kubernetes_version
         breakdown: list[dict[str, object]] = []

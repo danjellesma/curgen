@@ -134,9 +134,9 @@ class SNSDirectorMixin(DirectorCoreMixin):
 
         # SNS topic creation is very fast
         delay_seconds = self.world.random.randint(1, 3)
-        self.env.process(self._transition_sns_to_active(topic_arn, delay_seconds))
+        self.env.process(self._transition_sns_to_active(resource.id, delay_seconds))
 
-        return topic_arn
+        return resource.id
 
     def _transition_sns_to_active(
         self, resource_id: str, delay_seconds: int
