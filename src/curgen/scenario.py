@@ -54,6 +54,8 @@ from curgen.selector import validate_selector_string
 from curgen.spot import SpotConfig
 from curgen.support import SupportConfig, resolve_support
 from curgen.tagging import TaggingPolicyConfig, resolve_tagging_policy
+from curgen.timestamps import as_utc
+from curgen.usage_types import REGION_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -710,11 +712,23 @@ class SimulationConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    start_date: datetime = Field(..., description="Simulation start date (ISO 8601)")
+    start_date: datetime = Field(
+        ..., description="Simulation start date (ISO 8601). UTC; an offset is converted to UTC."
+    )
     duration_hours: int = Field(..., gt=0, le=8760, description="Duration in hours (max 1 year)")
     accounts: list[AccountConfig] = Field(
         ..., min_length=1, description="List of AWS accounts to simulate"
     )
+
+    @field_validator("start_date")
+    @classmethod
+    def convert_start_to_utc(cls, v: datetime) -> datetime:
+        """Convert an offset to UTC; a time with no zone is already UTC.
+
+        The simulation clock runs on this value, so its calendar days, and the
+        schedules counted from them, are UTC days.
+        """
+        return v if v.tzinfo is None else as_utc(v)
 
     @model_validator(mode="after")
     def validate_payer_account_hierarchy(self) -> SimulationConfig:
@@ -857,6 +871,13 @@ class GrowthCurve(BaseModel):
     growth_rate: float | None = Field(default=None, description="Growth rate")
     spike_multiplier: float | None = Field(default=None, gt=0, description="Spike multiplier")
     spike_start_date: datetime | None = Field(default=None, description="Spike start date")
+
+    @field_validator("spike_start_date")
+    @classmethod
+    def convert_spike_start_to_utc(cls, v: datetime | None) -> datetime | None:
+        """Convert an offset to UTC; a time with no zone is already UTC."""
+        return v if v is None or v.tzinfo is None else as_utc(v)
+
     spike_duration_days: int | None = Field(default=None, gt=0, description="Spike duration")
     churn_rate: float | None = Field(default=None, ge=0, le=1, description="Churn rate")
 
@@ -1038,14 +1059,16 @@ class OutputConfig(BaseModel):
             ``cur.aggregation_enabled``/``--fidelity``: CUR output never changes.
             Has no effect unless ``focus_enabled`` is true.
             ``--focus-granularity`` on ``curgen run`` overrides it.
-        split_cost_allocation: Whether CUR 2.0 output carries split cost
+        split_cost_allocation: Whether CUR 2.0 and FOCUS output carry split cost
             allocation data for container hosts. Off by default. When on, an
             EKS node group's EC2 line items gain zero-cost ``AmazonEKS`` split
             rows (one per synthesized pod per vCPU and GB hour) and EC2
             instances tagged ``ecs-cluster`` gain zero-cost ``AmazonECS`` split
             rows for the tasks packed onto them, so the eleven
             ``split_line_item_*`` columns are populated and each host hour still
-            bills exactly what it billed before. Without it every
+            bills exactly what it billed before. FOCUS instead replaces each host
+            charge with its allocated charges and fills the ``Allocated*``
+            columns; its totals do not change either. Without it every
             ``split_line_item_*`` column stays null and the run writes exactly
             the rows, values and Parquet bytes it wrote before the feature: the
             eleven columns are always present in the pinned schema, and only
@@ -1070,7 +1093,7 @@ class OutputConfig(BaseModel):
     )
     split_cost_allocation: bool = Field(
         default=False,
-        description="Render CUR 2.0 split cost allocation rows for EKS and ECS container hosts",
+        description="Split EKS and ECS container host costs per pod and task in CUR 2.0 and FOCUS",
     )
 
     @field_validator("focus_versions")
@@ -2385,8 +2408,8 @@ class TrafficPatternConfig(BaseModel):
         return self
 
 
-class InterAZTransferConfig(BaseModel):
-    """One declared inter-Availability-Zone traffic flow.
+class TrafficFlowConfig(BaseModel):
+    """What every declared traffic flow has: two groups, a volume and a window.
 
     Attributes:
         name: Optional unique flow name, used in diagnostic messages.
@@ -2395,7 +2418,6 @@ class InterAZTransferConfig(BaseModel):
         gb_per_hour: Base one-way GB per hour between the groups.
         start_hour: Simulation hour the flow begins.
         end_hour: Simulation hour the flow ends, or ``None`` for the run's end.
-        account_id: Optional account filter applied to both groups.
         pattern: Optional curve for ``gb_per_hour`` over time.
     """
 
@@ -2407,7 +2429,6 @@ class InterAZTransferConfig(BaseModel):
     gb_per_hour: float = Field(..., gt=0, description="Base one-way GB per hour")
     start_hour: int = Field(default=0, ge=0, description="Hour the flow starts")
     end_hour: int | None = Field(default=None, description="Hour the flow ends")
-    account_id: str | None = Field(default=None, description="Account both groups must belong to")
     pattern: TrafficPatternConfig = Field(
         default_factory=TrafficPatternConfig, description="Curve for the GB/hour value"
     )
@@ -2420,6 +2441,16 @@ class InterAZTransferConfig(BaseModel):
         assert validated is not None
         return validated
 
+
+class InterAZTransferConfig(TrafficFlowConfig):
+    """One declared inter-Availability-Zone traffic flow.
+
+    Attributes:
+        account_id: Optional account filter applied to both groups.
+    """
+
+    account_id: str | None = Field(default=None, description="Account both groups must belong to")
+
     @field_validator("account_id")
     @classmethod
     def validate_account_id(cls, v: str | None) -> str | None:
@@ -2429,18 +2460,70 @@ class InterAZTransferConfig(BaseModel):
         return _validate_account_id_format(v)
 
 
+class InterRegionTransferConfig(TrafficFlowConfig):
+    """One declared traffic flow from one region to another.
+
+    An account's resources all sit in one region, so the two groups normally
+    belong to different accounts and each side has its own account filter.
+
+    Attributes:
+        from_region: Region the traffic leaves, which pays for it.
+        to_region: Region the traffic arrives in.
+        from_account_id: Optional account filter for the source group.
+        to_account_id: Optional account filter for the destination group.
+    """
+
+    from_region: str = Field(..., description="Region the traffic leaves; this side pays")
+    to_region: str = Field(..., description="Region the traffic arrives in")
+    from_account_id: str | None = Field(default=None, description="Source group's account")
+    to_account_id: str | None = Field(default=None, description="Destination group's account")
+
+    @field_validator("from_region", "to_region")
+    @classmethod
+    def validate_region(cls, v: str) -> str:
+        """Reject a region whose usage-type code, and so rate, is unknown."""
+        if v not in REGION_PREFIX:
+            raise ValueError(
+                f"Unknown region '{v}'. Must be one of: {', '.join(sorted(REGION_PREFIX))}"
+            )
+        return v
+
+    @field_validator("from_account_id", "to_account_id")
+    @classmethod
+    def validate_account_ids(cls, v: str | None) -> str | None:
+        """Validate an account filter when one is supplied."""
+        if v is None:
+            return v
+        return _validate_account_id_format(v)
+
+    @model_validator(mode="after")
+    def validate_regions_differ(self) -> InterRegionTransferConfig:
+        """Reject traffic within one region, which AWS bills per zone instead."""
+        if self.from_region == self.to_region:
+            raise ValueError(
+                f"from_region and to_region are both {self.from_region!r}. Declare traffic "
+                "within one region under traffic.inter_az."
+            )
+        return self
+
+
 class TrafficConfig(BaseModel):
     """Scenario-declared network traffic blocks.
 
     Attributes:
         inter_az: Inter-Availability-Zone flows, priced at AWS's regional
             data-transfer rate in both directions.
+        inter_region: Flows between two regions, priced at AWS's rate for the
+            pair on the sending side only.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     inter_az: list[InterAZTransferConfig] = Field(
         default_factory=list, description="Inter-AZ transfer flows"
+    )
+    inter_region: list[InterRegionTransferConfig] = Field(
+        default_factory=list, description="Inter-region transfer flows"
     )
 
 
@@ -2902,7 +2985,7 @@ class ScenarioConfig(BaseModel):
         default=None, description="Pre-existing resources at simulation start"
     )
     traffic: TrafficConfig | None = Field(
-        default=None, description="Declared inter-AZ data transfer flows"
+        default=None, description="Declared inter-AZ and inter-region data transfer flows"
     )
     patterns: list[SchedulePattern] = Field(
         default_factory=list, description="Recurring schedule patterns"
@@ -3029,7 +3112,9 @@ class ScenarioConfig(BaseModel):
         """Reject a traffic flow that cannot bill as declared.
 
         Each flow selects two zonal groups, so its names must be unique, its
-        account filter must be declared, and its start must fall inside the run.
+        account filters must be declared, and its start must fall inside the run.
+        Both regions of an inter-region flow must be ones an account places
+        resources in, which is each account's first region.
         An ``end_hour`` beyond the run is accepted and truncated by the run
         end, matching how recurring patterns may run off the end. The groups
         themselves are resolved at runtime, when the flow starts, because the
@@ -3040,17 +3125,30 @@ class ScenarioConfig(BaseModel):
         declared = {account.id for account in self.simulation.accounts}
         duration_hours = self.simulation.duration_hours
         seen: set[str] = set()
-        for index, flow in enumerate(self.traffic.inter_az):
-            label = f"Traffic flow {flow.name!r} (traffic.inter_az[{index}])"
+        flows: list[tuple[str, TrafficFlowConfig]] = [
+            *((f"inter_az[{i}]", flow) for i, flow in enumerate(self.traffic.inter_az)),
+            *((f"inter_region[{i}]", flow) for i, flow in enumerate(self.traffic.inter_region)),
+        ]
+        for path, flow in flows:
+            label = f"Traffic flow {flow.name!r} (traffic.{path})"
             if flow.name is not None:
                 if flow.name in seen:
                     raise ValueError(f"{label} reuses a name; flow names must be unique.")
                 seen.add(flow.name)
-            if flow.account_id is not None and flow.account_id not in declared:
-                raise ValueError(
-                    f"{label} has account_id {flow.account_id!r}, which is not a declared "
-                    f"account id. Declared accounts: {', '.join(sorted(declared))}."
-                )
+            account_fields = (
+                ("from_account_id", "to_account_id")
+                if isinstance(flow, InterRegionTransferConfig)
+                else ("account_id",)
+            )
+            for name in account_fields:
+                account_id = getattr(flow, name)
+                if account_id is not None and account_id not in declared:
+                    raise ValueError(
+                        f"{label} has {name} {account_id!r}, which is not a declared "
+                        f"account id. Declared accounts: {', '.join(sorted(declared))}."
+                    )
+            if isinstance(flow, InterRegionTransferConfig):
+                self._validate_flow_regions(label, flow)
             if flow.start_hour >= duration_hours:
                 raise ValueError(
                     f"{label} starts at hour {flow.start_hour}, at or after the simulation "
@@ -3062,6 +3160,22 @@ class ScenarioConfig(BaseModel):
                     f"start_hour {flow.start_hour}."
                 )
         return self
+
+    def _validate_flow_regions(self, label: str, flow: InterRegionTransferConfig) -> None:
+        """Reject an inter-region flow with a side where nothing can be placed."""
+        accounts = self.simulation.accounts
+        for side, region, account_id in (
+            ("from", flow.from_region, flow.from_account_id),
+            ("to", flow.to_region, flow.to_account_id),
+        ):
+            placed = {a.regions[0] for a in accounts if account_id in (None, a.id)}
+            if region not in placed:
+                owner = "any account" if account_id is None else f"account {account_id}"
+                raise ValueError(
+                    f"{label} has {side}_region {region!r}, but {owner} places no resources "
+                    "there: an account's resources sit in the first region it declares "
+                    f"({', '.join(sorted(placed))})."
+                )
 
     @model_validator(mode="after")
     def validate_adjustments(self) -> ScenarioConfig:

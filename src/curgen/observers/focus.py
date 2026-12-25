@@ -147,6 +147,7 @@ from curgen.focus_metadata import (
     focus_unit,
 )
 from curgen.focus_names import charge_description, resource_display_name
+from curgen.focus_split import FocusSplitAllocator, HourWeight
 from curgen.hourly import (
     anchored_intervals,
     iter_day_aligned_windows,
@@ -168,6 +169,7 @@ from curgen.parallel import ordered_map, resolve_jobs
 from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, ParquetTarget, write_batches_many
 from curgen.scenario import ACCOUNT_TYPE_STANDALONE, normalize_focus_versions, resolve_accounts
 from curgen.schemas import SUPPORTED_FOCUS_VERSIONS, focus_schema
+from curgen.split_hosts import build_split_context
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -181,10 +183,10 @@ _FOCUS_OUTPUT_DIRNAME = FOCUS_DIRNAME
 #: FOCUS calls this the export name: it prefixes data files and manifests.
 _EXPORT_NAME = "curgen-focus"
 _FOCUS_README_FILENAME = "README.md"
-#: The spec version the renderer always builds first. Every populated column is
-#: in every supported version, so each requested version is projected from this
-#: one table; the older version is also the schema with the fewest columns.
-_RENDER_BASE_VERSION = SUPPORTED_FOCUS_VERSIONS[0]
+#: The spec version the renderer always builds first. Each requested version is
+#: projected from this one table, so it has to be the version with every column:
+#: ``AllocatedServiceName`` only exists from v1.5.
+_RENDER_BASE_VERSION = SUPPORTED_FOCUS_VERSIONS[-1]
 _DEFAULT_CURRENCY = "USD"
 _DEFAULT_CHARGE_CATEGORY = "Usage"
 _DEFAULT_CHARGE_FREQUENCY = "Usage-Based"
@@ -858,6 +860,9 @@ def _interval_usage_items(
 #: same trade-off CUR 2.0 measured -- see :mod:`curgen.observers.cur2`). It
 #: divides the row-group size, so the writer still emits full row groups.
 _RENDER_CHUNK_ROWS = DEFAULT_ROW_GROUP_SIZE // 4
+#: Longest window rendered at once when host charges are split. A split window's
+#: workloads are held while it renders, so a day bounds them, as in CUR 2.0.
+_SPLIT_WINDOW_WIDTH = timedelta(hours=24)
 #: Sorting by ``usage_start`` first lets :func:`curgen.hourly.iter_hourly_windows`
 #: emit each window independently and still concatenate into one globally
 #: ordered file. The remaining keys make the order total, so ``InvoiceDetailId``
@@ -1318,10 +1323,9 @@ def _strip_ai_model_properties(table: pa.Table) -> pa.Table:
 def _project_focus_table(table: pa.Table, version: str) -> pa.Table:
     """Project a rendered FOCUS table into one spec version's pinned schema.
 
-    Every column the renderer populates exists in every supported version, so a
-    version projection only has to select that version's columns in pinned
-    order and append typed nulls for columns it adds. The four Conditional
-    columns FOCUS v1.5 adds are therefore present and always null. FOCUS 1.4
+    The table is built with the newest version's columns, so a version projection
+    selects that version's columns in pinned order. FOCUS 1.4 therefore drops the
+    four Conditional columns v1.5 adds, ``AllocatedServiceName`` among them. FOCUS 1.4
     also strips the v1.5 AI model billing properties out of ``SkuPriceDetails``
     because it does not define them.
 
@@ -1364,7 +1368,9 @@ def _cast_to_schema(table: pa.Table, schema: pa.Schema) -> pa.Table:
     )
 
 
-def _roll_up_daily(table: pa.Table) -> pa.Table:
+def _roll_up_daily(
+    table: pa.Table, allocator: FocusSplitAllocator | None = None
+) -> Iterator[pa.Table]:
     """Roll one day-aligned window of rendered rows up to one row per UTC day.
 
     Every column that is not a cost or quantity is an identity attribute and
@@ -1379,17 +1385,23 @@ def _roll_up_daily(table: pa.Table) -> pa.Table:
     sort; the caller renumbers it across the whole billing period, because
     rolling rows up necessarily drops and reorders some of the hourly IDs.
 
+    With split cost allocation on, host charges are split after the rollup, by the
+    shares of the hours each rolled row merged. A host's hours with nothing
+    running on them stay in a row of their own, as they do at hourly granularity.
+
     Args:
         table: One day-aligned window's rows, built with the render base
             version's pinned schema.
+        allocator: The run's split cost allocator, or ``None``.
 
-    Returns:
-        The window's rows, one per distinct group and UTC day, ordered by
-        ``ChargePeriodStart``, then every non-additive column, then the original
-        detail ID. Same schema as ``table``.
+    Yields:
+        The window's rows, one per distinct group and UTC day (or that row's
+        allocated charges), ordered by ``ChargePeriodStart``, then every
+        non-additive column, then the original detail ID. Same schema as ``table``.
     """
     if table.num_rows == 0:
-        return table
+        yield table
+        return
     schema = table.schema
     frame = pl.from_arrow(table)
     assert isinstance(frame, pl.DataFrame)
@@ -1407,10 +1419,23 @@ def _roll_up_daily(table: pa.Table) -> pa.Table:
         __order=pl.col("InvoiceDetailId"),
         __day=pl.col("ChargePeriodStart").dt.truncate("1d"),
     )
+    group_key = [*grouped, "__day"]
+    split_columns: list[str] = []
+    split_aggregates: list[pl.Expr] = []
+    if allocator is not None:
+        tagged = _with_allocated_hours(tagged, rollable, allocator)
+        group_key.append("__split")
+        split_columns = ["__hours"]
+        split_aggregates = [
+            pl.struct("ChargePeriodStart", "PricingQuantity")
+            .filter(pl.col("__split"))
+            .alias("__hours")
+        ]
     rolled = (
         tagged.filter(rollable)
-        .group_by([*grouped, "__day"])
+        .group_by(group_key)
         .agg(
+            *split_aggregates,
             # Already exact: these columns are ``decimal128(20, 10)`` in the
             # pinned schema, so Polars adds them as integers and the order
             # cannot matter. No ``exact_sum`` needed here (see
@@ -1433,12 +1458,63 @@ def _roll_up_daily(table: pa.Table) -> pa.Table:
         how="diagonal_relaxed",
     )
     assert isinstance(combined, pl.DataFrame)
-    ordered = combined.select([*schema.names, "__order"]).sort(
+    ordered = combined.select([*schema.names, "__order", *split_columns]).sort(
         ["ChargePeriodStart", *grouped, "__order"],
         nulls_last=False,
         maintain_order=True,
     )
-    return _cast_to_schema(ordered.select(schema.names).to_arrow(), schema)
+    result = _cast_to_schema(ordered.select(schema.names).to_arrow(), schema)
+    if allocator is None:
+        yield result
+        return
+    hours: list[list[HourWeight] | None] = [
+        [(hour["ChargePeriodStart"], hour["PricingQuantity"]) for hour in merged]
+        if merged
+        else None
+        for merged in ordered["__hours"].to_list()
+    ]
+    yield from allocator.expand(result, hours)
+
+
+def _with_allocated_hours(
+    frame: pl.DataFrame, rollable: pl.Expr, allocator: FocusSplitAllocator
+) -> pl.DataFrame:
+    """Add ``__split``: whether an hourly row is a host charge that gets split.
+
+    Args:
+        frame: One window's hourly rows.
+        rollable: The expression selecting rows a daily rollup merges.
+        allocator: The run's split cost allocator.
+
+    Returns:
+        ``frame`` with a non-null boolean ``__split`` column.
+    """
+    host_charge = (
+        rollable
+        & (pl.col("ChargeCategory") == _CHARGE_CATEGORY_USAGE)
+        & pl.col("ResourceId").is_in(list(allocator.host_ids))
+    ).fill_null(value=False)
+    keys = ["ResourceId", "ChargePeriodStart"]
+    host_hours = (
+        frame.filter(host_charge).select(keys).unique().sort(["ChargePeriodStart", "ResourceId"])
+    )
+    host_hours = host_hours.with_columns(
+        __has_workload=pl.Series(
+            [allocator.is_allocated(name, hour) for name, hour in host_hours.iter_rows()],
+            dtype=pl.Boolean,
+        )
+    )
+    return (
+        frame.join(host_hours, on=keys, how="left", maintain_order="left")
+        .with_columns(__split=host_charge & pl.col("__has_workload").fill_null(value=False))
+        .drop("__has_workload")
+    )
+
+
+def _split_tables(tables: Iterable[pa.Table], allocator: FocusSplitAllocator) -> Iterator[pa.Table]:
+    """Split the host charges of a stream of hourly tables."""
+    for table in tables:
+        yield from allocator.expand(table)
 
 
 def _renumber_invoice_details(tables: Iterable[pa.Table], invoice_id: str) -> Iterator[pa.Table]:
@@ -1577,6 +1653,33 @@ price, and every cost metric (`BilledCost`, `EffectiveCost`, `ListCost`,
 period.
 """
 
+_FOCUS_SPLIT_README = """
+## Split cost allocation
+
+This run splits container host charges. An EKS node group's charge, or that of an
+EC2 instance running ECS tasks, is replaced by one row per pod or task plus one row
+for the capacity nobody used:
+
+- `ResourceId` is still the host, and every other dimension and unit price is the
+  host charge's own. `AllocatedResourceId` is the pod or task, and is null on the
+  unused-capacity row.
+- Costs and quantities are divided, so summing the rows of one host charge gives
+  exactly the charge without allocation. Totals are unaffected.
+- `AllocatedMethodDetails` holds the share of each row. The shares of one host
+  charge add up to 1.
+
+The `Allocated*` columns are null on every other row, including a host hour in which
+no task ran. The pods and tasks are synthesized, not simulated. The method behind
+`AllocatedMethodId` is documented in CURGen's output format specification.
+"""
+
+#: What the caveats above say is out of scope, corrected for a run that splits host
+#: charges. Applied after the adjustment rewrites, which shorten the same list.
+_SPLIT_CAVEAT_REWRITES: tuple[tuple[str, str], ...] = (
+    (": capacity reservations, and split cost allocation.", ": capacity reservations."),
+    ("capacity reservations, and split cost allocation.", "and capacity reservations."),
+)
+
 #: Sentences in the caveats above that stop being true once a run declares
 #: credits, refunds or tax, each with its replacement. A run without them keeps
 #: the templates verbatim.
@@ -1602,6 +1705,7 @@ def write_focus_thinness_readme(
     has_adjustments: bool = False,
     has_discount: bool = False,
     discounts_marketplace: bool = False,
+    has_split_charges: bool = False,
 ) -> Path:
     """Write the FOCUS caveat statement alongside the FOCUS output.
 
@@ -1615,7 +1719,8 @@ def write_focus_thinness_readme(
     with AWS Marketplace subscriptions gets a Marketplace section appended to
     whichever statement applies. A run that declares credits, refunds or tax gets
     a final section describing the adjustment rows, and the statement's sentences
-    that only hold without them are rewritten. The caveat names every
+    that only hold without them are rewritten; so are those of a run that splits
+    container host charges. The caveat names every
     spec version written, so a reader knows what the neighbouring Parquet files
     contain.
 
@@ -1629,6 +1734,7 @@ def write_focus_thinness_readme(
             least one rate.
         discounts_marketplace: Whether that discount also covers Marketplace
             charges (``discount.include_marketplace``).
+        has_split_charges: Whether the run splits container host charges.
 
     Returns:
         The path of the written README file.
@@ -1652,6 +1758,10 @@ def write_focus_thinness_readme(
         for stale, current in _ADJUSTMENT_CAVEAT_REWRITES:
             text = text.replace(stale, current)
         text += _FOCUS_ADJUSTMENTS_README
+    if has_split_charges:
+        for stale, current in _SPLIT_CAVEAT_REWRITES:
+            text = text.replace(stale, current)
+        text += _FOCUS_SPLIT_README
     path.write_text(text, encoding="utf-8")
     return path
 
@@ -2900,6 +3010,11 @@ class FocusObserver(Observer):
     from the same expanded ledger, so adding a version adds files but never a
     second allocator or render pass.
 
+    With ``output.split_cost_allocation`` on, each container host charge is
+    replaced by its per-pod or per-task charges (see :mod:`curgen.focus_split`)
+    as the period's tables stream past. Off, or with no container host in the
+    run, that code never runs.
+
     Declared credits, refunds and tax are rendered as ``Credit``,
     ``Adjustment`` and ``Tax`` rows after each period's other rows, computed by
     the shared function in :mod:`curgen.adjustments` from the same base costs
@@ -2979,6 +3094,7 @@ class FocusObserver(Observer):
             )
         self.granularity: str = requested_granularity
         self._seed = scenario.seed
+        self._split_cost_allocation = scenario.output.split_cost_allocation
         sim_start = _ensure_utc(scenario.simulation.start_date)
         sim_end = sim_start + timedelta(hours=scenario.simulation.duration_hours)
         self._sim_start = sim_start
@@ -3118,6 +3234,9 @@ class FocusObserver(Observer):
         accumulator: BaseCostAccumulator | None = (
             None if self._adjustments.is_empty else BaseCostAccumulator()
         )
+        allocator = self._build_split_allocator(intervals, anchored)
+        if allocator is not None:
+            width = min(width, _SPLIT_WINDOW_WIDTH)
         if accumulator is not None:
             validate_refund_resources(self._adjustments, _billed_resources(anchored))
 
@@ -3131,6 +3250,7 @@ class FocusObserver(Observer):
                         tags_by_interval=tags_by_interval,
                         resources=resources_by_interval,
                         accumulator=accumulator,
+                        allocator=allocator,
                     )
                 else:
                     windows = iter_hourly_windows(
@@ -3154,8 +3274,13 @@ class FocusObserver(Observer):
                         discount=self._discount,
                         jobs=self._jobs,
                     )
+                    if allocator is not None:
+                        tables = _split_tables(tables, allocator)
                 self._write_period(
-                    period, self._period_tables(period, tables, accumulator=accumulator)
+                    period,
+                    self._period_tables(
+                        period, tables, accumulator=accumulator, renumber=allocator is not None
+                    ),
                 )
 
             write_focus_thinness_readme(
@@ -3165,6 +3290,7 @@ class FocusObserver(Observer):
                 has_adjustments=not self._adjustments.is_empty,
                 has_discount=self._discount is not None,
                 discounts_marketplace=bool(self._discount and self._discount.include_marketplace),
+                has_split_charges=allocator is not None,
             )
             return
 
@@ -3178,8 +3304,14 @@ class FocusObserver(Observer):
                 tags_by_interval=tags_by_interval,
                 resources=resources_by_interval,
                 accumulator=accumulator,
+                allocator=allocator,
             )
-            self._write_period(period, self._period_tables(period, tables, accumulator=accumulator))
+            self._write_period(
+                period,
+                self._period_tables(
+                    period, tables, accumulator=accumulator, renumber=allocator is not None
+                ),
+            )
 
         write_focus_thinness_readme(
             self.output_dir / _FOCUS_OUTPUT_DIRNAME,
@@ -3189,6 +3321,45 @@ class FocusObserver(Observer):
             has_adjustments=not self._adjustments.is_empty,
             has_discount=self._discount is not None,
             discounts_marketplace=bool(self._discount and self._discount.include_marketplace),
+            has_split_charges=allocator is not None,
+        )
+
+    def _build_split_allocator(
+        self, intervals: Sequence[BillingInterval], anchored: pl.DataFrame
+    ) -> FocusSplitAllocator | None:
+        """Build the run's split cost allocator, if there is anything to split.
+
+        An EC2 instance is a host only while it bills: CUR 2.0 finds its hosts in
+        the rendered rows, so an interval that renders none must not take tasks
+        here either. EC2-launch ECS services bill nothing themselves and are kept.
+
+        Args:
+            intervals: The billable intervals, in ``interval_idx`` order.
+            anchored: Those intervals' line items that bill at least one hour.
+
+        Returns:
+            The allocator, or ``None`` when ``output.split_cost_allocation`` is off
+            or the run has no container host.
+        """
+        if not self._split_cost_allocation:
+            return None
+        billed = set(anchored["interval_idx"].to_list())
+        context = build_split_context(
+            [
+                interval
+                for idx, interval in enumerate(intervals)
+                if interval.resource_type != "ec2" or idx in billed
+            ],
+            self._sim_start,
+        )
+        if not context.has_hosts:
+            return None
+        return FocusSplitAllocator(
+            context,
+            self._seed,
+            additive_columns=sorted(_ADDITIVE_COLUMNS),
+            daily=self.granularity == "daily",
+            max_rows=_RENDER_CHUNK_ROWS,
         )
 
     def _period_tables(
@@ -3197,13 +3368,15 @@ class FocusObserver(Observer):
         tables: Iterable[pa.Table],
         *,
         accumulator: BaseCostAccumulator | None = None,
+        renumber: bool = False,
     ) -> Iterator[pa.Table]:
         """Finish a period's table stream for the configured granularity.
 
         The hourly renderer already assigns ``InvoiceDetailId`` as it builds
         each block, so its stream passes through untouched. A daily stream has
         been rolled up (which merges and reorders rows), so its IDs are
-        reassigned here, in one pass, in row order.
+        reassigned here, in one pass, in row order. So are those of a run with
+        split host charges, whose allocated rows are extra rows.
 
         Adjustment rows are appended after the period's usage, commitment and
         Marketplace rows. They are already one row per period (or per refund
@@ -3216,6 +3389,7 @@ class FocusObserver(Observer):
                 adjustment rows.
             accumulator: The run's adjustment accumulator, when the scenario
                 declares adjustments.
+            renumber: Whether to reassign the IDs at hourly granularity too.
 
         Returns:
             The stream :meth:`_write_period` should write.
@@ -3228,7 +3402,7 @@ class FocusObserver(Observer):
         stream: Iterable[pa.Table] = with_marketplace
         if accumulator is not None:
             stream = self._with_adjustment_rows(period, with_marketplace, accumulator)
-        if self.granularity != "daily":
+        if self.granularity != "daily" and not renumber:
             return iter(stream)
         return _renumber_invoice_details(stream, self.invoice_id(period[0]))
 
@@ -3321,6 +3495,7 @@ class FocusObserver(Observer):
         tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
         resources: Mapping[int, Resource],
         accumulator: BaseCostAccumulator | None = None,
+        allocator: FocusSplitAllocator | None = None,
     ) -> Iterator[pa.Table]:
         """Render one period's on-demand usage as one rolled-up table per day window.
 
@@ -3336,9 +3511,12 @@ class FocusObserver(Observer):
             width: Preferred window width.
             tags_by_interval: Tags in force for each interval.
             resources: The resource behind each interval, for display names.
+            accumulator: The run's adjustment accumulator, if any.
+            allocator: The run's split cost allocator, if any.
 
         Yields:
-            One rolled-up table per non-empty day-aligned window.
+            One rolled-up table per non-empty day-aligned window, or several when
+            split host charges make it large.
         """
         invoice_id = self.invoice_id(period[0])
         for window_start, window_end in iter_day_aligned_windows(period[0], period[1], width):
@@ -3366,7 +3544,7 @@ class FocusObserver(Observer):
                 )
             )
             if chunk is not None:
-                yield _roll_up_daily(chunk)
+                yield from _roll_up_daily(chunk, allocator)
 
     def _with_marketplace_rows(
         self,
@@ -3414,7 +3592,7 @@ class FocusObserver(Observer):
                     for charge in marketplace_charges(self._marketplace, window_start, window_end)
                 ]
                 if rows:
-                    yield _roll_up_daily(
+                    yield from _roll_up_daily(
                         _build_commitment_focus_table(
                             rows,
                             billing_period=period,
@@ -3473,6 +3651,7 @@ class FocusObserver(Observer):
         tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
         resources: Mapping[int, Resource],
         accumulator: BaseCostAccumulator | None = None,
+        allocator: FocusSplitAllocator | None = None,
     ) -> Iterator[pa.Table]:
         """Allocate one billing period's hours and yield its FOCUS tables.
 
@@ -3494,6 +3673,8 @@ class FocusObserver(Observer):
             context: Per-run commitment rendering state.
             tags_by_interval: Tags in force for each interval.
             resources: The resource behind each interval, for display names.
+            accumulator: The run's adjustment accumulator, if any.
+            allocator: The run's split cost allocator, if any.
 
         Yields:
             One table per non-empty window (rolled up when daily), then the
@@ -3547,7 +3728,12 @@ class FocusObserver(Observer):
                     row_offset=row_offset,
                 )
                 row_offset += table.num_rows
-                yield _roll_up_daily(table) if daily else table
+                if daily:
+                    yield from _roll_up_daily(table, allocator)
+                elif allocator is not None:
+                    yield from allocator.expand(table)
+                else:
+                    yield table
 
         fees = ri_accumulator.finalize()
         if accumulator is not None:

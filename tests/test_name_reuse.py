@@ -469,14 +469,19 @@ def test_savings_plan_covers_each_lifetime_with_its_own_usage(
     assert names == {"again"}
 
 
-def test_split_cost_tasks_are_not_shared_between_lifetimes(run: Callable[..., _Output]) -> None:
+def _split_cost_run(run: Callable[..., _Output]) -> _Output:
+    """Run a re-created EC2-launch ECS service on one split-cost host."""
     events = _cycle(
         "ecs_services",
         {"cluster_name": "web", "service_name": "again", "launch_type": "EC2"},
         ({}, {}),
     )
     host = {"service": "ec2", "instance_type": "m5.xlarge", "tags": {"ecs-cluster": "web"}}
-    output = run(_config(events, baseline={"resources": [host]}), "--split-cost-allocation")
+    return run(_config(events, baseline={"resources": [host]}), "--split-cost-allocation")
+
+
+def test_split_cost_tasks_are_not_shared_between_lifetimes(run: Callable[..., _Output]) -> None:
+    output = _split_cost_run(run)
 
     tasks: dict[bool, set[str]] = {True: set(), False: set()}
     for row in output.cur:
@@ -486,6 +491,46 @@ def test_split_cost_tasks_are_not_shared_between_lifetimes(run: Callable[..., _O
     assert tasks[True]
     assert tasks[False]
     assert not tasks[True] & tasks[False]
+
+
+def test_focus_split_tasks_are_not_shared_between_lifetimes(run: Callable[..., _Output]) -> None:
+    """The FOCUS split names the same tasks as CUR 2.0, so none outlives its service."""
+    output = _split_cost_run(run)
+
+    split = [row for row in output.focus if row["AllocatedResourceId"]]
+    tasks: dict[bool, set[str]] = {True: set(), False: set()}
+    for row in split:
+        tasks[_hour(row["ChargePeriodStart"]) <= DELETE_1].add(row["AllocatedResourceId"])
+    assert tasks[True]
+    assert tasks[False]
+    assert not tasks[True] & tasks[False]
+    assert tasks[True] | tasks[False] == {
+        row["line_item_resource_id"]
+        for row in output.cur
+        if row["split_line_item_parent_resource_id"]
+    }
+
+
+def test_extended_support_is_recorded_per_lifetime(run: Callable[..., _Output]) -> None:
+    variants = (
+        {"kubernetes_version": "1.29", "extended_support": True},
+        {"kubernetes_version": "1.30", "extended_support": True},
+    )
+    output = run(_config(_cycle("eks_clusters", {"cluster_name": "again"}, variants)))
+
+    aws_id = _ARN.format("eks") + "cluster/again"
+    records = output.events(aws_id, "extended_support")
+    assert [record["engine_version"] for record in records] == ["1.29", "1.30"]
+    billed = [
+        row for row in output.cur_rows(aws_id) if "extendedSupport" in row["line_item_usage_type"]
+    ]
+    for record, owner_hours in zip(
+        records, (range(DELETE_1 + 1), range(CREATE_2, END)), strict=True
+    ):
+        rows = [r for r in billed if _hour(r["line_item_usage_start_date"]) in owner_hours]
+        assert rows
+        assert record["hours"] == len(rows)
+        assert record["cost"] == pytest.approx(sum(r["line_item_unblended_cost"] for r in rows))
 
 
 def test_tag_truth_describes_each_lifetime(run: Callable[..., _Output]) -> None:
@@ -501,8 +546,8 @@ def test_tag_truth_describes_each_lifetime(run: Callable[..., _Output]) -> None:
         ("arn:aws:s3:::again-not", None),
     ]
     assert [e.get("created_at") for e in entries] == [
-        (START + timedelta(hours=CREATE_1)).isoformat(),
-        (START + timedelta(hours=CREATE_2)).isoformat(),
+        (START + timedelta(hours=CREATE_1)).isoformat().replace("+00:00", "Z"),
+        (START + timedelta(hours=CREATE_2)).isoformat().replace("+00:00", "Z"),
         None,
     ]
 

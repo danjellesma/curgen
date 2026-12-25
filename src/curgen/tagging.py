@@ -30,6 +30,8 @@ from typing import TYPE_CHECKING, Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from curgen.timestamps import format_utc
+
 if TYPE_CHECKING:
     from curgen.models import Resource
     from curgen.scenario import ScenarioConfig, SimulationConfig
@@ -502,7 +504,7 @@ class TaggingProjector:
                 "value_cases": dict(sorted(projection.value_cases.items())),
             },
             "activation": {
-                key: self.activation_timestamp(key).isoformat()
+                key: format_utc(self.activation_timestamp(key))
                 for key in sorted(self.policy.activation_days)
             },
         }
@@ -524,7 +526,7 @@ class TaggingProjector:
         for resource in ordered:
             entry = self.tag_truth_entry(resource)
             if resource.aws_id in reused_ids:
-                entry["created_at"] = resource.created_at.isoformat()
+                entry["created_at"] = format_utc(resource.created_at)
             entries.append(entry)
         return {
             "schema_version": 1,

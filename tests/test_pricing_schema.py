@@ -114,7 +114,7 @@ ROOT_LOOKUPS = _root_lookups()
 def _resolves(node: dict[str, Any], segments: tuple[str | None, ...], *, leaf: bool) -> bool:
     """Whether ``segments`` is a path the schema declares under ``node``."""
     if not segments:
-        return not leaf or node.get("type") in ("number", "integer")
+        return not leaf or node.get("type") in ("number", "integer", "array")
     head, rest = segments[0], segments[1:]
     if head is VAR:
         candidates = [
@@ -221,6 +221,17 @@ def test_every_global_schema_leaf_is_read_by_the_loader() -> None:
         f"global: schema asks exporters for keys PricingLoader never reads: {unread}. "
         "Remove them, or mark the subtree x-planned if CURGen will read it soon."
     )
+
+
+def test_every_data_transfer_schema_leaf_is_read_by_the_loader() -> None:
+    block = import_pricing.resolve(SCHEMA["properties"]["data_transfer"], SCHEMA)
+    reads = [segments[1:] for _, segments in ROOT_LOOKUPS if segments[0] == "data_transfer"]
+    unread = [
+        leaf
+        for leaf in _schema_leaves(block, ())
+        if not any(_matches(lookup, leaf) for lookup in reads)
+    ]
+    assert unread == []
 
 
 @pytest.mark.parametrize("service", SERVICES)

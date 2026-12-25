@@ -6,11 +6,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+**Output format change (spec 3.32):** every timestamp in `manifest.json` and ground truth now ends
+in `Z`, for example `2024-01-15T12:00:00Z`. Code that compares these strings, or compares the
+parsed values with time-zone-naive datetimes, needs updating. DuckDB's `read_json_auto` now types
+them as `TIMESTAMP WITH TIME ZONE`, so run `SET TimeZone='UTC'`. CUR 2.0, FOCUS and all values are
+unchanged, and `curgen score` still reads older runs. The rule for inputs and outputs is in
+[Timestamp Formats](docs/OUTPUT_FORMAT_SPEC.md#timestamp-formats). (#58)
+
+A scenario time with an offset is now converted to UTC at load, so its UTC days drive schedules and
+file names. A credit or refund date written as a time with an offset uses the UTC day and is
+rejected unless that is midnight; before, the offset was dropped.
+
 Bug fixes that correct wrong bills. **Output changes** for scenarios that hit one of these cases,
-including some shipped presets; prices and schemas are unchanged.
+including some shipped presets; existing prices and output schemas are unchanged.
 
 ### Added
 
+- **Inter-region data transfer.** A scenario can declare `traffic.inter_region` flows between two
+  regions. The sending region bills `<SRC>-<DST>-AWS-Out-Bytes` at AWS's rate for that pair (for
+  example $0.01/GB between us-east-1 and us-east-2, $0.02/GB from us-east-1 to most others) and the
+  receiving region gets the matching `<DST>-<SRC>-AWS-In-Bytes` row at $0. CUR 2.0 and FOCUS name both
+  regions, and ground truth records the GB and cost of each side. The new
+  `teaching/inter_region_traffic.yaml` shows three pair rates. Rates for all 36 regions come from the
+  AWSDataTransfer offer of 2026-12-10 and add 7 KB to the pricing snapshot (schema 2.6.0). Output of
+  existing scenarios is unchanged. (#64)
+- **Ground truth records Extended Support.** Each resource billed for RDS or EKS Extended Support
+  gets one `extended_support` record per billing period, with the engine version, support year,
+  vCPUs, hours and list-price cost of the surcharge lines. The new
+  `scenarios/teaching/extended_support.yaml` shows them beside standard-support peers. Runs with no
+  Extended Support charge are unchanged. (#63)
 - **Amazon Bedrock FOCUS rows follow FOCUS 1.5 AI model billing.** Token rows bill per
   `1000000 Tokens` with exact per-million unit prices while still reporting raw `Tokens` in
   `ConsumedQuantity`; `SkuPriceDetails` gains `TokenDirection`, `TokenCacheAction`,
@@ -26,8 +50,16 @@ including some shipped presets; prices and schemas are unchanged.
   a recurring pattern. Both resources report the same ID, and each keeps its own tags, settings,
   cost and ground truth history. (#138)
 
+- **FOCUS carries split cost allocation.** With `--split-cost-allocation` (or
+  `output.split_cost_allocation: true`), each EKS node group and ECS-on-EC2 host charge is replaced by
+  one row per pod or task plus one for unused capacity, with the `Allocated*` columns filled. The
+  shares are the ones CUR 2.0 reports, and FOCUS totals do not change. Output is unchanged with the
+  option off. The `kubernetes` preset has it on, so its FOCUS output has more rows. (#55)
+
 ### Fixed
 
+- **Inter-AZ transfer rows keep their `product_from_*` and `product_to_*` columns when a scenario has
+  commitments.** They were null in any run with a Reserved Instance or Savings Plan. Costs were right.
 - **Bedrock cache tokens with no cache price are reported as a pricing fallback.** They are still
   not billed, but the run summary now shows them and `--strict` catches them.
 - **FOCUS no longer labels Bedrock input tokens as output tokens** in scenarios with commitments,

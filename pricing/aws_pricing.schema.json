@@ -145,12 +145,12 @@
     },
     "service_list": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z0-9]+$"}},
     "key_globs": {
-      "description": "Dotted key paths service.region.path, matched with fnmatch: * matches any run of characters, dots included, because instance and class names contain dots. The region may be *; the path must start with a literal character, so a glob can never cover a whole region block. Examples: s3.*.storage.DEEP_ARCHIVE, rds.*.sqlserver-ee.db.m7i.*",
+      "description": "Dotted key paths service.region.path, matched with fnmatch: * matches any run of characters, dots included, because instance and class names contain dots. The region may be *; the path must start with a literal character, so a glob can never cover a whole region block. Examples: s3.*.storage.DEEP_ARCHIVE, rds.*.sqlserver-ee.db.m7i.*. An inter-region pair with no rate is data_transfer.inter_region_per_gb.<source>.<destination>",
       "type": "array",
       "uniqueItems": true,
       "items": {
         "type": "string",
-        "pattern": "^[a-z0-9]+\\.([a-z0-9-]+|\\*)\\.[A-Za-z0-9_-][A-Za-z0-9_*.-]*$"
+        "pattern": "^[a-z0-9_]+\\.([a-z0-9_-]+|\\*)\\.[A-Za-z0-9_-][A-Za-z0-9_*.-]*$"
       }
     },
     "derived_globs": {
@@ -159,7 +159,7 @@
       "uniqueItems": true,
       "items": {
         "type": "string",
-        "pattern": "^[a-z0-9_]+\\.([a-z0-9-]+|\\*)\\.([A-Za-z0-9_-][A-Za-z0-9_*.-]*|\\*)(\\.[A-Za-z0-9_*-]+)*$"
+        "pattern": "^[a-z0-9_]+\\.([a-z0-9_-]+|\\*)\\.([A-Za-z0-9_-][A-Za-z0-9_*.-]*|\\*)(\\.[A-Za-z0-9_*-]+)*$"
       }
     },
 
@@ -296,11 +296,37 @@
     },
     "data_transfer": {
       "type": "object",
-      "description": "Top-level, beside services and not per region: AWS's regional data-transfer rate. AWS charges the same per-GB rate in each direction between Availability Zones of one region, with no volume tiers, so one value covers every standard region.",
+      "description": "Top-level, beside services and not per region: AWS's data-transfer rates between Availability Zones and between regions. AWS charges the same per-GB rate in each direction between Availability Zones of one region, with no volume tiers, so one value covers every standard region. Transfer between regions has no volume tiers either, but its rate depends on the pair; only the sending region is charged.",
       "additionalProperties": false,
       "required": ["regional_per_gb"],
       "properties": {
-        "regional_per_gb": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB transferred between Availability Zones, each direction"}
+        "regional_per_gb": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB transferred between Availability Zones, each direction"},
+        "inter_region_per_gb": {
+          "type": "object",
+          "description": "Map of source region to its outbound rates. A destination costs its entry in exceptions, else default, unless unpriced lists it: AWS publishes no rate for that pair, so it falls back to default with a diagnostic. A destination that is not itself a key of this map is unknown and falls back too.",
+          "propertyNames": {"pattern": "^[a-z]{2}(-gov)?-[a-z]+-[0-9]$"},
+          "additionalProperties": {"$ref": "#/$defs/inter_region_source"}
+        }
+      }
+    },
+    "inter_region_source": {
+      "type": "object",
+      "x-required": ["default"],
+      "required": ["default"],
+      "additionalProperties": false,
+      "properties": {
+        "default": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB sent from this region to another; the most common rate over all destinations"},
+        "exceptions": {
+          "type": "object",
+          "propertyNames": {"pattern": "^[a-z]{2}(-gov)?-[a-z]+-[0-9]$"},
+          "additionalProperties": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB sent to this destination region, where it differs from default"}
+        },
+        "unpriced": {
+          "description": "Destination regions AWS publishes no rate for. Each pair is also listed in provenance.omitted.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type": "string"}
+        }
       }
     },
     "platform_premiums": {

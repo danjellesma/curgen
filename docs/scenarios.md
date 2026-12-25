@@ -37,7 +37,7 @@ running them, changing a run from the command line, and the most common edits.
 | `demand` | no | A realistic demand curve on every non-EC2 service's metered usage (see below) |
 | `support` | no | An AWS Support plan fee billed monthly on AWS charges (see below) |
 | `tagging_policy` | no | Deterministic, messy projection of canonical resource tags, plus tag ground truth (see below) |
-| `traffic` | no | Declared inter-AZ data transfer flows (see below) |
+| `traffic` | no | Declared [inter-AZ](#inter-az-data-transfer) and [inter-region](#inter-region-data-transfer) data transfer flows |
 | `output` | no | Only `ground_truth_enabled` affects anything (see below) |
 | `scenario_name` | no | Used for the run directory name and the output banner |
 | `version` | no | Free-form |
@@ -56,6 +56,9 @@ the reserved `growth_curve` and `tech_mix` sections. See [baseline](#baseline) a
 ---
 
 ## `simulation`
+
+All scenario times and dates are UTC. See
+[Timestamp Formats](OUTPUT_FORMAT_SPEC.md#timestamp-formats) for how offsets are handled.
 
 ```yaml
 simulation:
@@ -261,8 +264,8 @@ distinct destination zone contributes one representative resource, and the hourl
 equally across the pairs whose zones differ; pairs within one zone carry no traffic. Every differing
 pair is billed in **both** directions at AWS's regional data-transfer rate, as `AmazonEC2`
 `DataTransfer-Regional-Bytes` usage. The sender row's `line_item_availability_zone` is the source
-zone and the receiver row's is the destination zone, and those are the only rows that populate the
-six `product_from_*` / `product_to_*` columns. In the example above, four web instances in
+zone and the receiver row's is the destination zone, and both rows fill the six `product_from_*` /
+`product_to_*` columns. In the example above, four web instances in
 `us-east-1a` and two databases in `us-east-1b` make one differing pair, so the flow bills 10 GB out
 and 10 GB back per hour.
 
@@ -275,6 +278,45 @@ pairs — so `gb_per_hour` is the rate the pattern modulates, not a fixed transf
 
 How these rows look column by column is in the [Output Format Spec](OUTPUT_FORMAT_SPEC.md), and
 which columns are in scope in the [schema reference](reference/schema.md).
+
+### Inter-region data transfer
+
+Traffic between two regions is declared under `traffic.inter_region`. It takes the same selectors,
+volume, window and `pattern` as an inter-AZ flow, plus the two regions:
+
+```yaml
+traffic:
+  inter_region:
+    - name: dr-replication            # optional; unique across both kinds of flow
+      from_region: us-east-1          # sends the traffic, and pays for it
+      to_region: us-east-2
+      from_selector: "tag:role=primary-db"
+      to_selector: "tag:role=replica-db"
+      from_account_id: "111122223333" # optional account filter, one per side
+      to_account_id: "222233334444"
+      gb_per_hour: 10.0
+```
+
+**Each side is usually its own account.** An account's resources all sit in the first region it
+declares, so the scenario needs an account in each region. A region that is unknown, the same on both
+sides, or never used by the accounts is an error when the scenario loads.
+
+**Each flow bills two rows an hour, and only one costs money.** The source region gets
+`USE1-USE2-AWS-Out-Bytes` at AWS's rate for the pair; the destination region gets
+`USE2-USE1-AWS-In-Bytes` for the same GB at $0. Each row takes its account, tags and Availability Zone
+from the lowest resource ID its selector matches in that region. The volume is never split across
+zones, because zones do not change the price.
+
+**The rate depends on the pair.** Most source regions charge one rate for most destinations, with
+exceptions such as `us-east-1` to `us-east-2` at half the usual rate; the
+[pricing reference](reference/pricing.md#data-transfer) lists them all. AWS publishes no rate for two
+pairs, from `ap-southeast-3` to `ap-northeast-3` and to `sa-east-1`. Those bill the source region's
+usual rate and count as a pricing fallback, so `--strict` catches them.
+
+**Selectors match the same zonal products, and bind at `start_hour`.** A side that selects nothing
+skips the flow with a `zero_match_events` diagnostic whose action is `inter_region_traffic`.
+[`scenarios/teaching/inter_region_traffic.yaml`](https://github.com/danjellesma/curgen/blob/main/scenarios/teaching/inter_region_traffic.yaml)
+is a complete example.
 
 ### The hour offset
 
@@ -990,7 +1032,8 @@ the manifest's `expected_cost_changes`.
 
 `cadence.profile: business` replaces the business-hours step with a smooth, hourly-resolution,
 time-zone-aware curve. Each UTC hour is evaluated at its midpoint converted into the cadence time
-zone, so daylight-saving changes follow the local wall clock:
+zone, so daylight-saving changes follow the local wall clock. The zone affects only when usage
+happens; [all output stays UTC](OUTPUT_FORMAT_SPEC.md#timestamp-formats):
 
 - During local `hours` the hours factor is `1.0`; outside it is `off_hours_factor`.
 - `ramp_hours` eases between the two with a cosine curve over the hours before open and after
@@ -1042,6 +1085,21 @@ a schedule, for example a lower `off_hours_factor`. EC2 is different: `launch_in
 `terminate_instances` patterns are instance on/off automation in UTC wall-clock time that the
 demand process never varies, so because the curve does not move EC2, those schedules may be
 offset from the demand hours.
+
+## Extended Support
+
+RDS (MySQL and PostgreSQL only) and EKS can bill an Extended Support surcharge. CURGen holds no
+support calendar, so it is off until a scenario turns it on: set `extended_support: true` on a
+create event or an RDS baseline resource, and for RDS pick the pricing year with
+`extended_support_tier` (`yr1_yr2`, the default, or `yr3`). The `update_rds_extended_support` and
+`update_eks_cluster_extended_support` actions change either one later in a run.
+
+The surcharge is its own line beside the usual ones: RDS bills it per vCPU-hour, doubled for
+Multi-AZ, and stops it while the instance is stopped; EKS adds it per cluster-hour on top of the
+standard cluster hour. Ground truth summarises it in
+[`extended_support` records](OUTPUT_FORMAT_SPEC.md#2-ground-truth).
+`teaching/extended_support.yaml` is the worked example. ElastiCache and OpenSearch Extended Support
+are not modelled.
 
 ## `support`
 
@@ -1213,7 +1271,8 @@ output:
   container hosts: one zero-cost `AmazonEKS` row per pod per vCPU and GB hour on an EKS node
   group, and one zero-cost `AmazonECS` row per task per vCPU and GB hour on an EC2 instance whose
   `ecs-cluster` tag names a cluster running an EC2-launch service. The `split_line_item_*` columns
-  are filled on those rows and stay null everywhere else. Costs, ground truth and FOCUS output are
+  are filled on those rows and stay null everywhere else. FOCUS output replaces each host charge with
+  one row per pod or task, plus one for unused capacity. Costs and ground truth are
   unchanged; `--split-cost-allocation` turns it on for a run and `--no-split-cost-allocation`
   forces it off.
 - **`cur.restated_bill`** (opt-in; `enabled` defaults to `false`) — replay each billing period as
@@ -1301,11 +1360,14 @@ not examples.
 | `teaching/multi_account_simple.yaml` | Several accounts in one bill |
 | `teaching/consolidated_billing.yaml` | Payer/member hierarchy, 1 payer and 3 members |
 | `teaching/multi_region.yaml` | Two regions at their different real published rates |
+| `teaching/inter_az_traffic.yaml` | A traffic flow between two Availability Zones, billed on both sides |
+| `teaching/inter_region_traffic.yaml` | Three flows between regions at three different pair rates, charged to the sending side only |
 | `teaching/reserved_instances.yaml` | Regional and zonal EC2 RIs, an upfront `Fee`, monthly `RIFee`, and expiry |
 | `teaching/savings_plans.yaml` | EC2 Instance and Compute SPs, covered/negation pairs, a finite hourly commitment |
 | `teaching/consolidated_commitments.yaml` | RI and SP sharing across a payer hierarchy |
 | `teaching/marketplace.yaml` | Hourly and monthly AWS Marketplace subscriptions that a Savings Plan never covers, across a month boundary |
 | `teaching/billing_adjustments.yaml` | Two credits (filtered, expiring, carried across a month), a refund, and AWS plus Marketplace tax |
+| `teaching/extended_support.yaml` | RDS MySQL 5.7 and PostgreSQL 11 and an EKS cluster on Extended Support beside standard-support peers, across a month boundary |
 | `teaching/edp_discount.yaml` | An EDP discount with a per-service override, applied to usage and a Savings Plan fee but not to Marketplace |
 | `teaching/spot_instances.yaml` | On-demand baseline with a Savings Plan, a Spot fleet with daily price variation, and an interruption plus replacement launch |
 | `teaching/commitment_anomalies.yaml` | Three labelled commitment anomalies: RI expiry, underutilised RI after rightsizing, instance-family drift missing an EC2 Instance SP |

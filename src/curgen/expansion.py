@@ -24,7 +24,12 @@ from curgen.billing_interval import BillingInterval, rds_instance_hours_billable
 from curgen.focus_metadata import focus_service_info
 from curgen.models import RDSState
 from curgen.pricing import LineItem, PricingLoader
-from curgen.usage_types import RDS_INSTANCE_USAGE_PREFIXES, rds_instance, regional
+from curgen.usage_types import (
+    RDS_INSTANCE_USAGE_PREFIXES,
+    inter_region_transfer,
+    rds_instance,
+    regional,
+)
 from curgen.zones import resolve_availability_zone
 
 
@@ -195,8 +200,8 @@ def _is_rds_instance_hour_item(item: LineItem) -> bool:
     return any(prefix in item.usage_type for prefix in RDS_INSTANCE_USAGE_PREFIXES)
 
 
-def _is_rds_extended_support_item(item: LineItem) -> bool:
-    """Return whether a line item is an RDS Extended Support surcharge row."""
+def is_extended_support_item(item: LineItem) -> bool:
+    """Return whether a line item is an RDS or EKS Extended Support surcharge row."""
     return "extendedsupport:" in item.usage_type.lower() or item.operation == "ExtendedSupport"
 
 
@@ -226,7 +231,7 @@ def filter_rds_items_for_state(
     return [
         item
         for item in items
-        if not _is_rds_instance_hour_item(item) and not _is_rds_extended_support_item(item)
+        if not _is_rds_instance_hour_item(item) and not is_extended_support_item(item)
     ]
 
 
@@ -906,10 +911,24 @@ def get_interval_cur_metadata(
 
     if svc == "data_transfer":
         gb_per_hour = float(key[3]) if len(key) > 3 else 0.0
-        rate = pricing_loader.get_regional_data_transfer_rate(interval.region)
+        from_region = str(key[6]) if len(key) > 6 else interval.region
+        to_region = str(key[7]) if len(key) > 7 else interval.region
+        if from_region == to_region:
+            usage_type = regional("DataTransfer-Regional-Bytes", interval.region)
+            rate = pricing_loader.get_regional_data_transfer_rate(interval.region)
+        else:
+            outbound = interval.region == from_region
+            other_region = to_region if outbound else from_region
+            usage_type = inter_region_transfer(interval.region, other_region, outbound=outbound)
+            # Only the sending region pays.
+            rate = (
+                pricing_loader.get_inter_region_data_transfer_rate(from_region, to_region)
+                if outbound
+                else 0.0
+            )
         return _IntervalCURMetadata(
             product_code="AmazonEC2",
-            usage_type=regional("DataTransfer-Regional-Bytes", interval.region),
+            usage_type=usage_type,
             base_rate=rate,
             base_cost=gb_per_hour * rate,
             instance_type="",
@@ -1264,10 +1283,11 @@ def _priced_interval_line_items(
         )
 
     if svc == "data_transfer":
-        gb_per_hour = float(key[3]) if len(key) > 3 else 0.0
-        return pricing_loader.price_regional_data_transfer(
-            gb_per_hour=gb_per_hour,
+        return pricing_loader.price_data_transfer(
+            gb_per_hour=float(key[3]) if len(key) > 3 else 0.0,
             region=interval.region,
+            from_region=str(key[6]) if len(key) > 6 else interval.region,
+            to_region=str(key[7]) if len(key) > 7 else interval.region,
         )
 
     # Generic fallback: no price_<svc>() exists for this resource type, so

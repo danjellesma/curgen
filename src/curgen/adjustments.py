@@ -53,6 +53,8 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from curgen.timestamps import date_input_to_utc
+
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
@@ -106,6 +108,8 @@ class CreditConfig(BaseModel):
     account_ids: list[str] | None = None
     product_codes: list[str] | None = None
 
+    _utc_days = field_validator("start", "expires", mode="before")(date_input_to_utc)
+
     @field_validator("account_ids", "product_codes")
     @classmethod
     def reject_empty_entries(cls, v: list[str] | None) -> list[str] | None:
@@ -141,6 +145,8 @@ class RefundConfig(BaseModel):
     account_id: str = Field(..., min_length=1)
     product_code: str = Field(..., min_length=1)
     resource_id: str | None = Field(default=None, min_length=1)
+
+    _utc_day = field_validator("date", mode="before")(date_input_to_utc)
 
 
 class TaxConfig(BaseModel):

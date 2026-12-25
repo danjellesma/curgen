@@ -47,7 +47,7 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   **Not modelled:** tiered or service-specific agreement terms, a discount applied
   retroactively to a closed billing period, and private offers that apply to Marketplace charges
   only.
-- **Split cost allocation is opt-in, approximate and CUR-only.** With
+- **Split cost allocation is opt-in and approximate.** With
   `output.split_cost_allocation` (or `--split-cost-allocation`) CUR 2.0 gains zero-cost
   `AmazonEKS`/`AmazonECS` rows that divide an EKS node group's or an ECS-on-EC2 host's cost across
   the pods or tasks that ran on it. Off by default, and its limits matter: the pod and task
@@ -62,8 +62,11 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   covering Reserved Instance or Savings Plan is carried through at what it actually cost rather
   than at list price, and the `net_` columns use the net effective figures, net of any declared
   EDP or private-pricing [`discount`](scenarios.md#discount) as well. Credit, refund and tax rows
-  never enter a host's cost basis. FOCUS output never carries split allocation: its `Allocated*`
-  columns stay null.
+  never enter a host's cost basis. FOCUS splits the same hosts by the same shares, but replaces the
+  host's charge instead of adding rows, and reports unused capacity as one row of its own. It leaves
+  the same things unsplit: host hours with no workload, Fargate tasks, unused commitment, commitment
+  purchases, credits, refunds and tax. See
+  [Split cost allocation charges](OUTPUT_FORMAT_SPEC.md#split-cost-allocation-charges).
 
 - **Restated bill delivery is a deterministic calendar replay.** With
   `output.cur.restated_bill` (or `--restated-bill`) CUR 2.0 writes dated executions of each billing
@@ -117,7 +120,8 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   the [schema reference](reference/schema.md) lists what is in scope. Two families are in scope but
   are only ever populated conditionally: the eleven `split_line_item_*` columns appear on opt-in
   split cost rows, and the six `product_from_*` / `product_to_*` columns only on scenario-declared
-  [inter-AZ transfer](scenarios.md#inter-az-data-transfer) rows. A default run leaves both null.
+  [inter-AZ](scenarios.md#inter-az-data-transfer) and
+  [inter-region](scenarios.md#inter-region-data-transfer) transfer rows. A default run leaves both null.
 - **Tag maps use the CUR 2.0 key prefixes.** `resource_tags` keys are `user_`-prefixed (for
   example `user_Environment`), and the combined `tags` column mirrors them with `resourceTags/`
   (for example `resourceTags/Environment`). Tag-based allocation queries should use those
@@ -137,6 +141,14 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
 - **SKUs, rate IDs and product families are synthetic.** `product_sku`, `product_instanceSKU`,
   `pricing_rate_code` and `pricing_rate_id` are stable hashes of the fields AWS documents, not
   AWS's own identifiers, and `product_product_family` is a CURGen display label.
+- **Inter-region traffic is billed only when a scenario declares it, and only as EC2 transfer.**
+  [`traffic.inter_region`](scenarios.md#inter-region-data-transfer) flows bill under `AmazonEC2`
+  between zonal resources. Transfer that AWS bills under another product, such as S3 replication or
+  DynamoDB global tables, and the separate VPC peering, Transit Gateway and Transfer Acceleration
+  meters are not modelled. `line_item_operation` is empty on these rows, as it is in AWS's price
+  list; a real bill may name an operation there. The `product_from_*` columns name the region being
+  billed on both rows, which is how AWS's price list fills them, so on the inbound row they are the
+  region the data arrives in. Ground truth's `from_region_code` is always the sending region.
 - **Availability zones spread across the region; inter-AZ traffic is billed only when a scenario
   declares it.** Zonal products bill in a real zone of their region, chosen from the resource ID, so
   the placement is fixed by the seed and spreads resources across the region's zones; a scenario can
@@ -215,11 +227,10 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   (`output.focus_granularity`) and never follows `--fidelity aggregated`; the two are independent.
   Daily rolls each one-hour charge period up to its UTC day and leaves one-off or longer rows
   alone. Two spec versions are
-  supported, 1.4 (65 columns: 55 populated, 10 null) and 1.5 (69 columns: 55 populated, 14 null),
+  supported, 1.4 (65 columns: 60 populated, 5 null) and 1.5 (69 columns: 61 populated, 8 null),
   with 1.5 the default; `--focus-version` selects others and is repeatable. The columns for
-  features CURGen does not model (split cost allocation, capacity reservations, contracts,
-  corrections) are present but null, and FOCUS never carries the split cost allocation rows that
-  CUR 2.0 can emit, so its `Allocated*` columns stay null even when they are on. Declared credits,
+  features CURGen does not model (capacity reservations, contracts, corrections) are present but
+  null, and the `Allocated*` columns are filled only when split cost allocation is on. Declared credits,
   refunds and tax are emitted after each period's other rows as `Credit`, `Adjustment` (refund)
   and `Tax` charge categories. Service
   names follow the AWS product code, so EBS, NAT Gateway and EKS node-group rows are all

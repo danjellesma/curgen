@@ -591,8 +591,8 @@ class TestDailyVariation:
             assert "interrupted" not in record
             assert record["previous_state"] == record["new_state"] == "running"
         assert {r["timestamp"] for r in spot_records} == {
-            "2024-01-02T00:00:00",
-            "2024-01-03T00:00:00",
+            "2024-01-02T00:00:00Z",
+            "2024-01-03T00:00:00Z",
         }
         for record in spot_records:
             day = datetime.fromisoformat(str(record["timestamp"])).date()
@@ -1284,7 +1284,7 @@ class TestMonthBoundary:
         records = _gt_records(output)
         price_records = [r for r in records if r.get("cause") == "spot_price"]
         assert len(price_records) == 1
-        assert price_records[0]["timestamp"] == "2024-02-01T00:00:00"
+        assert price_records[0]["timestamp"] == "2024-02-01T00:00:00Z"
         assert _reconciliation_errors(records) == []
 
 
