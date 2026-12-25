@@ -98,6 +98,13 @@
     "price_lt100": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 100},
     "price_lt1000": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1000},
     "spec_constant": {"type": "number", "exclusiveMinimum": 0},
+    "positive_rate": {"type": "number", "exclusiveMinimum": 0},
+    "volume_tiers": {
+      "type": "object",
+      "description": "Rates for every volume tier after the first, keyed by the tier's starting monthly quantity in the meter's unit (requests, messages or GB) as a decimal string.",
+      "propertyNames": {"pattern": "^[0-9]+$"},
+      "additionalProperties": {"$ref": "#/$defs/positive_rate"}
+    },
     "hourly_entry": {
       "type": "object",
       "x-required": ["hourly_price"],
@@ -168,12 +175,17 @@
       "x-required": ["REST", "HTTP", "WEBSOCKET"],
       "properties": {
         "REST": {"type": "object", "x-required": ["requests_per_million"],
-                 "properties": {"requests_per_million": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per million requests, first paid tier"}}},
+                 "properties": {
+                   "requests_per_million": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per million requests, first paid tier"},
+                   "requests_per_million_above": {"$ref": "#/$defs/volume_tiers", "x-unit": "USD per million requests, each later tier keyed by its starting monthly request count"}}},
         "HTTP": {"type": "object", "x-required": ["requests_per_million"],
-                 "properties": {"requests_per_million": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per million requests, first paid tier"}}},
+                 "properties": {
+                   "requests_per_million": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per million requests, first paid tier"},
+                   "requests_per_million_above": {"$ref": "#/$defs/volume_tiers", "x-unit": "USD per million requests, each later tier keyed by its starting monthly request count"}}},
         "WEBSOCKET": {"type": "object", "x-required": ["messages_per_million", "connection_minutes_per_million"],
                       "properties": {
                         "messages_per_million": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per million messages, first paid tier"},
+                        "messages_per_million_above": {"$ref": "#/$defs/volume_tiers", "x-unit": "USD per million messages, each later tier keyed by its starting monthly message count"},
                         "connection_minutes_per_million": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per million connection-minutes"}}}
       }
     },
@@ -226,7 +238,8 @@
         "data_transfer_next_100tb_per_gb": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB, 50-150 TB/month"},
         "data_transfer_next_350tb_per_gb": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB, 150-500 TB/month"},
         "data_transfer_next_524tb_per_gb": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB, 500-1024 TB/month"},
-        "data_transfer_over_1024tb_per_gb": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB, over 1024 TB/month"}
+        "data_transfer_over_1024tb_per_gb": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB, over 1024 TB/month"},
+        "data_transfer_over_5120tb_per_gb": {"$ref": "#/$defs/positive_rate", "x-unit": "USD per GB, edge to internet, over 5 PB/month"}
       }
     },
     "cloudwatchlogs": {
@@ -531,7 +544,9 @@
                        "put_per_1000": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per 1,000 PUT/COPY/POST/LIST requests (S3 Standard)"},
                        "get_per_1000": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per 1,000 GET requests (S3 Standard)"}}},
         "data_transfer": {"type": "object", "x-required": ["out_per_gb"],
-                          "properties": {"out_per_gb": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB internet egress, first tier (0-10 TB)"}}}
+                          "properties": {
+                            "out_per_gb": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB internet egress, first tier (0-10 TB)"},
+                            "out_per_gb_above": {"$ref": "#/$defs/volume_tiers", "x-unit": "USD per GB internet egress, each later tier keyed by its starting monthly GB"}}}
       }
     },
     "s3_class": {

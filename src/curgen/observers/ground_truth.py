@@ -132,6 +132,14 @@ from curgen.support import (
 )
 from curgen.tagging import TaggingProjector
 from curgen.timestamps import format_utc
+from curgen.usage_tiers import (
+    TIERED_SERVICES,
+    TierMeter,
+    TierMix,
+    apply_tier_mixes,
+    pool_usage,
+    sum_pool_usage,
+)
 from curgen.world import WorldState
 from curgen.zones import resolve_availability_zone
 
@@ -349,6 +357,12 @@ class GroundTruthObserver(Observer):
         # `_billed_cost_delta` for why per-event deltas cannot be derived from
         # the state transition alone.
         self._billed_cost: dict[str, float] = {}
+        # Monthly volume tiers. The meter counts the payer's usage hour by hour, exactly as
+        # the renderers do over the closed ledger, and the mixes are the ones it returned
+        # for the latest hour. See `_advance_usage_tiers`.
+        self._tier_meter = TierMeter()
+        self._tier_mixes: dict[str, TierMix] = {}
+        self._tier_month: tuple[int, int] | None = None
         # resource id -> new_state of its latest state_change record. Some services
         # announce an intermediate state (UPDATING, STOPPING) without storing it on the
         # resource, so the next event's old_state would skip it.
@@ -705,14 +719,9 @@ class GroundTruthObserver(Observer):
                     fifo_topic=resource.fifo_topic,
                 )
             )
-        if isinstance(resource, S3BucketResource):
-            storage_gb = resource.storage_bytes / (1024**3)
+        if resource.resource_type in TIERED_SERVICES:
             return sum_line_items(
-                self.pricing_loader.price_s3(
-                    storage_class=resource.storage_class.value,
-                    storage_gb=storage_gb,
-                    region=resource.region,
-                )
+                apply_tier_mixes(self._first_tier_items(resource), self._tier_mixes)
             )
         if isinstance(resource, NATGatewayResource):
             return sum_line_items(
@@ -731,26 +740,10 @@ class GroundTruthObserver(Observer):
                     region=resource.region,
                 )
             )
-        if isinstance(resource, CloudFrontDistributionResource):
-            return sum_line_items(
-                self.pricing_loader.price_cloudfront(
-                    monthly_requests=resource.monthly_requests,
-                    data_transfer_gb=resource.data_transfer_gb,
-                    region=resource.region,
-                )
-            )
         if isinstance(resource, SecretsManagerResource):
             return sum_line_items(
                 self.pricing_loader.price_secretsmanager(
                     monthly_api_calls=resource.monthly_api_calls,
-                    region=resource.region,
-                )
-            )
-        if isinstance(resource, APIGatewayResource):
-            return sum_line_items(
-                self.pricing_loader.price_apigateway(
-                    api_type=resource.api_type,
-                    monthly_requests=resource.monthly_requests,
                     region=resource.region,
                 )
             )
@@ -759,6 +752,7 @@ class GroundTruthObserver(Observer):
                 self.pricing_loader.price_kms(
                     key_spec=resource.key_spec,
                     monthly_requests=resource.monthly_requests,
+                    key_manager=resource.key_manager,
                     region=resource.region,
                 )
             )
@@ -776,6 +770,85 @@ class GroundTruthObserver(Observer):
                 )
             )
         return 0.0
+
+    def _first_tier_items(self, resource: Resource) -> list[LineItem]:
+        """Price a resource of a :data:`TIERED_SERVICES` type before volume tiers apply."""
+        if isinstance(resource, S3BucketResource):
+            return self.pricing_loader.price_s3(
+                storage_class=resource.storage_class.value,
+                storage_gb=resource.storage_bytes / (1024**3),
+                region=resource.region,
+                data_transfer_gb=resource.data_transfer_gb,
+            )
+        if isinstance(resource, CloudFrontDistributionResource):
+            return self.pricing_loader.price_cloudfront(
+                monthly_requests=resource.monthly_requests,
+                data_transfer_gb=resource.data_transfer_gb,
+                region=resource.region,
+            )
+        if isinstance(resource, APIGatewayResource):
+            return self.pricing_loader.price_apigateway(
+                api_type=resource.api_type,
+                monthly_requests=resource.monthly_requests,
+                region=resource.region,
+            )
+        return []
+
+    def _advance_usage_tiers(self, timestamp: datetime) -> None:
+        """Bill the coming hour's usage against the monthly volume tiers.
+
+        Runs at the hour boundary, once the hour's events have settled what every resource
+        uses. A pool that changes tier changes the hourly cost of every resource drawing on
+        it without any of them changing state, so each gets a ``usage_tier`` record. That
+        keeps the ``cost_delta`` stream adding up to the hourly checkpoints.
+
+        Args:
+            timestamp: The start of the hour.
+        """
+        hour = self._ensure_utc(timestamp)
+        month = (hour.year, hour.month)
+        usages = {}
+        for resource in self.world_state.get_all_resources():
+            if resource.resource_type not in TIERED_SERVICES or not is_billable(resource=resource):
+                continue
+            usage = pool_usage(self._first_tier_items(resource))
+            if usage:
+                usages[resource.id] = (resource, usage)
+        total = sum_pool_usage(usage for _, usage in usages.values())
+        before = self._tier_mixes
+        mixes = self._tier_meter.advance(hour, total)
+        if month == self._tier_month:
+            # A pool nobody uses this hour stays at the tier the month has reached.
+            mixes |= {pool: mix for pool, mix in before.items() if pool not in total}
+        self._tier_month = month
+        self._tier_mixes = mixes
+        changed = {pool for pool in before | mixes if before.get(pool) != mixes.get(pool)}
+        if not changed:
+            return
+        for resource, usage in usages.values():
+            if changed.isdisjoint(usage):
+                continue
+            self._refresh_demand_variation(resource)
+            self._record_state_change(
+                resource, resource.state, resource.state, timestamp, cause="usage_tier"
+            )
+
+    def _usage_tier_detail(self, resource: Resource) -> list[dict[str, object]]:
+        """Describe the tiers a resource's metered usage is billed at in the current hour."""
+        detail: list[dict[str, object]] = []
+        for item in self._first_tier_items(resource):
+            if not item.tiers or item.quantity <= 0:
+                continue
+            for tier, units, total in self._tier_mixes.get(item.usage_type) or ((0, 1, 1),):
+                detail.append(
+                    {
+                        "usage_type": item.usage_type,
+                        "tier": tier + 1,
+                        "share": units / total,
+                        "rate": float(item.rate if tier == 0 else item.tiers[tier - 1].rate),
+                    }
+                )
+        return detail
 
     def _billed_cost_delta(
         self, resource: Resource, *, known_cost_now: float | None = None
@@ -852,6 +925,12 @@ class GroundTruthObserver(Observer):
             self._demand_variation.pop(resource.id, None)
             self._demand_baseline_cost.pop(resource.id, None)
 
+    def _interval_tier_mixes(self, resource: Resource) -> tuple[tuple[str, TierMix], ...]:
+        """Return the current hour's tier mixes for an interval of ``resource``."""
+        if resource.resource_type not in TIERED_SERVICES:
+            return ()
+        return tuple(self._tier_mixes.items())
+
     def _interval_hourly_cost(
         self,
         resource: Resource,
@@ -899,6 +978,7 @@ class GroundTruthObserver(Observer):
             key=extract_billing_key(target),
             is_billable=True,
             availability_zone=target.availability_zone,
+            tier_mixes=self._interval_tier_mixes(target),
         )
         return sum_line_items(get_interval_line_items(interval, self.pricing_loader))
 
@@ -1143,6 +1223,7 @@ class GroundTruthObserver(Observer):
                 key=extract_billing_key(resource),
                 is_billable=True,
                 availability_zone=resource.availability_zone,
+                tier_mixes=self._interval_tier_mixes(resource),
             )
             meta = get_interval_cur_metadata(interval, self.pricing_loader, include_pricing=False)
             region = interval.region
@@ -1580,7 +1661,8 @@ class GroundTruthObserver(Observer):
             cause: Why this record exists: ``"scripted_event"`` for a scripted lifecycle
                 transition, ``"stochastic_event"`` for stochastic churn,
                 ``"automatic_restart"`` for an RDS seven-day automatic restart, ``"demand"``
-                for a demand-driven re-pricing, ``"spot_price"`` for a daily Spot re-pricing.
+                for a demand-driven re-pricing, ``"spot_price"`` for a daily Spot re-pricing,
+                ``"usage_tier"`` when the month's usage reaches another volume tier.
             demand: The ``demand`` object for a demand re-pricing, or ``None`` for other
                 causes.
             known_cost_now: The resource's already-computed hourly billed cost, when the
@@ -1590,7 +1672,7 @@ class GroundTruthObserver(Observer):
 
         cost_delta = self._billed_cost_delta(resource, known_cost_now=known_cost_now)
         old_state = self._last_recorded_state.get(resource.id, old_state)
-        if cause in ("demand", "spot_price"):
+        if cause in ("demand", "spot_price", "usage_tier"):
             new_state = old_state
         else:
             self._track_anomaly_state_change(resource, timestamp, cost_delta)
@@ -1660,6 +1742,8 @@ class GroundTruthObserver(Observer):
 
         if demand is not None:
             record["demand"] = demand
+        if cause == "usage_tier":
+            record["usage_tiers"] = self._usage_tier_detail(resource)
 
         self._write_record(record)
         self.changes_this_hour += 1
@@ -1685,6 +1769,7 @@ class GroundTruthObserver(Observer):
         """
         self._ensure_file_for_date(timestamp)
         marketplace_cost = self._record_marketplace_events(timestamp)
+        self._advance_usage_tiers(timestamp)
         hour_start = self._ensure_utc(timestamp)
         hour_end = hour_start + timedelta(hours=1)
         demand_variation_cost = self._demand_variation_total()

@@ -196,6 +196,7 @@ ACTION_FIELDS: dict[str, frozenset[str]] = {
         [
             "bucket_name",
             "count",
+            "data_transfer_gb",
             "encryption_enabled",
             "storage_class",
             "storage_gb",
@@ -282,7 +283,9 @@ ACTION_FIELDS: dict[str, frozenset[str]] = {
     ),
     "delete_secrets": frozenset(["count", "selector"]),
     "update_secrets": frozenset(["count", "monthly_api_calls", "rotation_enabled", "selector"]),
-    "create_kms_keys": frozenset(["count", "key_spec", "key_usage", "monthly_requests", "tags"]),
+    "create_kms_keys": frozenset(
+        ["count", "key_manager", "key_spec", "key_usage", "monthly_requests", "tags"]
+    ),
     "delete_kms_keys": frozenset(["count", "pending_window_days", "selector"]),
     "cancel_kms_key_deletions": frozenset(["count", "selector"]),
     "create_bedrock_endpoints": frozenset(
@@ -425,7 +428,7 @@ BASELINE_SERVICE_FIELDS: dict[str, frozenset[str]] = {
         ]
     ),
     "elasticache": frozenset(["engine", "node_type", "num_cache_nodes"]),
-    "s3": frozenset(["bucket_name", "storage_class", "storage_gb"]),
+    "s3": frozenset(["bucket_name", "data_transfer_gb", "storage_class", "storage_gb"]),
 }
 
 #: Fields each waste type reads, other than the common fields above.

@@ -208,7 +208,8 @@ def iter_hourly_windows(
             .drop_nulls("usage_start")
             .with_columns(usage_end=pl.col("usage_start") + pl.duration(hours=1))
             .select(list(row_columns))
-            .sort(list(sort_key))
+            # Two tiers of one meter in one hour tie on the key, so keep their order.
+            .sort(list(sort_key), maintain_order=True)
             .collect()
         )
         if rows.height:

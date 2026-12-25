@@ -63,6 +63,7 @@ from curgen.models import (
     ResourceState,
     S3BucketResource,
     S3BucketState,
+    S3StorageClass,
     SecretsManagerResource,
     SecretsManagerState,
     SNSTopicResource,
@@ -73,6 +74,7 @@ from curgen.models import (
 
 if TYPE_CHECKING:
     from curgen.tagging import TaggingProjector
+    from curgen.usage_tiers import TierMix
 
 
 def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
@@ -135,13 +137,18 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             if hasattr(resource.storage_class, "value")
             else str(resource.storage_class)
         )
-        return (
+        s3_key: tuple[Any, ...] = (
             resource.state,
             resource.account_id,
             resource.region,
             storage_class_val,
             resource.storage_bytes,
         )
+        # Append the transfer volume only when it is billed, so buckets without
+        # outbound transfer keep their existing five-slot key.
+        if resource.data_transfer_gb > 0:
+            return (*s3_key, resource.data_transfer_gb)
+        return s3_key
 
     if isinstance(resource, DynamoDBResource):
         billing_mode_val = (
@@ -349,7 +356,7 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
         )
 
     if isinstance(resource, KMSKeyResource):
-        return (
+        kms_key = (
             resource.state,
             resource.kms_state,
             resource.account_id,
@@ -357,6 +364,11 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             resource.key_spec,
             resource.monthly_requests,
         )
+        # AWS managed keys bill no monthly fee, so only they carry a manager slot;
+        # customer managed keys keep their existing six-slot key.
+        if resource.key_manager == "AWS":
+            return (*kms_key, "AWS")
+        return kms_key
 
     if isinstance(resource, SecretsManagerResource):
         return (
@@ -443,6 +455,7 @@ def customer_tags_key(tags: Mapping[str, str]) -> tuple[tuple[str, str], ...]:
 # Literal in models.py rather than duplicated so the two can't drift apart.
 _EBS_VOLUME_TYPES: frozenset[str] = frozenset(get_args(EBSVolumeType))
 _ELB_LB_TYPES: frozenset[str] = frozenset({"application", "network", "gateway"})
+_S3_STORAGE_CLASSES: frozenset[str] = frozenset(item.value for item in S3StorageClass)
 
 #: RDS sub-states whose provisioned storage and IOPS (and any backup storage)
 #: still bill. Instance hours and RDS Extended Support bill only in AVAILABLE,
@@ -858,7 +871,7 @@ def is_billable(
         if isinstance(substate, SecretsManagerState):
             return substate == SecretsManagerState.ACTIVE
 
-        # KMS: (state, kms_state, account_id, region, key_spec, monthly_requests)
+        # KMS: (state, kms_state, account_id, region, key_spec, monthly_requests[, "AWS"])
         if isinstance(substate, KMSKeyState):
             return substate == KMSKeyState.ENABLED
 
@@ -911,8 +924,15 @@ def is_billable(
         if len(key) == 5 and isinstance(key[3], str) and key[3] in _ELB_LB_TYPES:
             return True
 
-        # S3 key: (state, account_id, region, storage_class, storage_bytes)
-        if len(key) == 5 and isinstance(substate, str):
+        # S3 key: (state, account_id, region, storage_class, storage_bytes
+        # [, data_transfer_gb]). Storage class in key[3] separates it from an
+        # EC2 key, which is also six slots long. It still has no s3_state.
+        if (
+            len(key) in (5, 6)
+            and isinstance(substate, str)
+            and isinstance(key[3], str)
+            and key[3] in _S3_STORAGE_CLASSES
+        ):
             raise ValueError(
                 "is_billable(key=...) cannot determine S3 billability: the billing "
                 "key does not carry s3_state (only s3_state == ACTIVE is billable). "
@@ -946,6 +966,10 @@ class BillingInterval:
             :func:`curgen.zones.resolve_availability_zone`.
         lifetime: Which resource with this ``resource_id`` billed, counting from 1. Above 1
             only when a deleted resource's name was reused (see :mod:`curgen.lifetimes`).
+        tier_mixes: The volume tiers the interval is billed at, for each tiered pool it uses
+            that is past its first tier. The ledger never sets it: a tier depends on every
+            resource's usage, so :func:`curgen.usage_tiers.apply_usage_tiers` adds it once
+            the ledger is closed.
     """
 
     resource_id: str
@@ -959,6 +983,7 @@ class BillingInterval:
     tags: tuple[tuple[str, str], ...] = ()
     availability_zone: str | None = None
     lifetime: int = 1
+    tier_mixes: tuple[tuple[str, TierMix], ...] = ()
 
     @property
     def world_id(self) -> str:

@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+**Output changes** for scenarios with API Gateway or CloudFront. Prices already in the snapshot and
+the CUR 2.0 and FOCUS schemas are unchanged.
+
+### Added
+
+- **S3 data transfer out to the internet.** `data_transfer_gb` on `create_s3_buckets` and on S3
+  baseline resources bills `DataTransfer-Out-Bytes`. No scenario could produce these charges before.
+- **AWS managed KMS keys.** `key_manager: AWS` on `create_kms_keys` bills requests only, because AWS
+  charges no monthly fee for them. They cannot be disabled or deleted.
+- **`teaching/volume_tiers.yaml`** shows usage passing volume tiers across two accounts and a month
+  boundary.
+
+### Fixed
+
+- **High-volume API Gateway and CloudFront usage is billed at AWS's monthly volume tiers.** API
+  Gateway charged its first-tier rate at any volume. CloudFront worked out tiers for each
+  distribution alone and billed one blended rate that AWS never publishes. Usage is now counted
+  across every account in the run, and each hour is billed at the tier the month has reached.
+  Ground truth records each change with cause `usage_tier`. The `serverless` preset goes from
+  $17,000 to $16,000 a month; other presets move by less than 1%. The later API Gateway and S3
+  tiers, and CloudFront's tier above 5 PB, are new in the pricing snapshot (schema 2.7.0, 19 KB
+  larger).
+
 ## [0.9.0] - 2026-12-24
 
 This release corrects bills that did not match AWS, and adds inter-region data transfer, a daily

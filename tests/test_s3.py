@@ -55,7 +55,7 @@ def test_requests_and_transfer_add_their_own_lines(tmp_path: Path) -> None:
         ("TimedStorage-ByteHrs", "GB-Mo", Decimal(0), Decimal("0.02")),
         ("Requests-Tier1", "Requests", Decimal(2000), Decimal("0.000005")),
         ("Requests-Tier2", "Requests", Decimal(5000), Decimal("0.0000004")),
-        ("DataTransfer-Out-Bytes", "GB", Decimal(10), Decimal("0.09")),
+        ("DataTransfer-Out-Bytes", "GB", monthly(10), Decimal("0.09")),
     ]
 
 

@@ -122,6 +122,18 @@ _CLOUDFRONT_EDGE_PREFIX_BY_REGION: dict[str, str] = {
 }
 
 
+#: CloudFront's data transfer tiers after the first: the monthly GB each starts at and its key
+#: in the pricing artifact.
+_CLOUDFRONT_DATA_TRANSFER_TIERS: tuple[tuple[int, str], ...] = (
+    (10 * 1024, "data_transfer_next_40tb_per_gb"),
+    (50 * 1024, "data_transfer_next_100tb_per_gb"),
+    (150 * 1024, "data_transfer_next_350tb_per_gb"),
+    (500 * 1024, "data_transfer_next_524tb_per_gb"),
+    (1024 * 1024, "data_transfer_over_1024tb_per_gb"),
+    (5120 * 1024, "data_transfer_over_5120tb_per_gb"),
+)
+
+
 def _cloudfront_edge_prefix(region: str) -> str:
     """Return the CloudFront edge-geography usage-type prefix for ``region``.
 
@@ -227,6 +239,19 @@ def default_focus_meter(usage_type: str) -> str:
 
 
 @dataclass(frozen=True)
+class VolumeTier:
+    """A monthly volume tier after the first.
+
+    Attributes:
+        above: The month's usage at which the tier starts.
+        rate: Price per unit within the tier.
+    """
+
+    above: Decimal
+    rate: Decimal
+
+
+@dataclass(frozen=True)
 class LineItem:
     """One line item representing a priced usage component for a resource over an interval.
 
@@ -242,6 +267,9 @@ class LineItem:
     them into ``SkuPriceId``; CUR 2.0 ignores it. ``focus_properties`` are
     FOCUS-defined ``SkuPriceDetails`` properties (such as ``TokenDirection``),
     emitted by the FOCUS renderer only and folded into ``SkuPriceDetails``.
+
+    ``rate`` is the first tier's rate of a meter AWS prices by monthly volume, and
+    ``tiers`` holds the later ones for :mod:`curgen.usage_tiers` to apply.
     """
 
     usage_type: str
@@ -254,6 +282,7 @@ class LineItem:
     public_on_demand_rate: Decimal | None = None
     pricing_block: int = 1
     focus_properties: dict[str, str] = field(default_factory=dict)
+    tiers: tuple[VolumeTier, ...] = ()
 
     @property
     def on_demand_rate(self) -> Decimal:
@@ -3318,7 +3347,7 @@ class PricingLoader:
         - Storage: GB-Mo rate, quantity = storage_gb / 730
         - PUT requests: per-1,000 rate (Tier 1 requests)
         - GET requests: per-1,000 rate (Tier 2 requests)
-        - Data transfer: per-GB rate
+        - Data transfer: per-GB rate, quantity = data_transfer_gb / 730
 
         Pricing (us-east-1):
         - STANDARD: $0.023/GB-month
@@ -3457,12 +3486,13 @@ class PricingLoader:
                         usage_type=regional("DataTransfer-Out-Bytes", region),
                         operation="GetObject",
                         unit="GB",
-                        quantity=Decimal(str(data_transfer_gb)),
+                        quantity=Decimal(str(data_transfer_gb)) / HOURS_PER_MONTH,
                         rate=dt_rate,
                         product_attributes={
                             "region": region,
                             "service": "s3",
                         },
+                        tiers=self._volume_tiers("s3", region, "data_transfer", "out_per_gb_above"),
                     )
                 )
 
@@ -3536,7 +3566,7 @@ class PricingLoader:
                     usage_type=regional("DataTransfer-Out-Bytes", region),
                     operation="GetObject",
                     unit="GB",
-                    quantity=Decimal(str(data_transfer_gb)),
+                    quantity=Decimal(str(data_transfer_gb)) / HOURS_PER_MONTH,
                     rate=Decimal(str(DEFAULT_DATA_TRANSFER_OUT_PER_GB)),
                     product_attributes={
                         "region": region,
@@ -4202,16 +4232,12 @@ class PricingLoader:
 
         Calculates CloudFront cost based on:
         - Requests: Per 10,000 HTTP/HTTPS requests
-        - Data transfer: Per GB transferred out (tiered pricing)
+        - Data transfer: Per GB transferred out, at the first tier's rate with the later
+          monthly volume tiers on the line item (see :mod:`curgen.usage_tiers`)
 
         Pricing (us-east-1):
         - Requests: $0.01 per 10,000 HTTPS requests
         - Data transfer first 10TB: $0.085/GB
-        - Data transfer next 40TB: $0.080/GB
-        - Data transfer next 100TB: $0.060/GB
-        - Data transfer next 350TB: $0.040/GB
-        - Data transfer next 524TB: $0.030/GB
-        - Data transfer over 1024TB: $0.025/GB
 
         Args:
             monthly_requests: Estimated monthly HTTP/HTTPS requests.
@@ -4233,16 +4259,23 @@ class PricingLoader:
                 )
             )
 
-            # Calculate data transfer cost with tiered pricing (monthly total)
-            data_transfer_cost = self._calculate_cloudfront_data_transfer_cost(
-                data_transfer_gb, region
+            first_tier_per_gb = float(
+                self._lookup(
+                    "cloudfront",
+                    region,
+                    "data_transfer_first_10tb_per_gb",
+                    default=DEFAULT_DATA_TRANSFER_PER_GB,
+                )
             )
 
             requests_item = self._cloudfront_requests_line_item(
                 monthly_requests, requests_per_10000, region
             )
             data_transfer_item = self._cloudfront_data_transfer_line_item(
-                data_transfer_gb, data_transfer_cost, region
+                data_transfer_gb,
+                first_tier_per_gb,
+                region,
+                self._cloudfront_data_transfer_tiers(region),
             )
 
             logger.debug(
@@ -4273,13 +4306,12 @@ class PricingLoader:
             )
 
         # Default fallback calculation (flat, non-tiered pricing)
-        monthly_data_transfer_cost = data_transfer_gb * DEFAULT_DATA_TRANSFER_PER_GB
         return [
             self._cloudfront_requests_line_item(
                 monthly_requests, DEFAULT_REQUESTS_PER_10000, region
             ),
             self._cloudfront_data_transfer_line_item(
-                data_transfer_gb, monthly_data_transfer_cost, region
+                data_transfer_gb, DEFAULT_DATA_TRANSFER_PER_GB, region
             ),
         ]
 
@@ -4305,34 +4337,60 @@ class PricingLoader:
     def _cloudfront_data_transfer_line_item(
         self,
         data_transfer_gb: float,
-        monthly_data_transfer_cost: float,
+        first_tier_per_gb: float,
         region: str,
+        tiers: tuple[VolumeTier, ...] = (),
     ) -> LineItem:
-        """Build the CloudFront data transfer LineItem as an hourly-equivalent row.
+        """Build the CloudFront data transfer LineItem at the first tier's rate.
 
-        Quantity is the hourly-equivalent GB (monthly GB / 730) and rate is the
-        effective per-GB rate (tiered monthly cost / monthly GB), so
-        ``quantity * rate`` is the same hourly cost the tiered helper produces
-        while ``line_item_usage_amount`` stays in the row's real unit.
+        Quantity is the hourly-equivalent GB (monthly GB / 730). Which tier an hour is
+        billed at depends on the whole payer's month so far, so
+        :mod:`curgen.usage_tiers` applies ``tiers`` later.
         """
-        HOURS_PER_MONTH = Decimal("730")
-        if data_transfer_gb > 0:
-            # The quantity is the hourly-equivalent GB, and the rate is the
-            # effective per-GB rate, so quantity * rate is the monthly tiered
-            # cost / 730. Keeping the monthly figure in the quantity made
-            # ``line_item_usage_amount`` 730x too high on every hourly row.
-            hourly_gb = Decimal(str(data_transfer_gb)) / HOURS_PER_MONTH
-            rate = Decimal(str(monthly_data_transfer_cost)) / Decimal(str(data_transfer_gb))
-        else:
-            hourly_gb = Decimal("0")
-            rate = Decimal("0")
         return LineItem(
             usage_type=f"{_cloudfront_edge_prefix(region)}-DataTransfer-Out-Bytes",
             operation="GET",
             unit="GB",
-            quantity=hourly_gb,
-            rate=rate,
+            quantity=Decimal(str(data_transfer_gb)) / Decimal("730"),
+            rate=Decimal(str(first_tier_per_gb)),
             product_attributes={"region": region, "service": "cloudfront"},
+            tiers=tiers,
+        )
+
+    def _cloudfront_data_transfer_tiers(self, region: str) -> tuple[VolumeTier, ...]:
+        """Return CloudFront's data transfer tiers after the first."""
+        tiers: list[VolumeTier] = []
+        for above_gb, key in _CLOUDFRONT_DATA_TRANSFER_TIERS:
+            found, _, rate = self._traverse("cloudfront", region, key)
+            if not found:
+                break
+            tiers.append(VolumeTier(Decimal(above_gb), Decimal(str(rate))))
+        return tuple(tiers)
+
+    def _volume_tiers(
+        self, service: str, region: str, *path: str, per: int = 1
+    ) -> tuple[VolumeTier, ...]:
+        """Read a meter's monthly volume tiers after the first.
+
+        A pricing file without tiers bills every unit at the first tier's rate. That is a
+        complete price, not a missing one, so it is not recorded as a fallback.
+
+        Args:
+            service: The service's key in the artifact.
+            region: The AWS region.
+            *path: Path of the ``*_above`` object, which maps the quantity a tier starts at
+                to its rate.
+            per: How many units one published rate covers.
+
+        Returns:
+            The tiers in ascending order, with rates per single unit.
+        """
+        found, _, node = self._traverse(service, region, *path)
+        if not found:
+            return ()
+        return tuple(
+            VolumeTier(Decimal(above), Decimal(str(rate)) / per)
+            for above, rate in sorted(node.items(), key=lambda entry: int(entry[0]))
         )
 
     def get_cloudfront_hourly_price(
@@ -4350,128 +4408,26 @@ class PricingLoader:
             )
         )
 
-    def _calculate_cloudfront_data_transfer_cost(
-        self,
-        data_transfer_gb: float,
-        region: str,
-    ) -> float:
-        """Calculate CloudFront data transfer cost with tiered pricing.
-
-        CloudFront uses tiered pricing where the per-GB rate decreases
-        as data transfer volume increases.
-
-        Args:
-            data_transfer_gb: Amount of data transfer in GB.
-            region: AWS region.
-
-        Returns:
-            The monthly data transfer cost in USD.
-        """
-        # Tier boundaries in GB
-        TIER_10TB = 10 * 1024  # 10 TB in GB
-        TIER_50TB = 50 * 1024  # 50 TB in GB
-        TIER_150TB = 150 * 1024  # 150 TB in GB
-        TIER_500TB = 500 * 1024  # 500 TB in GB
-        TIER_1024TB = 1024 * 1024  # 1024 TB in GB
-
-        # Default prices per GB for each tier
-        DEFAULT_FIRST_10TB = 0.085
-        DEFAULT_NEXT_40TB = 0.080
-        DEFAULT_NEXT_100TB = 0.060
-        DEFAULT_NEXT_350TB = 0.040
-        DEFAULT_NEXT_524TB = 0.030
-        DEFAULT_OVER_1024TB = 0.025
-
-        total_cost = 0.0
-        remaining_gb = data_transfer_gb
-
-        # First 10 TB
-        if remaining_gb > 0:
-            first_10tb_rate = self._lookup(
-                "cloudfront",
-                region,
-                "data_transfer_first_10tb_per_gb",
-                default=DEFAULT_FIRST_10TB,
-            )
-            tier_gb = min(remaining_gb, TIER_10TB)
-            total_cost += tier_gb * float(first_10tb_rate)
-            remaining_gb -= tier_gb
-
-        # Next 40 TB (10-50 TB range)
-        if remaining_gb > 0:
-            next_40tb_rate = self._lookup(
-                "cloudfront", region, "data_transfer_next_40tb_per_gb", default=DEFAULT_NEXT_40TB
-            )
-            tier_gb = min(remaining_gb, TIER_50TB - TIER_10TB)
-            total_cost += tier_gb * float(next_40tb_rate)
-            remaining_gb -= tier_gb
-
-        # Next 100 TB (50-150 TB range)
-        if remaining_gb > 0:
-            next_100tb_rate = self._lookup(
-                "cloudfront",
-                region,
-                "data_transfer_next_100tb_per_gb",
-                default=DEFAULT_NEXT_100TB,
-            )
-            tier_gb = min(remaining_gb, TIER_150TB - TIER_50TB)
-            total_cost += tier_gb * float(next_100tb_rate)
-            remaining_gb -= tier_gb
-
-        # Next 350 TB (150-500 TB range)
-        if remaining_gb > 0:
-            next_350tb_rate = self._lookup(
-                "cloudfront",
-                region,
-                "data_transfer_next_350tb_per_gb",
-                default=DEFAULT_NEXT_350TB,
-            )
-            tier_gb = min(remaining_gb, TIER_500TB - TIER_150TB)
-            total_cost += tier_gb * float(next_350tb_rate)
-            remaining_gb -= tier_gb
-
-        # Next 524 TB (500-1024 TB range)
-        if remaining_gb > 0:
-            next_524tb_rate = self._lookup(
-                "cloudfront",
-                region,
-                "data_transfer_next_524tb_per_gb",
-                default=DEFAULT_NEXT_524TB,
-            )
-            tier_gb = min(remaining_gb, TIER_1024TB - TIER_500TB)
-            total_cost += tier_gb * float(next_524tb_rate)
-            remaining_gb -= tier_gb
-
-        # Over 1024 TB
-        if remaining_gb > 0:
-            over_1024tb_rate = self._lookup(
-                "cloudfront",
-                region,
-                "data_transfer_over_1024tb_per_gb",
-                default=DEFAULT_OVER_1024TB,
-            )
-            total_cost += remaining_gb * float(over_1024tb_rate)
-
-        return total_cost
-
     def price_kms(
         self,
         key_spec: str,
         monthly_requests: int,
         region: str = "us-east-1",
+        key_manager: str = "CUSTOMER",
     ) -> list[LineItem]:
         """Get structured line items for a KMS key.
 
         Memoized per PricingLoader instance; every call returns a
         defensive copy of the cached list.
         """
-        return list(self._price_kms_cache(key_spec, monthly_requests, region))
+        return list(self._price_kms_cache(key_spec, monthly_requests, region, key_manager))
 
     def _price_kms_uncached(
         self,
         key_spec: str,
         monthly_requests: int,
         region: str = "us-east-1",
+        key_manager: str = "CUSTOMER",
     ) -> list[LineItem]:
         """Get structured line items for a KMS key.
 
@@ -4487,6 +4443,8 @@ class PricingLoader:
             key_spec: Key specification (SYMMETRIC_DEFAULT, RSA_2048, RSA_4096, ECC_NIST_P256).
             monthly_requests: Estimated monthly API requests for cost calculation.
             region: AWS region (default "us-east-1").
+            key_manager: Key manager, "CUSTOMER" (default) or "AWS". AWS managed
+                keys return only the request line item.
 
         Returns:
             List of LineItem objects for this KMS key.
@@ -4501,10 +4459,14 @@ class PricingLoader:
 
         # Determine if key uses asymmetric pricing
         is_asymmetric = key_spec in ("RSA_2048", "RSA_4096", "ECC_NIST_P256")
+        is_aws_managed = key_manager == "AWS"
 
         try:
-            key_per_month = self._lookup(
-                "kms", region, "key_per_month", default=DEFAULT_KEY_PER_MONTH
+            # An AWS managed key has no monthly fee, so a missing key price does not matter.
+            key_per_month = (
+                0.0
+                if is_aws_managed
+                else self._lookup("kms", region, "key_per_month", default=DEFAULT_KEY_PER_MONTH)
             )
 
             if is_asymmetric:
@@ -4541,7 +4503,7 @@ class PricingLoader:
                 total_cost,
             )
 
-            return [
+            items = [
                 LineItem(
                     usage_type=region_name("KMS-Keys", region),
                     operation="GenerateDataKey",
@@ -4561,6 +4523,7 @@ class PricingLoader:
                     product_attributes={"region": region, "key_spec": key_spec},
                 ),
             ]
+            return items[1:] if is_aws_managed else items
 
         except (KeyError, TypeError, ValueError) as e:
             logger.warning(
@@ -4569,22 +4532,27 @@ class PricingLoader:
                 region,
                 e,
             )
-            self._record_fallback(
-                "kms", region, "key_per_month", DEFAULT_KEY_PER_MONTH, reason=f"invalid value: {e}"
-            )
+            if not is_aws_managed:
+                self._record_fallback(
+                    "kms",
+                    region,
+                    "key_per_month",
+                    DEFAULT_KEY_PER_MONTH,
+                    reason=f"invalid value: {e}",
+                )
 
         # Default fallback calculation
-        key_hourly_cost = DEFAULT_KEY_PER_MONTH / HOURS_PER_MONTH
-
         if is_asymmetric:
             requests_per_10000 = DEFAULT_ASYMMETRIC_REQUESTS_PER_10000
         else:
             requests_per_10000 = DEFAULT_SYMMETRIC_REQUESTS_PER_10000
 
+        key_hourly_cost = DEFAULT_KEY_PER_MONTH / HOURS_PER_MONTH
+
         request_monthly_cost = (monthly_requests / 10000.0) * requests_per_10000
         request_hourly_cost = request_monthly_cost / HOURS_PER_MONTH
 
-        return [
+        items = [
             LineItem(
                 usage_type=region_name("KMS-Keys", region),
                 operation="GenerateDataKey",
@@ -4604,12 +4572,14 @@ class PricingLoader:
                 product_attributes={"region": region, "key_spec": key_spec},
             ),
         ]
+        return items[1:] if is_aws_managed else items
 
     def get_kms_hourly_price(
         self,
         key_spec: str,
         monthly_requests: int,
         region: str = "us-east-1",
+        key_manager: str = "CUSTOMER",
     ) -> float:
         """Get the hourly price for a KMS key."""
         return _sum_line_items(
@@ -4617,6 +4587,7 @@ class PricingLoader:
                 key_spec=key_spec,
                 monthly_requests=monthly_requests,
                 region=region,
+                key_manager=key_manager,
             )
         )
 
@@ -4701,6 +4672,13 @@ class PricingLoader:
                         quantity=Decimal(monthly_requests) / Decimal("730"),
                         rate=Decimal(str(messages_per_million)) / Decimal("1000000"),
                         product_attributes={"region": region, "api_type": api_type},
+                        tiers=self._volume_tiers(
+                            "apigateway",
+                            region,
+                            api_type,
+                            "messages_per_million_above",
+                            per=1_000_000,
+                        ),
                     ),
                     LineItem(
                         usage_type=always_short("ApiGatewayMinute", region),
@@ -4741,6 +4719,13 @@ class PricingLoader:
                     quantity=Decimal(monthly_requests) / Decimal("730"),
                     rate=Decimal(str(price_per_million)) / Decimal("1000000"),
                     product_attributes={"region": region, "api_type": api_type},
+                    tiers=self._volume_tiers(
+                        "apigateway",
+                        region,
+                        api_type,
+                        "requests_per_million_above",
+                        per=1_000_000,
+                    ),
                 )
             ]
 

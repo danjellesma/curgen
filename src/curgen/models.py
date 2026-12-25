@@ -1239,6 +1239,7 @@ class S3BucketResource(Resource):
         encryption_enabled: Whether server-side encryption is enabled.
         storage_bytes: Total storage in bytes.
         object_count: Number of objects in the bucket.
+        data_transfer_gb: Estimated monthly data transfer out to the internet in GB.
         s3_state: Current S3 bucket state.
         state_transitions: Ordered list of state transitions for audit trail.
     """
@@ -1256,6 +1257,11 @@ class S3BucketResource(Resource):
     )
     storage_bytes: int = Field(default=0, ge=0, description="Total storage in bytes")
     object_count: int = Field(default=0, ge=0, description="Number of objects in the bucket")
+    data_transfer_gb: float = Field(
+        default=0.0,
+        ge=0,
+        description="Estimated monthly data transfer out to the internet in GB",
+    )
     s3_state: S3BucketState = Field(
         default=S3BucketState.CREATING,
         description="S3 bucket state",
@@ -1603,6 +1609,10 @@ KMSKeySpec = Literal["SYMMETRIC_DEFAULT", "RSA_2048", "RSA_4096", "ECC_NIST_P256
 # Valid KMS key usage types
 KMSKeyUsage = Literal["ENCRYPT_DECRYPT", "SIGN_VERIFY"]
 
+# Valid KMS key managers: CUSTOMER (customer managed keys, billed monthly) or
+# AWS (AWS managed keys, request charges only; cannot be disabled or deleted).
+KMSKeyManager = Literal["CUSTOMER", "AWS"]
+
 
 class KMSStateTransition(BaseModel):
     """Represents a single state transition for a KMS key.
@@ -1629,6 +1639,7 @@ class KMSKeyResource(Resource):
         alias: Optional alias for the key (e.g., alias/my-key).
         key_spec: Key specification (SYMMETRIC_DEFAULT, RSA_2048, RSA_4096, ECC_NIST_P256).
         key_usage: Key usage type (ENCRYPT_DECRYPT, SIGN_VERIFY).
+        key_manager: Key manager (CUSTOMER or AWS). AWS managed keys have no monthly fee.
         monthly_requests: Estimated monthly API requests for cost calculation.
         kms_state: Current KMS key state.
         state_transitions: Ordered list of state transitions for audit trail.
@@ -1647,6 +1658,10 @@ class KMSKeyResource(Resource):
     key_usage: KMSKeyUsage = Field(
         default="ENCRYPT_DECRYPT",
         description="Key usage type (ENCRYPT_DECRYPT, SIGN_VERIFY)",
+    )
+    key_manager: KMSKeyManager = Field(
+        default="CUSTOMER",
+        description="Key manager: CUSTOMER (monthly fee) or AWS (requests only)",
     )
     monthly_requests: int = Field(
         default=10000,

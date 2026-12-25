@@ -170,6 +170,7 @@ from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, ParquetTarget, write_b
 from curgen.scenario import ACCOUNT_TYPE_STANDALONE, normalize_focus_versions, resolve_accounts
 from curgen.schemas import SUPPORTED_FOCUS_VERSIONS, focus_schema
 from curgen.split_hosts import build_split_context
+from curgen.usage_tiers import apply_usage_tiers
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -3197,9 +3198,10 @@ class FocusObserver(Observer):
         ``CommitmentDiscount*`` columns null on every row. A non-empty ledger
         routes each period through :meth:`_commitment_period_tables` instead.
         """
-        intervals = [
-            interval for interval in self.interval_ledger.closed_intervals if interval.is_billable
-        ]
+        intervals = apply_usage_tiers(
+            [i for i in self.interval_ledger.closed_intervals if i.is_billable],
+            self.pricing_loader,
+        )
         usage = [
             item
             for idx, interval in enumerate(intervals)

@@ -1796,6 +1796,9 @@ class FluxDirector(
             elif event.action == "create_s3_buckets":
                 count = event.count or 1
                 account, region = self._resolve_placement(event.account_id)
+                data_transfer_gb = event.data_transfer_gb
+                if data_transfer_gb is None:
+                    data_transfer_gb = 0.0
                 for resolved_name in batch_names(
                     event.bucket_name,
                     count,
@@ -1811,6 +1814,7 @@ class FluxDirector(
                         versioning_enabled=event.versioning_enabled or False,
                         encryption_enabled=event.encryption_enabled or False,
                         storage_gb=event.storage_gb,
+                        data_transfer_gb=data_transfer_gb,
                     )
 
             elif event.action == "delete_s3_buckets":
@@ -2127,6 +2131,9 @@ class FluxDirector(
                 monthly_requests = event.monthly_requests
                 if monthly_requests is None:
                     monthly_requests = 10000
+                key_manager = event.key_manager
+                if key_manager is None:
+                    key_manager = "CUSTOMER"
                 for _ in range(count):
                     self.create_kms_key(
                         account_id=account.id,
@@ -2140,6 +2147,7 @@ class FluxDirector(
                             Literal["ENCRYPT_DECRYPT", "SIGN_VERIFY"],
                             event.key_usage or "ENCRYPT_DECRYPT",
                         ),
+                        key_manager=key_manager,
                         monthly_requests=monthly_requests,
                     )
 
@@ -2971,6 +2979,9 @@ class FluxDirector(
             bucket_name = config.bucket_name or friendly_name(
                 self.world.random.randint(100000, 999999), "bucket"
             )
+            data_transfer_gb = (
+                config.data_transfer_gb if config.data_transfer_gb is not None else 0.0
+            )
             resource_id = self.create_s3_bucket(
                 bucket_name=bucket_name,
                 account_id=account.id,
@@ -2978,6 +2989,7 @@ class FluxDirector(
                 tags=tags,
                 storage_class=config.storage_class or "STANDARD",
                 storage_gb=config.storage_gb,
+                data_transfer_gb=data_transfer_gb,
             )
             resource = self.world.get_resource(resource_id)
             if resource is not None and isinstance(resource, S3BucketResource):

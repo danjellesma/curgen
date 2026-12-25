@@ -82,6 +82,7 @@ class KMSDirectorMixin(DirectorCoreMixin):
             "SYMMETRIC_DEFAULT", "RSA_2048", "RSA_4096", "ECC_NIST_P256"
         ] = "SYMMETRIC_DEFAULT",
         key_usage: Literal["ENCRYPT_DECRYPT", "SIGN_VERIFY"] = "ENCRYPT_DECRYPT",
+        key_manager: Literal["CUSTOMER", "AWS"] = "CUSTOMER",
         monthly_requests: int = 10000,
         description: str = "",
     ) -> str:
@@ -97,6 +98,7 @@ class KMSDirectorMixin(DirectorCoreMixin):
             alias: Optional alias for the key (e.g., alias/my-key).
             key_spec: Key specification (SYMMETRIC_DEFAULT, RSA_2048, RSA_4096, ECC_NIST_P256).
             key_usage: Key usage type (ENCRYPT_DECRYPT, SIGN_VERIFY).
+            key_manager: Key manager (CUSTOMER or AWS). AWS managed keys bill requests only.
             monthly_requests: Estimated monthly API requests for cost calculation.
             description: Optional description of the key.
 
@@ -122,6 +124,7 @@ class KMSDirectorMixin(DirectorCoreMixin):
             alias=alias,
             key_spec=key_spec,
             key_usage=key_usage,
+            key_manager=key_manager,
             monthly_requests=monthly_requests,
             kms_state=KMSKeyState.CREATING,
             description=description,
@@ -190,6 +193,13 @@ class KMSDirectorMixin(DirectorCoreMixin):
         if resource is None or not isinstance(resource, KMSKeyResource):
             logger.warning(
                 "disable_kms_key: resource %s not found or not a KMSKeyResource", resource_id
+            )
+            return False
+
+        if resource.key_manager == "AWS":
+            logger.warning(
+                "disable_kms_key: resource %s is an AWS managed key and cannot be disabled",
+                resource_id,
             )
             return False
 
@@ -275,6 +285,13 @@ class KMSDirectorMixin(DirectorCoreMixin):
         if resource is None or not isinstance(resource, KMSKeyResource):
             logger.warning(
                 "delete_kms_key: resource %s not found or not a KMSKeyResource", resource_id
+            )
+            return False
+
+        if resource.key_manager == "AWS":
+            logger.warning(
+                "delete_kms_key: resource %s is an AWS managed key and cannot be deleted",
+                resource_id,
             )
             return False
 

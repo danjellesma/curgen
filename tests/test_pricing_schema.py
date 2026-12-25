@@ -57,7 +57,7 @@ def _code_lookups() -> list[Lookup]:
         if not (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
-            and node.func.attr in ("_lookup", "_traverse")
+            and node.func.attr in ("_lookup", "_traverse", "_volume_tiers")
         ):
             continue
         service, _region, *path = node.args
@@ -67,6 +67,8 @@ def _code_lookups() -> list[Lookup]:
             arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else VAR
             for arg in path
         )
+        if node.func.attr == "_volume_tiers":
+            segments = (*segments, VAR)  # it reads every tier under the path
         if isinstance(service, ast.Constant):
             found.append((node.lineno, node.func.attr, service.value, segments))
         else:

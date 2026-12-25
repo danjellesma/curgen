@@ -427,7 +427,9 @@ class ScriptedEvent(BaseModel):
     origin_domain: str | None = Field(default=None, description="CloudFront origin domain")
     price_class: str | None = Field(default=None, description="CloudFront price class")
     data_transfer_gb: float | None = Field(
-        default=None, ge=0, description="Monthly data transfer in GB"
+        default=None,
+        ge=0,
+        description="Monthly data transfer in GB (S3 out to the internet, CloudFront or NAT)",
     )
     # Secrets Manager-specific fields
     secret_name: str | None = Field(default=None, description="Secret name")
@@ -438,6 +440,9 @@ class ScriptedEvent(BaseModel):
     # KMS-specific fields
     key_spec: str | None = Field(default=None, description="KMS key spec")
     key_usage: str | None = Field(default=None, description="KMS key usage type")
+    key_manager: Literal["CUSTOMER", "AWS"] | None = Field(
+        default=None, description="KMS key manager: CUSTOMER (default) or AWS"
+    )
     pending_window_days: int | None = Field(
         default=None, ge=7, le=30, description="KMS deletion window"
     )
@@ -1982,6 +1987,9 @@ class BaselineResource(BaseModel):
         default=None, description="S3 bucket name (only valid when count is 1)"
     )
     storage_class: str | None = Field(default=None, description="S3 storage class")
+    data_transfer_gb: float | None = Field(
+        default=None, ge=0, description="S3 monthly data transfer out to the internet in GB"
+    )
     # ELB-specific
     lb_type: str | None = Field(
         default=None, description="Load balancer type (application, network, gateway)"

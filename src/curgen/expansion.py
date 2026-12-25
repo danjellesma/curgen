@@ -24,6 +24,7 @@ from curgen.billing_interval import BillingInterval, rds_instance_hours_billable
 from curgen.focus_metadata import focus_service_info
 from curgen.models import RDSState
 from curgen.pricing import LineItem, PricingLoader
+from curgen.usage_tiers import apply_tier_mixes
 from curgen.usage_types import (
     RDS_INSTANCE_USAGE_PREFIXES,
     inter_region_transfer,
@@ -728,9 +729,11 @@ def get_interval_cur_metadata(
         storage_class = str(key[3]) if len(key) > 3 else "STANDARD"
         storage_bytes = int(key[4]) if len(key) > 4 else 0
         storage_gb = storage_bytes / (1024.0**3)
+        data_transfer_gb = float(key[5]) if len(key) > 5 else 0.0
         rate = pricing_loader.get_s3_hourly_price(
             storage_class=storage_class,
             storage_gb=storage_gb,
+            data_transfer_gb=data_transfer_gb,
             region=interval.region,
         )
         unit_rate_gb = pricing_loader.get_s3_hourly_price(
@@ -839,9 +842,11 @@ def get_interval_cur_metadata(
     if svc == "kms":
         key_spec = str(key[4]) if len(key) > 4 else "SYMMETRIC_DEFAULT"
         monthly_reqs = int(key[5]) if len(key) > 5 else 0
+        key_manager = str(key[6]) if len(key) > 6 else "CUSTOMER"
         rate = pricing_loader.get_kms_hourly_price(
             key_spec=key_spec,
             monthly_requests=monthly_reqs,
+            key_manager=key_manager,
             region=interval.region,
         )
         return _IntervalCURMetadata(
@@ -969,6 +974,9 @@ def get_interval_line_items(
     ground truth and the commitment allocators). Zero-cost rows with real usage,
     such as free-tier usage, are kept.
 
+    A meter with monthly volume tiers is billed at the tiers in ``interval.tier_mixes``, as
+    one item per tier.
+
     Args:
         interval: The closed billing interval to resolve.
         pricing_loader: Loader for AWS pricing data.
@@ -976,9 +984,10 @@ def get_interval_line_items(
     Returns:
         The interval's line items, minus components with no usage.
     """
-    return [
-        item for item in _priced_interval_line_items(interval, pricing_loader) if item.quantity != 0
-    ]
+    items = _priced_interval_line_items(interval, pricing_loader)
+    if interval.tier_mixes:
+        items = apply_tier_mixes(items, dict(interval.tier_mixes))
+    return [item for item in items if item.quantity != 0]
 
 
 def _priced_interval_line_items(
@@ -1205,9 +1214,11 @@ def _priced_interval_line_items(
         storage_class = str(key[3]) if len(key) > 3 else "STANDARD"
         storage_bytes = int(key[4]) if len(key) > 4 else 0
         storage_gb = storage_bytes / (1024.0**3)
+        data_transfer_gb = float(key[5]) if len(key) > 5 else 0.0
         return pricing_loader.price_s3(
             storage_class=storage_class,
             storage_gb=storage_gb,
+            data_transfer_gb=data_transfer_gb,
             region=interval.region,
         )
 
@@ -1248,9 +1259,11 @@ def _priced_interval_line_items(
     if svc == "kms":
         key_spec = str(key[4]) if len(key) > 4 else "SYMMETRIC_DEFAULT"
         monthly_reqs = int(key[5]) if len(key) > 5 else 0
+        key_manager = str(key[6]) if len(key) > 6 else "CUSTOMER"
         return pricing_loader.price_kms(
             key_spec=key_spec,
             monthly_requests=monthly_reqs,
+            key_manager=key_manager,
             region=interval.region,
         )
 

@@ -1591,7 +1591,7 @@
       "ebs.*.gp3.baseline_throughput_mbps",
       "global.rds.instance_vcpus"
     ],
-    "curation_notes": "Regions: 36 standard AWS regions including us-gov-east-1 and us-gov-west-1; Local Zones, Wavelength Zones and Outposts excluded; EC2: operatingSystem Linux, tenancy Shared, preInstalledSw NA, capacitystatus Used, licenseModel No License required, termType OnDemand; every instance type sold in the region carries its hourly_price only; EC2 Windows: the Windows/Shared on-demand rate minus the Linux/Shared rate depends on the instance type and not the region, so platform_premiums.ec2.Windows.Shared holds each type's most common difference across the regions that sell both, rounded to 6 dp with ties broken by the lower value, in USD per hour added to that type's Linux/Shared hourly_price. A type in the table has a Windows rate (license included, no pre-installed software) everywhere its Linux rate is sold and an absent type has none. 229 of 14928 Windows region entries differ from their type's value, in the families c1, c3, c4, c7i-flex, cr1, d2, g2, i2, m1, m2, m3, m7i-flex, r3, t1, t2. Types whose most common difference is zero carry no entry, because every price here is positive: t1.micro. RHEL, SUSE and Dedicated tenancy are not exported; EBS: first IOPS tier for io1/io2; gp3 throughput converted from GiBps-month to MiBps-month by dividing by 1024 (6 dp); gp3 baseline 3000 IOPS and 125 MiB/s are product constants; ELB: AWSELB offer; Application, Network and Gateway Load Balancer hourly and LCU rates; classic Load Balancer, IdleLCU-Hr, ReservedLCU-Hr and Trust Store rows excluded; NAT Gateway: operation NatGateway only; Regional NAT Gateway rows excluded; S3: first tier of each ByteHrs storage class; INTELLIGENT_TIERING uses the Frequent Access tier; request rates from Requests-Tier1 (PUT) and Requests-Tier2 (GET) multiplied by 1000; data_transfer.out_per_gb from AWSDataTransfer DataTransfer-Out-Bytes first tier (0-10 TB). DEEP_ARCHIVE is omitted: the AmazonS3 offer has no TimedStorage-GDA-ByteHrs row, only TimedStorage-GDA-Staging; RDS: deploymentOption Single-AZ exact; operation CreateDBInstance, RDS Custom operations excluded; mysql/postgres/mariadb licenseModel 'No license required'; oracle-ee licenseModel 'Bring your own license' with databaseEdition Enterprise; sqlserver-ee licenseModel 'License included' with databaseEdition Enterprise; storage, IOPS and backup rates are region-level. SQL Server classes whose price excludes the license fee are omitted: sqlserver-ee 75 classes / 1293 region-class pairs; DynamoDB: Standard table class only; on-demand request rates multiplied by 1e6; storage gb_per_hour = GB-month price / 730 (6 dp); ElastiCache: Redis rows only for redis (Valkey rows excluded); Memcached rows for memcached; Lambda: x86 duration first tier (Lambda-GB-Second) and Request; base_hourly_rates are derived as memory_mb / 1024 x duration_price_per_gb_second x 3600, rounded to 4 dp; EKS: standard-support control plane (AmazonEKS-Hours:perCluster) and the extended-support surcharge (AmazonEKS-Hours:extendedSupport) in the top-level global block; provisioned tiers, Auto Mode management fees and Hybrid Nodes are not exported; nodegroup is not exported because node groups are priced from ec2; ECS: Fargate Linux x86_64 vCPU and memory rates. The AmazonECS offer has no Fargate Spot rows, so fargate_spot is omitted rather than scraped; OpenSearch: on-demand *.search node types (ESInstance) and gp3/gp2 storage; API Gateway: first paid tier of REST and HTTP request rates and WebSocket message rate, multiplied by 1e6; WebSocket connection minutes multiplied by 1e6; CloudFront: requests_per_10000 = Requests-Tier2-HTTPS x 10000; data transfer out from the seven DataTransfer-Out-Bytes bands, the first six mapped to the six schema tiers and the over-5-PB band not represented. CloudFront is priced by edge geography, and this is the proposed region-to-geography table (pending approval on first delivery): United States = us-east-1, us-east-2, us-west-1, us-west-2, us-gov-east-1, us-gov-west-1, mx-central-1; Canada = ca-central-1, ca-west-1; Europe = eu-central-1, eu-central-2, eu-north-1, eu-south-1, eu-south-2, eu-west-1, eu-west-2, eu-west-3; Middle East = il-central-1, me-central-1, me-south-1; South Africa = af-south-1; South America = sa-east-1; Japan = ap-northeast-1, ap-northeast-3; India = ap-south-1, ap-south-2; Australia = ap-southeast-2, ap-southeast-4, ap-southeast-6; Asia Pacific = ap-east-1, ap-east-2, ap-northeast-2, ap-southeast-1, ap-southeast-3, ap-southeast-5, ap-southeast-7. The offer has no Mexico bucket, so mx-central-1 uses United States; New Zealand (ap-southeast-6) uses Australia; Israel (il-central-1) uses Middle East.; Redshift: provisioned on-demand Node:<type> hourly rates (dc2, ra3, rg); Serverless, Concurrency Scaling, Managed Storage, Storage Snapshot and Reserved terms excluded; SQS: standard and FIFO first paid tier, multiplied by 1e6; fair-queue meters excluded; SNS: publish Requests-Tier1 first paid tier (after the 1,000,000-request monthly free band) and FIFO F-Request-Tier1, both multiplied by 1e6. FIFO payload-GB (F-Ingress-Tier1) and delivery attempts are separate charges and are not exported; CloudWatch Logs: DataProcessing-Bytes Standard log class first tier for ingestion; TimedStorage-ByteHrs for archived log storage; the offer's other CloudWatch features are not part of this service; KMS: KMS-Keys for key_per_month; KMS-Requests for symmetric requests; KMS-Requests-Asymmetric for asymmetric requests (excluding RSA 2048 and GenerateDataKeyPair), multiplied by 10000. The RSA 2048 and GenerateDataKeyPair meters are separate and are not exported; Secrets Manager: AWSSecretsManager-Secrets for secret_per_month; the API request rate multiplied by 10000; Bedrock: AmazonBedrock, AmazonBedrockFoundationModels and AmazonBedrockService offers, on-demand token rates in USD per million tokens (1K-token rates multiplied by 1000, 6 dp); tier and metric come from usageType; flex, priority, latency-optimized, long-context, 1-hour and 30-minute cache write, speech, audio, image, video, customization, embedding, rerank and prompt-optimization rates are excluded, and provisioned throughput, custom model import, agents, flows, guardrails, knowledge bases, data automation and model evaluation are out of scope. A region block lists only the models the offers sell there, so a model absent from a region is availability, not a gap, and nothing for this service is in omitted. This is a curated representative set (request CG-29), not every model: it carries 23 models across 36 regions and leaves out 115 further model names the offers price. A listed model that the offers stop selling fails the export rather than shrinking the set, as does a region where no listed model is sold. Model aliases: the (Amazon Bedrock Edition) suffix is removed; Cohere Command R to Command R; Cohere Command R+ to Command R+; Cohere Generate Model - Command to Command; Cohere Generate Model - Command-Light to Command Light; Meta Llama 2 Chat 13B to Llama 2 Chat 13B; Meta Llama 2 Chat 70B to Llama 2 Chat 70B; OpenAI GPT-6 Astra to GPT-6 Astra; usage types TitanTextG1-Express and TitanTextG1-Lite are exported as Titan Text G1 Express and Titan Text G1 Lite. Qwen3 Next 80B A3B and qwen3-next-80b-a3b stay separate keys because both are sold in ap-south-1 at different prices. Dropped SKUs: Claude, Claude (100K) and Claude Instant (100K) in AmazonBedrockFoundationModels, and custom-model token rows in AmazonBedrock. Inferred providers: Provider is blank on the AmazonBedrock rows for Nova and Titan (Amazon), Llama 3.1 to 3.3 (Meta), GPT-5.4 and GPT-5.6 (OpenAI) and Grok 4.3 and 4.6 (xAI), so it is inferred from the model and usageType; AmazonBedrockFoundationModels gives Provider Amazon for Llama 2 Chat 13B and 70B, which are exported under Meta. Duplicates: 1648 model, tier and metric keys appear on more than one offer row with agreeing prices, and each keeps the lexicographically smallest usageType. Half-priced tiers: 133 tiers with only an input or only an output rate are left out, as are 5 model and region pairs with no complete standard or global_standard tier. Zero rates: 61 in-scope offer rows priced at zero are not exported. Cache writes: the cache write key is the 5-minute rate; Amazon Ergo 1.0, Daybreak Blue: GPT-5.6 Sol, Daybreak Blue: GPT-6 Luna, Daybreak Blue: GPT-6 Sol, Daybreak Red: GPT-5.6 Cyber, Daybreak Red: GPT-6 Cyber, GPT-5.6 Luna, GPT-5.6 Sol, GPT-5.6 Terra, GPT-6 Astra, GPT-6 Luna, GPT-6 Sol, GPT-6.1 Sol, GPT-6.1 Terra, GPT-6.2 Astra, GPT-6.2 Sol, Kimi K3 publish only a 30-minute cache write, so they carry cache read without cache write; Free tiers are never subtracted: the first paid tier is exported. omitted, constants and derived name the exceptions. Omitted: ecs.*.fargate_spot.*, rds.*.sqlserver-ee.db.m7i.12xlarge.*, rds.*.sqlserver-ee.db.m7i.16xlarge.*, rds.*.sqlserver-ee.db.m7i.24xlarge.*, rds.*.sqlserver-ee.db.m7i.2xlarge.*, rds.*.sqlserver-ee.db.m7i.48xlarge.*, rds.*.sqlserver-ee.db.m7i.4xlarge.*, rds.*.sqlserver-ee.db.m7i.8xlarge.*, rds.*.sqlserver-ee.db.m7i.xlarge.*, rds.*.sqlserver-ee.db.m8a.12xlarge.*, rds.*.sqlserver-ee.db.m8a.16xlarge.*, rds.*.sqlserver-ee.db.m8a.2xlarge.*, rds.*.sqlserver-ee.db.m8a.4xlarge.*, rds.*.sqlserver-ee.db.m8a.8xlarge.*, rds.*.sqlserver-ee.db.m8a.xlarge.*, rds.*.sqlserver-ee.db.m8i.12xlarge.*, rds.*.sqlserver-ee.db.m8i.16xlarge.*, rds.*.sqlserver-ee.db.m8i.24xlarge.*, rds.*.sqlserver-ee.db.m8i.2xlarge.*, rds.*.sqlserver-ee.db.m8i.32xlarge.*, rds.*.sqlserver-ee.db.m8i.48xlarge.*, rds.*.sqlserver-ee.db.m8i.4xlarge.*, rds.*.sqlserver-ee.db.m8i.8xlarge.*, rds.*.sqlserver-ee.db.m8i.96xlarge.*, rds.*.sqlserver-ee.db.m8i.xlarge.*, rds.*.sqlserver-ee.db.m8id.12xlarge.*, rds.*.sqlserver-ee.db.m8id.16xlarge.*, rds.*.sqlserver-ee.db.m8id.24xlarge.*, rds.*.sqlserver-ee.db.m8id.2xlarge.*, rds.*.sqlserver-ee.db.m8id.32xlarge.*, rds.*.sqlserver-ee.db.m8id.48xlarge.*, rds.*.sqlserver-ee.db.m8id.4xlarge.*, rds.*.sqlserver-ee.db.m8id.8xlarge.*, rds.*.sqlserver-ee.db.m8id.96xlarge.*, rds.*.sqlserver-ee.db.m8id.xlarge.*, rds.*.sqlserver-ee.db.r7i.12xlarge.*, rds.*.sqlserver-ee.db.r7i.16xlarge.*, rds.*.sqlserver-ee.db.r7i.24xlarge.*, rds.*.sqlserver-ee.db.r7i.2xlarge.*, rds.*.sqlserver-ee.db.r7i.48xlarge.*, rds.*.sqlserver-ee.db.r7i.4xlarge.*, rds.*.sqlserver-ee.db.r7i.8xlarge.*, rds.*.sqlserver-ee.db.r7i.xlarge.*, rds.*.sqlserver-ee.db.r8a.12xlarge.*, rds.*.sqlserver-ee.db.r8a.16xlarge.*, rds.*.sqlserver-ee.db.r8a.2xlarge.*, rds.*.sqlserver-ee.db.r8a.4xlarge.*, rds.*.sqlserver-ee.db.r8a.8xlarge.*, rds.*.sqlserver-ee.db.r8a.xlarge.*, rds.*.sqlserver-ee.db.r8i.12xlarge.*, rds.*.sqlserver-ee.db.r8i.16xlarge.*, rds.*.sqlserver-ee.db.r8i.24xlarge.*, rds.*.sqlserver-ee.db.r8i.2xlarge.*, rds.*.sqlserver-ee.db.r8i.32xlarge.*, rds.*.sqlserver-ee.db.r8i.48xlarge.*, rds.*.sqlserver-ee.db.r8i.4xlarge.*, rds.*.sqlserver-ee.db.r8i.8xlarge.*, rds.*.sqlserver-ee.db.r8i.96xlarge.*, rds.*.sqlserver-ee.db.r8i.xlarge.*, rds.*.sqlserver-ee.db.r8id.12xlarge.*, rds.*.sqlserver-ee.db.r8id.16xlarge.*, rds.*.sqlserver-ee.db.r8id.24xlarge.*, rds.*.sqlserver-ee.db.r8id.2xlarge.*, rds.*.sqlserver-ee.db.r8id.32xlarge.*, rds.*.sqlserver-ee.db.r8id.48xlarge.*, rds.*.sqlserver-ee.db.r8id.4xlarge.*, rds.*.sqlserver-ee.db.r8id.8xlarge.*, rds.*.sqlserver-ee.db.r8id.96xlarge.*, rds.*.sqlserver-ee.db.r8id.xlarge.*, rds.*.sqlserver-ee.db.x2m.16xlarge.*, rds.*.sqlserver-ee.db.x2m.24xlarge.*, rds.*.sqlserver-ee.db.x2m.2xlarge.*, rds.*.sqlserver-ee.db.x2m.32xlarge.*, rds.*.sqlserver-ee.db.x2m.4xlarge.*, rds.*.sqlserver-ee.db.x2m.8xlarge.*, rds.*.sqlserver-ee.db.x2m.xlarge.*, s3.*.storage.DEEP_ARCHIVE.per_gb_month, sns.us-gov-east-1.publish.fifo_per_million, sns.us-gov-west-1.publish.fifo_per_million The EKS extended-support surcharge and the RDS vCPU count per instance class are identical in every region, so they live once in the top-level global block, while RDS's per-region extended-support rates stay under each region. Inter-region data transfer: AWSDataTransfer AWS-Out-Bytes rows with transferType InterRegion Outbound whose two ends are both of location type AWS Region, in USD per GB, one price with no volume tiers. data_transfer.inter_region_per_gb holds, per source region, the most common rate over its destinations (ties broken by the lower value) as default and every destination that differs in exceptions, so each published rate is reproduced exactly. Destinations with no outbound row are listed in unpriced and in omitted. Every InterRegion Inbound row is zero and is not exported.",
+    "curation_notes": "Regions: 36 standard AWS regions including us-gov-east-1 and us-gov-west-1; Local Zones, Wavelength Zones and Outposts excluded; EC2: operatingSystem Linux, tenancy Shared, preInstalledSw NA, capacitystatus Used, licenseModel No License required, termType OnDemand; every instance type sold in the region carries its hourly_price only; EC2 Windows: the Windows/Shared on-demand rate minus the Linux/Shared rate depends on the instance type and not the region, so platform_premiums.ec2.Windows.Shared holds each type's most common difference across the regions that sell both, rounded to 6 dp with ties broken by the lower value, in USD per hour added to that type's Linux/Shared hourly_price. A type in the table has a Windows rate (license included, no pre-installed software) everywhere its Linux rate is sold and an absent type has none. 229 of 14928 Windows region entries differ from their type's value, in the families c1, c3, c4, c7i-flex, cr1, d2, g2, i2, m1, m2, m3, m7i-flex, r3, t1, t2. Types whose most common difference is zero carry no entry, because every price here is positive: t1.micro. RHEL, SUSE and Dedicated tenancy are not exported; EBS: first IOPS tier for io1/io2; gp3 throughput converted from GiBps-month to MiBps-month by dividing by 1024 (6 dp); gp3 baseline 3000 IOPS and 125 MiB/s are product constants; ELB: AWSELB offer; Application, Network and Gateway Load Balancer hourly and LCU rates; classic Load Balancer, IdleLCU-Hr, ReservedLCU-Hr and Trust Store rows excluded; NAT Gateway: operation NatGateway only; Regional NAT Gateway rows excluded; S3: first tier of each ByteHrs storage class; INTELLIGENT_TIERING uses the Frequent Access tier; request rates from Requests-Tier1 (PUT) and Requests-Tier2 (GET) multiplied by 1000; data_transfer.out_per_gb from AWSDataTransfer DataTransfer-Out-Bytes first tier (0-10 TB). DEEP_ARCHIVE is omitted: the AmazonS3 offer has no TimedStorage-GDA-ByteHrs row, only TimedStorage-GDA-Staging; RDS: deploymentOption Single-AZ exact; operation CreateDBInstance, RDS Custom operations excluded; mysql/postgres/mariadb licenseModel 'No license required'; oracle-ee licenseModel 'Bring your own license' with databaseEdition Enterprise; sqlserver-ee licenseModel 'License included' with databaseEdition Enterprise; storage, IOPS and backup rates are region-level. SQL Server classes whose price excludes the license fee are omitted: sqlserver-ee 75 classes / 1293 region-class pairs; DynamoDB: Standard table class only; on-demand request rates multiplied by 1e6; storage gb_per_hour = GB-month price / 730 (6 dp); ElastiCache: Redis rows only for redis (Valkey rows excluded); Memcached rows for memcached; Lambda: x86 duration first tier (Lambda-GB-Second) and Request; base_hourly_rates are derived as memory_mb / 1024 x duration_price_per_gb_second x 3600, rounded to 4 dp; EKS: standard-support control plane (AmazonEKS-Hours:perCluster) and the extended-support surcharge (AmazonEKS-Hours:extendedSupport) in the top-level global block; provisioned tiers, Auto Mode management fees and Hybrid Nodes are not exported; nodegroup is not exported because node groups are priced from ec2; ECS: Fargate Linux x86_64 vCPU and memory rates. The AmazonECS offer has no Fargate Spot rows, so fargate_spot is omitted rather than scraped; OpenSearch: on-demand *.search node types (ESInstance) and gp3/gp2 storage; API Gateway: first paid tier of REST and HTTP request rates and WebSocket message rate, multiplied by 1e6; WebSocket connection minutes multiplied by 1e6; CloudFront: requests_per_10000 = Requests-Tier2-HTTPS x 10000; data transfer out from the seven DataTransfer-Out-Bytes bands, the first six mapped to the six schema tiers and the over-5-PB band not represented. CloudFront is priced by edge geography, and this is the proposed region-to-geography table (pending approval on first delivery): United States = us-east-1, us-east-2, us-west-1, us-west-2, us-gov-east-1, us-gov-west-1, mx-central-1; Canada = ca-central-1, ca-west-1; Europe = eu-central-1, eu-central-2, eu-north-1, eu-south-1, eu-south-2, eu-west-1, eu-west-2, eu-west-3; Middle East = il-central-1, me-central-1, me-south-1; South Africa = af-south-1; South America = sa-east-1; Japan = ap-northeast-1, ap-northeast-3; India = ap-south-1, ap-south-2; Australia = ap-southeast-2, ap-southeast-4, ap-southeast-6; Asia Pacific = ap-east-1, ap-east-2, ap-northeast-2, ap-southeast-1, ap-southeast-3, ap-southeast-5, ap-southeast-7. The offer has no Mexico bucket, so mx-central-1 uses United States; New Zealand (ap-southeast-6) uses Australia; Israel (il-central-1) uses Middle East.; Redshift: provisioned on-demand Node:<type> hourly rates (dc2, ra3, rg); Serverless, Concurrency Scaling, Managed Storage, Storage Snapshot and Reserved terms excluded; SQS: standard and FIFO first paid tier, multiplied by 1e6; fair-queue meters excluded; SNS: publish Requests-Tier1 first paid tier (after the 1,000,000-request monthly free band) and FIFO F-Request-Tier1, both multiplied by 1e6. FIFO payload-GB (F-Ingress-Tier1) and delivery attempts are separate charges and are not exported; CloudWatch Logs: DataProcessing-Bytes Standard log class first tier for ingestion; TimedStorage-ByteHrs for archived log storage; the offer's other CloudWatch features are not part of this service; KMS: KMS-Keys for key_per_month; KMS-Requests for symmetric requests; KMS-Requests-Asymmetric for asymmetric requests (excluding RSA 2048 and GenerateDataKeyPair), multiplied by 10000. The RSA 2048 and GenerateDataKeyPair meters are separate and are not exported; Secrets Manager: AWSSecretsManager-Secrets for secret_per_month; the API request rate multiplied by 10000; Bedrock: AmazonBedrock, AmazonBedrockFoundationModels and AmazonBedrockService offers, on-demand token rates in USD per million tokens (1K-token rates multiplied by 1000, 6 dp); tier and metric come from usageType; flex, priority, latency-optimized, long-context, 1-hour and 30-minute cache write, speech, audio, image, video, customization, embedding, rerank and prompt-optimization rates are excluded, and provisioned throughput, custom model import, agents, flows, guardrails, knowledge bases, data automation and model evaluation are out of scope. A region block lists only the models the offers sell there, so a model absent from a region is availability, not a gap, and nothing for this service is in omitted. This is a curated representative set (request CG-29), not every model: it carries 23 models across 36 regions and leaves out 115 further model names the offers price. A listed model that the offers stop selling fails the export rather than shrinking the set, as does a region where no listed model is sold. Model aliases: the (Amazon Bedrock Edition) suffix is removed; Cohere Command R to Command R; Cohere Command R+ to Command R+; Cohere Generate Model - Command to Command; Cohere Generate Model - Command-Light to Command Light; Meta Llama 2 Chat 13B to Llama 2 Chat 13B; Meta Llama 2 Chat 70B to Llama 2 Chat 70B; OpenAI GPT-6 Astra to GPT-6 Astra; usage types TitanTextG1-Express and TitanTextG1-Lite are exported as Titan Text G1 Express and Titan Text G1 Lite. Qwen3 Next 80B A3B and qwen3-next-80b-a3b stay separate keys because both are sold in ap-south-1 at different prices. Dropped SKUs: Claude, Claude (100K) and Claude Instant (100K) in AmazonBedrockFoundationModels, and custom-model token rows in AmazonBedrock. Inferred providers: Provider is blank on the AmazonBedrock rows for Nova and Titan (Amazon), Llama 3.1 to 3.3 (Meta), GPT-5.4 and GPT-5.6 (OpenAI) and Grok 4.3 and 4.6 (xAI), so it is inferred from the model and usageType; AmazonBedrockFoundationModels gives Provider Amazon for Llama 2 Chat 13B and 70B, which are exported under Meta. Duplicates: 1648 model, tier and metric keys appear on more than one offer row with agreeing prices, and each keeps the lexicographically smallest usageType. Half-priced tiers: 133 tiers with only an input or only an output rate are left out, as are 5 model and region pairs with no complete standard or global_standard tier. Zero rates: 61 in-scope offer rows priced at zero are not exported. Cache writes: the cache write key is the 5-minute rate; Amazon Ergo 1.0, Daybreak Blue: GPT-5.6 Sol, Daybreak Blue: GPT-6 Luna, Daybreak Blue: GPT-6 Sol, Daybreak Red: GPT-5.6 Cyber, Daybreak Red: GPT-6 Cyber, GPT-5.6 Luna, GPT-5.6 Sol, GPT-5.6 Terra, GPT-6 Astra, GPT-6 Luna, GPT-6 Sol, GPT-6.1 Sol, GPT-6.1 Terra, GPT-6.2 Astra, GPT-6.2 Sol, Kimi K3 publish only a 30-minute cache write, so they carry cache read without cache write; Free tiers are never subtracted: the first paid tier is exported. omitted, constants and derived name the exceptions. Omitted: ecs.*.fargate_spot.*, rds.*.sqlserver-ee.db.m7i.12xlarge.*, rds.*.sqlserver-ee.db.m7i.16xlarge.*, rds.*.sqlserver-ee.db.m7i.24xlarge.*, rds.*.sqlserver-ee.db.m7i.2xlarge.*, rds.*.sqlserver-ee.db.m7i.48xlarge.*, rds.*.sqlserver-ee.db.m7i.4xlarge.*, rds.*.sqlserver-ee.db.m7i.8xlarge.*, rds.*.sqlserver-ee.db.m7i.xlarge.*, rds.*.sqlserver-ee.db.m8a.12xlarge.*, rds.*.sqlserver-ee.db.m8a.16xlarge.*, rds.*.sqlserver-ee.db.m8a.2xlarge.*, rds.*.sqlserver-ee.db.m8a.4xlarge.*, rds.*.sqlserver-ee.db.m8a.8xlarge.*, rds.*.sqlserver-ee.db.m8a.xlarge.*, rds.*.sqlserver-ee.db.m8i.12xlarge.*, rds.*.sqlserver-ee.db.m8i.16xlarge.*, rds.*.sqlserver-ee.db.m8i.24xlarge.*, rds.*.sqlserver-ee.db.m8i.2xlarge.*, rds.*.sqlserver-ee.db.m8i.32xlarge.*, rds.*.sqlserver-ee.db.m8i.48xlarge.*, rds.*.sqlserver-ee.db.m8i.4xlarge.*, rds.*.sqlserver-ee.db.m8i.8xlarge.*, rds.*.sqlserver-ee.db.m8i.96xlarge.*, rds.*.sqlserver-ee.db.m8i.xlarge.*, rds.*.sqlserver-ee.db.m8id.12xlarge.*, rds.*.sqlserver-ee.db.m8id.16xlarge.*, rds.*.sqlserver-ee.db.m8id.24xlarge.*, rds.*.sqlserver-ee.db.m8id.2xlarge.*, rds.*.sqlserver-ee.db.m8id.32xlarge.*, rds.*.sqlserver-ee.db.m8id.48xlarge.*, rds.*.sqlserver-ee.db.m8id.4xlarge.*, rds.*.sqlserver-ee.db.m8id.8xlarge.*, rds.*.sqlserver-ee.db.m8id.96xlarge.*, rds.*.sqlserver-ee.db.m8id.xlarge.*, rds.*.sqlserver-ee.db.r7i.12xlarge.*, rds.*.sqlserver-ee.db.r7i.16xlarge.*, rds.*.sqlserver-ee.db.r7i.24xlarge.*, rds.*.sqlserver-ee.db.r7i.2xlarge.*, rds.*.sqlserver-ee.db.r7i.48xlarge.*, rds.*.sqlserver-ee.db.r7i.4xlarge.*, rds.*.sqlserver-ee.db.r7i.8xlarge.*, rds.*.sqlserver-ee.db.r7i.xlarge.*, rds.*.sqlserver-ee.db.r8a.12xlarge.*, rds.*.sqlserver-ee.db.r8a.16xlarge.*, rds.*.sqlserver-ee.db.r8a.2xlarge.*, rds.*.sqlserver-ee.db.r8a.4xlarge.*, rds.*.sqlserver-ee.db.r8a.8xlarge.*, rds.*.sqlserver-ee.db.r8a.xlarge.*, rds.*.sqlserver-ee.db.r8i.12xlarge.*, rds.*.sqlserver-ee.db.r8i.16xlarge.*, rds.*.sqlserver-ee.db.r8i.24xlarge.*, rds.*.sqlserver-ee.db.r8i.2xlarge.*, rds.*.sqlserver-ee.db.r8i.32xlarge.*, rds.*.sqlserver-ee.db.r8i.48xlarge.*, rds.*.sqlserver-ee.db.r8i.4xlarge.*, rds.*.sqlserver-ee.db.r8i.8xlarge.*, rds.*.sqlserver-ee.db.r8i.96xlarge.*, rds.*.sqlserver-ee.db.r8i.xlarge.*, rds.*.sqlserver-ee.db.r8id.12xlarge.*, rds.*.sqlserver-ee.db.r8id.16xlarge.*, rds.*.sqlserver-ee.db.r8id.24xlarge.*, rds.*.sqlserver-ee.db.r8id.2xlarge.*, rds.*.sqlserver-ee.db.r8id.32xlarge.*, rds.*.sqlserver-ee.db.r8id.48xlarge.*, rds.*.sqlserver-ee.db.r8id.4xlarge.*, rds.*.sqlserver-ee.db.r8id.8xlarge.*, rds.*.sqlserver-ee.db.r8id.96xlarge.*, rds.*.sqlserver-ee.db.r8id.xlarge.*, rds.*.sqlserver-ee.db.x2m.16xlarge.*, rds.*.sqlserver-ee.db.x2m.24xlarge.*, rds.*.sqlserver-ee.db.x2m.2xlarge.*, rds.*.sqlserver-ee.db.x2m.32xlarge.*, rds.*.sqlserver-ee.db.x2m.4xlarge.*, rds.*.sqlserver-ee.db.x2m.8xlarge.*, rds.*.sqlserver-ee.db.x2m.xlarge.*, s3.*.storage.DEEP_ARCHIVE.per_gb_month, sns.us-gov-east-1.publish.fifo_per_million, sns.us-gov-west-1.publish.fifo_per_million The EKS extended-support surcharge and the RDS vCPU count per instance class are identical in every region, so they live once in the top-level global block, while RDS's per-region extended-support rates stay under each region. Inter-region data transfer: AWSDataTransfer AWS-Out-Bytes rows with transferType InterRegion Outbound whose two ends are both of location type AWS Region, in USD per GB, one price with no volume tiers. data_transfer.inter_region_per_gb holds, per source region, the most common rate over its destinations (ties broken by the lower value) as default and every destination that differs in exceptions, so each published rate is reproduced exactly. Destinations with no outbound row are listed in unpriced and in omitted. Every InterRegion Inbound row is zero and is not exported. Volume tiers: API Gateway requests_per_million_above and messages_per_million_above hold every AmazonApiGateway tier after the first (ApiGatewayRequest, ApiGatewayHttpRequest and ApiGatewayMessage rows), keyed by the tier's starting monthly volume and multiplied by 1e6 to USD per million; S3 data_transfer.out_per_gb_above holds every later AWSDataTransfer DataTransfer-Out-Bytes tier (from location type AWS Region, destination External; Local Zone, Wavelength Zone, Global and non-artifact regions excluded), keyed by the tier's starting monthly GB. Each existing first tier is checked against its offer. CloudFront data_transfer_over_5120tb_per_gb is the AmazonCloudFront DataTransfer-Out-Bytes tier starting at 5242880 GB (over 5 PB/month) for the region's edge geography, and the six existing data transfer tiers are checked against the offer.",
     "currency": "USD",
     "derived": [
       "data_transfer.inter_region_per_gb.*.default",
@@ -1740,434 +1740,826 @@
     "apigateway": {
       "af-south-1": {
         "HTTP": {
-          "requests_per_million": 1.32
+          "requests_per_million": 1.32,
+          "requests_per_million_above": {
+            "300000000": 1.19
+          }
         },
         "REST": {
-          "requests_per_million": 4.17
+          "requests_per_million": 4.17,
+          "requests_per_million_above": {
+            "1000000000": 3.22,
+            "20000000000": 2.05,
+            "333000000": 3.8
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.34,
-          "messages_per_million": 1.36
+          "messages_per_million": 1.36,
+          "messages_per_million_above": {
+            "1000000000": 1.12
+          }
         }
       },
       "ap-east-1": {
         "HTTP": {
-          "requests_per_million": 1.38
+          "requests_per_million": 1.38,
+          "requests_per_million_above": {
+            "300000000": 1.24
+          }
         },
         "REST": {
-          "requests_per_million": 4.675
+          "requests_per_million": 4.675,
+          "requests_per_million_above": {
+            "1000000000": 3.3,
+            "20000000000": 2.101,
+            "333000000": 3.883
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.3168,
-          "messages_per_million": 1.265
+          "messages_per_million": 1.265,
+          "messages_per_million_above": {
+            "1000000000": 1.045
+          }
         }
       },
       "ap-east-2": {
         "HTTP": {
-          "requests_per_million": 1.161
+          "requests_per_million": 1.161,
+          "requests_per_million_above": {
+            "300000000": 1.062
+          }
         },
         "REST": {
-          "requests_per_million": 3.825
+          "requests_per_million": 3.825,
+          "requests_per_million_above": {
+            "1000000000": 2.7,
+            "20000000000": 1.719,
+            "333000000": 3.177
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.2835,
-          "messages_per_million": 1.134
+          "messages_per_million": 1.134,
+          "messages_per_million_above": {
+            "1000000000": 0.954
+          }
         }
       },
       "ap-northeast-1": {
         "HTTP": {
-          "requests_per_million": 1.29
+          "requests_per_million": 1.29,
+          "requests_per_million_above": {
+            "300000000": 1.18
+          }
         },
         "REST": {
-          "requests_per_million": 4.25
+          "requests_per_million": 4.25,
+          "requests_per_million_above": {
+            "1000000000": 3.0,
+            "20000000000": 1.91,
+            "333000000": 3.53
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.315,
-          "messages_per_million": 1.26
+          "messages_per_million": 1.26,
+          "messages_per_million_above": {
+            "1000000000": 1.06
+          }
         }
       },
       "ap-northeast-2": {
         "HTTP": {
-          "requests_per_million": 1.23
+          "requests_per_million": 1.23,
+          "requests_per_million_above": {
+            "300000000": 1.11
+          }
         },
         "REST": {
-          "requests_per_million": 3.5
+          "requests_per_million": 3.5,
+          "requests_per_million_above": {
+            "1000000000": 2.71,
+            "20000000000": 1.72,
+            "333000000": 3.19
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.285,
-          "messages_per_million": 1.14
+          "messages_per_million": 1.14,
+          "messages_per_million_above": {
+            "1000000000": 0.94
+          }
         }
       },
       "ap-northeast-3": {
         "HTTP": {
-          "requests_per_million": 1.29
+          "requests_per_million": 1.29,
+          "requests_per_million_above": {
+            "300000000": 1.18
+          }
         },
         "REST": {
-          "requests_per_million": 4.25
+          "requests_per_million": 4.25,
+          "requests_per_million_above": {
+            "1000000000": 3.0,
+            "20000000000": 1.91,
+            "333000000": 3.53
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.315,
-          "messages_per_million": 1.26
+          "messages_per_million": 1.26,
+          "messages_per_million_above": {
+            "1000000000": 1.06
+          }
         }
       },
       "ap-south-1": {
         "HTTP": {
-          "requests_per_million": 1.05
+          "requests_per_million": 1.05,
+          "requests_per_million_above": {
+            "300000000": 0.95
+          }
         },
         "REST": {
-          "requests_per_million": 3.5
+          "requests_per_million": 3.5,
+          "requests_per_million_above": {
+            "1000000000": 2.38,
+            "20000000000": 1.51,
+            "333000000": 2.8
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.25,
-          "messages_per_million": 1.0
+          "messages_per_million": 1.0,
+          "messages_per_million_above": {
+            "1000000000": 0.8
+          }
         }
       },
       "ap-south-2": {
         "HTTP": {
-          "requests_per_million": 1.05
+          "requests_per_million": 1.05,
+          "requests_per_million_above": {
+            "300000000": 0.95
+          }
         },
         "REST": {
-          "requests_per_million": 3.5
+          "requests_per_million": 3.5,
+          "requests_per_million_above": {
+            "1000000000": 2.38,
+            "20000000000": 1.51,
+            "333000000": 2.8
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.25,
-          "messages_per_million": 1.0
+          "messages_per_million": 1.0,
+          "messages_per_million_above": {
+            "1000000000": 0.8
+          }
         }
       },
       "ap-southeast-1": {
         "HTTP": {
-          "requests_per_million": 1.25
+          "requests_per_million": 1.25,
+          "requests_per_million_above": {
+            "300000000": 1.13
+          }
         },
         "REST": {
-          "requests_per_million": 4.25
+          "requests_per_million": 4.25,
+          "requests_per_million_above": {
+            "1000000000": 3.0,
+            "20000000000": 1.91,
+            "333000000": 3.53
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.288,
-          "messages_per_million": 1.15
+          "messages_per_million": 1.15,
+          "messages_per_million_above": {
+            "1000000000": 0.95
+          }
         }
       },
       "ap-southeast-2": {
         "HTTP": {
-          "requests_per_million": 1.29
+          "requests_per_million": 1.29,
+          "requests_per_million_above": {
+            "300000000": 1.18
+          }
         },
         "REST": {
-          "requests_per_million": 3.5
+          "requests_per_million": 3.5,
+          "requests_per_million_above": {
+            "1000000000": 2.98,
+            "20000000000": 1.89
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.325,
-          "messages_per_million": 1.3
+          "messages_per_million": 1.3,
+          "messages_per_million_above": {
+            "1000000000": 1.1
+          }
         }
       },
       "ap-southeast-3": {
         "HTTP": {
-          "requests_per_million": 1.29
+          "requests_per_million": 1.29,
+          "requests_per_million_above": {
+            "300000000": 1.18
+          }
         },
         "REST": {
-          "requests_per_million": 4.25
+          "requests_per_million": 4.25,
+          "requests_per_million_above": {
+            "1000000000": 3.0,
+            "20000000000": 1.91,
+            "333000000": 3.53
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.315,
-          "messages_per_million": 1.26
+          "messages_per_million": 1.26,
+          "messages_per_million_above": {
+            "1000000000": 1.06
+          }
         }
       },
       "ap-southeast-4": {
         "HTTP": {
-          "requests_per_million": 1.29
+          "requests_per_million": 1.29,
+          "requests_per_million_above": {
+            "300000000": 1.18
+          }
         },
         "REST": {
-          "requests_per_million": 3.5
+          "requests_per_million": 3.5,
+          "requests_per_million_above": {
+            "1000000000": 2.98,
+            "20000000000": 1.89
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.325,
-          "messages_per_million": 1.3
+          "messages_per_million": 1.3,
+          "messages_per_million_above": {
+            "1000000000": 1.1
+          }
         }
       },
       "ap-southeast-5": {
         "HTTP": {
-          "requests_per_million": 1.125
+          "requests_per_million": 1.125,
+          "requests_per_million_above": {
+            "300000000": 1.017
+          }
         },
         "REST": {
-          "requests_per_million": 3.825
+          "requests_per_million": 3.825,
+          "requests_per_million_above": {
+            "1000000000": 2.7,
+            "20000000000": 1.719,
+            "333000000": 3.177
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.2592,
-          "messages_per_million": 1.035
+          "messages_per_million": 1.035,
+          "messages_per_million_above": {
+            "1000000000": 0.855
+          }
         }
       },
       "ap-southeast-6": {
         "HTTP": {
-          "requests_per_million": 1.3545
+          "requests_per_million": 1.3545,
+          "requests_per_million_above": {
+            "300000000": 1.239
+          }
         },
         "REST": {
-          "requests_per_million": 3.675
+          "requests_per_million": 3.675,
+          "requests_per_million_above": {
+            "1000000000": 3.129,
+            "20000000000": 1.9845
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.3413,
-          "messages_per_million": 1.365
+          "messages_per_million": 1.365,
+          "messages_per_million_above": {
+            "1000000000": 1.155
+          }
         }
       },
       "ap-southeast-7": {
         "HTTP": {
-          "requests_per_million": 1.125
+          "requests_per_million": 1.125,
+          "requests_per_million_above": {
+            "300000000": 1.017
+          }
         },
         "REST": {
-          "requests_per_million": 3.825
+          "requests_per_million": 3.825,
+          "requests_per_million_above": {
+            "1000000000": 2.7,
+            "20000000000": 1.719,
+            "333000000": 3.177
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.2592,
-          "messages_per_million": 1.035
+          "messages_per_million": 1.035,
+          "messages_per_million_above": {
+            "1000000000": 0.855
+          }
         }
       },
       "ca-central-1": {
         "HTTP": {
-          "requests_per_million": 1.11
+          "requests_per_million": 1.11,
+          "requests_per_million_above": {
+            "300000000": 1.0
+          }
         },
         "REST": {
-          "requests_per_million": 3.5
+          "requests_per_million": 3.5,
+          "requests_per_million_above": {
+            "1000000000": 2.62,
+            "20000000000": 1.66,
+            "333000000": 3.08
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.275,
-          "messages_per_million": 1.1
+          "messages_per_million": 1.1,
+          "messages_per_million_above": {
+            "1000000000": 0.9
+          }
         }
       },
       "ca-west-1": {
         "HTTP": {
-          "requests_per_million": 1.11
+          "requests_per_million": 1.11,
+          "requests_per_million_above": {
+            "300000000": 1.0
+          }
         },
         "REST": {
-          "requests_per_million": 3.5
+          "requests_per_million": 3.5,
+          "requests_per_million_above": {
+            "1000000000": 2.62,
+            "20000000000": 1.66,
+            "333000000": 3.08
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.275,
-          "messages_per_million": 1.1
+          "messages_per_million": 1.1,
+          "messages_per_million_above": {
+            "1000000000": 0.9
+          }
         }
       },
       "eu-central-1": {
         "HTTP": {
-          "requests_per_million": 1.2
+          "requests_per_million": 1.2,
+          "requests_per_million_above": {
+            "300000000": 1.08
+          }
         },
         "REST": {
-          "requests_per_million": 3.7
+          "requests_per_million": 3.7,
+          "requests_per_million_above": {
+            "1000000000": 2.71,
+            "20000000000": 1.72,
+            "333000000": 3.19
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.285,
-          "messages_per_million": 1.14
+          "messages_per_million": 1.14,
+          "messages_per_million_above": {
+            "1000000000": 0.94
+          }
         }
       },
       "eu-central-2": {
         "HTTP": {
-          "requests_per_million": 1.32
+          "requests_per_million": 1.32,
+          "requests_per_million_above": {
+            "300000000": 1.188
+          }
         },
         "REST": {
-          "requests_per_million": 4.07
+          "requests_per_million": 4.07,
+          "requests_per_million_above": {
+            "1000000000": 2.981,
+            "20000000000": 1.892,
+            "333000000": 3.509
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.3135,
-          "messages_per_million": 1.254
+          "messages_per_million": 1.254,
+          "messages_per_million_above": {
+            "1000000000": 1.034
+          }
         }
       },
       "eu-north-1": {
         "HTTP": {
-          "requests_per_million": 1.06
+          "requests_per_million": 1.06,
+          "requests_per_million_above": {
+            "300000000": 0.96
+          }
         },
         "REST": {
-          "requests_per_million": 3.5
+          "requests_per_million": 3.5,
+          "requests_per_million_above": {
+            "1000000000": 2.58,
+            "20000000000": 1.64,
+            "333000000": 3.03
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.271,
-          "messages_per_million": 1.083
+          "messages_per_million": 1.083,
+          "messages_per_million_above": {
+            "1000000000": 0.893
+          }
         }
       },
       "eu-south-1": {
         "HTTP": {
-          "requests_per_million": 1.17
+          "requests_per_million": 1.17,
+          "requests_per_million_above": {
+            "300000000": 1.05
+          }
         },
         "REST": {
-          "requests_per_million": 3.68
+          "requests_per_million": 3.68,
+          "requests_per_million_above": {
+            "1000000000": 2.85,
+            "20000000000": 1.81,
+            "333000000": 3.35
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.3,
-          "messages_per_million": 1.2
+          "messages_per_million": 1.2,
+          "messages_per_million_above": {
+            "1000000000": 0.99
+          }
         }
       },
       "eu-south-2": {
         "HTTP": {
-          "requests_per_million": 1.11
+          "requests_per_million": 1.11,
+          "requests_per_million_above": {
+            "300000000": 1.0
+          }
         },
         "REST": {
-          "requests_per_million": 3.5
+          "requests_per_million": 3.5,
+          "requests_per_million_above": {
+            "1000000000": 2.71,
+            "20000000000": 1.72,
+            "333000000": 3.19
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.285,
-          "messages_per_million": 1.14
+          "messages_per_million": 1.14,
+          "messages_per_million_above": {
+            "1000000000": 0.94
+          }
         }
       },
       "eu-west-1": {
         "HTTP": {
-          "requests_per_million": 1.11
+          "requests_per_million": 1.11,
+          "requests_per_million_above": {
+            "300000000": 1.0
+          }
         },
         "REST": {
-          "requests_per_million": 3.5
+          "requests_per_million": 3.5,
+          "requests_per_million_above": {
+            "1000000000": 2.71,
+            "20000000000": 1.72,
+            "333000000": 3.19
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.285,
-          "messages_per_million": 1.14
+          "messages_per_million": 1.14,
+          "messages_per_million_above": {
+            "1000000000": 0.94
+          }
         }
       },
       "eu-west-2": {
         "HTTP": {
-          "requests_per_million": 1.16
+          "requests_per_million": 1.16,
+          "requests_per_million_above": {
+            "300000000": 1.04
+          }
         },
         "REST": {
-          "requests_per_million": 3.5
+          "requests_per_million": 3.5,
+          "requests_per_million_above": {
+            "1000000000": 2.83,
+            "20000000000": 1.8,
+            "333000000": 3.33
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.297,
-          "messages_per_million": 1.19
+          "messages_per_million": 1.19,
+          "messages_per_million_above": {
+            "1000000000": 0.99
+          }
         }
       },
       "eu-west-3": {
         "HTTP": {
-          "requests_per_million": 1.17
+          "requests_per_million": 1.17,
+          "requests_per_million_above": {
+            "300000000": 1.05
+          }
         },
         "REST": {
-          "requests_per_million": 3.5
+          "requests_per_million": 3.5,
+          "requests_per_million_above": {
+            "1000000000": 2.83,
+            "20000000000": 1.8,
+            "333000000": 3.33
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.297,
-          "messages_per_million": 1.19
+          "messages_per_million": 1.19,
+          "messages_per_million_above": {
+            "1000000000": 0.99
+          }
         }
       },
       "il-central-1": {
         "HTTP": {
-          "requests_per_million": 1.22
+          "requests_per_million": 1.22,
+          "requests_per_million_above": {
+            "300000000": 1.1
+          }
         },
         "REST": {
-          "requests_per_million": 3.85
+          "requests_per_million": 3.85,
+          "requests_per_million_above": {
+            "1000000000": 2.981,
+            "20000000000": 1.892,
+            "333000000": 3.509
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.3135,
-          "messages_per_million": 1.254
+          "messages_per_million": 1.254,
+          "messages_per_million_above": {
+            "1000000000": 1.034
+          }
         }
       },
       "me-central-1": {
         "HTTP": {
-          "requests_per_million": 1.22
+          "requests_per_million": 1.22,
+          "requests_per_million_above": {
+            "300000000": 1.1
+          }
         },
         "REST": {
-          "requests_per_million": 3.85
+          "requests_per_million": 3.85,
+          "requests_per_million_above": {
+            "1000000000": 2.98,
+            "20000000000": 1.89,
+            "333000000": 3.51
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.314,
-          "messages_per_million": 1.25
+          "messages_per_million": 1.25,
+          "messages_per_million_above": {
+            "1000000000": 1.03
+          }
         }
       },
       "me-south-1": {
         "HTTP": {
-          "requests_per_million": 1.23
+          "requests_per_million": 1.23,
+          "requests_per_million_above": {
+            "300000000": 1.11
+          }
         },
         "REST": {
-          "requests_per_million": 3.85
+          "requests_per_million": 3.85,
+          "requests_per_million_above": {
+            "1000000000": 2.981,
+            "20000000000": 1.892,
+            "333000000": 3.509
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.3135,
-          "messages_per_million": 1.254
+          "messages_per_million": 1.254,
+          "messages_per_million_above": {
+            "1000000000": 1.034
+          }
         }
       },
       "mx-central-1": {
         "HTTP": {
-          "requests_per_million": 1.05
+          "requests_per_million": 1.05,
+          "requests_per_million_above": {
+            "300000000": 0.945
+          }
         },
         "REST": {
-          "requests_per_million": 3.675
+          "requests_per_million": 3.675,
+          "requests_per_million_above": {
+            "1000000000": 2.499,
+            "20000000000": 1.5855,
+            "333000000": 2.94
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.2625,
-          "messages_per_million": 1.05
+          "messages_per_million": 1.05,
+          "messages_per_million_above": {
+            "1000000000": 0.84
+          }
         }
       },
       "sa-east-1": {
         "HTTP": {
-          "requests_per_million": 1.59
+          "requests_per_million": 1.59,
+          "requests_per_million_above": {
+            "300000000": 1.43
+          }
         },
         "REST": {
-          "requests_per_million": 4.25
+          "requests_per_million": 4.25,
+          "requests_per_million_above": {
+            "1000000000": 3.61,
+            "20000000000": 2.29
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.388,
-          "messages_per_million": 1.55
+          "messages_per_million": 1.55,
+          "messages_per_million_above": {
+            "1000000000": 1.35
+          }
         }
       },
       "us-east-1": {
         "HTTP": {
-          "requests_per_million": 1.0
+          "requests_per_million": 1.0,
+          "requests_per_million_above": {
+            "300000000": 0.9
+          }
         },
         "REST": {
-          "requests_per_million": 3.5
+          "requests_per_million": 3.5,
+          "requests_per_million_above": {
+            "1000000000": 2.38,
+            "20000000000": 1.51,
+            "333000000": 2.8
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.25,
-          "messages_per_million": 1.0
+          "messages_per_million": 1.0,
+          "messages_per_million_above": {
+            "1000000000": 0.8
+          }
         }
       },
       "us-east-2": {
         "HTTP": {
-          "requests_per_million": 1.0
+          "requests_per_million": 1.0,
+          "requests_per_million_above": {
+            "300000000": 0.9
+          }
         },
         "REST": {
-          "requests_per_million": 3.5
+          "requests_per_million": 3.5,
+          "requests_per_million_above": {
+            "1000000000": 2.38,
+            "20000000000": 1.51,
+            "333000000": 2.8
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.25,
-          "messages_per_million": 1.0
+          "messages_per_million": 1.0,
+          "messages_per_million_above": {
+            "1000000000": 0.8
+          }
         }
       },
       "us-gov-east-1": {
         "HTTP": {
-          "requests_per_million": 1.0
+          "requests_per_million": 1.0,
+          "requests_per_million_above": {
+            "300000000": 0.9
+          }
         },
         "REST": {
-          "requests_per_million": 3.5
+          "requests_per_million": 3.5,
+          "requests_per_million_above": {
+            "1000000000": 2.86,
+            "20000000000": 1.81,
+            "333000000": 3.36
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.3,
-          "messages_per_million": 1.2
+          "messages_per_million": 1.2,
+          "messages_per_million_above": {
+            "1000000000": 1.0
+          }
         }
       },
       "us-gov-west-1": {
         "HTTP": {
-          "requests_per_million": 1.26
+          "requests_per_million": 1.26,
+          "requests_per_million_above": {
+            "300000000": 1.13
+          }
         },
         "REST": {
-          "requests_per_million": 3.5
+          "requests_per_million": 3.5,
+          "requests_per_million_above": {
+            "1000000000": 2.86,
+            "20000000000": 1.81,
+            "333000000": 3.36
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.3,
-          "messages_per_million": 1.2
+          "messages_per_million": 1.2,
+          "messages_per_million_above": {
+            "1000000000": 1.0
+          }
         }
       },
       "us-west-1": {
         "HTTP": {
-          "requests_per_million": 1.17
+          "requests_per_million": 1.17,
+          "requests_per_million_above": {
+            "300000000": 1.05
+          }
         },
         "REST": {
-          "requests_per_million": 3.5
+          "requests_per_million": 3.5,
+          "requests_per_million_above": {
+            "1000000000": 2.95,
+            "20000000000": 1.87,
+            "333000000": 3.47
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.31,
-          "messages_per_million": 1.24
+          "messages_per_million": 1.24,
+          "messages_per_million_above": {
+            "1000000000": 1.04
+          }
         }
       },
       "us-west-2": {
         "HTTP": {
-          "requests_per_million": 1.0
+          "requests_per_million": 1.0,
+          "requests_per_million_above": {
+            "300000000": 0.9
+          }
         },
         "REST": {
-          "requests_per_million": 3.5
+          "requests_per_million": 3.5,
+          "requests_per_million_above": {
+            "1000000000": 2.38,
+            "20000000000": 1.51,
+            "333000000": 2.8
+          }
         },
         "WEBSOCKET": {
           "connection_minutes_per_million": 0.25,
-          "messages_per_million": 1.0
+          "messages_per_million": 1.0,
+          "messages_per_million_above": {
+            "1000000000": 0.8
+          }
         }
       }
     },
@@ -10767,6 +11159,7 @@
         "data_transfer_next_40tb_per_gb": 0.105,
         "data_transfer_next_524tb_per_gb": 0.06,
         "data_transfer_over_1024tb_per_gb": 0.05,
+        "data_transfer_over_5120tb_per_gb": 0.04,
         "requests_per_10000": 0.012
       },
       "ap-east-1": {
@@ -10776,6 +11169,7 @@
         "data_transfer_next_40tb_per_gb": 0.1,
         "data_transfer_next_524tb_per_gb": 0.08,
         "data_transfer_over_1024tb_per_gb": 0.07,
+        "data_transfer_over_5120tb_per_gb": 0.06,
         "requests_per_10000": 0.012
       },
       "ap-east-2": {
@@ -10785,6 +11179,7 @@
         "data_transfer_next_40tb_per_gb": 0.1,
         "data_transfer_next_524tb_per_gb": 0.08,
         "data_transfer_over_1024tb_per_gb": 0.07,
+        "data_transfer_over_5120tb_per_gb": 0.06,
         "requests_per_10000": 0.012
       },
       "ap-northeast-1": {
@@ -10794,6 +11189,7 @@
         "data_transfer_next_40tb_per_gb": 0.089,
         "data_transfer_next_524tb_per_gb": 0.08,
         "data_transfer_over_1024tb_per_gb": 0.07,
+        "data_transfer_over_5120tb_per_gb": 0.06,
         "requests_per_10000": 0.012
       },
       "ap-northeast-2": {
@@ -10803,6 +11199,7 @@
         "data_transfer_next_40tb_per_gb": 0.1,
         "data_transfer_next_524tb_per_gb": 0.08,
         "data_transfer_over_1024tb_per_gb": 0.07,
+        "data_transfer_over_5120tb_per_gb": 0.06,
         "requests_per_10000": 0.012
       },
       "ap-northeast-3": {
@@ -10812,6 +11209,7 @@
         "data_transfer_next_40tb_per_gb": 0.089,
         "data_transfer_next_524tb_per_gb": 0.08,
         "data_transfer_over_1024tb_per_gb": 0.07,
+        "data_transfer_over_5120tb_per_gb": 0.06,
         "requests_per_10000": 0.012
       },
       "ap-south-1": {
@@ -10821,6 +11219,7 @@
         "data_transfer_next_40tb_per_gb": 0.085,
         "data_transfer_next_524tb_per_gb": 0.078,
         "data_transfer_over_1024tb_per_gb": 0.075,
+        "data_transfer_over_5120tb_per_gb": 0.072,
         "requests_per_10000": 0.012
       },
       "ap-south-2": {
@@ -10830,6 +11229,7 @@
         "data_transfer_next_40tb_per_gb": 0.085,
         "data_transfer_next_524tb_per_gb": 0.078,
         "data_transfer_over_1024tb_per_gb": 0.075,
+        "data_transfer_over_5120tb_per_gb": 0.072,
         "requests_per_10000": 0.012
       },
       "ap-southeast-1": {
@@ -10839,6 +11239,7 @@
         "data_transfer_next_40tb_per_gb": 0.1,
         "data_transfer_next_524tb_per_gb": 0.08,
         "data_transfer_over_1024tb_per_gb": 0.07,
+        "data_transfer_over_5120tb_per_gb": 0.06,
         "requests_per_10000": 0.012
       },
       "ap-southeast-2": {
@@ -10848,6 +11249,7 @@
         "data_transfer_next_40tb_per_gb": 0.098,
         "data_transfer_next_524tb_per_gb": 0.09,
         "data_transfer_over_1024tb_per_gb": 0.085,
+        "data_transfer_over_5120tb_per_gb": 0.08,
         "requests_per_10000": 0.0125
       },
       "ap-southeast-3": {
@@ -10857,6 +11259,7 @@
         "data_transfer_next_40tb_per_gb": 0.1,
         "data_transfer_next_524tb_per_gb": 0.08,
         "data_transfer_over_1024tb_per_gb": 0.07,
+        "data_transfer_over_5120tb_per_gb": 0.06,
         "requests_per_10000": 0.012
       },
       "ap-southeast-4": {
@@ -10866,6 +11269,7 @@
         "data_transfer_next_40tb_per_gb": 0.098,
         "data_transfer_next_524tb_per_gb": 0.09,
         "data_transfer_over_1024tb_per_gb": 0.085,
+        "data_transfer_over_5120tb_per_gb": 0.08,
         "requests_per_10000": 0.0125
       },
       "ap-southeast-5": {
@@ -10875,6 +11279,7 @@
         "data_transfer_next_40tb_per_gb": 0.1,
         "data_transfer_next_524tb_per_gb": 0.08,
         "data_transfer_over_1024tb_per_gb": 0.07,
+        "data_transfer_over_5120tb_per_gb": 0.06,
         "requests_per_10000": 0.012
       },
       "ap-southeast-6": {
@@ -10884,6 +11289,7 @@
         "data_transfer_next_40tb_per_gb": 0.098,
         "data_transfer_next_524tb_per_gb": 0.09,
         "data_transfer_over_1024tb_per_gb": 0.085,
+        "data_transfer_over_5120tb_per_gb": 0.08,
         "requests_per_10000": 0.0125
       },
       "ap-southeast-7": {
@@ -10893,6 +11299,7 @@
         "data_transfer_next_40tb_per_gb": 0.1,
         "data_transfer_next_524tb_per_gb": 0.08,
         "data_transfer_over_1024tb_per_gb": 0.07,
+        "data_transfer_over_5120tb_per_gb": 0.06,
         "requests_per_10000": 0.012
       },
       "ca-central-1": {
@@ -10902,6 +11309,7 @@
         "data_transfer_next_40tb_per_gb": 0.08,
         "data_transfer_next_524tb_per_gb": 0.03,
         "data_transfer_over_1024tb_per_gb": 0.025,
+        "data_transfer_over_5120tb_per_gb": 0.02,
         "requests_per_10000": 0.01
       },
       "ca-west-1": {
@@ -10911,6 +11319,7 @@
         "data_transfer_next_40tb_per_gb": 0.08,
         "data_transfer_next_524tb_per_gb": 0.03,
         "data_transfer_over_1024tb_per_gb": 0.025,
+        "data_transfer_over_5120tb_per_gb": 0.02,
         "requests_per_10000": 0.01
       },
       "eu-central-1": {
@@ -10920,6 +11329,7 @@
         "data_transfer_next_40tb_per_gb": 0.08,
         "data_transfer_next_524tb_per_gb": 0.03,
         "data_transfer_over_1024tb_per_gb": 0.025,
+        "data_transfer_over_5120tb_per_gb": 0.02,
         "requests_per_10000": 0.012
       },
       "eu-central-2": {
@@ -10929,6 +11339,7 @@
         "data_transfer_next_40tb_per_gb": 0.08,
         "data_transfer_next_524tb_per_gb": 0.03,
         "data_transfer_over_1024tb_per_gb": 0.025,
+        "data_transfer_over_5120tb_per_gb": 0.02,
         "requests_per_10000": 0.012
       },
       "eu-north-1": {
@@ -10938,6 +11349,7 @@
         "data_transfer_next_40tb_per_gb": 0.08,
         "data_transfer_next_524tb_per_gb": 0.03,
         "data_transfer_over_1024tb_per_gb": 0.025,
+        "data_transfer_over_5120tb_per_gb": 0.02,
         "requests_per_10000": 0.012
       },
       "eu-south-1": {
@@ -10947,6 +11359,7 @@
         "data_transfer_next_40tb_per_gb": 0.08,
         "data_transfer_next_524tb_per_gb": 0.03,
         "data_transfer_over_1024tb_per_gb": 0.025,
+        "data_transfer_over_5120tb_per_gb": 0.02,
         "requests_per_10000": 0.012
       },
       "eu-south-2": {
@@ -10956,6 +11369,7 @@
         "data_transfer_next_40tb_per_gb": 0.08,
         "data_transfer_next_524tb_per_gb": 0.03,
         "data_transfer_over_1024tb_per_gb": 0.025,
+        "data_transfer_over_5120tb_per_gb": 0.02,
         "requests_per_10000": 0.012
       },
       "eu-west-1": {
@@ -10965,6 +11379,7 @@
         "data_transfer_next_40tb_per_gb": 0.08,
         "data_transfer_next_524tb_per_gb": 0.03,
         "data_transfer_over_1024tb_per_gb": 0.025,
+        "data_transfer_over_5120tb_per_gb": 0.02,
         "requests_per_10000": 0.012
       },
       "eu-west-2": {
@@ -10974,6 +11389,7 @@
         "data_transfer_next_40tb_per_gb": 0.08,
         "data_transfer_next_524tb_per_gb": 0.03,
         "data_transfer_over_1024tb_per_gb": 0.025,
+        "data_transfer_over_5120tb_per_gb": 0.02,
         "requests_per_10000": 0.012
       },
       "eu-west-3": {
@@ -10983,6 +11399,7 @@
         "data_transfer_next_40tb_per_gb": 0.08,
         "data_transfer_next_524tb_per_gb": 0.03,
         "data_transfer_over_1024tb_per_gb": 0.025,
+        "data_transfer_over_5120tb_per_gb": 0.02,
         "requests_per_10000": 0.012
       },
       "il-central-1": {
@@ -10992,6 +11409,7 @@
         "data_transfer_next_40tb_per_gb": 0.105,
         "data_transfer_next_524tb_per_gb": 0.06,
         "data_transfer_over_1024tb_per_gb": 0.05,
+        "data_transfer_over_5120tb_per_gb": 0.04,
         "requests_per_10000": 0.012
       },
       "me-central-1": {
@@ -11001,6 +11419,7 @@
         "data_transfer_next_40tb_per_gb": 0.105,
         "data_transfer_next_524tb_per_gb": 0.06,
         "data_transfer_over_1024tb_per_gb": 0.05,
+        "data_transfer_over_5120tb_per_gb": 0.04,
         "requests_per_10000": 0.012
       },
       "me-south-1": {
@@ -11010,6 +11429,7 @@
         "data_transfer_next_40tb_per_gb": 0.105,
         "data_transfer_next_524tb_per_gb": 0.06,
         "data_transfer_over_1024tb_per_gb": 0.05,
+        "data_transfer_over_5120tb_per_gb": 0.04,
         "requests_per_10000": 0.012
       },
       "mx-central-1": {
@@ -11019,6 +11439,7 @@
         "data_transfer_next_40tb_per_gb": 0.08,
         "data_transfer_next_524tb_per_gb": 0.03,
         "data_transfer_over_1024tb_per_gb": 0.025,
+        "data_transfer_over_5120tb_per_gb": 0.02,
         "requests_per_10000": 0.01
       },
       "sa-east-1": {
@@ -11028,6 +11449,7 @@
         "data_transfer_next_40tb_per_gb": 0.105,
         "data_transfer_next_524tb_per_gb": 0.06,
         "data_transfer_over_1024tb_per_gb": 0.05,
+        "data_transfer_over_5120tb_per_gb": 0.04,
         "requests_per_10000": 0.022
       },
       "us-east-1": {
@@ -11037,6 +11459,7 @@
         "data_transfer_next_40tb_per_gb": 0.08,
         "data_transfer_next_524tb_per_gb": 0.03,
         "data_transfer_over_1024tb_per_gb": 0.025,
+        "data_transfer_over_5120tb_per_gb": 0.02,
         "requests_per_10000": 0.01
       },
       "us-east-2": {
@@ -11046,6 +11469,7 @@
         "data_transfer_next_40tb_per_gb": 0.08,
         "data_transfer_next_524tb_per_gb": 0.03,
         "data_transfer_over_1024tb_per_gb": 0.025,
+        "data_transfer_over_5120tb_per_gb": 0.02,
         "requests_per_10000": 0.01
       },
       "us-gov-east-1": {
@@ -11055,6 +11479,7 @@
         "data_transfer_next_40tb_per_gb": 0.08,
         "data_transfer_next_524tb_per_gb": 0.03,
         "data_transfer_over_1024tb_per_gb": 0.025,
+        "data_transfer_over_5120tb_per_gb": 0.02,
         "requests_per_10000": 0.01
       },
       "us-gov-west-1": {
@@ -11064,6 +11489,7 @@
         "data_transfer_next_40tb_per_gb": 0.08,
         "data_transfer_next_524tb_per_gb": 0.03,
         "data_transfer_over_1024tb_per_gb": 0.025,
+        "data_transfer_over_5120tb_per_gb": 0.02,
         "requests_per_10000": 0.01
       },
       "us-west-1": {
@@ -11073,6 +11499,7 @@
         "data_transfer_next_40tb_per_gb": 0.08,
         "data_transfer_next_524tb_per_gb": 0.03,
         "data_transfer_over_1024tb_per_gb": 0.025,
+        "data_transfer_over_5120tb_per_gb": 0.02,
         "requests_per_10000": 0.01
       },
       "us-west-2": {
@@ -11082,6 +11509,7 @@
         "data_transfer_next_40tb_per_gb": 0.08,
         "data_transfer_next_524tb_per_gb": 0.03,
         "data_transfer_over_1024tb_per_gb": 0.025,
+        "data_transfer_over_5120tb_per_gb": 0.02,
         "requests_per_10000": 0.01
       }
     },
@@ -187381,7 +187809,12 @@
     "s3": {
       "af-south-1": {
         "data_transfer": {
-          "out_per_gb": 0.154
+          "out_per_gb": 0.154,
+          "out_per_gb_above": {
+            "10240": 0.147,
+            "153600": 0.112,
+            "51200": 0.126
+          }
         },
         "requests": {
           "get_per_1000": 0.0004,
@@ -187410,7 +187843,12 @@
       },
       "ap-east-1": {
         "data_transfer": {
-          "out_per_gb": 0.12
+          "out_per_gb": 0.12,
+          "out_per_gb_above": {
+            "10240": 0.085,
+            "153600": 0.08,
+            "51200": 0.082
+          }
         },
         "requests": {
           "get_per_1000": 0.0004,
@@ -187439,7 +187877,12 @@
       },
       "ap-east-2": {
         "data_transfer": {
-          "out_per_gb": 0.1083
+          "out_per_gb": 0.1083,
+          "out_per_gb_above": {
+            "10240": 0.08455,
+            "153600": 0.0798,
+            "51200": 0.0817
+          }
         },
         "requests": {
           "get_per_1000": 0.000333,
@@ -187468,7 +187911,12 @@
       },
       "ap-northeast-1": {
         "data_transfer": {
-          "out_per_gb": 0.114
+          "out_per_gb": 0.114,
+          "out_per_gb_above": {
+            "10240": 0.089,
+            "153600": 0.084,
+            "51200": 0.086
+          }
         },
         "requests": {
           "get_per_1000": 0.00037,
@@ -187497,7 +187945,12 @@
       },
       "ap-northeast-2": {
         "data_transfer": {
-          "out_per_gb": 0.126
+          "out_per_gb": 0.126,
+          "out_per_gb_above": {
+            "10240": 0.122,
+            "153600": 0.108,
+            "51200": 0.117
+          }
         },
         "requests": {
           "get_per_1000": 0.00035,
@@ -187526,7 +187979,12 @@
       },
       "ap-northeast-3": {
         "data_transfer": {
-          "out_per_gb": 0.114
+          "out_per_gb": 0.114,
+          "out_per_gb_above": {
+            "10240": 0.089,
+            "153600": 0.084,
+            "51200": 0.086
+          }
         },
         "requests": {
           "get_per_1000": 0.00037,
@@ -187555,7 +188013,12 @@
       },
       "ap-south-1": {
         "data_transfer": {
-          "out_per_gb": 0.1093
+          "out_per_gb": 0.1093,
+          "out_per_gb_above": {
+            "10240": 0.085,
+            "153600": 0.08,
+            "51200": 0.082
+          }
         },
         "requests": {
           "get_per_1000": 0.0004,
@@ -187584,7 +188047,12 @@
       },
       "ap-south-2": {
         "data_transfer": {
-          "out_per_gb": 0.1093
+          "out_per_gb": 0.1093,
+          "out_per_gb_above": {
+            "10240": 0.085,
+            "153600": 0.08,
+            "51200": 0.082
+          }
         },
         "requests": {
           "get_per_1000": 0.0004,
@@ -187613,7 +188081,12 @@
       },
       "ap-southeast-1": {
         "data_transfer": {
-          "out_per_gb": 0.12
+          "out_per_gb": 0.12,
+          "out_per_gb_above": {
+            "10240": 0.085,
+            "153600": 0.08,
+            "51200": 0.082
+          }
         },
         "requests": {
           "get_per_1000": 0.0004,
@@ -187642,7 +188115,12 @@
       },
       "ap-southeast-2": {
         "data_transfer": {
-          "out_per_gb": 0.114
+          "out_per_gb": 0.114,
+          "out_per_gb_above": {
+            "10240": 0.098,
+            "153600": 0.092,
+            "51200": 0.094
+          }
         },
         "requests": {
           "get_per_1000": 0.00044,
@@ -187671,7 +188149,12 @@
       },
       "ap-southeast-3": {
         "data_transfer": {
-          "out_per_gb": 0.132
+          "out_per_gb": 0.132,
+          "out_per_gb_above": {
+            "10240": 0.1,
+            "153600": 0.09,
+            "51200": 0.095
+          }
         },
         "requests": {
           "get_per_1000": 0.0004,
@@ -187700,7 +188183,12 @@
       },
       "ap-southeast-4": {
         "data_transfer": {
-          "out_per_gb": 0.114
+          "out_per_gb": 0.114,
+          "out_per_gb_above": {
+            "10240": 0.098,
+            "153600": 0.092,
+            "51200": 0.094
+          }
         },
         "requests": {
           "get_per_1000": 0.00044,
@@ -187729,7 +188217,12 @@
       },
       "ap-southeast-5": {
         "data_transfer": {
-          "out_per_gb": 0.108
+          "out_per_gb": 0.108,
+          "out_per_gb_above": {
+            "10240": 0.0765,
+            "153600": 0.072,
+            "51200": 0.0738
+          }
         },
         "requests": {
           "get_per_1000": 0.00036,
@@ -187758,7 +188251,12 @@
       },
       "ap-southeast-6": {
         "data_transfer": {
-          "out_per_gb": 0.114
+          "out_per_gb": 0.114,
+          "out_per_gb_above": {
+            "10240": 0.098,
+            "153600": 0.092,
+            "51200": 0.094
+          }
         },
         "requests": {
           "get_per_1000": 0.000462,
@@ -187787,7 +188285,12 @@
       },
       "ap-southeast-7": {
         "data_transfer": {
-          "out_per_gb": 0.108
+          "out_per_gb": 0.108,
+          "out_per_gb_above": {
+            "10240": 0.0765,
+            "153600": 0.072,
+            "51200": 0.0738
+          }
         },
         "requests": {
           "get_per_1000": 0.00036,
@@ -187816,7 +188319,12 @@
       },
       "ca-central-1": {
         "data_transfer": {
-          "out_per_gb": 0.09
+          "out_per_gb": 0.09,
+          "out_per_gb_above": {
+            "10240": 0.085,
+            "153600": 0.05,
+            "51200": 0.07
+          }
         },
         "requests": {
           "get_per_1000": 0.00044,
@@ -187845,7 +188353,12 @@
       },
       "ca-west-1": {
         "data_transfer": {
-          "out_per_gb": 0.09
+          "out_per_gb": 0.09,
+          "out_per_gb_above": {
+            "10240": 0.085,
+            "153600": 0.05,
+            "51200": 0.07
+          }
         },
         "requests": {
           "get_per_1000": 0.00044,
@@ -187874,7 +188387,12 @@
       },
       "eu-central-1": {
         "data_transfer": {
-          "out_per_gb": 0.09
+          "out_per_gb": 0.09,
+          "out_per_gb_above": {
+            "10240": 0.085,
+            "153600": 0.05,
+            "51200": 0.07
+          }
         },
         "requests": {
           "get_per_1000": 0.00043,
@@ -187903,7 +188421,12 @@
       },
       "eu-central-2": {
         "data_transfer": {
-          "out_per_gb": 0.09
+          "out_per_gb": 0.09,
+          "out_per_gb_above": {
+            "10240": 0.085,
+            "153600": 0.05,
+            "51200": 0.07
+          }
         },
         "requests": {
           "get_per_1000": 0.00043,
@@ -187932,7 +188455,12 @@
       },
       "eu-north-1": {
         "data_transfer": {
-          "out_per_gb": 0.09
+          "out_per_gb": 0.09,
+          "out_per_gb_above": {
+            "10240": 0.085,
+            "153600": 0.05,
+            "51200": 0.07
+          }
         },
         "requests": {
           "get_per_1000": 0.0004,
@@ -187961,7 +188489,12 @@
       },
       "eu-south-1": {
         "data_transfer": {
-          "out_per_gb": 0.09
+          "out_per_gb": 0.09,
+          "out_per_gb_above": {
+            "10240": 0.085,
+            "153600": 0.05,
+            "51200": 0.07
+          }
         },
         "requests": {
           "get_per_1000": 0.0004,
@@ -187990,7 +188523,12 @@
       },
       "eu-south-2": {
         "data_transfer": {
-          "out_per_gb": 0.09
+          "out_per_gb": 0.09,
+          "out_per_gb_above": {
+            "10240": 0.085,
+            "153600": 0.05,
+            "51200": 0.07
+          }
         },
         "requests": {
           "get_per_1000": 0.0004,
@@ -188019,7 +188557,12 @@
       },
       "eu-west-1": {
         "data_transfer": {
-          "out_per_gb": 0.09
+          "out_per_gb": 0.09,
+          "out_per_gb_above": {
+            "10240": 0.085,
+            "153600": 0.05,
+            "51200": 0.07
+          }
         },
         "requests": {
           "get_per_1000": 0.0004,
@@ -188048,7 +188591,12 @@
       },
       "eu-west-2": {
         "data_transfer": {
-          "out_per_gb": 0.09
+          "out_per_gb": 0.09,
+          "out_per_gb_above": {
+            "10240": 0.085,
+            "153600": 0.05,
+            "51200": 0.07
+          }
         },
         "requests": {
           "get_per_1000": 0.00042,
@@ -188077,7 +188625,12 @@
       },
       "eu-west-3": {
         "data_transfer": {
-          "out_per_gb": 0.09
+          "out_per_gb": 0.09,
+          "out_per_gb_above": {
+            "10240": 0.085,
+            "153600": 0.05,
+            "51200": 0.07
+          }
         },
         "requests": {
           "get_per_1000": 0.00042,
@@ -188106,7 +188659,12 @@
       },
       "il-central-1": {
         "data_transfer": {
-          "out_per_gb": 0.11
+          "out_per_gb": 0.11,
+          "out_per_gb_above": {
+            "10240": 0.085,
+            "153600": 0.055,
+            "51200": 0.077
+          }
         },
         "requests": {
           "get_per_1000": 0.00044,
@@ -188135,7 +188693,12 @@
       },
       "me-central-1": {
         "data_transfer": {
-          "out_per_gb": 0.11
+          "out_per_gb": 0.11,
+          "out_per_gb_above": {
+            "10240": 0.085,
+            "153600": 0.055,
+            "51200": 0.077
+          }
         },
         "requests": {
           "get_per_1000": 0.00044,
@@ -188164,7 +188727,12 @@
       },
       "me-south-1": {
         "data_transfer": {
-          "out_per_gb": 0.117
+          "out_per_gb": 0.117,
+          "out_per_gb_above": {
+            "10240": 0.1105,
+            "153600": 0.065,
+            "51200": 0.091
+          }
         },
         "requests": {
           "get_per_1000": 0.00044,
@@ -188193,7 +188761,12 @@
       },
       "mx-central-1": {
         "data_transfer": {
-          "out_per_gb": 0.09
+          "out_per_gb": 0.09,
+          "out_per_gb_above": {
+            "10240": 0.085,
+            "153600": 0.05,
+            "51200": 0.07
+          }
         },
         "requests": {
           "get_per_1000": 0.00042,
@@ -188222,7 +188795,12 @@
       },
       "sa-east-1": {
         "data_transfer": {
-          "out_per_gb": 0.15
+          "out_per_gb": 0.15,
+          "out_per_gb_above": {
+            "10240": 0.138,
+            "153600": 0.114,
+            "51200": 0.126
+          }
         },
         "requests": {
           "get_per_1000": 0.00056,
@@ -188251,7 +188829,12 @@
       },
       "us-east-1": {
         "data_transfer": {
-          "out_per_gb": 0.09
+          "out_per_gb": 0.09,
+          "out_per_gb_above": {
+            "10240": 0.085,
+            "153600": 0.05,
+            "51200": 0.07
+          }
         },
         "requests": {
           "get_per_1000": 0.0004,
@@ -188280,7 +188863,12 @@
       },
       "us-east-2": {
         "data_transfer": {
-          "out_per_gb": 0.09
+          "out_per_gb": 0.09,
+          "out_per_gb_above": {
+            "10240": 0.085,
+            "153600": 0.05,
+            "51200": 0.07
+          }
         },
         "requests": {
           "get_per_1000": 0.0004,
@@ -188309,7 +188897,12 @@
       },
       "us-gov-east-1": {
         "data_transfer": {
-          "out_per_gb": 0.155
+          "out_per_gb": 0.155,
+          "out_per_gb_above": {
+            "10240": 0.115,
+            "153600": 0.065,
+            "51200": 0.09
+          }
         },
         "requests": {
           "get_per_1000": 0.0004,
@@ -188338,7 +188931,12 @@
       },
       "us-gov-west-1": {
         "data_transfer": {
-          "out_per_gb": 0.155
+          "out_per_gb": 0.155,
+          "out_per_gb_above": {
+            "10240": 0.115,
+            "153600": 0.065,
+            "51200": 0.09
+          }
         },
         "requests": {
           "get_per_1000": 0.0004,
@@ -188367,7 +188965,12 @@
       },
       "us-west-1": {
         "data_transfer": {
-          "out_per_gb": 0.09
+          "out_per_gb": 0.09,
+          "out_per_gb_above": {
+            "10240": 0.085,
+            "153600": 0.05,
+            "51200": 0.07
+          }
         },
         "requests": {
           "get_per_1000": 0.00044,
@@ -188396,7 +188999,12 @@
       },
       "us-west-2": {
         "data_transfer": {
-          "out_per_gb": 0.09
+          "out_per_gb": 0.09,
+          "out_per_gb_above": {
+            "10240": 0.085,
+            "153600": 0.05,
+            "51200": 0.07
+          }
         },
         "requests": {
           "get_per_1000": 0.0004,
@@ -189077,5 +189685,5 @@
       }
     }
   },
-  "version": "2.6.0"
+  "version": "2.7.0"
 }

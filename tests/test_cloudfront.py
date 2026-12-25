@@ -6,10 +6,7 @@ shared by every service and attribute bounds are in test_service_guards.py.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from pathlib import Path
-
-import pytest
 
 from curgen.models import CloudFrontDistributionResource, CloudFrontState
 from curgen.pricing import PricingLoader
@@ -22,43 +19,6 @@ from tests.service_helpers import (
     rates,
     run_events,
 )
-
-GB_PER_TB = 1024
-HOURS_PER_MONTH = 730
-TIER_KEYS = (
-    "data_transfer_first_10tb_per_gb",
-    "data_transfer_next_40tb_per_gb",
-    "data_transfer_next_100tb_per_gb",
-    "data_transfer_next_350tb_per_gb",
-    "data_transfer_next_524tb_per_gb",
-    "data_transfer_over_1024tb_per_gb",
-)
-
-
-@pytest.mark.parametrize(
-    ("monthly_tb", "tb_per_tier"),
-    [
-        (5, [5]),
-        (10, [10]),
-        (30, [10, 20]),
-        (100, [10, 40, 50]),
-        (300, [10, 40, 100, 150]),
-        (800, [10, 40, 100, 350, 300]),
-        (2048, [10, 40, 100, 350, 524, 1024]),
-    ],
-)
-def test_each_terabyte_is_billed_at_its_own_tier(
-    monthly_tb: int, tb_per_tier: Sequence[int]
-) -> None:
-    """Crossing a tier re-prices only the traffic above it, never the whole month."""
-    loader = PricingLoader()
-    tier_rates = rates(loader, "cloudfront")
-    monthly_cost = sum(
-        tb * GB_PER_TB * tier_rates[key] for tb, key in zip(tb_per_tier, TIER_KEYS, strict=False)
-    )
-    _, transfer = loader.price_cloudfront(0, monthly_tb * GB_PER_TB)
-    assert float(transfer.quantity) == pytest.approx(monthly_tb * GB_PER_TB / HOURS_PER_MONTH)
-    assert float(transfer.cost) == pytest.approx(monthly_cost / HOURS_PER_MONTH)
 
 
 def test_requests_and_transfer_are_separate_line_items() -> None:
