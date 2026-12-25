@@ -1,0 +1,115 @@
+# Monthly Volume Tiers Teaching Scenario
+#
+# Purpose: show how AWS's monthly volume tiers look on a bill, and why no single
+# resource's usage explains the rate it pays.
+#
+# What this scenario declares:
+#   - 10 days from 2026-03-27T00:00:00, so the run crosses into April and every
+#     tier starts over there;
+#   - a REST API in each of two accounts. AWS adds up both accounts' requests, so
+#     together they pass 333 million and then 1 billion requests before March ends;
+#   - two CloudFront distributions sharing one edge geography, past 10 TB and 50 TB;
+#   - an S3 bucket sending data to the internet, past 10 TB;
+#   - an AWS managed KMS key, which has no monthly key fee, beside a customer
+#     managed key, which has one.
+#
+# On the bill: rows of one usage type change rate part-way through the month. In
+# the hour that crosses a boundary each resource has two rows for the meter, one
+# at each rate.
+#
+# In ground truth: each resource gets a `usage_tier` record when the rate it pays
+# changes, although nothing about the resource itself changed.
+#
+# CURGen does not know what was used before the run started, so March counts from
+# zero on the 27th.
+
+scenario_name: "Monthly volume tiers"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2026-03-27T00:00:00"
+  duration_hours: 240  # 10 days, into April
+  accounts:
+    - id: "100000000001"
+      name: "Storefront"
+      regions:
+        - "us-east-1"
+    - id: "100000000002"
+      name: "Partners"
+      regions:
+        - "us-east-1"
+
+# Flat usage, so every rate change comes from a tier.
+demand:
+  enabled: false
+
+baseline:
+  resources:
+    - service: s3
+      account_id: "100000000001"
+      count: 1
+      bucket_name: "downloads"
+      storage_gb: 20000
+      data_transfer_gb: 90000
+      tags:
+        Name: "downloads"
+
+scripted_events:
+  - hour: 0
+    action: create_api_gateways
+    count: 1
+    account_id: "100000000001"
+    api_type: REST
+    monthly_requests: 5000000000
+    tags:
+      Name: "storefront-api"
+
+  - hour: 0
+    action: create_api_gateways
+    count: 1
+    account_id: "100000000002"
+    api_type: REST
+    monthly_requests: 3000000000
+    tags:
+      Name: "partner-api"
+
+  - hour: 0
+    action: create_cloudfront_distributions
+    count: 1
+    account_id: "100000000001"
+    monthly_requests: 400000000
+    data_transfer_gb: 300000
+    tags:
+      Name: "storefront-cdn"
+
+  - hour: 0
+    action: create_cloudfront_distributions
+    count: 1
+    account_id: "100000000002"
+    monthly_requests: 100000000
+    data_transfer_gb: 100000
+    tags:
+      Name: "partner-cdn"
+
+  - hour: 0
+    action: create_kms_keys
+    count: 1
+    account_id: "100000000001"
+    monthly_requests: 2000000
+    tags:
+      Name: "customer-managed"
+
+  - hour: 0
+    action: create_kms_keys
+    count: 1
+    account_id: "100000000001"
+    key_manager: AWS
+    monthly_requests: 2000000
+    tags:
+      Name: "aws-managed"
+
+output:
+  cur:
+    aggregation_enabled: false

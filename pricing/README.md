@@ -27,6 +27,10 @@ contents, including every price and the full provenance.
   rate a source region charges most destinations and lists only the destinations that differ, which
   reproduces every pair AWS publishes for the 36 regions. See
   [Inter-region rates](#inter-region-rates) for where it comes from.
+- **Monthly volume tiers are stored above the first.** API Gateway
+  `requests_per_million_above` / `messages_per_million_above`, S3
+  `data_transfer.out_per_gb_above` and CloudFront `data_transfer_over_5120tb_per_gb` carry the
+  published tiers after the first. See [Volume tiers](#volume-tiers) for where they come from.
 - **Bedrock is a curated representative model set.** The Bedrock block carries a fixed
   representative set of models per vendor (CloudCostDB request CG-29), not every model on the
   offer, so a scenario that names another model falls back with a pricing diagnostic instead
@@ -127,6 +131,23 @@ make import-pricing SRC=HANDOFF_DIR
 
 A new exporter delivery without this block is refused, because its prices would disappear. Run the
 script on it first, with `--artifact` and the matching offer version.
+
+### Volume tiers
+
+The exporter does not carry the monthly volume tiers after the first yet, so
+`scripts/build_volume_tiers.py` builds them from the AmazonApiGateway, AWSDataTransfer and
+AmazonCloudFront offers. It checks the existing first tiers and every existing CloudFront data
+transfer tier against those offers, and writes a handoff that the normal import checks:
+
+```bash
+uv run python scripts/build_volume_tiers.py API_GATEWAY_OFFER_JSON DATA_TRANSFER_OFFER_JSON \
+  CLOUDFRONT_OFFER_JSON HANDOFF_DIR
+make import-pricing SRC=HANDOFF_DIR
+```
+
+Each offer must be the version the artifact's `provenance.offers` is dated to. A new exporter
+delivery without these keys is refused, because their prices would disappear. Run the script on it
+first, with `--artifact` and the matching offer versions.
 
 ## Where each file came from
 

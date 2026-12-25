@@ -61,12 +61,10 @@ support.
 
 Roughly in order:
 
-1. **Pricing tier fixes.** API Gateway and CloudFront tiers, S3 data transfer, and KMS
-   AWS-managed key fees.
-2. **A supported Python API.** Public exports and a documented way to run a simulation from
+1. **A supported Python API.** Public exports and a documented way to run a simulation from
    code. Until then, the CLI and the [output format](OUTPUT_FORMAT_SPEC.md) are the supported
    interface.
-3. **Scenario sections that are parsed but not yet used.** `growth_curve` and `tech_mix`.
+2. **Scenario sections that are parsed but not yet used.** `growth_curve` and `tech_mix`.
    Seasonality and steady growth already come from the
    [`demand`](scenarios.md#demand) block; `growth_curve` would add growth in the
    number of resources (linear, exponential or a migration spike), and `tech_mix` would set the

@@ -107,6 +107,13 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
 - **`line_item_line_item_type` is `Usage` for on-demand and Spot usage, plus the commitment and
   adjustment line-item types.** That covers `Fee`, `RIFee`, `DiscountedUsage`, the
   `SavingsPlan*` rows, and `Credit`, `Refund` and `Tax` when declared.
+- **Volume tiers cover API Gateway, CloudFront data transfer and S3 data transfer out.** Usage is
+  counted across all accounts in the run, per region or edge geography, from the start of the
+  month or of the run, whichever is later: CURGen does not know what was used before the run
+  began. Usage is counted before any free tier, which is not modelled. Other meters AWS prices by
+  volume are billed at their first tier, including S3 storage, Lambda duration, SQS, SNS,
+  CloudWatch Logs and Bedrock. S3 is the only source of internet data transfer, so AWS's sharing
+  of that tier with EC2 and other services does not arise.
 - **Usage types are region-prefixed.** Outside us-east-1, `line_item_usage_type` carries the
   AWS region code (`USW2-BoxUsage:...`, `EU-Requests-Tier1`, `APS1-NatGateway-Hours`);
   us-east-1 is unprefixed except API Gateway and Secrets Manager (`USE1-`) and KMS (the full

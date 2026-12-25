@@ -70,6 +70,7 @@ class S3DirectorMixin(DirectorCoreMixin):
         versioning_enabled: bool = False,
         encryption_enabled: bool = True,
         storage_gb: float | None = None,
+        data_transfer_gb: float = 0.0,
     ) -> str:
         """Create a new S3 bucket.
 
@@ -87,6 +88,7 @@ class S3DirectorMixin(DirectorCoreMixin):
             storage_gb: Initial stored data in GB, converted to bytes with the same
                 1,073,741,824-byte GiB conversion the update path uses. Omitted
                 leaves the bucket empty.
+            data_transfer_gb: Estimated monthly data transfer out to the internet in GB.
 
         Returns:
             The resource ID (bucket ARN) of the newly created bucket.
@@ -117,6 +119,7 @@ class S3DirectorMixin(DirectorCoreMixin):
             versioning_enabled=versioning_enabled,
             encryption_enabled=encryption_enabled,
             storage_bytes=storage_bytes,
+            data_transfer_gb=data_transfer_gb,
             object_count=0,
             s3_state=S3BucketState.CREATING,
         )

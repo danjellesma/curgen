@@ -172,6 +172,14 @@ each created resource gets a seeded hex suffix, so one batch can never collide w
 FIFO SQS queues and SNS topics the suffix goes before the trailing `.fifo`. Leaving the name out
 keeps the existing generated-name behaviour unchanged.
 
+Two service inputs are opt-in and leave the default bill unchanged. `create_kms_keys` accepts
+`key_manager: CUSTOMER | AWS` (default `CUSTOMER`): an AWS managed key pays no monthly key fee,
+only requests, and cannot be disabled or deleted, so those actions are refused and reported as
+usual. `create_s3_buckets` accepts `data_transfer_gb` (monthly GB sent out to the internet,
+default 0), billed on the S3 `DataTransfer-Out-Bytes` line at AWS's
+[volume tiers](OUTPUT_FORMAT_SPEC.md#monthly-volume-tiers); S3 baseline entries take the same field.
+It does not follow the [`demand`](#demand) curve.
+
 A name can be used again once the resource that held it is deleted, as on AWS. Both resources
 report the same resource ID, but each keeps its own tags, settings, cost and ground truth history.
 Deleting takes seconds to minutes, so put the delete in an hour after the first create and before
@@ -390,7 +398,8 @@ scripted events; only the baseline path is restricted.
    it for humans, not for behaviour.
 
    Usage settings are honoured on baseline entries too: `lcu_hours` on ELB, `iops` on RDS, and
-   on S3 `storage_gb`, `storage_class` and `bucket_name` (`bucket_name` only when `count: 1`).
+   on S3 `storage_gb`, `storage_class`, `data_transfer_gb` and `bucket_name` (`bucket_name` only
+   when `count: 1`). On S3 `data_transfer_gb` is monthly GB sent out to the internet (default 0).
    On DynamoDB `storage_gb` is a synonym for `storage_gb_ddb`; setting both to different values
    is a load error. Any declared field a service never reads (for example `instance_type` on an
    RDS entry) is reported in `diagnostics.ignored_fields` and fails `--strict`.
@@ -1362,6 +1371,7 @@ not examples.
 | `teaching/multi_region.yaml` | Two regions at their different real published rates |
 | `teaching/inter_az_traffic.yaml` | A traffic flow between two Availability Zones, billed on both sides |
 | `teaching/inter_region_traffic.yaml` | Three flows between regions at three different pair rates, charged to the sending side only |
+| `teaching/volume_tiers.yaml` | API Gateway, CloudFront and S3 usage passing monthly volume tiers across two accounts and a month boundary, plus an AWS managed KMS key |
 | `teaching/reserved_instances.yaml` | Regional and zonal EC2 RIs, an upfront `Fee`, monthly `RIFee`, and expiry |
 | `teaching/savings_plans.yaml` | EC2 Instance and Compute SPs, covered/negation pairs, a finite hourly commitment |
 | `teaching/consolidated_commitments.yaml` | RI and SP sharing across a payer hierarchy |

@@ -29,14 +29,14 @@
   },
   "aws_pricing": {
     "accepted_changes": {},
-    "data_snapshot": "AWSDataTransfer 20261210175402",
-    "exporter_commit": "91d2c48f1cf263228f2570d9a6cba192d39bee08",
+    "data_snapshot": "AmazonApiGateway 20261210175445, AWSDataTransfer 20261210175402, AmazonCloudFront 20261019150500",
+    "exporter_commit": "058d6ec318a9abc6a0e793575a73621e1851b82f",
     "files": {
-      "aws_pricing.json": "8c834d437fa3dbb4a5d779c2d4ea6cc781bb1ac1ddc548508d4427ef0f036701"
+      "aws_pricing.json": "183fb6c5eda218707fb1ff5ad5ad4309cb19e79a1cdd79e0986f183f5a3995be"
     },
     "generator_version": "0.4.0",
     "last_updated": "2026-12-15",
-    "note": "Only data_transfer.inter_region_per_gb comes from this commit and snapshot: scripts/build_inter_region_rates.py built it from the AWSDataTransfer 20261210175402 offer. Everything else is carried over from the file with SHA-256 99eb536a5020dd3623672626da32df0ba3f07496ba616c614c473c108cdd497c. About that file: Imported before this file existed, so its exporter commit and data snapshot were not recorded. The data_transfer and global blocks and rds.*.extended_support were then added by hand (pull requests 65 and 67); they were checked against the AWS offers on 2026-12-22.",
+    "note": "Only the API Gateway request/message tiers above the first, S3 data_transfer.out_per_gb_above and CloudFront data_transfer_over_5120tb_per_gb come from this commit and snapshot: scripts/build_volume_tiers.py built them from the AmazonApiGateway 20261210175445, AWSDataTransfer 20261210175402, AmazonCloudFront 20261019150500 offers. Everything else is carried over from the file with SHA-256 8c834d437fa3dbb4a5d779c2d4ea6cc781bb1ac1ddc548508d4427ef0f036701. About that file: exporter commit 91d2c48f1cf263228f2570d9a6cba192d39bee08, data AWSDataTransfer 20261210175402. Only data_transfer.inter_region_per_gb comes from this commit and snapshot: scripts/build_inter_region_rates.py built it from the AWSDataTransfer 20261210175402 offer. Everything else is carried over from the file with SHA-256 99eb536a5020dd3623672626da32df0ba3f07496ba616c614c473c108cdd497c. About that file: Imported before this file existed, so its exporter commit and data snapshot were not recorded. The data_transfer and global blocks and rds.*.extended_support were then added by hand (pull requests 65 and 67); they were checked against the AWS offers on 2026-12-22.",
     "offers": {
       "AWSDataTransfer": "2026-12-10",
       "AWSELB": "2026-12-10",
@@ -61,6 +61,6 @@
       "AmazonSNS": "2026-12-10",
       "awskms": "2026-12-10"
     },
-    "schema_version": "2.6.0"
+    "schema_version": "2.7.0"
   }
 }

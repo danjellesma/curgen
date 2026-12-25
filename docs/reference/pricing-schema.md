@@ -40,8 +40,11 @@ AWS offer: `AmazonApiGateway`.
 | Path | Required | Unit | Bounds |
 |---|---|---|---|
 | `REST.requests_per_million` | yes | USD per million requests, first paid tier | 0 < x < 10 |
+| `REST.requests_per_million_above.<key>` | no |  | 0 < x |
 | `HTTP.requests_per_million` | yes | USD per million requests, first paid tier | 0 < x < 10 |
+| `HTTP.requests_per_million_above.<key>` | no |  | 0 < x |
 | `WEBSOCKET.messages_per_million` | yes | USD per million messages, first paid tier | 0 < x < 10 |
+| `WEBSOCKET.messages_per_million_above.<key>` | no |  | 0 < x |
 | `WEBSOCKET.connection_minutes_per_million` | yes | USD per million connection-minutes | 0 < x < 10 |
 
 ## `bedrock`
@@ -70,6 +73,7 @@ CloudFront is priced by edge geography, not region. Each region block carries th
 | `data_transfer_next_350tb_per_gb` | yes | USD per GB, 150-500 TB/month | 0 < x < 10 |
 | `data_transfer_next_524tb_per_gb` | yes | USD per GB, 500-1024 TB/month | 0 < x < 10 |
 | `data_transfer_over_1024tb_per_gb` | yes | USD per GB, over 1024 TB/month | 0 < x < 10 |
+| `data_transfer_over_5120tb_per_gb` | no | USD per GB, edge to internet, over 5 PB/month | 0 < x |
 
 ## `cloudwatchlogs`
 
@@ -253,6 +257,7 @@ AWS offer: `AmazonS3`, `AWSDataTransfer`.
 | `requests.put_per_1000` | yes | USD per 1,000 PUT/COPY/POST/LIST requests (S3 Standard) | 0 < x < 10 |
 | `requests.get_per_1000` | yes | USD per 1,000 GET requests (S3 Standard) | 0 < x < 10 |
 | `data_transfer.out_per_gb` | yes | USD per GB internet egress, first tier (0-10 TB) | 0 < x < 10 |
+| `data_transfer.out_per_gb_above.<key>` | no |  | 0 < x |
 
 ## `secretsmanager`
 

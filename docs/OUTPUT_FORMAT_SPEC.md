@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.37 | 2026-12-25 | API Gateway requests, CloudFront data transfer and S3 data transfer out are billed at AWS's [monthly volume tiers](#monthly-volume-tiers), counted across every account in the run. Rows of one usage type change rate during a month, and the hour that crosses a tier has two rows per resource. CloudFront previously billed each distribution one blended rate. Ground truth adds `state_change` records with cause `usage_tier` and a `usage_tiers` list. S3 buckets can bill `DataTransfer-Out-Bytes`, and AWS managed KMS keys have no `KMS-Keys` row. FOCUS rows that tie on every sort column now keep a fixed order. Runs that never leave a first tier have the same costs. |
 | 3.36 | 2026-12-24 | A scenario can delete a resource and create it again under the same fixed name, so one resource ID can now belong to several resources, one after the other. In ground truth, the first `state_change` record after a `terminated` one with the same ID starts the new resource's own chain, and `tag_truth.json` has one entry per resource, each with a `created_at` when they share an ID. Output of scenarios that do not reuse a name is unchanged. |
 | 3.35 | 2026-12-24 | FOCUS carries split cost allocation when `output.split_cost_allocation` / `--split-cost-allocation` is on. Each EKS node group and ECS-on-EC2 host charge is replaced by one row per pod or task, plus one row for unused capacity, and `AllocatedMethodId`, `AllocatedMethodDetails`, `AllocatedResourceId`, `AllocatedResourceName`, `AllocatedTags` and (1.5) `AllocatedServiceName` are filled on those rows. `ResourceId` stays the host, and costs and quantities still sum to exactly the unsplit charge. Runs with the option off are unchanged, as are CUR 2.0 and ground truth. The `kubernetes` preset has the option on, so its FOCUS output has more rows. See [Split cost allocation charges](#split-cost-allocation-charges). |
 | 3.34 | 2026-12-24 | Scenario-declared [inter-region transfer](scenarios.md#inter-region-data-transfer) adds `AmazonEC2` `<SRC>-<DST>-AWS-Out-Bytes` rows and free `<DST>-<SRC>-AWS-In-Bytes` rows, which fill the `product_from_*` / `product_to_*` columns and a `transferType` key in the `product` map. Their ground truth records carry `transfer_type`, `from_region_code`, `to_region_code` and `gb_per_hour`. Inter-AZ rows now fill `product_from_*` / `product_to_*` in runs with commitments too, where they were null. Other output is unchanged. |
@@ -170,6 +171,28 @@ Which columns CURGen populates, and how many, is generated from that pinned file
 Spot instances use `line_item_usage_type` `SpotUsage:<instance-type>` (with the usual region prefix outside us-east-1) and `line_item_line_item_type` `Usage`. The operation carries AWS's documented `:SVnnn` suffix after the platform code, for example `RunInstances:0010:SV006`; the number is approximate, derived from the Availability Zone letter (`a` = 1). `line_item_unblended_cost` and `line_item_unblended_rate` are at the Spot rate; `pricing_public_on_demand_cost` and `pricing_public_on_demand_rate` stay at the on-demand rate for the same type, OS and tenancy. The description follows AWS's Spot wording (`$0.034 per Spot Linux m5.large Instance Hour`). A daily Spot price change closes one interval at each UTC midnight and opens the next, so CUR rows carry one rate per day and a daily rollup splits on that rate.
 
 `pricing_term` remains `On-Demand`, `pricing_purchase_option` remains null and no product market option is added. AWS's published CUR queries identify Spot from `line_item_usage_type` (`%SpotUsage%` or `%Spot%`), `line_item_product_code = 'AmazonEC2'` and `line_item_line_item_type = 'Usage'`, and compute savings from `pricing_public_on_demand_cost`; none reads `pricing_term`, `pricing_purchase_option` or a product market option for Spot. AWS's documentation does not confirm a Spot value for those fields (see [Limitations](limitations.md#cost-model)). Spot rows are never covered by a Reserved Instance or Savings Plan.
+
+### Monthly volume tiers
+
+AWS prices some meters by monthly volume. CURGen bills these at the published tiers:
+
+| Usage | Usage type | Counted per |
+|---|---|---|
+| API Gateway requests and WebSocket messages | `ApiGatewayRequest`, `ApiGatewayHttpRequest`, `ApiGatewayMessage` | Region |
+| CloudFront data transfer | `<edge>-DataTransfer-Out-Bytes` | Edge geography |
+| S3 data transfer out to the internet | `DataTransfer-Out-Bytes` | Region |
+
+- **The count is shared.** It adds up every account in the run, as AWS does for accounts on one
+  bill, and starts again at each UTC month. A resource can therefore change rate because of what
+  another one used.
+- **Each hour is billed at the tier the month has reached.** In the hour that crosses a boundary,
+  every resource using the meter has one row per tier, split in the same proportion.
+- **What identifies a tier.** `line_item_unblended_rate`, `pricing_rate_code` and
+  `pricing_rate_id` differ by tier (`SkuPriceId` and the unit prices in FOCUS). `product_sku` and
+  `SkuId` do not.
+
+The rates and boundaries are in the [pricing reference](reference/pricing.md). See
+[Limitations](limitations.md) for the tiers that are not modelled.
 
 ### Commitment line items
 
@@ -787,6 +810,15 @@ baseline to its new value; its own `state_change` keeps `cause: "scripted_event"
 `state_change` whose state is repeated on both sides and whose `cause` is `"spot_price"`, with the
 new hourly cost delta. It is a normal `state_change` record, never counts as an anomaly effect,
 and carries the Spot keys below.
+
+**Usage Tier Event:** when the month's combined usage of a meter reaches another
+[volume tier](#monthly-volume-tiers), or a new month starts the count again, every resource using
+that meter gets a `state_change` with its state repeated on both sides and `cause: "usage_tier"`.
+`cost_delta` is the change in its hourly cost. `usage_tiers` lists what the resource pays in that
+hour: `usage_type`, `tier` (1 is the first), `share` of the hour's usage and the unit `rate`. Like
+`demand` and `spot_price` records, it never counts as an anomaly effect, with one exception: in the
+first hour billed after an anomaly's own change, it is part of that anomaly's
+`observed.cost_delta_per_hour`, so the figure matches the bill.
 
 **EC2 Spot fields:** an EC2 `state_change` or `tag_change` record for a Spot instance adds
 `purchase_option: "spot"`. When the instance was terminated by `interrupt_spot_instances`, its

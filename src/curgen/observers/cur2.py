@@ -195,6 +195,7 @@ from curgen.support import (
     credit_total_for_period,
     resolve_support,
 )
+from curgen.usage_tiers import apply_usage_tiers
 from curgen.usage_types import S3_STORAGE_USAGE, inter_region_transfer_type, regional
 from curgen.zones import resolve_availability_zone
 
@@ -630,7 +631,7 @@ def _interval_usage_items(
             line item of the interval is an AWS (non-Marketplace) charge of the
             interval's own service, so its rate comes from that service.
         template_cache: Optional per-render cache of :func:`_interval_template`
-            keyed by ``(resource_type, region, key, availability_zone)`` plus
+            keyed by ``(resource_type, region, key, availability_zone, tier_mixes)`` plus
             the resource id for EC2 Spot intervals (whose zone lookup is
             resource-specific).
 
@@ -642,6 +643,7 @@ def _interval_usage_items(
         interval.region,
         interval.key,
         interval.availability_zone,
+        interval.tier_mixes,
     )
     if interval.resource_type == "ec2":
         # Spot intervals resolve their zone from the resource id; keep those
@@ -4015,9 +4017,10 @@ class CUR2Observer(Observer):
         row (and its discount row) after that period's usage and adjustment rows
         (see :meth:`_with_period_tail`).
         """
-        intervals = [
-            interval for interval in self.interval_ledger.closed_intervals if interval.is_billable
-        ]
+        intervals = apply_usage_tiers(
+            [i for i in self.interval_ledger.closed_intervals if i.is_billable],
+            self.pricing_loader,
+        )
         usage_template_cache: dict[tuple[Any, ...], _IntervalUsageTemplate] = {}
         usage = [
             item
