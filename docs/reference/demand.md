@@ -39,7 +39,7 @@ Fixed-fee components of a variable resource type — the ELB and NAT gateway hou
 
 | Resource type | Reason it stays flat |
 |---|---|
-| `data_transfer` | Billed per GB from the declared inter-AZ flow's gb_per_hour, which the flow and its pattern already drive. |
+| `data_transfer` | Billed per GB from the declared traffic flow's gb_per_hour, which the flow and its pattern already drive. |
 | `ebs` | Fixed volume size, IOPS and throughput; billed per GB-month with no request-volume attribute. |
 | `ec2` | Already driven by fleet events and patterns; the bill is a fixed per-hour instance rate with no metered usage attribute. |
 | `ecs_cluster` | Billing container only: the cluster itself has no priced usage, only its services and tasks do. |

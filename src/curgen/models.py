@@ -11,6 +11,8 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, Field, model_validator
 
+from curgen.usage_types import inter_region_transfer_type
+
 
 class ResourceState(StrEnum):
     """Valid states for AWS resources following the EC2 state machine.
@@ -99,13 +101,17 @@ class Resource(BaseModel):
 
 
 class DataTransferResource(Resource):
-    """One side of a modelled inter-Availability-Zone data transfer flow.
+    """One side of a modelled data transfer flow between zones or regions.
 
     AWS bills regional data transfer from both ends of a connection: the
     sender pays ``DataTransfer-Regional-Bytes`` in its own Availability Zone
     and the receiver pays the same metered rate in its own zone. A flow
     therefore creates two of these synthetic resources -- one per side -- and
     each bills in the zone its ``availability_zone`` pins.
+
+    When the two region codes differ the flow is inter-region: the side whose
+    ``region`` is ``from_region_code`` pays the outbound rate and the other
+    side's usage is free.
 
     Attributes:
         from_zone: Availability Zone the transfer originates from.
@@ -125,6 +131,13 @@ class DataTransferResource(Resource):
     to_region_code: str = Field(..., description="Destination region code")
     gb_per_hour: float = Field(..., ge=0, description="GB per hour billed by this side")
     flow: str | None = Field(default=None, description="Scenario flow name")
+
+    @property
+    def transfer_type(self) -> str | None:
+        """AWS's ``transferType`` for this side, or ``None`` within one region."""
+        if self.from_region_code == self.to_region_code:
+            return None
+        return inter_region_transfer_type(outbound=self.region == self.from_region_code)
 
 
 class StateTransition(BaseModel):

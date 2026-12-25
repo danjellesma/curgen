@@ -120,7 +120,8 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   the [schema reference](reference/schema.md) lists what is in scope. Two families are in scope but
   are only ever populated conditionally: the eleven `split_line_item_*` columns appear on opt-in
   split cost rows, and the six `product_from_*` / `product_to_*` columns only on scenario-declared
-  [inter-AZ transfer](scenarios.md#inter-az-data-transfer) rows. A default run leaves both null.
+  [inter-AZ](scenarios.md#inter-az-data-transfer) and
+  [inter-region](scenarios.md#inter-region-data-transfer) transfer rows. A default run leaves both null.
 - **Tag maps use the CUR 2.0 key prefixes.** `resource_tags` keys are `user_`-prefixed (for
   example `user_Environment`), and the combined `tags` column mirrors them with `resourceTags/`
   (for example `resourceTags/Environment`). Tag-based allocation queries should use those
@@ -140,6 +141,14 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
 - **SKUs, rate IDs and product families are synthetic.** `product_sku`, `product_instanceSKU`,
   `pricing_rate_code` and `pricing_rate_id` are stable hashes of the fields AWS documents, not
   AWS's own identifiers, and `product_product_family` is a CURGen display label.
+- **Inter-region traffic is billed only when a scenario declares it, and only as EC2 transfer.**
+  [`traffic.inter_region`](scenarios.md#inter-region-data-transfer) flows bill under `AmazonEC2`
+  between zonal resources. Transfer that AWS bills under another product, such as S3 replication or
+  DynamoDB global tables, and the separate VPC peering, Transit Gateway and Transfer Acceleration
+  meters are not modelled. `line_item_operation` is empty on these rows, as it is in AWS's price
+  list; a real bill may name an operation there. The `product_from_*` columns name the region being
+  billed on both rows, which is how AWS's price list fills them, so on the inbound row they are the
+  region the data arrives in. Ground truth's `from_region_code` is always the sending region.
 - **Availability zones spread across the region; inter-AZ traffic is billed only when a scenario
   declares it.** Zonal products bill in a real zone of their region, chosen from the resource ID, so
   the placement is fixed by the seed and spreads resources across the region's zones; a scenario can

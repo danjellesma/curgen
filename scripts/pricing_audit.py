@@ -244,6 +244,8 @@ def write_lock(
         "data_snapshot": manifest["data_snapshot"],
         **describe(document),
         "accepted_changes": accepted,
+        # A delivery that changes only part of the file says so here.
+        **({"note": manifest["note"]} if manifest.get("note") else {}),
     }
     lock_path.write_text(json.dumps(lock, indent=2, sort_keys=True) + "\n")
     return lock_path

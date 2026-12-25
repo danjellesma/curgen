@@ -188,7 +188,7 @@ class DirectorCoreMixin:
         #: Stochastic terminate/stop/delete draws that found no eligible resource. Normal
         #: churn on a small estate, so reported in the CLI summary but not a diagnostic.
         self.stochastic_skipped: int = 0
-        #: Runtime state of each declared inter-AZ traffic flow (see
+        #: Runtime state of each declared traffic flow (see
         #: curgen.director.services.data_transfer), built lazily on the first hour tick.
         self._traffic_states: list[Any] = []
 
@@ -2384,7 +2384,7 @@ class FluxDirector(
             # Execute any scripted events for this hour
             self._execute_scripted_events(hour)
 
-            # Re-price declared inter-AZ traffic for this hour
+            # Re-price declared traffic for this hour
             self._update_traffic(hour, current_time)
 
             # Notify observers of hour boundary

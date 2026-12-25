@@ -25,6 +25,8 @@ from curgen.usage_types import (
     ebs_throughput,
     ebs_volume,
     ec2_operation,
+    inter_region_transfer,
+    inter_region_transfer_type,
     opensearch_instance,
     opensearch_storage,
     rds_extended_support,
@@ -61,6 +63,10 @@ DEFAULT_RDS_VCPUS = 2
 #: carries one top-level value because AWS publishes the same $0.01/GB in every
 #: standard region and has no tier for traffic between Availability Zones.
 DEFAULT_REGIONAL_DATA_TRANSFER_PER_GB = 0.01
+
+#: Fallback inter-region rate, per GB sent, when the artifact has none for the
+#: source region: what us-east-1 and most other regions charge.
+DEFAULT_INTER_REGION_DATA_TRANSFER_PER_GB = 0.02
 
 #: CloudFront's CUR 2.0 usage types carry the edge-geography prefix rather than
 #: the AWS region code (``US-DataTransfer-Out-Bytes``, ``EU-Requests-Tier2-HTTPS``).
@@ -3771,6 +3777,134 @@ class PricingLoader:
                 product_attributes={"region": region, "service": "data_transfer"},
             )
         ]
+
+    def get_inter_region_data_transfer_rate(self, from_region: str, to_region: str) -> float:
+        """Get AWS's rate for data sent from one region to another, per GB.
+
+        The artifact stores one ``default`` per source region plus the
+        destinations that differ (``data_transfer.inter_region_per_gb``). A
+        destination AWS publishes no rate for (``unpriced``), one the artifact
+        does not know, or an unusable value records a pricing fallback and
+        returns the source region's default rate, else the published us-east-1
+        rate.
+
+        Args:
+            from_region: AWS region code the data leaves. It is the side billed.
+            to_region: AWS region code the data arrives in.
+
+        Returns:
+            The rate in USD per GB.
+        """
+        found, reason, default = self._traverse_root(
+            "data_transfer", "inter_region_per_gb", from_region, "default"
+        )
+        rate = default
+        if found:
+            _, _, unpriced = self._traverse_root(
+                "data_transfer", "inter_region_per_gb", from_region, "unpriced"
+            )
+            differs, _, exception = self._traverse_root(
+                "data_transfer", "inter_region_per_gb", from_region, "exceptions", to_region
+            )
+            if differs:
+                rate = exception
+            # Every region the snapshot covers is itself a source region.
+            found, reason, _ = self._traverse_root(
+                "data_transfer", "inter_region_per_gb", to_region, "default"
+            )
+            if unpriced and to_region in unpriced:
+                found, reason = False, f"AWS publishes no rate from {from_region} to {to_region}"
+
+        def usable(value: Any) -> float | None:
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                return None
+            return number if number > 0 else None
+
+        priced = usable(rate)
+        if found and priced is not None:
+            return priced
+        if found:
+            reason = f"invalid value: {rate!r}"
+        fallback = usable(default) or DEFAULT_INTER_REGION_DATA_TRANSFER_PER_GB
+        self._record_fallback(
+            "data_transfer",
+            from_region,
+            f"data_transfer.inter_region_per_gb.{to_region}",
+            fallback,
+            reason=reason,
+        )
+        return fallback
+
+    def price_inter_region_data_transfer(
+        self,
+        gb_per_hour: float,
+        region: str,
+        other_region: str,
+        *,
+        outbound: bool,
+    ) -> list[LineItem]:
+        """Price one side of a data transfer between two regions for one hour.
+
+        AWS writes a line item on both sides, each named from its own region
+        (``USE1-USE2-AWS-Out-Bytes`` where the data leaves and
+        ``USE2-USE1-AWS-In-Bytes`` where it arrives), and charges only the
+        sending side: every inbound row in the AWSDataTransfer offer is $0. The
+        offer's ``operation`` is blank for both.
+
+        Args:
+            gb_per_hour: GB transferred this hour.
+            region: AWS region code this side bills in.
+            other_region: AWS region code at the other end.
+            outbound: Whether ``region`` sends the data.
+
+        Returns:
+            A single :class:`LineItem` denominated in GB.
+        """
+        rate = self.get_inter_region_data_transfer_rate(region, other_region) if outbound else 0.0
+        return [
+            LineItem(
+                usage_type=inter_region_transfer(region, other_region, outbound=outbound),
+                operation="",
+                unit="GB",
+                quantity=Decimal(str(gb_per_hour)),
+                rate=Decimal(str(rate)),
+                product_attributes={
+                    "region": region,
+                    "service": "data_transfer",
+                    "transfer_type": inter_region_transfer_type(outbound=outbound),
+                    "from_region_code": region,
+                    "to_region_code": other_region,
+                },
+                meter="Data Transfer",
+            )
+        ]
+
+    def price_data_transfer(
+        self,
+        gb_per_hour: float,
+        region: str,
+        from_region: str,
+        to_region: str,
+    ) -> list[LineItem]:
+        """Price one side of a declared traffic flow, within or between regions.
+
+        Args:
+            gb_per_hour: GB this side bills this hour.
+            region: AWS region code this side bills in, one of the next two.
+            from_region: AWS region code the data leaves.
+            to_region: AWS region code the data arrives in.
+
+        Returns:
+            A single :class:`LineItem` denominated in GB.
+        """
+        if from_region == to_region:
+            return self.price_regional_data_transfer(gb_per_hour, region)
+        outbound = region == from_region
+        return self.price_inter_region_data_transfer(
+            gb_per_hour, region, to_region if outbound else from_region, outbound=outbound
+        )
 
     def price_natgateway(
         self,

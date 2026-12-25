@@ -1,0 +1,113 @@
+# Inter-Region Traffic Example
+# Demonstrates scenario-declared traffic between AWS regions, which AWS writes
+# on both sides of the bill but charges only on the sending side.
+#
+# A `traffic.inter_region` flow names a source and a destination region and a
+# resource group in each. Every hour bills two rows:
+#
+#   <SRC>-<DST>-AWS-Out-Bytes  in the source region, at AWS's rate for the pair
+#   <DST>-<SRC>-AWS-In-Bytes   in the destination region, at $0
+#
+# The rate depends on the pair. Compare the three flows below, which each send
+# 10 GB/hour:
+#
+#   us-east-1 -> us-east-2   $0.01/GB   $0.10/hour  (AWS halves this pair)
+#   us-east-1 -> eu-west-1   $0.02/GB   $0.20/hour  (us-east-1's usual rate)
+#   sa-east-1 -> us-east-1   $0.138/GB  $1.38/hour  (the source region decides)
+#
+# An account's resources all sit in the first region it declares, so each
+# region here is its own account.
+
+scenario_name: "Inter-Region Traffic"
+version: "1.0"
+company: "Acme SaaS Inc"
+seed: 42
+
+simulation:
+  start_date: "2024-03-01T00:00:00"
+  duration_hours: 48
+  accounts:
+    - id: "111122223333"
+      name: "Production"
+      regions:
+        - "us-east-1"
+    - id: "222233334444"
+      name: "Disaster Recovery"
+      regions:
+        - "us-east-2"
+    - id: "333344445555"
+      name: "Europe"
+      regions:
+        - "eu-west-1"
+    - id: "444455556666"
+      name: "Brazil"
+      regions:
+        - "sa-east-1"
+
+baseline:
+  resources:
+    # The primary database, replicated to the other regions.
+    - service: rds
+      account_id: "111122223333"
+      count: 1
+      db_instance_class: db.r5.large
+      engine: postgres
+      age_days: 180
+      tags:
+        role: primary-db
+        env: prod
+
+    - service: rds
+      account_id: "222233334444"
+      count: 1
+      db_instance_class: db.r5.large
+      engine: postgres
+      age_days: 180
+      tags:
+        role: replica-db
+        env: dr
+
+    - service: ec2
+      account_id: "333344445555"
+      count: 2
+      instance_type: m5.large
+      state: running
+      age_days: 90
+      tags:
+        role: web
+        env: prod
+
+    - service: ec2
+      account_id: "444455556666"
+      count: 2
+      instance_type: m5.large
+      state: running
+      age_days: 90
+      tags:
+        role: web
+        env: prod
+
+traffic:
+  inter_region:
+    - name: dr-replication
+      from_region: us-east-1
+      to_region: us-east-2
+      from_selector: "tag:role=primary-db"
+      to_selector: "tag:role=replica-db"
+      gb_per_hour: 10.0
+
+    - name: europe-reads
+      from_region: us-east-1
+      to_region: eu-west-1
+      from_selector: "tag:role=primary-db"
+      to_selector: "tag:role=web"
+      gb_per_hour: 10.0
+
+    # Starts on the second day, so a cost change is visible.
+    - name: brazil-uploads
+      from_region: sa-east-1
+      to_region: us-east-1
+      from_selector: "tag:role=web"
+      to_selector: "tag:role=primary-db"
+      gb_per_hour: 10.0
+      start_hour: 24

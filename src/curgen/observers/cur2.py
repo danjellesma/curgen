@@ -151,7 +151,7 @@ from curgen.hourly import (
     rechunk,
     window_width,
 )
-from curgen.line_item_descriptions import describe_usage
+from curgen.line_item_descriptions import describe_usage, price_list_location
 from curgen.marketplace import (
     MARKETPLACE_BILLING_ENTITY,
     MARKETPLACE_SERVICE,
@@ -195,7 +195,7 @@ from curgen.support import (
     credit_total_for_period,
     resolve_support,
 )
-from curgen.usage_types import S3_STORAGE_USAGE, regional
+from curgen.usage_types import S3_STORAGE_USAGE, inter_region_transfer_type, regional
 from curgen.zones import resolve_availability_zone
 
 if TYPE_CHECKING:
@@ -260,6 +260,9 @@ _ZONAL_PRODUCT_CODES = frozenset(
 #: ``product_from_location_type``/``product_to_location_type`` for a modelled
 #: inter-AZ data transfer row. AWS reports the endpoint kind, not a zone letter.
 _DATA_TRANSFER_LOCATION_TYPE = "AWS Availability Zone"
+
+#: The same columns' value on an inter-region data transfer row.
+_INTER_REGION_LOCATION_TYPE = "AWS Region"
 
 #: CUR 2.0 ``product_product_family`` labels for the simulated products. These
 #: are display categories that group spend the way AWS's family field does; no
@@ -410,7 +413,8 @@ class _IntervalUsage(NamedTuple):
             ``None`` when the zone is derived from the resource ID via
             :func:`curgen.zones.resolve_availability_zone`.
         from_location: Source Availability Zone of a modelled data transfer
-            (``product_from_location``), or ``None`` for every other row.
+            (``product_from_location``), or ``None`` for every other row. An
+            inter-region row names regions, the billed one first.
         from_location_type: Source location type, ``AWS Availability Zone``
             for a data transfer.
         from_region_code: Source region code for a data transfer.
@@ -514,7 +518,7 @@ _IntervalUsageTemplate = tuple[
     str | None,
     str | None,
     str | None,
-    bool,
+    str | None,
     float,
     tuple[_LineItemScalars, ...],
 ]
@@ -556,6 +560,15 @@ def _interval_template(
     to_zone = str(interval.key[5]) if is_data_transfer and len(interval.key) > 5 else None
     from_region = str(interval.key[6]) if is_data_transfer and len(interval.key) > 6 else None
     to_region = str(interval.key[7]) if is_data_transfer and len(interval.key) > 7 else None
+    location_type = _DATA_TRANSFER_LOCATION_TYPE if is_data_transfer else None
+    if from_region is not None and to_region is not None and from_region != to_region:
+        # AWS's inter-region products name regions, and always from the side being
+        # billed: an inbound row's fromLocation is the region the data arrives in.
+        if interval.region == to_region:
+            from_region, to_region = to_region, from_region
+        from_zone = price_list_location(from_region)
+        to_zone = price_list_location(to_region)
+        location_type = _INTER_REGION_LOCATION_TYPE
     discount_rate = (
         0.0 if discount is None else discount.rate_for(interval.resource_type, marketplace=False)
     )
@@ -572,7 +585,7 @@ def _interval_template(
         to_zone,
         from_region,
         to_region,
-        is_data_transfer,
+        location_type,
         discount_rate,
         scalars,
     )
@@ -652,7 +665,7 @@ def _interval_usage_items(
         to_zone,
         from_region,
         to_region,
-        is_data_transfer,
+        from_location_type,
         discount_rate,
         scalars,
     ) = template
@@ -663,7 +676,6 @@ def _interval_usage_items(
     region = interval.region
     service = interval.resource_type
     availability_zone_pin = interval.availability_zone
-    from_location_type = _DATA_TRANSFER_LOCATION_TYPE if is_data_transfer else None
     return [
         _IntervalUsage._make(
             (
@@ -767,6 +779,16 @@ def _iter_hourly_windows(
     )
 
 
+#: Where a data transfer row's traffic starts and ends; null on every other row.
+_TRANSFER_COLUMNS: tuple[str, ...] = (
+    "from_location",
+    "from_location_type",
+    "from_region_code",
+    "to_location",
+    "to_location_type",
+    "to_region_code",
+)
+
 #: Columns a daily row is grouped by: every attribute that reaches a CUR
 #: column, plus ``tag_set``. Grouping by ``rate`` keeps a mid-day price change
 #: as two rows, each with ``cost == amount * rate``; grouping by ``tag_set``
@@ -783,12 +805,7 @@ _DAILY_GROUP_KEY = [
     "account_id",
     "region",
     "availability_zone_pin",
-    "from_location",
-    "from_location_type",
-    "from_region_code",
-    "to_location",
-    "to_location_type",
-    "to_region_code",
+    *_TRANSFER_COLUMNS,
     "product_code",
     "usage_type",
     "operation",
@@ -945,6 +962,7 @@ _PRODUCT_MAP_FIELDS: tuple[tuple[str, str], ...] = (
     ("usagetype", "usage_type"),
     ("pricingUnit", "product_pricing_unit"),
     ("productFamily", "product_product_family"),
+    ("transferType", "product_transfer_type"),
     ("loadbalancerType", "lb_type"),
     ("volumeType", "volume_type"),
     ("storageClass", "product_storage_class"),
@@ -1452,6 +1470,8 @@ def _with_derived_product_columns(
     Returns:
         The frame with the derived columns added.
     """
+    outbound = pl.col("usage_type").str.ends_with("-AWS-Out-Bytes")
+    inbound = pl.col("usage_type").str.ends_with("-AWS-In-Bytes")
     family = (
         pl.when(pl.col("usage_type").str.contains("EBS:", literal=True))
         .then(pl.lit("Storage"))
@@ -1462,7 +1482,11 @@ def _with_derived_product_columns(
         .then(pl.lit("NAT Gateway"))
         .when(
             (pl.col("product_code") == "AmazonEC2")
-            & pl.col("usage_type").str.contains("DataTransfer-Regional-Bytes", literal=True)
+            & (
+                pl.col("usage_type").str.contains("DataTransfer-Regional-Bytes", literal=True)
+                | outbound
+                | inbound
+            )
         )
         .then(pl.lit("Data Transfer"))
         .otherwise(
@@ -1504,6 +1528,11 @@ def _with_derived_product_columns(
         .then(pl.col("instance_type").str.extract(r"^((?:db|cache)\.[^.]+|[^.]+)"))
         .otherwise(None),
         product_product_family=family,
+        product_transfer_type=pl.when(outbound)
+        .then(pl.lit(inter_region_transfer_type(outbound=True)))
+        .when(inbound)
+        .then(pl.lit(inter_region_transfer_type(outbound=False)))
+        .otherwise(None),
         product_from_location=(
             pl.col("from_location")
             if "from_location" in hourly.columns
@@ -3157,6 +3186,33 @@ def _marketplace_usage_items(
     ]
 
 
+def _with_transfer_endpoints(
+    frame: pl.DataFrame, endpoints: Mapping[int, tuple[str | None, ...]]
+) -> pl.DataFrame:
+    """Give allocated data transfer rows back their ``product_from/to_*`` values.
+
+    Args:
+        frame: Commitment rows with an ``interval_idx`` column.
+        endpoints: ``interval_idx`` -> values of :data:`_TRANSFER_COLUMNS`.
+
+    Returns:
+        The frame with the six columns added, null on every other row, or the
+        frame itself when the run has no data transfer.
+    """
+    if not endpoints:
+        return frame
+    return frame.with_columns(
+        pl.col("interval_idx")
+        .replace_strict(
+            {index: values[position] for index, values in endpoints.items()},
+            default=None,
+            return_dtype=pl.String,
+        )
+        .alias(name)
+        for position, name in enumerate(_TRANSFER_COLUMNS)
+    )
+
+
 def _as_commitment_rows(frame: pl.DataFrame) -> pl.DataFrame:
     """Give rows that bypass commitment allocation the commitment block's schema.
 
@@ -3280,6 +3336,9 @@ class _CommitmentRenderContext:
     #: the fee's rate, not the covered usage's own service rate. Empty when the
     #: scenario declares no discount.
     discount_rate_by_arn: dict[str, float]
+    #: ``interval_idx`` -> the row's :data:`_TRANSFER_COLUMNS`, for the data
+    #: transfer intervals only. The allocator's records do not carry them.
+    transfer_endpoints: dict[int, tuple[str | None, ...]]
     #: Marketplace product codes. Their rows skip allocation: AWS never applies
     #: Reserved Instances or Savings Plans to Marketplace charges.
     marketplace_codes: tuple[str, ...] = ()
@@ -4425,6 +4484,7 @@ class CUR2Observer(Observer):
         is_spot_by_interval: dict[int, bool] = {}
         operating_system_by_interval: dict[int, str] = {}
         tenancy_by_interval: dict[int, str] = {}
+        transfer_endpoints: dict[int, tuple[str | None, ...]] = {}
         for item in usage:
             product_meta_by_interval.setdefault(
                 item.interval_idx,
@@ -4434,6 +4494,10 @@ class CUR2Observer(Observer):
             is_spot_by_interval.setdefault(item.interval_idx, item.is_spot)
             operating_system_by_interval.setdefault(item.interval_idx, item.operating_system)
             tenancy_by_interval.setdefault(item.interval_idx, item.tenancy)
+            if item.from_location is not None:
+                transfer_endpoints[item.interval_idx] = tuple(
+                    getattr(item, name) for name in _TRANSFER_COLUMNS
+                )
         discount = self._discount
         discount_rate_by_arn = (
             {}
@@ -4458,6 +4522,7 @@ class CUR2Observer(Observer):
             fee_tag_index=fee_tag_index,
             tag_set_of=dict(tag_set_of),
             discount_rate_by_arn=discount_rate_by_arn,
+            transfer_endpoints=transfer_endpoints,
             marketplace_codes=tuple(sorted(self._marketplace_products)),
         )
 
@@ -4812,6 +4877,7 @@ class CUR2Observer(Observer):
                 rows = pl.concat([rows, _as_commitment_rows(marketplace_rows)]).sort(
                     _COMMITMENT_SORT_KEY, nulls_last=False, maintain_order=True
                 )
+            rows = _with_transfer_endpoints(rows, context.transfer_endpoints)
             return self._with_discount_rate(rows, context)
 
         cutoff = self._hourly_cutoff
@@ -4845,6 +4911,7 @@ class CUR2Observer(Observer):
                 )
             )
             if fee_rows.height:
+                fee_rows = _with_transfer_endpoints(fee_rows, context.transfer_endpoints)
                 yield self._with_discount_rate(fee_rows, context)
 
     def _with_discount_rate(

@@ -1,4 +1,4 @@
-"""FluxDirector mixin: scenario-declared inter-AZ data transfer.
+"""FluxDirector mixin: scenario-declared data transfer between zones and regions.
 
 AWS bills traffic between Availability Zones of one region from both ends:
 each side pays ``DataTransfer-Regional-Bytes`` at the same per-GB rate, in the
@@ -8,6 +8,11 @@ turns it into two synthetic :class:`~curgen.models.DataTransferResource`
 sides per distinct zone pair, one billed in the source zone and one in the
 destination zone, so the interval ledger and every renderer see AWS's
 two-sided charge.
+
+Traffic between regions is written on both sides too, but only the sending
+region pays, at a rate that depends on the pair of regions and not on the
+zones. An inter-region flow therefore creates one side per region and never
+splits its volume.
 
 Flow groups are resolved once, at the flow's ``start_hour``, and kept for the
 flow's lifetime: traffic follows the groups present when the flow starts.
@@ -26,7 +31,11 @@ from datetime import datetime
 from curgen.director.core import DirectorCoreMixin
 from curgen.expansion import UsageGeneratorSpec
 from curgen.models import DataTransferResource, Resource, ResourceState
-from curgen.scenario import InterAZTransferConfig
+from curgen.scenario import (
+    InterAZTransferConfig,
+    InterRegionTransferConfig,
+    TrafficFlowConfig,
+)
 from curgen.selector import select_resources
 from curgen.zones import resolve_availability_zone
 
@@ -40,8 +49,9 @@ ZONAL_TRAFFIC_RESOURCE_TYPES: frozenset[str] = frozenset(
     {"ec2", "ebs", "rds", "elasticache", "opensearch", "redshift"}
 )
 
-#: ``line_item_product_family``/diagnostic label for one rendered side.
-_TRAFFIC_ACTION = "inter_az_traffic"
+#: Diagnostic label of a skipped flow, per kind of flow.
+_INTER_AZ_ACTION = "inter_az_traffic"
+_INTER_REGION_ACTION = "inter_region_traffic"
 
 
 @dataclass
@@ -50,16 +60,19 @@ class _TrafficFlowState:
 
     Attributes:
         flow: The validated scenario declaration.
+        index: Position of the flow in its ``traffic`` list, used in resource IDs.
         spec: The usage-generator spec built from ``flow.pattern``.
         started: Whether the synthetic resources have been created.
         ended: Whether the flow reached its ``end_hour`` and was terminated.
         skipped: Whether start-up diagnostics decided the flow cannot run. A
             skipped flow is not retried, so a broken selector reports once.
         resource_ids: Synthetic resource IDs this flow currently bills.
-        pair_count: Number of cross-zone pairs the GB/hour is split across.
+        pair_count: Number of cross-zone pairs the GB/hour is split across; always
+            1 for an inter-region flow.
     """
 
-    flow: InterAZTransferConfig
+    flow: TrafficFlowConfig
+    index: int
     spec: UsageGeneratorSpec | None = None
     started: bool = False
     ended: bool = False
@@ -69,7 +82,7 @@ class _TrafficFlowState:
 
 
 class TrafficDirectorMixin(DirectorCoreMixin):
-    """Director methods that turn declared inter-AZ flows into billed usage."""
+    """Director methods that turn declared traffic flows into billed usage."""
 
     def _update_traffic(self, hour: int, timestamp: datetime) -> None:
         """Advance every declared traffic flow for one simulation hour.
@@ -83,18 +96,22 @@ class TrafficDirectorMixin(DirectorCoreMixin):
             timestamp: The simulation timestamp at this hour boundary.
         """
         traffic = self.scenario.traffic
-        if traffic is None or not traffic.inter_az:
+        if traffic is None or not (traffic.inter_az or traffic.inter_region):
             return
         if not self._traffic_states:
-            self._traffic_states = [_TrafficFlowState(flow=flow) for flow in traffic.inter_az]
-        for index, state in enumerate(self._traffic_states):
+            self._traffic_states = [
+                _TrafficFlowState(flow=flow, index=index)
+                for flows in (traffic.inter_az, traffic.inter_region)
+                for index, flow in enumerate(flows)
+            ]
+        for state in self._traffic_states:
             typed_state: _TrafficFlowState = state
             if typed_state.skipped or typed_state.ended:
                 continue
             if not typed_state.started:
                 if hour < typed_state.flow.start_hour:
                     continue
-                if not self._start_traffic_flow(index, typed_state, hour, timestamp):
+                if not self._start_traffic_flow(typed_state, hour, timestamp):
                     continue
             end_hour = typed_state.flow.end_hour
             if end_hour is not None and hour >= end_hour:
@@ -102,18 +119,11 @@ class TrafficDirectorMixin(DirectorCoreMixin):
                 continue
             self._update_traffic_value(typed_state, hour, timestamp)
 
-    def _start_traffic_flow(
-        self,
-        flow_index: int,
-        state: _TrafficFlowState,
-        hour: int,
-        timestamp: datetime,
-    ) -> bool:
-        """Resolve a flow's groups and create its synthetic billed sides.
+    def _start_traffic_flow(self, state: _TrafficFlowState, hour: int, timestamp: datetime) -> bool:
+        """Start a flow, or mark it skipped when its groups cannot bill.
 
         Args:
-            flow_index: Position of the flow in ``traffic.inter_az``.
-            state: The flow's runtime state, mutated on success.
+            state: The flow's runtime state, mutated either way.
             hour: The simulation hour the flow starts.
             timestamp: The simulation timestamp of that hour.
 
@@ -121,15 +131,104 @@ class TrafficDirectorMixin(DirectorCoreMixin):
             True when resources were created, False when the flow was skipped.
         """
         flow = state.flow
+        if isinstance(flow, InterRegionTransferConfig):
+            started = self._start_inter_region_flow(flow, state, hour, timestamp)
+        else:
+            assert isinstance(flow, InterAZTransferConfig)
+            started = self._start_inter_az_flow(flow, state, hour, timestamp)
+        state.started = started
+        state.skipped = not started
+        return started
+
+    def _start_inter_region_flow(
+        self,
+        flow: InterRegionTransferConfig,
+        state: _TrafficFlowState,
+        hour: int,
+        timestamp: datetime,
+    ) -> bool:
+        """Create an inter-region flow's sending and receiving sides.
+
+        Each side is billed to the lowest resource ID its selector matches in
+        its region, whose account, tags and zone it copies.
+
+        Args:
+            flow: The scenario declaration.
+            state: The flow's runtime state, mutated on success.
+            hour: The simulation hour the flow starts.
+            timestamp: The simulation timestamp of that hour.
+
+        Returns:
+            True when resources were created, False when the flow was skipped.
+        """
+        ends: list[tuple[str, Resource, str]] = []
+        for side, label, selector, region, account_id in (
+            ("out", "source", flow.from_selector, flow.from_region, flow.from_account_id),
+            ("in", "destination", flow.to_selector, flow.to_region, flow.to_account_id),
+        ):
+            group = self._select_traffic_group(selector, account_id, region)
+            if not group:
+                self._record_traffic_skip(
+                    flow, hour, f"{label} selector matched no zonal resources in {region}"
+                )
+                return False
+            representative = min(group, key=lambda item: item.id)
+            zone = resolve_availability_zone(
+                representative.id, region, representative.availability_zone
+            )
+            if zone is None:
+                self._record_traffic_skip(
+                    flow, hour, "selected resources have no Availability Zone"
+                )
+                return False
+            ends.append((side, representative, zone))
+
+        state.pair_count = 1
+        state.spec = self._traffic_spec(flow)
+        gb_per_hour = self._traffic_gb_per_side(state, 0)
+        from_zone, to_zone = (zone for _, _, zone in ends)
+        for side, representative, zone in ends:
+            self._create_traffic_side(
+                resource_id=f"dt-region-{state.index}-{side}",
+                representative=representative,
+                region=representative.region,
+                billed_zone=zone,
+                from_zone=from_zone,
+                to_zone=to_zone,
+                from_region_code=flow.from_region,
+                to_region_code=flow.to_region,
+                gb_per_hour=gb_per_hour,
+                flow_name=flow.name,
+                timestamp=timestamp,
+                state=state,
+            )
+        return True
+
+    def _start_inter_az_flow(
+        self,
+        flow: InterAZTransferConfig,
+        state: _TrafficFlowState,
+        hour: int,
+        timestamp: datetime,
+    ) -> bool:
+        """Resolve an inter-AZ flow's groups and create its synthetic billed sides.
+
+        Args:
+            flow: The scenario declaration.
+            state: The flow's runtime state, mutated on success.
+            hour: The simulation hour the flow starts.
+            timestamp: The simulation timestamp of that hour.
+
+        Returns:
+            True when resources were created, False when the flow was skipped.
+        """
         source = self._select_traffic_group(flow.from_selector, flow.account_id)
         if not source:
             self._record_traffic_skip(flow, hour, "source selector matched no zonal resources")
-            state.skipped = True
             return False
         destination = self._select_traffic_group(flow.to_selector, flow.account_id)
         if not destination:
             self._record_traffic_skip(flow, hour, "destination selector matched no zonal resources")
-            state.skipped = True
             return False
 
         regions = {resource.region for resource in (*source, *destination)}
@@ -139,7 +238,6 @@ class TrafficDirectorMixin(DirectorCoreMixin):
                 hour,
                 f"selected resources span multiple regions: {', '.join(sorted(regions))}",
             )
-            state.skipped = True
             return False
         region = next(iter(regions))
 
@@ -147,7 +245,6 @@ class TrafficDirectorMixin(DirectorCoreMixin):
         destination_zones = self._traffic_representatives(destination)
         if not source_zones or not destination_zones:
             self._record_traffic_skip(flow, hour, "selected resources have no Availability Zone")
-            state.skipped = True
             return False
 
         pairs = [
@@ -162,7 +259,6 @@ class TrafficDirectorMixin(DirectorCoreMixin):
                 hour,
                 "every source and destination pair is in the same Availability Zone",
             )
-            state.skipped = True
             return False
 
         state.pair_count = len(pairs)
@@ -172,7 +268,7 @@ class TrafficDirectorMixin(DirectorCoreMixin):
             source_resource = source_zones[from_zone]
             destination_resource = destination_zones[to_zone]
             self._create_traffic_side(
-                resource_id=f"dt-{flow_index}-{pair_index}-out",
+                resource_id=f"dt-{state.index}-{pair_index}-out",
                 representative=source_resource,
                 region=region,
                 billed_zone=from_zone,
@@ -186,7 +282,7 @@ class TrafficDirectorMixin(DirectorCoreMixin):
                 state=state,
             )
             self._create_traffic_side(
-                resource_id=f"dt-{flow_index}-{pair_index}-in",
+                resource_id=f"dt-{state.index}-{pair_index}-in",
                 representative=destination_resource,
                 region=region,
                 billed_zone=to_zone,
@@ -199,15 +295,17 @@ class TrafficDirectorMixin(DirectorCoreMixin):
                 timestamp=timestamp,
                 state=state,
             )
-        state.started = True
         return True
 
-    def _select_traffic_group(self, selector: str, account_id: str | None) -> list[Resource]:
-        """Select a flow's side, narrowed to zonal resources and one account.
+    def _select_traffic_group(
+        self, selector: str, account_id: str | None, region: str | None = None
+    ) -> list[Resource]:
+        """Select a flow's side, narrowed to zonal resources, one account and one region.
 
         Args:
             selector: The flow's selector string.
             account_id: Optional account filter.
+            region: Optional region filter.
 
         Returns:
             Matching active zonal resources, in resource-ID order.
@@ -220,6 +318,7 @@ class TrafficDirectorMixin(DirectorCoreMixin):
             for resource in selected
             if resource.resource_type in ZONAL_TRAFFIC_RESOURCE_TYPES
             and (account_id is None or resource.account_id == account_id)
+            and (region is None or resource.region == region)
         ]
 
     @staticmethod
@@ -245,7 +344,7 @@ class TrafficDirectorMixin(DirectorCoreMixin):
         return representatives
 
     @staticmethod
-    def _traffic_spec(flow: InterAZTransferConfig) -> UsageGeneratorSpec:
+    def _traffic_spec(flow: TrafficFlowConfig) -> UsageGeneratorSpec:
         """Build the usage-curve spec for a flow's pattern block."""
         pattern = flow.pattern
         return UsageGeneratorSpec(
@@ -295,7 +394,7 @@ class TrafficDirectorMixin(DirectorCoreMixin):
         Args:
             resource_id: Deterministic synthetic ID.
             representative: The real resource whose account and tags are copied.
-            region: The region both groups share.
+            region: The region this side bills in.
             billed_zone: The zone this side bills in.
             from_zone: Source Availability Zone of the connection.
             to_zone: Destination Availability Zone of the connection.
@@ -371,7 +470,7 @@ class TrafficDirectorMixin(DirectorCoreMixin):
             )
         state.ended = True
 
-    def _record_traffic_skip(self, flow: InterAZTransferConfig, hour: int, reason: str) -> None:
+    def _record_traffic_skip(self, flow: TrafficFlowConfig, hour: int, reason: str) -> None:
         """Record and log a flow that cannot produce billable transfer usage.
 
         Recorded in ``zero_match_events`` so the manifest and ``--strict`` see
@@ -384,16 +483,18 @@ class TrafficDirectorMixin(DirectorCoreMixin):
             reason: Human-readable explanation.
         """
         selector = f"{flow.from_selector} -> {flow.to_selector}"
+        inter_region = isinstance(flow, InterRegionTransferConfig)
         self.zero_match_events.append(
             {
                 "hour": hour,
-                "action": _TRAFFIC_ACTION,
+                "action": _INTER_REGION_ACTION if inter_region else _INTER_AZ_ACTION,
                 "selector": selector,
                 "reason": reason,
             }
         )
         logger.warning(
-            "Inter-AZ traffic flow %r at hour %d was skipped: %s",
+            "%s traffic flow %r at hour %d was skipped: %s",
+            "Inter-region" if inter_region else "Inter-AZ",
             flow.name or selector,
             hour,
             reason,

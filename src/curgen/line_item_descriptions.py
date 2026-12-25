@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from curgen.focus_metadata import REGION_DISPLAY_NAMES
+from curgen.usage_types import REGION_PREFIX
 
 #: Short region-code prefixes AWS puts on usage types outside us-east-1, e.g.
 #: ``USW2-`` or ``EU-``. CloudFront's edge-geography prefixes (``US-``, ``EU-``)
@@ -137,6 +138,26 @@ _EBS_BASE_REGION_NAMES: Final[dict[str, str]] = {
     "eu-west-2": "EU (London)",
     "eu-west-3": "EU (Paris)",
     "sa-east-1": "South America (Sao Paulo)",
+}
+
+#: Region spellings most inter-region descriptions in AWS's data transfer price
+#: list use where they differ from the same rows' own ``fromLocation``.
+_INTER_REGION_NAMES: Final[dict[str, str]] = {
+    "eu-central-1": "EU (Germany)",
+    "us-east-1": "US East (Northern Virginia)",
+    "us-gov-east-1": "AWS GovCloud (US)",
+    "us-gov-west-1": "AWS GovCloud (US)",
+    "us-west-1": "US West (Northern California)",
+}
+
+#: ``USE1-USE2-AWS-Out-Bytes``: billing region, other region, direction.
+_INTER_REGION_USAGE: Final[re.Pattern[str]] = re.compile(
+    r"^([A-Z]+[0-9]?)-([A-Z]+[0-9]?)-AWS-(Out|In)-Bytes$"
+)
+
+#: Usage-type region code back to the region, with us-east-1's explicit ``USE1``.
+_REGION_BY_USAGE_CODE: Final[dict[str, str]] = {
+    code or "USE1": region for region, code in REGION_PREFIX.items()
 }
 
 #: Region display-name overrides on top of :data:`_EBS_BASE_REGION_NAMES`.
@@ -332,6 +353,24 @@ def _ec2_data_transfer_regional(row: _Row) -> str | None:
         f"{format_rate(row.rate)} per GB - regional data transfer - in/out/between "
         "EC2 AZs or using elastic IPs or ELB"
     )
+
+
+def price_list_location(region: str) -> str:
+    """Return the ``Location`` name AWS's price list gives a region."""
+    return _EBS_BASE_REGION_NAMES.get(region, REGION_DISPLAY_NAMES.get(region, region))
+
+
+def _ec2_data_transfer_inter_region(row: _Row) -> str | None:
+    """Data transfer to or from another region, per GB."""
+    match = _INTER_REGION_USAGE.match(row.usage_type)
+    if match is None:
+        return None
+    billed, other = (
+        _INTER_REGION_NAMES.get(region, price_list_location(region))
+        for region in (_REGION_BY_USAGE_CODE.get(code, code) for code in match.group(1, 2))
+    )
+    direction = "to" if match[3] == "Out" else "from"
+    return f"{format_rate(row.rate)} per GB - {billed} data transfer {direction} {other}"
 
 
 def _ec2_box_usage(row: _Row) -> str | None:
@@ -692,6 +731,7 @@ _RULES: Final[dict[str, tuple[_Rule, ...]]] = {
         _ec2_ebs_snapshot,
         _ec2_nat_gateway,
         _ec2_data_transfer_regional,
+        _ec2_data_transfer_inter_region,
     ),
     "AWSELB": (_elb_load_balancer, _elb_capacity_unit),
     "AmazonRDS": (

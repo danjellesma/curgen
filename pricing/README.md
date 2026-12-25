@@ -23,6 +23,10 @@ contents, including every price and the full provenance.
 - **Coverage:** every exported service covers the same 36 standard AWS regions, GovCloud
   included. `preserved_services` is empty, so nothing is carried over from an earlier
   snapshot.
+- **Inter-region transfer is stored per source region.** `data_transfer.inter_region_per_gb` holds the
+  rate a source region charges most destinations and lists only the destinations that differ, which
+  reproduces every pair AWS publishes for the 36 regions. See
+  [Inter-region rates](#inter-region-rates) for where it comes from.
 - **Bedrock is a curated representative model set.** The Bedrock block carries a fixed
   representative set of models per vendor (CloudCostDB request CG-29), not every model on the
   offer, so a scenario that names another model falls back with a pricing diagnostic instead
@@ -45,6 +49,8 @@ The current omissions are:
   `TimedStorage-GDA-ByteHrs` row, so no storage price is published.
 - **ECS Fargate Spot.** The AmazonECS offer carries no Fargate Spot rows, and Spot prices
   float, so they are not scraped from the web page.
+- **Data transfer from `ap-southeast-3` to `ap-northeast-3` and `sa-east-1`.** The AWSDataTransfer
+  offer has the free inbound rows for these pairs but no outbound rate.
 - **SNS FIFO in `us-gov-east-1` / `us-gov-west-1`.** The offer has no FIFO publish rows in
   GovCloud. FIFO is priced in every other region.
 - **SQL Server EE instance classes sold only unbundled.** Only licence-excluded rows exist for
@@ -107,6 +113,20 @@ shape, forbidden content, every removed or sharply changed price against the cur
 and scenario fallbacks (current → candidate). A price that disappears, or moves by more than
 10%, stops the import until you accept it with `--allow-removed` or `--allow-price-change`. An exported service that still falls back on a key it does not list
 as omitted fails the import.
+
+### Inter-region rates
+
+The exporter does not carry `data_transfer.inter_region_per_gb` yet, so
+`scripts/build_inter_region_rates.py` builds it from the AWSDataTransfer offer. It takes the offer
+version the artifact is already dated to and writes a handoff that the normal import checks:
+
+```bash
+uv run python scripts/build_inter_region_rates.py OFFER_JSON HANDOFF_DIR
+make import-pricing SRC=HANDOFF_DIR
+```
+
+A new exporter delivery without this block is refused, because its prices would disappear. Run the
+script on it first, with `--artifact` and the matching offer version.
 
 ## Where each file came from
 

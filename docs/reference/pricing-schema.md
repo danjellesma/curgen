@@ -4,7 +4,7 @@
 
 Generated from `pricing/aws_pricing.schema.json`, the contract for the pricing data in `pricing/aws_pricing.json`. It lists every key `PricingLoader` reads; `tests/test_pricing_schema.py` fails if the loader and the schema disagree in either direction. `scripts/import_pricing.py` validates a new pricing artifact against it before the artifact replaces the bundled one.
 
-Paths are relative to `services.<service>.<region>`, except the `platform_premiums` and `global` sections, which are top-level siblings of `services`. `<key>` is a map key: an instance type, engine, node type or memory size. **Required** means a complete region block must carry the key unless the artifact lists it in `provenance.omitted`; *planned* keys are requested but not read yet. Each exported service's AWS offer must be dated in `provenance.offers`.
+Paths are relative to `services.<service>.<region>`, except the `platform_premiums`, `data_transfer` and `global` sections, which are top-level siblings of `services`. `<key>` is a map key: an instance type, engine, node type or memory size. **Required** means a complete region block must carry the key unless the artifact lists it in `provenance.omitted`; *planned* keys are requested but not read yet. Each exported service's AWS offer must be dated in `provenance.offers`.
 
 ## `platform_premiums`
 
@@ -13,6 +13,16 @@ Top-level and not per region: the delta that turns an EC2 instance type's Linux/
 | Path | Required | Unit | Bounds |
 |---|---|---|---|
 | `platform_premiums.ec2.<key>.<key>.<key>` | no | USD per hour added to the Linux/Shared rate | 0 < x < 1000 |
+
+## `data_transfer`
+
+Top-level and not per service: what traffic between Availability Zones and between regions costs. The first `<key>` under `inter_region_per_gb` is the source region and the one under `exceptions` a destination. A source region can also list `unpriced` destinations, which AWS publishes no rate for; they bill `default` with a diagnostic.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `data_transfer.regional_per_gb` | no | USD per GB transferred between Availability Zones, each direction | 0 < x < 10 |
+| `data_transfer.inter_region_per_gb.<key>.default` | yes | USD per GB sent from this region to another; the most common rate over all destinations | 0 < x < 10 |
+| `data_transfer.inter_region_per_gb.<key>.exceptions.<key>` | no | USD per GB sent to this destination region, where it differs from default | 0 < x < 10 |
 
 ## `global`
 

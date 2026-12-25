@@ -18,10 +18,18 @@ file names. A credit or refund date written as a time with an offset uses the UT
 rejected unless that is midnight; before, the offset was dropped.
 
 Bug fixes that correct wrong bills. **Output changes** for scenarios that hit one of these cases,
-including some shipped presets; prices and schemas are unchanged.
+including some shipped presets; existing prices and output schemas are unchanged.
 
 ### Added
 
+- **Inter-region data transfer.** A scenario can declare `traffic.inter_region` flows between two
+  regions. The sending region bills `<SRC>-<DST>-AWS-Out-Bytes` at AWS's rate for that pair (for
+  example $0.01/GB between us-east-1 and us-east-2, $0.02/GB from us-east-1 to most others) and the
+  receiving region gets the matching `<DST>-<SRC>-AWS-In-Bytes` row at $0. CUR 2.0 and FOCUS name both
+  regions, and ground truth records the GB and cost of each side. The new
+  `teaching/inter_region_traffic.yaml` shows three pair rates. Rates for all 36 regions come from the
+  AWSDataTransfer offer of 2026-12-10 and add 7 KB to the pricing snapshot (schema 2.6.0). Output of
+  existing scenarios is unchanged. (#64)
 - **Ground truth records Extended Support.** Each resource billed for RDS or EKS Extended Support
   gets one `extended_support` record per billing period, with the engine version, support year,
   vCPUs, hours and list-price cost of the surcharge lines. The new
@@ -47,6 +55,8 @@ including some shipped presets; prices and schemas are unchanged.
 
 ### Fixed
 
+- **Inter-AZ transfer rows keep their `product_from_*` and `product_to_*` columns when a scenario has
+  commitments.** They were null in any run with a Reserved Instance or Savings Plan. Costs were right.
 - **Bedrock cache tokens with no cache price are reported as a pricing fallback.** They are still
   not billed, but the run summary now shows them and `--strict` catches them.
 - **FOCUS no longer labels Bedrock input tokens as output tokens** in scenarios with commitments,

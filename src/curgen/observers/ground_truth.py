@@ -526,9 +526,11 @@ class GroundTruthObserver(Observer):
         """
         if isinstance(resource, DataTransferResource):
             return sum_line_items(
-                self.pricing_loader.price_regional_data_transfer(
+                self.pricing_loader.price_data_transfer(
                     gb_per_hour=resource.gb_per_hour,
                     region=resource.region,
+                    from_region=resource.from_region_code,
+                    to_region=resource.to_region_code,
                 )
             )
         if isinstance(resource, EC2Resource):
@@ -1643,6 +1645,17 @@ class GroundTruthObserver(Observer):
             record["db_instance_class"] = resource.db_instance_class
             record["engine"] = resource.engine
             record["multi_az"] = resource.multi_az
+
+        # Inter-region transfer: the free inbound side has no cost_delta to infer its
+        # volume from, so the record states the GB. Unlike the CUR's product columns,
+        # from/to here are always the direction the data moves.
+        if isinstance(resource, DataTransferResource):
+            transfer_type = resource.transfer_type
+            if transfer_type is not None:
+                record["transfer_type"] = transfer_type
+                record["from_region_code"] = resource.from_region_code
+                record["to_region_code"] = resource.to_region_code
+                record["gb_per_hour"] = resource.gb_per_hour
 
         if demand is not None:
             record["demand"] = demand
