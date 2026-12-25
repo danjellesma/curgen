@@ -363,6 +363,13 @@ class GroundTruthObserver(Observer):
         self._tier_meter = TierMeter()
         self._tier_mixes: dict[str, TierMix] = {}
         self._tier_month: tuple[int, int] | None = None
+        # Anomalies need two more things. Hourly costs priced at the first tier, by resource,
+        # tell whether a resource is back to what it cost before: its billed cost may not
+        # return, because the tier can have moved meanwhile. And a tier change in the first hour billed after
+        # an anomaly's own change is part of what the anomaly cost, so those resources are
+        # kept until the hour is billed.
+        self._settlement_costs: dict[str, float] = {}
+        self._unbilled_anomaly_changes: set[str] = set()
         # resource id -> new_state of its latest state_change record. Some services
         # announce an intermediate state (UPDATING, STOPPING) without storing it on the
         # resource, so the next event's old_state would skip it.
@@ -526,6 +533,14 @@ class GroundTruthObserver(Observer):
                 self._write_buffer_chars += len(line)
                 if self._write_buffer_chars >= _WRITE_BUFFER_CHARS:
                     self._flush_records_locked()
+
+    def _settlement_cost(self, resource: Resource) -> float:
+        """Return a resource's billed hourly cost as if usage tiers did not exist."""
+        if not self._tier_mixes or resource.resource_type not in TIERED_SERVICES:
+            return self._billed_cost.get(resource.id, 0.0)
+        if not is_billable(resource=resource):
+            return 0.0
+        return sum_line_items(self._first_tier_items(resource))
 
     def _get_hourly_cost(self, resource: Resource, *, use_lambda_cache: bool = False) -> float:
         """Get the hourly cost for a resource.
@@ -822,6 +837,8 @@ class GroundTruthObserver(Observer):
             mixes |= {pool: mix for pool, mix in before.items() if pool not in total}
         self._tier_month = month
         self._tier_mixes = mixes
+        first_billed = self._unbilled_anomaly_changes
+        self._unbilled_anomaly_changes = set()
         changed = {pool for pool in before | mixes if before.get(pool) != mixes.get(pool)}
         if not changed:
             return
@@ -829,9 +846,14 @@ class GroundTruthObserver(Observer):
             if changed.isdisjoint(usage):
                 continue
             self._refresh_demand_variation(resource)
+            cost_before = self._billed_cost.get(resource.id, 0.0)
             self._record_state_change(
                 resource, resource.state, resource.state, timestamp, cause="usage_tier"
             )
+            origin = (self._resource_origin or {}).get(resource.id)
+            if resource.id in first_billed and origin is not None:
+                observation = self._observation_for(origin)
+                observation.cost_delta_per_hour += self._billed_cost[resource.id] - cost_before
 
     def _usage_tier_detail(self, resource: Resource) -> list[dict[str, object]]:
         """Describe the tiers a resource's metered usage is billed at in the current hour."""
@@ -922,6 +944,7 @@ class GroundTruthObserver(Observer):
             self._billed_cost[resource.id] = (
                 self._get_hourly_cost(resource) if is_billable(resource=resource) else 0.0
             )
+            self._settlement_costs[resource.id] = self._settlement_cost(resource)
             self._demand_variation.pop(resource.id, None)
             self._demand_baseline_cost.pop(resource.id, None)
 
@@ -935,6 +958,8 @@ class GroundTruthObserver(Observer):
         self,
         resource: Resource,
         baseline_attributes: Mapping[str, float] | None = None,
+        *,
+        tiered: bool = True,
     ) -> float:
         """Price one hour of a resource through the shared interval-line-item path.
 
@@ -950,6 +975,7 @@ class GroundTruthObserver(Observer):
             resource: The resource to price.
             baseline_attributes: Demand attributes to override with their baseline
                 values, or ``None`` to price the resource as it stands.
+            tiered: Whether to apply the current usage tiers, or price at the first tier.
 
         Returns:
             The resource's unblended, pre-commitment, pre-discount list cost for
@@ -978,7 +1004,7 @@ class GroundTruthObserver(Observer):
             key=extract_billing_key(target),
             is_billable=True,
             availability_zone=target.availability_zone,
-            tier_mixes=self._interval_tier_mixes(target),
+            tier_mixes=self._interval_tier_mixes(target) if tiered else (),
         )
         return sum_line_items(get_interval_line_items(interval, self.pricing_loader))
 
@@ -1076,7 +1102,7 @@ class GroundTruthObserver(Observer):
                 if resource.id not in observation.raised:
                     baselines = {name: values[0] for name, values in attributes.items()}
                     self._pending_anomaly_baseline[resource.id] = self._interval_hourly_cost(
-                        resource, baselines
+                        resource, baselines, tiered=False
                     )
         changed = False
         for name in attribute_names:
@@ -1670,12 +1696,14 @@ class GroundTruthObserver(Observer):
         """
         self._ensure_file_for_date(timestamp)
 
+        settled_before = self._settlement_costs.get(resource.id, 0.0)
         cost_delta = self._billed_cost_delta(resource, known_cost_now=known_cost_now)
+        self._settlement_costs[resource.id] = self._settlement_cost(resource)
         old_state = self._last_recorded_state.get(resource.id, old_state)
         if cause in ("demand", "spot_price", "usage_tier"):
             new_state = old_state
         else:
-            self._track_anomaly_state_change(resource, timestamp, cost_delta)
+            self._track_anomaly_state_change(resource, timestamp, cost_delta, settled_before)
         self._last_recorded_state[resource.id] = new_state
 
         record: dict[str, object] = {
@@ -2107,6 +2135,7 @@ class GroundTruthObserver(Observer):
         resource: Resource,
         timestamp: datetime,
         cost_delta: float,
+        settled_before: float,
     ) -> None:
         """Attribute a non-demand state change and refresh settlement tracking."""
         if self._resource_origin is None:
@@ -2121,6 +2150,7 @@ class GroundTruthObserver(Observer):
             )
             observation.cost_delta_per_hour += cost_delta
             if cost_delta != 0:
+                self._unbilled_anomaly_changes.add(resource.id)
                 observation.fired = True
                 moment = self._ensure_utc(timestamp)
                 if observation.first_change_at is None or moment < observation.first_change_at:
@@ -2130,8 +2160,7 @@ class GroundTruthObserver(Observer):
                     if override is not None:
                         observation.raised[resource.id] = override
                     else:
-                        cost_now = self._billed_cost[resource.id]
-                        observation.raised[resource.id] = cost_now - cost_delta
+                        observation.raised[resource.id] = settled_before
         for observation in self._anomaly_states.values():
             if resource.id in observation.raised:
                 self._refresh_anomaly_ended(observation, timestamp)
@@ -2151,7 +2180,7 @@ class GroundTruthObserver(Observer):
             resource = resources.get(resource_id)
             if resource is None or resource.state == ResourceState.TERMINATED:
                 continue
-            current_cost = self._billed_cost.get(resource_id)
+            current_cost = self._settlement_costs.get(resource_id)
             if current_cost is None or abs(current_cost - baseline_cost) > 1e-9:
                 all_settled = False
                 break

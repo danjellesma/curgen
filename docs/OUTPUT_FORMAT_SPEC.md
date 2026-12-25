@@ -816,7 +816,9 @@ and carries the Spot keys below.
 that meter gets a `state_change` with its state repeated on both sides and `cause: "usage_tier"`.
 `cost_delta` is the change in its hourly cost. `usage_tiers` lists what the resource pays in that
 hour: `usage_type`, `tier` (1 is the first), `share` of the hour's usage and the unit `rate`. Like
-`demand` and `spot_price` records, it never counts as an anomaly effect.
+`demand` and `spot_price` records, it never counts as an anomaly effect, with one exception: in the
+first hour billed after an anomaly's own change, it is part of that anomaly's
+`observed.cost_delta_per_hour`, so the figure matches the bill.
 
 **EC2 Spot fields:** an EC2 `state_change` or `tag_change` record for a Spot instance adds
 `purchase_option: "spot"`. When the instance was terminated by `interrupt_spot_instances`, its

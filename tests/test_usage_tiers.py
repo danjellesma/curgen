@@ -23,7 +23,7 @@ from curgen.observers.cur2 import CUR2Observer
 from curgen.observers.focus import FocusObserver
 from curgen.observers.ground_truth import GroundTruthObserver
 from curgen.pricing import LineItem, PricingLoader, VolumeTier
-from curgen.scenario import ScenarioConfig
+from curgen.scenario import load_scenario
 from curgen.usage_tiers import (
     FIRST_TIER,
     PoolUsage,
@@ -189,7 +189,10 @@ def run_scenario(output_dir: Path, **overrides: Any) -> Run:
     config = copy.deepcopy(yaml.safe_load(SCENARIO_PATH.read_text()))
     for key, value in overrides.items():
         config[key] = value
-    scenario = ScenarioConfig.model_validate(config)
+    path = output_dir.with_suffix(".yaml")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(config))
+    scenario = load_scenario(str(path))
     director = FluxDirector(scenario=scenario, output_dir=output_dir)
     for bill in (CUR2Observer, FocusObserver):
         director.add_observer(
@@ -202,15 +205,15 @@ def run_scenario(output_dir: Path, **overrides: Any) -> Run:
                 scenario=scenario,
             )
         )
-    director.add_observer(
-        GroundTruthObserver(
-            output_dir=output_dir,
-            world_state=director.world,
-            pricing_loader=director.pricing_loader,
-            commitment_ledger=director.commitment_ledger,
-        )
+    truth_observer = GroundTruthObserver(
+        output_dir=output_dir,
+        world_state=director.world,
+        pricing_loader=director.pricing_loader,
+        commitment_ledger=director.commitment_ledger,
     )
+    director.add_observer(truth_observer)
     director.run()
+    truth_observer.write_anomaly_metadata(scenario.anomalies)
     truth = [
         json.loads(line)
         for path in sorted((output_dir / "ground_truth").glob("*.jsonl"))
@@ -336,3 +339,58 @@ def test_a_tier_changes_the_price_identifiers_but_not_the_sku(tmp_path: Path) ->
     focus = [r for r in run.focus if r["ServiceName"] == "Amazon API Gateway"]
     assert len({row["SkuId"] for row in focus}) == 1
     assert len({row["SkuPriceId"] for row in focus}) == 3
+
+
+# --- anomalies -------------------------------------------------------------------------
+
+
+def _anomaly(day: int, hour: int, event: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "name": "spike",
+        "description": "More requests than usual",
+        "severity": "high",
+        "day": day,
+        "hour": hour,
+        "events": [event],
+    }
+
+
+def _observed(output_dir: Path) -> dict[str, Any]:
+    (anomaly,) = json.loads((output_dir / "ground_truth" / "anomalies.json").read_text())
+    return dict(anomaly["observed"])
+
+
+def test_an_anomaly_is_observed_at_the_tier_its_first_hour_is_billed_at(tmp_path: Path) -> None:
+    spike = {"action": "create_api_gateways", "api_type": "REST", "monthly_requests": 365 * 10**9}
+    run = run_scenario(
+        tmp_path,
+        baseline={"resources": []},
+        scripted_events=[],
+        anomalies=[_anomaly(day=1, hour=5, event=spike)],
+    )
+    first_hour = min(row["line_item_usage_start_date"] for row in run.cur)
+    billed = sum(
+        float(row["line_item_unblended_cost"])
+        for row in run.cur
+        if row["line_item_usage_start_date"] == first_hour
+    )
+    # 500 million requests: 333 million at $3.50 and 167 million at $2.80 per million.
+    assert billed == pytest.approx(333 * 3.5 + 167 * 2.8)
+    assert _observed(tmp_path)["cost_delta_per_hour"] == pytest.approx(billed)
+
+
+def test_an_anomaly_ends_although_its_usage_changed_the_tier(tmp_path: Path) -> None:
+    api = {"action": "create_api_gateways", "api_type": "REST", "monthly_requests": 730_000_000}
+    update = {"action": "update_api_gateways", "selector": "tag:Name=victim"}
+    run = run_scenario(
+        tmp_path,
+        baseline={"resources": []},
+        scripted_events=[
+            {**api, "hour": 0, "tags": {"Name": "victim"}},
+            {**update, "hour": 34, "monthly_requests": 730_000_000},
+        ],
+        anomalies=[_anomaly(day=1, hour=0, event={**update, "monthly_requests": 73 * 10**9})],
+    )
+    # Ten hours at 100 million requests end the anomaly in a later tier than it began in.
+    assert {r["usage_tiers"][-1]["tier"] for r in run.truth if "usage_tiers" in r} >= {2, 3}
+    assert _observed(tmp_path)["ended_at"] == "2026-03-28T10:00:00Z"
