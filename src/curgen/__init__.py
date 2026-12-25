@@ -1,3 +1,3 @@
 """CURGen - Synthetic AWS Cost and Usage Report generator for FinOps/cost-tooling development and testing."""
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"
