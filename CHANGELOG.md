@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-24
+
+This release corrects bills that did not match AWS, and adds inter-region data transfer, a daily
+CUR 2.0 export, split cost allocation in FOCUS and Extended Support ground truth. Two things may
+need action when you upgrade: timestamps in `manifest.json` and ground truth now end in `Z`, and
+some scenario mistakes that used to be ignored now stop the run at load.
+
 **Output format change (spec 3.32):** every timestamp in `manifest.json` and ground truth now ends
 in `Z`, for example `2024-01-15T12:00:00Z`. Code that compares these strings, or compares the
 parsed values with time-zone-naive datetimes, needs updating. DuckDB's `read_json_auto` now types
@@ -49,7 +56,6 @@ including some shipped presets; existing prices and output schemas are unchanged
 - **A fixed resource name can be used again after its resource is deleted**, as on AWS, including by
   a recurring pattern. Both resources report the same ID, and each keeps its own tags, settings,
   cost and ground truth history. (#138)
-
 - **FOCUS carries split cost allocation.** With `--split-cost-allocation` (or
   `output.split_cost_allocation: true`), each EKS node group and ECS-on-EC2 host charge is replaced by
   one row per pod or task plus one for unused capacity, with the `Allocated*` columns filled. The
@@ -1046,7 +1052,8 @@ or quantities against a 0.5.0 run.
 - Teaching, attribution and scale scenarios.
 - Offline operation with bundled pricing data.
 
-[Unreleased]: https://github.com/danjellesma/curgen/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/danjellesma/curgen/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/danjellesma/curgen/releases/tag/v0.9.0
 [0.8.0]: https://github.com/danjellesma/curgen/releases/tag/v0.8.0
 [0.7.0]: https://github.com/danjellesma/curgen/releases/tag/v0.7.0
 [0.6.0]: https://github.com/danjellesma/curgen/releases/tag/v0.6.0

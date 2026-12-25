@@ -3,7 +3,21 @@
 Nothing here is scheduled. CURGen has one maintainer, so work is ordered by what makes the output
 more trustworthy and more useful rather than by a calendar.
 
-Recently finished, in 0.8.0:
+Recently finished, in 0.9.0:
+
+- **Bills corrected against AWS's rules.** Stopped RDS instances, bare metal reservations, EKS and
+  ECS scaling, and usage settings that were accepted but never billed. The
+  [changelog](https://github.com/danjellesma/curgen/blob/main/CHANGELOG.md) lists every case.
+- **Inter-region data transfer.** Scenarios can declare
+  [flows between two regions](scenarios.md#inter-region-data-transfer), billed at AWS's rate for
+  the pair.
+- **Daily CUR 2.0.** `--cur-granularity daily` writes the whole export with
+  [one row per UTC day](OUTPUT_FORMAT_SPEC.md#uniform-daily-output).
+- **More complete FOCUS.** Split cost allocation for containers, and Bedrock tokens billed as
+  FOCUS 1.5 AI rows.
+- **Extended Support ground truth**, per resource and billing period.
+
+Earlier, in 0.8.0:
 
 - **Detector scoring.** `curgen score` [grades an anomaly detector](guides/anomaly-detection.md#scoring-a-detector)
   against what each scripted anomaly really did, and can fail a CI build below a threshold.
