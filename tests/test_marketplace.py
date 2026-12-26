@@ -293,7 +293,7 @@ class TestCUR2:
     def test_tags_follow_the_subscription(self, run_dir: Path) -> None:
         rows = _cur(
             run_dir,
-            "SELECT DISTINCT line_item_legal_entity, resource_tags['user_Team'] FROM cur "
+            "SELECT DISTINCT line_item_legal_entity, resource_tags['user_team'] FROM cur "
             "WHERE bill_billing_entity = 'AWS Marketplace' ORDER BY 1",
         )
         assert rows == [("Acme Monitoring, Inc.", "platform"), ("Example Security LLC", "security")]
