@@ -983,9 +983,10 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["none", "business"],
         default=None,
         help=(
-            "Override demand.cadence.profile: 'business' uses a smooth, time-zone-aware "
-            "business-hours curve and enables demand; 'none' keeps the three-block UTC curve. "
-            "Default: the scenario's demand.cadence.profile"
+            "Override demand.cadence.profile: 'business' (the default) uses the smooth, "
+            "time-zone-aware business-hours curve and enables demand; 'none' switches to the "
+            "three-block UTC curve. Default: the scenario's demand.cadence.profile, which is "
+            "business unless set"
         ),
     )
     run_parser.add_argument(

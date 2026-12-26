@@ -1,11 +1,11 @@
 """Guards the business-hours cadence: pure shape, configuration, CLI and a real week.
 
-The cadence is the optional follow-up to the demand process. With ``profile: none`` every
-existing quantity, curve and golden output is unchanged. With ``profile: business`` the
-business-hours step becomes a smooth, hourly, time-zone-aware curve, the weekend and noise
-are keyed by the local date, and ramps ease on both sides of the working day. The director
-still records a billing change only when a resource's metered value actually moves, so the
-plateau and night hours add no interval splits.
+``profile: business`` is the default cadence: the business-hours step becomes a smooth,
+hourly, time-zone-aware curve, the weekend and noise are keyed by the local date, and ramps
+ease on both sides of the working day. ``profile: none`` keeps the old three-block UTC curve
+and reproduces pre-change output byte for byte. The director still records a billing change
+only when a resource's metered value actually moves, so the plateau and night hours add no
+interval splits.
 """
 
 from __future__ import annotations
@@ -64,7 +64,9 @@ class TestBusinessShape:
 
     def test_plateau_is_one_and_off_hours_is_the_off_factor(self) -> None:
         policy = DemandPolicy(
-            cadence=CadencePolicy(profile="business", hours="09:00-18:00", ramp_hours=2.0),
+            cadence=CadencePolicy(
+                profile="business", timezone="UTC", hours="09:00-18:00", ramp_hours=2.0
+            ),
             noise=0.0,
         )
         wednesday = datetime(2024, 1, 3, tzinfo=UTC)
@@ -78,7 +80,9 @@ class TestBusinessShape:
     def test_ramps_are_monotone_and_continuous_with_the_plateau(self) -> None:
         # Half-hour bounds place each block's midpoint on a ramp edge or the plateau.
         policy = DemandPolicy(
-            cadence=CadencePolicy(profile="business", hours="09:30-18:30", ramp_hours=2.0),
+            cadence=CadencePolicy(
+                profile="business", timezone="UTC", hours="09:30-18:30", ramp_hours=2.0
+            ),
             noise=0.0,
         )
         wednesday = datetime(2024, 1, 3, tzinfo=UTC)
@@ -95,7 +99,9 @@ class TestBusinessShape:
 
     def test_zero_ramp_hours_is_a_step(self) -> None:
         policy = DemandPolicy(
-            cadence=CadencePolicy(profile="business", hours="09:00-18:00", ramp_hours=0.0),
+            cadence=CadencePolicy(
+                profile="business", timezone="UTC", hours="09:00-18:00", ramp_hours=0.0
+            ),
             noise=0.0,
         )
         wednesday = datetime(2024, 1, 3, tzinfo=UTC)
@@ -105,7 +111,9 @@ class TestBusinessShape:
         assert _factor(policy, wednesday.replace(hour=18)) == pytest.approx(policy.off_hours_factor)
 
     def test_business_hours_utc_is_ignored_under_the_business_profile(self) -> None:
-        cadence = CadencePolicy(profile="business", hours="09:00-18:00", ramp_hours=0.0)
+        cadence = CadencePolicy(
+            profile="business", timezone="UTC", hours="09:00-18:00", ramp_hours=0.0
+        )
         first = DemandPolicy(cadence=cadence, business_hours_utc=(0, 1), noise=0.0)
         second = DemandPolicy(cadence=cadence, business_hours_utc=(13, 23), noise=0.0)
         block = datetime(2024, 1, 3, 10, tzinfo=UTC)
@@ -641,9 +649,49 @@ class TestCadenceConfigValidation:
         assert config.cadence.hours == hours
         assert config.cadence.ramp_hours == ramp_hours
 
-    def test_business_cadence_with_demand_disabled_is_rejected(self) -> None:
-        with pytest.raises(ValidationError, match="enabled is false"):
-            _scenario_with_demand({"enabled": False, "cadence": {"profile": "business"}})
+    def test_business_cadence_with_demand_disabled_is_accepted_and_flat(self) -> None:
+        for demand in (
+            {"enabled": False, "cadence": {"profile": "business"}},
+            {"enabled": False},
+        ):
+            scenario = _scenario_with_demand(demand)
+            assert scenario.demand.enabled is False
+            policy = scenario.demand.to_policy()
+            assert policy.enabled is False
+            block = datetime(2024, 1, 3, 15, tzinfo=UTC)
+            assert demand_factor(policy, SEED, "queue-1", block) == 1.0
+
+    def test_cadence_timezone_alone_keeps_the_business_defaults(self) -> None:
+        config = DemandConfig(cadence={"timezone": "Europe/Berlin"})
+        assert config.cadence.profile == "business"
+        assert config.cadence.timezone == "Europe/Berlin"
+        assert config.cadence.hours == "09:00-18:00"
+        assert config.cadence.ramp_hours == 2.0
+
+    def test_business_hours_utc_alone_keeps_the_business_defaults(self) -> None:
+        scenario = _scenario_with_demand({"business_hours_utc": [9, 17]})
+        assert scenario.demand.business_hours_utc == (9, 17)
+        assert scenario.demand.cadence.profile == "business"
+        assert scenario.demand.cadence.timezone == "America/New_York"
+        assert scenario.demand.cadence.hours == "09:00-18:00"
+
+    def test_profile_none_retains_explicit_timezone_and_hours(self) -> None:
+        config = DemandConfig(
+            cadence={
+                "profile": "none",
+                "timezone": "Europe/Berlin",
+                "hours": "08:00-17:00",
+            }
+        )
+        assert config.cadence.profile == "none"
+        assert config.cadence.timezone == "Europe/Berlin"
+        assert config.cadence.hours == "08:00-17:00"
+        with pytest.raises(ValidationError, match="IANA"):
+            DemandConfig(
+                cadence={"profile": "none", "timezone": "Mars/Phobos"},
+            )
+        with pytest.raises(ValidationError):
+            DemandConfig(cadence={"profile": "none", "hours": "18:00-09:00"})
 
     def test_override_cadence_accepts_none_and_business(self) -> None:
         config = DemandConfig(
@@ -654,10 +702,10 @@ class TestCadenceConfigValidation:
         with pytest.raises(ValidationError):
             DemandConfig(overrides={"sqs": {"cadence": "sometimes"}})
 
-    def test_default_cadence_profile_is_none(self) -> None:
+    def test_default_cadence_is_business_in_new_york(self) -> None:
         config = DemandConfig()
-        assert config.cadence.profile == "none"
-        assert config.cadence.timezone == "UTC"
+        assert config.cadence.profile == "business"
+        assert config.cadence.timezone == "America/New_York"
         assert config.cadence.hours == "09:00-18:00"
         assert config.cadence.ramp_hours == 2.0
 
@@ -718,6 +766,14 @@ demand:
 """
 )
 
+_EXPLICIT_DEFAULT_SCENARIO_YAML = (
+    _BASE_SCENARIO_YAML
+    + """\
+demand:
+  enabled: true
+"""
+)
+
 _CONSUMPTION_USAGE_TYPES = {"Request", "Lambda-GB-Second"}
 _FIXED_USAGE_PREDICATES: dict[str, Callable[[dict[str, Any]], bool]] = {
     "NatGateway-Hours": lambda row: row["line_item_usage_type"] == "NatGateway-Hours",
@@ -746,6 +802,14 @@ def omitted_run(tmp_path_factory: pytest.TempPathFactory) -> Any:
 def explicit_none_run(tmp_path_factory: pytest.TempPathFactory) -> Any:
     """The same week with ``demand.cadence.profile: none`` spelled out."""
     return _run_scenario(tmp_path_factory.mktemp("none"), _EXPLICIT_NONE_SCENARIO_YAML)
+
+
+@pytest.fixture(scope="module")
+def explicit_default_run(tmp_path_factory: pytest.TempPathFactory) -> Any:
+    """The same week with ``demand: {enabled: true}`` spelling the defaults out."""
+    return _run_scenario(
+        tmp_path_factory.mktemp("explicit-default"), _EXPLICIT_DEFAULT_SCENARIO_YAML
+    )
 
 
 def _hourly_costs(
@@ -798,16 +862,16 @@ class TestBusinessWeek:
         assert fmean(daytime) > 2.0 * fmean(weekend)
 
     def test_fixed_fees_are_unchanged_by_the_cadence(
-        self, business_run: Any, omitted_run: Any
+        self, business_run: Any, explicit_none_run: Any
     ) -> None:
-        """Flat hourly and monthly fees stay identical to the no-cadence run."""
+        """Flat hourly and monthly fees stay identical to the three-block run."""
         for label, predicate in sorted(_FIXED_USAGE_PREDICATES.items()):
             business_daily = _daily_costs(business_run.cur_rows, predicate)
-            omitted_daily = _daily_costs(omitted_run.cur_rows, predicate)
+            none_daily = _daily_costs(explicit_none_run.cur_rows, predicate)
             assert business_daily, f"expected {label} rows in the run"
-            assert business_daily.keys() == omitted_daily.keys()
+            assert business_daily.keys() == none_daily.keys()
             for day in business_daily:
-                assert business_daily[day] == pytest.approx(omitted_daily[day], abs=1e-9)
+                assert business_daily[day] == pytest.approx(none_daily[day], abs=1e-9)
 
     def test_focus_and_cur_totals_match(self, business_run: Any) -> None:
         """FOCUS's net totals equal CUR 2.0's cash and net-cash totals."""
@@ -854,12 +918,44 @@ class TestBusinessWeek:
         )
         assert business_manifest["demand"]["enabled"] is True
         assert business_manifest["demand"]["cadence"]["profile"] == "business"
+        assert omitted_manifest["demand"] == {
+            "enabled": True,
+            "cadence": {
+                "profile": "business",
+                "timezone": "America/New_York",
+                "hours": "09:00-18:00",
+                "ramp_hours": 2.0,
+            },
+        }
 
-    def test_profile_none_output_matches_omitting_the_block(
+    def test_omitted_demand_block_records_the_default_business_cadence(
+        self, omitted_run: Any
+    ) -> None:
+        """A scenario with no ``demand`` block runs the new default business cadence."""
+        manifest = json.loads((omitted_run.output / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["demand"] == {
+            "enabled": True,
+            "cadence": {
+                "profile": "business",
+                "timezone": "America/New_York",
+                "hours": "09:00-18:00",
+                "ramp_hours": 2.0,
+            },
+        }
+
+    def test_explicit_default_output_matches_omitting_the_block(
+        self, explicit_default_run: Any, omitted_run: Any
+    ) -> None:
+        """Spelling out ``enabled: true`` is byte-identical to having no ``demand`` block."""
+        assert _normalized_output_tree(explicit_default_run.output) == _normalized_output_tree(
+            omitted_run.output
+        )
+
+    def test_explicit_none_differs_from_the_default_business_run(
         self, explicit_none_run: Any, omitted_run: Any
     ) -> None:
-        """Spelling out ``profile: none`` is byte-identical to having no ``demand`` block."""
-        assert _normalized_output_tree(explicit_none_run.output) == _normalized_output_tree(
+        """``profile: none`` no longer matches the default; it is the explicit old curve."""
+        assert _normalized_output_tree(explicit_none_run.output) != _normalized_output_tree(
             omitted_run.output
         )
 
@@ -963,7 +1059,7 @@ scripted_events: []
             "enabled": True,
             "cadence": {
                 "profile": "business",
-                "timezone": "UTC",
+                "timezone": "America/New_York",
                 "hours": "09:00-18:00",
                 "ramp_hours": 2.0,
             },

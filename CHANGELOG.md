@@ -79,6 +79,13 @@ release: output changes for scenarios with API Gateway or CloudFront (below).
 - **Business-cadence runs are faster, with byte-identical output.** With ground truth on,
   `--preset serverless --cadence business` drops from 9.8 s to 7.7 s and the default curve from
   7.0 s to 6.1 s, narrowing the business overhead from about 41% to about 25%. (#69)
+- **Breaking: the default demand cadence is now `business`.** Scenarios that don't set
+  `demand.cadence.profile` follow a smooth business day in `America/New_York`, 09:00 to 18:00 with
+  two-hour ramps and daylight saving, instead of the three-block UTC curve. Usage quantities and
+  costs move. `demand.business_hours_utc` is ignored under this profile. Set
+  `demand: {cadence: {profile: none}}` to get the previous output byte for byte.
+  `demand.enabled: false` now means flat usage whatever the profile, and combining it with
+  `profile: business` is no longer an error. (#72)
 
 ### Added
 

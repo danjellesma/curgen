@@ -77,6 +77,9 @@ def _write_scenario(path: Path, body: str) -> Path:
 def _run_ground_truth_only(scenario_path: Path, output_dir: Path) -> AnomalyRun:
     """Run a scenario like the CLI does, without rendering CUR or FOCUS."""
     scenario = load_scenario(str(scenario_path))
+    # These tests measure each anomaly's isolated cost delta, so pin the three-block demand
+    # cadence rather than using the shipped default business cadence.
+    scenario.demand.cadence.profile = "none"
     director = FluxDirector(
         scenario=scenario,
         output_dir=output_dir,

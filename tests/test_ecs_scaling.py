@@ -529,7 +529,10 @@ class TestScaleUpDemandProfile:
                     "duration_hours": 15,
                     "accounts": [{"id": ACCOUNT_ID, "name": "test-account", "regions": [REGION]}],
                 },
-                "demand": {"overrides": {"ecs_service": {"noise": 0}}},
+                "demand": {
+                    "cadence": {"profile": "none"},
+                    "overrides": {"ecs_service": {"noise": 0}},
+                },
                 "scripted_events": [
                     {
                         "hour": 0,

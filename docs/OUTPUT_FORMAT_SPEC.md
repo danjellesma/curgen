@@ -1591,10 +1591,13 @@ CURGen has one time zone rule: **it reads UTC and writes UTC**. This section is 
   `2024-02-01T01:30:00+05:30` and `2024-01-31T20:00:00` describe the same run.
 - Dates are UTC days: credit `start` and `expires`, refund `date` and the CLI's `--start`. A time with an offset
   given for a date field is converted to UTC too, and is rejected unless it lands on UTC midnight.
-- `patterns` schedules, `demand.business_hours_utc` and every per-day rule (Spot prices, demand
-  noise, seasonality, tag activation) use the UTC clock and calendar.
-- The one local zone is [`demand.cadence.timezone`](scenarios.md#the-business-cadence). It affects
-  only *when* usage happens under the `business` cadence. All output stays UTC.
+- `patterns` schedules, `demand.business_hours_utc` (used only with `cadence.profile: none`),
+  and the per-day rules outside the demand curve (Spot prices, seasonality, tag activation) use
+  the UTC clock and calendar. The demand curve's weekday/weekend rule and noise draw use the
+  local date under the default `business` cadence.
+- The one local zone is [`demand.cadence.timezone`](scenarios.md#the-business-cadence)
+  (`America/New_York` by default). It affects only *when* usage happens under the `business`
+  cadence. All output stays UTC.
 
 **Outputs**
 

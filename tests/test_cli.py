@@ -230,7 +230,7 @@ def test_seed_flag_replaces_the_scenario_seed(tmp_path: Path) -> None:
 
 
 def test_cadence_flag_replaces_the_scenario_profile(tmp_path: Path) -> None:
-    """``business`` also turns demand on; ``none`` removes a declared cadence."""
+    """``business`` also turns demand on; ``none`` switches back to the three-block curve."""
     functions = [
         {"hour": 0, "action": "create_functions", "count": 1, "invocations_per_hour": 100000}
     ]
@@ -244,6 +244,6 @@ def test_cadence_flag_replaces_the_scenario_profile(tmp_path: Path) -> None:
     business = {"enabled": True, "cadence": {"profile": "business"}}
     declared = bill("declared", business)
     assert bill("flag", {"enabled": False}, "--cadence", "business") == declared
-    without = bill("without", {"enabled": True})
+    without = bill("without", {"enabled": True, "cadence": {"profile": "none"}})
     assert bill("removed", business, "--cadence", "none") == without
     assert declared != without

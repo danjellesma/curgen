@@ -127,12 +127,13 @@ def _hourly_usage(
 def test_serverless_weekday_swing_comes_from_the_demand_curve(tmp_path: Path) -> None:
     """Serverless Lambda and API Gateway quantities follow the demand curve alone.
 
-    The preset starts on Thursday 2026-10-01.  On that same UTC date, off-hours
-    (03:00, demand block starting 00:00) and business hours (15:00, demand
-    block starting 13:00) share the per-day noise draw and the long-term
-    seasonality/trend factor, so the usage ratio between the two hours must
+    The preset starts on Thursday 2026-10-01 and uses the default business
+    cadence in America/New_York (EDT, UTC-4). 07:00 UTC is 03:00 local and
+    15:00 UTC is 11:00 local on the same local Thursday, so the off-hours and
+    business-hours samples share the per-day noise draw and the long-term
+    seasonality/trend factor.  The usage ratio between the two hours must
     equal the ratio of the short-term demand factors for the same resource.
-    A hand-written pattern would multiply on top of that ratio and fail.
+    A hand-written schedule would multiply on top of that ratio and fail.
     """
     raw = yaml.safe_load(SERVERLESS_PRESET.read_text(encoding="utf-8"))
     raw["simulation"]["duration_hours"] = 48
@@ -170,7 +171,7 @@ def test_serverless_weekday_swing_comes_from_the_demand_curve(tmp_path: Path) ->
 
     demand_day = datetime(2026, 10, 1, tzinfo=UTC)
     assert demand_day.weekday() < 5
-    off_hour, business_hour = 3, 15
+    off_hour, business_hour = 7, 15
     off_timestamp = demand_day.replace(hour=off_hour)
     business_timestamp = demand_day.replace(hour=business_hour)
     policy: DemandPolicy = scenario.demand.to_policy()
