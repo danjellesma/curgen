@@ -160,11 +160,11 @@
     },
     {
       "column": "line_item_normalization_factor",
-      "non_null_rows": 0
+      "non_null_rows": 693
     },
     {
       "column": "line_item_normalized_usage_amount",
-      "non_null_rows": 0
+      "non_null_rows": 693
     },
     {
       "column": "line_item_operation",
@@ -549,51 +549,67 @@
   ],
   "product_map_key_counts": [
     {
-      "key": "instanceFamily",
+      "key": "capacitystatus",
       "rows": 693
     },
     {
-      "key": "instanceSKU",
+      "key": "current_generation",
       "rows": 693
     },
     {
-      "key": "instanceType",
+      "key": "instance_type_family",
       "rows": 693
     },
     {
-      "key": "location",
+      "key": "license_model",
       "rows": 693
     },
     {
-      "key": "locationType",
+      "key": "memory",
       "rows": 693
     },
     {
-      "key": "operation",
+      "key": "operating_system",
       "rows": 693
     },
     {
-      "key": "pricingUnit",
+      "key": "physical_processor",
       "rows": 693
     },
     {
-      "key": "productFamily",
+      "key": "pre_installed_sw",
       "rows": 693
     },
     {
-      "key": "regionCode",
+      "key": "processor_architecture",
       "rows": 693
     },
     {
-      "key": "servicecode",
+      "key": "processor_features",
       "rows": 693
     },
     {
-      "key": "sku",
+      "key": "product_name",
       "rows": 693
     },
     {
-      "key": "usagetype",
+      "key": "region",
+      "rows": 693
+    },
+    {
+      "key": "servicename",
+      "rows": 693
+    },
+    {
+      "key": "storage",
+      "rows": 693
+    },
+    {
+      "key": "tenancy",
+      "rows": 693
+    },
+    {
+      "key": "vcpu",
       "rows": 693
     }
   ]
