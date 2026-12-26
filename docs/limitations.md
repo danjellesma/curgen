@@ -33,6 +33,11 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   and [Cloud Intelligence Dashboards](https://github.com/aws-solutions-library-samples/cloud-intelligence-dashboards-framework/blob/main/cid/builtin/core/data/queries/kpi/kpi_instance_all_view.sql)
   do. The operation's [`:SVnnn` suffix](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/billing-info-fields.html)
   is numbered from the Availability Zone letter, which is approximate.
+- **AWS's Cloud Intelligence Dashboards queries are tested, in DuckDB rather than Athena.** A test
+  runs 14 of AWS's dashboard views on CURGen output and fails on blank columns or wrong totals. It
+  does not deploy a dashboard. The EBS snapshot view stays empty because CURGen generates no
+  snapshots. Columns for SageMaker, S3 requests and retrievals, Arm Lambda functions, magnetic EBS
+  volumes and DynamoDB reserved capacity stay blank or zero for the same kind of reason.
 - **EDP and private-pricing discounts are a scenario-level rate.** A scenario may declare a
   default percentage off every service's public rate, per-service overrides, and whether it reaches
   AWS Marketplace spend. CUR 2.0 keeps the gross in `line_item_unblended_cost` and adds the discount
@@ -129,9 +134,11 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   split cost rows, and the six `product_from_*` / `product_to_*` columns only on scenario-declared
   [inter-AZ](scenarios.md#inter-az-data-transfer) and
   [inter-region](scenarios.md#inter-region-data-transfer) transfer rows. A default run leaves both null.
-- **Tag maps use the CUR 2.0 key prefixes.** `resource_tags` keys are `user_`-prefixed (for
-  example `user_Environment`), and the combined `tags` column mirrors them with `resourceTags/`
-  (for example `resourceTags/Environment`). Tag-based allocation queries should use those
+- **Tag maps use the CUR 2.0 key prefixes.** `resource_tags` keys are `user_`-prefixed and
+  normalized (`CostCenter` is `user_cost_center`), and the combined `tags` column keeps the original
+  key after `resourceTags/` (`resourceTags/CostCenter`). AWS describes the normalization in general
+  terms, so CURGen applies the rules AWS lists for
+  [Athena column names](https://docs.aws.amazon.com/cur/latest/userguide/cur-ate-run.html#column-transformations). Tag-based allocation queries should use those
   spellings. Underscore-prefixed simulator tags are omitted.
 - **Tags can be realistically messy on the bill, but canonical tags never change.** With a
   scenario [`tagging_policy`](scenarios.md#tagging_policy), CUR 2.0 `resource_tags` / `tags`,

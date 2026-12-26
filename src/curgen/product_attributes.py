@@ -71,6 +71,99 @@ class _FamilyFacts(NamedTuple):
     storage: str = ""
 
 
+#: ``GPU`` attribute from AWS's EC2 price list, by family and size. AWS also counts
+#: Inferentia, Trainium and other accelerator chips here, and lists fractions for shared
+#: GPUs. A type AWS publishes no count for is absent, so its row carries no ``gpu`` key.
+_EC2_GPU_COUNTS: Final[dict[str, dict[str, str]]] = {
+    "dl2q": {"24xlarge": "8"},
+    "g2": {"2xlarge": "1", "8xlarge": "4"},
+    "g3": {"16xlarge": "4", "4xlarge": "1", "8xlarge": "2"},
+    "g3s": {"xlarge": "1"},
+    "g4ad": {"16xlarge": "4", "2xlarge": "1", "4xlarge": "1", "8xlarge": "2", "xlarge": "1"},
+    "g4dn": {
+        "12xlarge": "4",
+        "16xlarge": "1",
+        "2xlarge": "1",
+        "4xlarge": "1",
+        "8xlarge": "1",
+        "metal": "8",
+        "xlarge": "1",
+    },
+    "g5": {
+        "12xlarge": "4",
+        "16xlarge": "1",
+        "24xlarge": "4",
+        "2xlarge": "1",
+        "48xlarge": "8",
+        "4xlarge": "1",
+        "8xlarge": "1",
+        "xlarge": "1",
+    },
+    "g5g": {
+        "16xlarge": "2",
+        "2xlarge": "1",
+        "4xlarge": "1",
+        "8xlarge": "1",
+        "metal": "2",
+        "xlarge": "1",
+    },
+    "g6": {
+        "12xlarge": "4",
+        "16xlarge": "1",
+        "24xlarge": "4",
+        "2xlarge": "1",
+        "48xlarge": "8",
+        "4xlarge": "1",
+        "8xlarge": "1",
+        "xlarge": "1",
+    },
+    "g6e": {
+        "12xlarge": "4",
+        "16xlarge": "1",
+        "24xlarge": "4",
+        "2xlarge": "1",
+        "48xlarge": "8",
+        "4xlarge": "1",
+        "8xlarge": "1",
+        "xlarge": "1",
+    },
+    "g6f": {"2xlarge": "0.25", "4xlarge": "0.5", "large": "0.125", "xlarge": "0.125"},
+    "g7": {
+        "12xlarge": "2",
+        "24xlarge": "4",
+        "2xlarge": "1",
+        "48xlarge": "8",
+        "4xlarge": "1",
+        "8xlarge": "1",
+        "metal": "8",
+    },
+    "g7e": {
+        "12xlarge": "2",
+        "24xlarge": "4",
+        "2xlarge": "1",
+        "48xlarge": "8",
+        "4xlarge": "1",
+        "8xlarge": "1",
+    },
+    "gr6": {"4xlarge": "1", "8xlarge": "1"},
+    "gr6f": {"4xlarge": "0.5"},
+    "inf1": {"24xlarge": "16", "2xlarge": "1", "6xlarge": "4", "xlarge": "1"},
+    "inf2": {"24xlarge": "6", "48xlarge": "12", "8xlarge": "1", "xlarge": "1"},
+    "p2": {"16xlarge": "16", "8xlarge": "8", "xlarge": "1"},
+    "p3": {"16xlarge": "8", "2xlarge": "1", "8xlarge": "4"},
+    "p3dn": {"24xlarge": "8"},
+    "p4d": {"24xlarge": "8"},
+    "p4de": {"24xlarge": "8"},
+    "p5": {"48xlarge": "8", "4xlarge": "1"},
+    "p5e": {"48xlarge": "8"},
+    "p5en": {"48xlarge": "8"},
+    "p6-b200": {"48xlarge": "8"},
+    "p6-b300": {"48xlarge": "8"},
+    "trn1": {"2xlarge": "1", "32xlarge": "16"},
+    "trn1n": {"32xlarge": "16"},
+}
+
+
 #: Legacy CUR 1.0 product attribute names (minus ``product_``) allowed in the
 #: CUR 2.0 ``product`` map. Kept as a guard so the renderer can never leak an
 #: attribute that already has its own top-level column.
@@ -85,6 +178,7 @@ _ATTRIBUTE_KEYS: Final[frozenset[str]] = frozenset(
         "deployment_option",
         "durability",
         "engine_code",
+        "gpu",
         "group",
         "group_description",
         "instance_type_family",
@@ -1788,6 +1882,7 @@ def _apply_ec2_instance(
     _put(attributes, "processor_architecture", "64-bit")
     _put(attributes, "storage", record.storage)
     _put(attributes, "vcpu", _vcpu_for(family, size) or "")
+    _put(attributes, "gpu", _EC2_GPU_COUNTS.get(family, {}).get(size, ""))
     _put(attributes, "memory", _memory_from_unit(record.memory_per_unit, size))
     return record.family
 

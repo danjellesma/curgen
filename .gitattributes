@@ -1,3 +1,6 @@
 # The lock file hashes these bytes, so a Windows checkout must not change line endings.
 pricing/*.json text eol=lf
 pricing/commitments/*.csv text eol=lf
+
+# Vendored from AWS: keep the bytes as published.
+tests/fixtures/cid/queries/** text eol=lf -whitespace linguist-vendored
