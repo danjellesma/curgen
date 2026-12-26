@@ -38,7 +38,8 @@
         "s3": {"$ref": "#/$defs/regions", "x-offers": ["AmazonS3", "AWSDataTransfer"], "additionalProperties": {"$ref": "#/$defs/s3"}},
         "secretsmanager": {"$ref": "#/$defs/regions", "x-offers": ["AWSSecretsManager"], "additionalProperties": {"$ref": "#/$defs/secretsmanager"}},
         "sns": {"$ref": "#/$defs/regions", "x-offers": ["AmazonSNS"], "additionalProperties": {"$ref": "#/$defs/sns"}},
-        "sqs": {"$ref": "#/$defs/regions", "x-offers": ["AWSQueueService"], "additionalProperties": {"$ref": "#/$defs/sqs"}}
+        "sqs": {"$ref": "#/$defs/regions", "x-offers": ["AWSQueueService"], "additionalProperties": {"$ref": "#/$defs/sqs"}},
+        "vpc": {"$ref": "#/$defs/regions", "x-planned": true, "x-offers": ["AmazonVPC"], "additionalProperties": {"$ref": "#/$defs/vpc"}}
       }
     },
     "platform_premiums": {"$ref": "#/$defs/platform_premiums"},
@@ -503,7 +504,38 @@
             "postgres_yr1_yr2_per_vcpu_hour": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per vCPU-hour, Year 1 and Year 2"},
             "postgres_yr3_per_vcpu_hour": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per vCPU-hour, Year 3"}
           }
-        }
+        },
+        "aurora": {"$ref": "#/$defs/aurora"}
+      }
+    },
+    "aurora": {
+      "type": "object",
+      "x-planned": true,
+      "description": "Aurora MySQL and Aurora PostgreSQL. One set of rates serves both engines, because AWS charges the same for nearly every class and meter; where a class differs, carry the Aurora PostgreSQL rate and say so in provenance.curation_notes. Every rate comes from the AmazonRDS offer.",
+      "x-required": ["instances", "serverless_v2_per_acu_hour", "serverless_v2_io_optimized_per_acu_hour",
+                     "storage_per_gb_month", "io_optimized_storage_per_gb_month", "io_requests_per_million",
+                     "backup_per_gb_month"],
+      "properties": {
+        "instances": {
+          "type": "object",
+          "description": "DB instance class -> on-demand price per instance. A class carries the configurations AWS sells it in: some have no I/O-Optimized rate and a few have only that one.",
+          "minProperties": 1,
+          "propertyNames": {"pattern": "^db\\.[a-z0-9-]+(\\.[a-z0-9-]+)+$"},
+          "additionalProperties": {
+            "type": "object",
+            "minProperties": 1,
+            "properties": {
+              "hourly_price": {"$ref": "#/$defs/price_lt1000", "x-unit": "USD per instance-hour, Aurora Standard"},
+              "io_optimized_hourly_price": {"$ref": "#/$defs/price_lt1000", "x-unit": "USD per instance-hour, Aurora I/O-Optimized"}
+            }
+          }
+        },
+        "serverless_v2_per_acu_hour": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per ACU-hour, Aurora Standard"},
+        "serverless_v2_io_optimized_per_acu_hour": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per ACU-hour, Aurora I/O-Optimized"},
+        "storage_per_gb_month": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB-month, Aurora Standard"},
+        "io_optimized_storage_per_gb_month": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB-month, Aurora I/O-Optimized"},
+        "io_requests_per_million": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per million I/O requests, Aurora Standard only"},
+        "backup_per_gb_month": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB-month of backup storage"}
       }
     },
     "db_class_map": {
@@ -580,6 +612,39 @@
                      "properties": {"requests_per_million": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per million requests, first paid tier"}}},
         "fifo": {"type": "object", "x-required": ["requests_per_million"],
                  "properties": {"requests_per_million": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per million requests, first paid tier"}}}
+      }
+    },
+    "vpc": {
+      "type": "object",
+      "x-planned": true,
+      "description": "Public IPv4 addresses, interface VPC endpoints and Transit Gateway. NAT Gateway is its own service, because AWS bills it under AmazonEC2.",
+      "x-required": ["public_ipv4", "interface_endpoint", "transit_gateway"],
+      "properties": {
+        "public_ipv4": {
+          "type": "object",
+          "x-required": ["in_use_hourly_price", "idle_hourly_price"],
+          "properties": {
+            "in_use_hourly_price": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per address-hour, PublicIPv4:InUseAddress"},
+            "idle_hourly_price": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per address-hour, PublicIPv4:IdleAddress"}
+          }
+        },
+        "interface_endpoint": {
+          "type": "object",
+          "x-required": ["hourly_price", "data_processing_per_gb", "data_processing_per_gb_above"],
+          "properties": {
+            "hourly_price": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per endpoint-hour in each Availability Zone"},
+            "data_processing_per_gb": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB processed, first tier"},
+            "data_processing_per_gb_above": {"$ref": "#/$defs/volume_tiers", "x-unit": "USD per GB processed, each later tier keyed by its starting monthly GB"}
+          }
+        },
+        "transit_gateway": {
+          "type": "object",
+          "x-required": ["attachment_hourly_price", "data_processing_per_gb"],
+          "properties": {
+            "attachment_hourly_price": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per attachment-hour, operation TransitGatewayVPC"},
+            "data_processing_per_gb": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB processed, operation TransitGatewayVPC"}
+          }
+        }
       }
     }
   }

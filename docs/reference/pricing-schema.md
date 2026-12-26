@@ -232,6 +232,14 @@ Engine -> DB instance class -> Single-AZ on-demand price. CURGen doubles it for 
 | `extended_support.mysql_yr3_per_vcpu_hour` | yes | USD per vCPU-hour, Year 3 | 0 < x < 10 |
 | `extended_support.postgres_yr1_yr2_per_vcpu_hour` | yes | USD per vCPU-hour, Year 1 and Year 2 | 0 < x < 10 |
 | `extended_support.postgres_yr3_per_vcpu_hour` | yes | USD per vCPU-hour, Year 3 | 0 < x < 10 |
+| `aurora.instances.<key>.hourly_price` | no (planned) | USD per instance-hour, Aurora Standard | 0 < x < 1000 |
+| `aurora.instances.<key>.io_optimized_hourly_price` | no (planned) | USD per instance-hour, Aurora I/O-Optimized | 0 < x < 1000 |
+| `aurora.serverless_v2_per_acu_hour` | yes (planned) | USD per ACU-hour, Aurora Standard | 0 < x < 10 |
+| `aurora.serverless_v2_io_optimized_per_acu_hour` | yes (planned) | USD per ACU-hour, Aurora I/O-Optimized | 0 < x < 10 |
+| `aurora.storage_per_gb_month` | yes (planned) | USD per GB-month, Aurora Standard | 0 < x < 10 |
+| `aurora.io_optimized_storage_per_gb_month` | yes (planned) | USD per GB-month, Aurora I/O-Optimized | 0 < x < 10 |
+| `aurora.io_requests_per_million` | yes (planned) | USD per million I/O requests, Aurora Standard only | 0 < x < 10 |
+| `aurora.backup_per_gb_month` | yes (planned) | USD per GB-month of backup storage | 0 < x < 10 |
 
 ## `redshift`
 
@@ -285,3 +293,19 @@ AWS offer: `AWSQueueService`.
 |---|---|---|---|
 | `standard.requests_per_million` | yes | USD per million requests, first paid tier | 0 < x < 10 |
 | `fifo.requests_per_million` | yes | USD per million requests, first paid tier | 0 < x < 10 |
+
+## `vpc`
+
+AWS offer: `AmazonVPC`.
+
+Public IPv4 addresses, interface VPC endpoints and Transit Gateway. NAT Gateway is its own service, because AWS bills it under AmazonEC2.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `public_ipv4.in_use_hourly_price` | yes (planned) | USD per address-hour, PublicIPv4:InUseAddress | 0 < x < 10 |
+| `public_ipv4.idle_hourly_price` | yes (planned) | USD per address-hour, PublicIPv4:IdleAddress | 0 < x < 10 |
+| `interface_endpoint.hourly_price` | yes (planned) | USD per endpoint-hour in each Availability Zone | 0 < x < 10 |
+| `interface_endpoint.data_processing_per_gb` | yes (planned) | USD per GB processed, first tier | 0 < x < 10 |
+| `interface_endpoint.data_processing_per_gb_above.<key>` | no (planned) |  | 0 < x |
+| `transit_gateway.attachment_hourly_price` | yes (planned) | USD per attachment-hour, operation TransitGatewayVPC | 0 < x < 10 |
+| `transit_gateway.data_processing_per_gb` | yes (planned) | USD per GB processed, operation TransitGatewayVPC | 0 < x < 10 |
