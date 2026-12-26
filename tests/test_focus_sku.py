@@ -33,15 +33,15 @@ METER_CASES: list[tuple[str, str]] = [
     # ELB.
     ("LoadBalancerUsage", "Load Balancer Usage"),
     ("LCUUsage", "Load Balancer Capacity Units"),
-    ("EU-NLCUUsage", "Load Balancer Capacity Units"),
-    ("EU-GLCUUsage", "Load Balancer Capacity Units"),
+    ("EU-LCUUsage", "Load Balancer Capacity Units"),
+    ("EU-BoxUsage:m5.large", "Compute Usage"),
     # EKS control plane.
-    ("AmazonEKS-Hours:perCluster", "Cluster Usage"),
+    ("USE1-AmazonEKS-Hours:perCluster", "Cluster Usage"),
     # ECS Fargate.
-    ("Fargate-vCPU-Hours:perCPU", "vCPU Usage"),
-    ("Fargate-GB-Hours", "Memory Usage"),
+    ("USE1-Fargate-vCPU-Hours:perCPU", "vCPU Usage"),
+    ("USE1-Fargate-GB-Hours", "Memory Usage"),
     # OpenSearch.
-    ("ESInstance:m5.large.search", "Compute Usage"),
+    ("ESInstance:m5.large", "Compute Usage"),
     ("ES:GP3-Storage", "Storage"),
     ("ES:PIOPS-Storage", "Storage"),
     # ElastiCache.
@@ -81,6 +81,7 @@ METER_CASES: list[tuple[str, str]] = [
     ("USE1-ApiGatewayMinute", "Connection Minutes"),
     ("USE1-ApiGatewayRequest", "API Requests"),
     ("USE1-ApiGatewayHttpRequest", "API Requests"),
+    ("USE1-ApiGatewayHttpApi", "API Requests"),
     # Secrets Manager.
     ("USE1-AWSSecretsManager-Secrets", "Secret Storage"),
     ("USE1-AWSSecretsManagerAPIRequest", "API Requests"),

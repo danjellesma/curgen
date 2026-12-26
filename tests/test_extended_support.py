@@ -46,14 +46,15 @@ class TestExtendedSupportPricing:
         """EKS bills the cluster hour plus a separate extended-support hour."""
         standard = pricing_loader.price_eks_cluster(region="us-east-1")
         assert len(standard) == 1
-        assert standard[0].usage_type == "AmazonEKS-Hours:perCluster"
+        assert standard[0].usage_type == "USE1-AmazonEKS-Hours:perCluster"
         assert standard[0].rate == Decimal("0.1")
         assert standard[0].quantity == Decimal("1")
+        assert standard[0].unit == "Hours"
 
         extended = pricing_loader.price_eks_cluster(region="us-east-1", extended_support=True)
         assert len(extended) == 2
         surcharge = extended[1]
-        assert surcharge.usage_type == "AmazonEKS-Hours:extendedSupport"
+        assert surcharge.usage_type == "USE1-AmazonEKS-Hours:extendedSupport"
         assert surcharge.rate == Decimal("0.5")
         assert surcharge.quantity == Decimal("1")
         assert surcharge.operation == "ExtendedSupport"
@@ -230,7 +231,7 @@ class TestExtendedSupportOutput:
         }
         for hour in (3, 4):
             expected["ExtendedSupport:Yr3:MySQL5.7", hour] = (2.0, 0.4)
-            expected["AmazonEKS-Hours:extendedSupport", hour] = (1.0, 0.5)
+            expected["USE1-AmazonEKS-Hours:extendedSupport", hour] = (1.0, 0.5)
         assert _surcharge_by_hour(run) == expected
 
     def test_surcharge_is_additive(self, run: ServiceRun) -> None:
@@ -239,10 +240,10 @@ class TestExtendedSupportOutput:
             row["line_item_usage_type"]
             for row in run.cur_rows
             if row["line_item_usage_type"]
-            in {"InstanceUsage:db.m5.large", "AmazonEKS-Hours:perCluster"}
+            in {"InstanceUsage:db.m5.large", "USE1-AmazonEKS-Hours:perCluster"}
         ]
         assert standard.count("InstanceUsage:db.m5.large") == 2 * 4
-        assert standard.count("AmazonEKS-Hours:perCluster") == 4
+        assert standard.count("USE1-AmazonEKS-Hours:perCluster") == 4
 
     @pytest.mark.parametrize(("service", "surcharge"), [("changed", 0.4), ("cluster", 0.5)])
     def test_ground_truth_records_the_change(
@@ -569,7 +570,7 @@ commitments:
         standard = [
             row
             for row in run.cur_rows
-            if row["line_item_usage_type"] == "AmazonEKS-Hours:perCluster"
+            if row["line_item_usage_type"] == "USE1-AmazonEKS-Hours:perCluster"
         ]
         assert eks["hours"] < len(standard)
         assert eks["cost"] == pytest.approx(0.5 * eks["hours"])

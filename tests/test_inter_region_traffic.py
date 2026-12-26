@@ -324,6 +324,8 @@ def test_cur_rows_carry_awss_product_attributes(tmp_path: Path) -> None:
         assert row["product_product_family"] == "Data Transfer"
         assert row["line_item_usage_account_id"] == (VIRGINIA if outbound else IRELAND)
         assert row["product_region_code"] == here[1]
+        assert row["product_location"] is None
+        assert row["product_location_type"] is None
         assert row["line_item_availability_zone"] == ("us-east-1a" if outbound else "eu-west-1b")
         assert row["line_item_usage_amount"] == 10
         assert row["line_item_unblended_cost"] == pytest.approx(0.2 if outbound else 0)
@@ -331,7 +333,7 @@ def test_cur_rows_carry_awss_product_attributes(tmp_path: Path) -> None:
             assert row[f"product_{side}_location"] == location
             assert row[f"product_{side}_location_type"] == "AWS Region"
             assert row[f"product_{side}_region_code"] == code
-        assert dict(row["product"])["transferType"] == (
+        assert dict(row["product"])["transfer_type"] == (
             "InterRegion Outbound" if outbound else "InterRegion Inbound"
         )
 
@@ -353,7 +355,7 @@ def test_cur_focus_and_ground_truth_agree(tmp_path: Path) -> None:
 
     cur = [
         (
-            dict(row["product"])["transferType"],
+            dict(row["product"])["transfer_type"],
             row["line_item_usage_amount"],
             row["line_item_unblended_cost"],
         )

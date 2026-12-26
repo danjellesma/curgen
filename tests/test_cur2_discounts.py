@@ -15,6 +15,7 @@ would run rather than re-derivations of the renderer's own bookkeeping.
 
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -319,10 +320,18 @@ class TestDiscountedUsageRows:
             assert dict(row["discount"]) == pytest.approx({"edp_discount": expected})
 
     def test_identity_line_item_ids_stay_unique(self, ten_percent: pa.Table) -> None:
-        """Discount rows get their own ``identity_line_item_id``."""
-        ids = ten_percent.column("identity_line_item_id").to_pylist()
-        assert len(set(ids)) == len(ids)
-        assert ids == [f"2024-01-{index:09d}" for index in range(1, len(ids) + 1)]
+        """Discount rows get their own ``identity_line_item_id`` with unique pairs."""
+        rows = ten_percent.to_pylist()
+        ids = [row["identity_line_item_id"] for row in rows]
+        assert all(re.fullmatch(r"[a-z2-7]{52}", line_id) for line_id in ids)
+        pairs = [(row["identity_line_item_id"], row["identity_time_interval"]) for row in rows]
+        assert len(set(pairs)) == len(pairs)
+        for index, row in enumerate(rows):
+            if row["line_item_line_item_type"] != "EdpDiscount":
+                continue
+            charge = rows[index - 1]
+            assert row["identity_time_interval"] == charge["identity_time_interval"]
+            assert row["identity_line_item_id"] != charge["identity_line_item_id"]
 
     def test_gross_to_net_reconciliation_adds_up(
         self, plain: pa.Table, ten_percent: pa.Table

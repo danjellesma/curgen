@@ -16,6 +16,7 @@ commitment pricing artifact.
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -801,7 +802,7 @@ class TestDeterminismAndNetColumns:
             events=[_launch(count=2)],
         )
 
-    def test_two_runs_are_identical_and_ids_are_month_prefixed(self, tmp_path: Path) -> None:
+    def test_two_runs_are_identical_and_ids_are_stable_hashes(self, tmp_path: Path) -> None:
         scenario = self._scenario()
         first = _run(tmp_path, scenario, name="first")
         second = _run(tmp_path, scenario, name="second")
@@ -816,10 +817,12 @@ class TestDeterminismAndNetColumns:
                 "ORDER BY identity_line_item_id",
             )
         ]
-        assert ids == [f"2024-01-{ordinal:09d}" for ordinal in range(1, len(ids) + 1)]
+        assert ids
+        assert all(re.fullmatch(r"[a-z2-7]{52}", line_id) for line_id in ids)
         assert _scalar(
             first,
-            "SELECT count(DISTINCT identity_line_item_id) FROM read_parquet('{p}')",
+            "SELECT count(*) FROM (SELECT DISTINCT identity_line_item_id, "
+            "identity_time_interval FROM read_parquet('{p}'))",
         ) == len(ids)
 
     def test_net_columns_equal_their_gross_twins(self, tmp_path: Path) -> None:

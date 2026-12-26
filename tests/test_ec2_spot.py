@@ -850,6 +850,9 @@ class TestCurFocusGroundTruthAgreement:
             assert row["pricing_term"] == "On-Demand"
             assert row["pricing_purchase_option"] is None
             product_keys = {key for key, _ in (row["product"] or [])}
+            assert "operating_system" in product_keys
+            assert "instance_type_family" in product_keys
+            assert "product_name" in product_keys
             assert "marketoption" not in product_keys
             assert "purchaseOption" not in product_keys
             description = str(row["line_item_line_item_description"])
@@ -1319,6 +1322,8 @@ class TestOnDemandUnchanged:
         assert {r["line_item_operation"] for r in rows} == {"RunInstances"}
         for row in rows:
             product_keys = {key for key, _ in (row["product"] or [])}
+            assert "region" in product_keys
+            assert "product_name" in product_keys
             assert "spot" not in product_keys
             assert row["pricing_purchase_option"] is None
 

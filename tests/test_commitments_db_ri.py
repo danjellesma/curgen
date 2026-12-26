@@ -251,6 +251,32 @@ def test_rds_multi_az_ri_flexes_across_sizes_and_deployments() -> None:
     )
 
 
+def test_rds_xlarge_ri_covers_the_shortened_usage_type_spelling() -> None:
+    """``InstanceUsage:db.r6g.2xl`` still resolves to the RI's ``db.r6g.2xlarge``."""
+    ri = _ri("rds", "db.r6g.2xlarge", engine="postgres", deployment_option="Single-AZ")
+    row = _row(
+        instance_type="db.r6g.2xlarge",
+        usage_type="InstanceUsage:db.r6g.2xl",
+        multi_az=False,
+    )
+    assert instance_type_from_usage_type("rds", row.usage_type) == "db.r6g.2xlarge"
+    assert ri_covers_row(ri, row, {}) is True
+
+
+def test_opensearch_ri_covers_usage_without_the_search_suffix() -> None:
+    """``ESInstance:m6g.large`` resolves back to the RI's ``m6g.large.search``."""
+    ri = _ri("opensearch", "m6g.large.search")
+    row = _row(
+        service="opensearch",
+        instance_type="m6g.large.search",
+        usage_type="ESInstance:m6g.large",
+        product_code="AmazonES",
+        multi_az=False,
+    )
+    assert instance_type_from_usage_type("opensearch", row.usage_type) == "m6g.large.search"
+    assert ri_covers_row(ri, row, {}) is True
+
+
 def test_rds_multi_az_usage_type_still_matches_and_resolves_its_od_rate() -> None:
     """A Multi-AZ row is spelled ``Multi-AZUsage:`` and still covered.
 
@@ -769,8 +795,8 @@ def test_opensearch_dedicated_masters_keep_their_own_node_type() -> None:
         if row.usage_type.startswith("ESInstance:")
     }
     assert emitted == {
-        ("ESInstance:m6g.large.search", "m6g.large.search"): Decimal("2"),
-        ("ESInstance:m6g.xlarge.search", "m6g.xlarge.search"): Decimal("3"),
+        ("ESInstance:m6g.large", "m6g.large.search"): Decimal("2"),
+        ("ESInstance:m6g.xlarge", "m6g.xlarge.search"): Decimal("3"),
     }
 
 

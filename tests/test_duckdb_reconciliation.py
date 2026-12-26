@@ -8,8 +8,12 @@ resource and hour because one global sum hides errors that cancel out.
 
 from __future__ import annotations
 
+import re
+
 import duckdb
 import pytest
+
+from curgen.schemas import cur2_schema
 
 
 class TestHeadlineReconciliation:
@@ -79,10 +83,69 @@ class TestMapColumnContents:
     ) -> None:
         assert duckdb_conn.execute(
             """
-            SELECT DISTINCT product['instanceType'], product_instance_type
+            SELECT DISTINCT
+                product['instance_type_family'],
+                product_instance_family,
+                split_part(product_instance_type, '.', 1)
             FROM cur2 ORDER BY 1
             """
-        ).fetchall() == [("m5.large", "m5.large"), ("t3.micro", "t3.micro")]
+        ).fetchall() == [
+            ("m5", "General purpose", "m5"),
+            ("t3", "General purpose", "t3"),
+        ]
+
+    def test_product_map_keys_are_snake_case_and_not_top_level_columns(
+        self, duckdb_conn: duckdb.DuckDBPyConnection
+    ) -> None:
+        keys = [
+            row[0]
+            for row in duckdb_conn.execute(
+                "SELECT DISTINCT unnest(map_keys(product)) AS key FROM cur2 ORDER BY 1"
+            ).fetchall()
+        ]
+        assert keys
+        top_level = {name for name in cur2_schema().names if name.startswith("product_")}
+        for key in keys:
+            assert key == key.lower(), f"{key} is camelCase"
+            assert re.fullmatch(r"[a-z0-9_]+", key), f"{key} is not snake_case"
+            assert f"product_{key}" not in top_level, f"{key} duplicates a top-level column"
+
+    def test_every_aws_usage_row_has_region_and_product_name(
+        self, duckdb_conn: duckdb.DuckDBPyConnection
+    ) -> None:
+        missing = duckdb_conn.execute(
+            """
+            SELECT
+                count(*) FILTER (
+                    WHERE line_item_line_item_type = 'Usage'
+                      AND bill_billing_entity = 'AWS'
+                      AND (product['region'] IS NULL
+                           OR product['region'] != product_region_code)),
+                count(*) FILTER (
+                    WHERE line_item_line_item_type = 'Usage'
+                      AND bill_billing_entity = 'AWS'
+                      AND (product['product_name'] IS NULL
+                           OR product['product_name'] = ''))
+            FROM cur2
+            """
+        ).fetchone()
+        assert missing == (0, 0)
+        assert (
+            duckdb_conn.execute(
+                "SELECT count(*) FROM cur2 WHERE line_item_line_item_type = 'Usage' "
+                "AND bill_billing_entity = 'AWS'"
+            ).fetchone()[0]
+            > 0
+        )
+
+    def test_every_emitted_product_code_has_a_family(
+        self, duckdb_conn: duckdb.DuckDBPyConnection
+    ) -> None:
+        rows = duckdb_conn.execute(
+            "SELECT DISTINCT line_item_product_code, product_product_family FROM cur2 ORDER BY 1"
+        ).fetchall()
+        assert rows
+        assert all(family for _, family in rows), rows
 
     def test_a_tag_allocates_exactly_the_hours_it_was_attached(
         self, duckdb_conn: duckdb.DuckDBPyConnection

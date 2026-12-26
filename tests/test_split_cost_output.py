@@ -806,3 +806,29 @@ def _host_ids(run_dir: Path) -> set[str]:
     """Return every split row's parent, i.e. the run's container hosts."""
     table = read_cur2_table(run_dir, columns=["split_line_item_parent_resource_id"])
     return {parent for parent in _strings(table, "split_line_item_parent_resource_id") if parent}
+
+
+def test_split_rows_carry_the_split_workload_operation(split_run: Path) -> None:
+    """Split rows name their workload dimension, not the parent host's operation."""
+    table = read_cur2_table(
+        split_run,
+        columns=[
+            "line_item_product_code",
+            "line_item_operation",
+            "split_line_item_parent_resource_id",
+        ],
+    )
+    split_pairs = {
+        (product, operation)
+        for product, operation, parent in zip(
+            _strings(table, "line_item_product_code"),
+            _strings(table, "line_item_operation"),
+            _strings(table, "split_line_item_parent_resource_id"),
+            strict=True,
+        )
+        if parent
+    }
+    assert split_pairs == {
+        ("AmazonEKS", "EKSPod-EC2"),
+        ("AmazonECS", "ECSTask-EC2"),
+    }

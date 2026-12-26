@@ -47,7 +47,12 @@ def test_customer_managed_key_keeps_its_key_charge() -> None:
         "us-east-1-KMS-Keys",
         "us-east-1-KMS-Requests",
     ]
-    assert float(items[0].rate) == pytest.approx(rate["key_per_month"] / 730)
+    assert items[0].unit == "Keys"
+    assert float(items[0].quantity) == pytest.approx(1 / 730)
+    assert float(items[0].rate) == pytest.approx(rate["key_per_month"])
+    assert sum_line_items(items) == pytest.approx(
+        rate["key_per_month"] / 730 + 1000 * rate["requests_per_10000"] / 10_000
+    )
 
 
 def test_aws_managed_key_bill_reconciles_cur_focus_and_ground_truth(tmp_path: Path) -> None:

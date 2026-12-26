@@ -40,7 +40,7 @@ def test_requests_and_gb_seconds_are_separate_line_items(
             ("Request", "Requests", invocations, rate["request_price_per_request"]),
             (
                 "Lambda-GB-Second",
-                "GB-Second",
+                "Lambda-GB-Second",
                 gb_seconds,
                 rate["duration_price_per_gb_second"],
             ),

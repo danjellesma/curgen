@@ -28,7 +28,14 @@ def test_cluster_bills_one_control_plane_hour() -> None:
     loader = PricingLoader()
     assert_line_items(
         loader.price_eks_cluster(),
-        [("AmazonEKS-Hours:perCluster", "Hrs", 1, rates(loader, "eks")["cluster"]["hourly_price"])],
+        [
+            (
+                "USE1-AmazonEKS-Hours:perCluster",
+                "Hours",
+                1,
+                rates(loader, "eks")["cluster"]["hourly_price"],
+            )
+        ],
     )
 
 

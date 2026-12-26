@@ -614,7 +614,7 @@ _ID_FORMATS: dict[str, str] = {
     "rds": _ARN.format("rds", r"db:db-[0-9a-f]{8}"),
     "opensearch": _ARN.format("es", r"domain/[\w-]+"),
     "elasticache": _ARN.format("elasticache", r"cluster:[\w-]+"),
-    "s3": r"arn:aws:s3:::[a-z0-9-]+",
+    "s3": r"[a-z0-9-]+",
     "sqs": _ARN.format("sqs", r"[\w-]+"),
     "sns": _ARN.format("sns", r"[\w-]+"),
     "nat_gateway": _ARN.format("ec2", r"natgateway/nat-[0-9a-f]{17}"),

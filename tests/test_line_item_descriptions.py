@@ -194,18 +194,21 @@ _CASES: list[tuple[dict[str, Any], str]] = [
         "LCUUsage",
         0.008,
         "$0.008 per used Application load balancer capacity unit-hour (or partial hour)",
+        operation="LoadBalancing:Application",
     ),
     _case(
         "AWSELB",
-        "NLCUUsage",
+        "LCUUsage",
         0.006,
         "$0.006 per used Network load balancer capacity unit-hour (or partial hour)",
+        operation="LoadBalancing:Network",
     ),
     _case(
         "AWSELB",
-        "GLCUUsage",
+        "LCUUsage",
         0.004,
         "$0.004 per used Gateway load balancer capacity unit-hour (or partial hour)",
+        operation="LoadBalancing:Gateway",
     ),
     # AmazonRDS - instances, backups, storage and provisioned IOPS.
     _case(
@@ -213,6 +216,13 @@ _CASES: list[tuple[dict[str, Any], str]] = [
         "USE1-InstanceUsage:db.m5.large",
         0.24,
         "$0.24 per RDS db.m5.large Single-AZ instance hour (or partial hour)",
+    ),
+    _case(
+        "AmazonRDS",
+        "USE1-InstanceUsage:db.m5.xl",
+        0.24,
+        "$0.24 per RDS db.m5.large Single-AZ instance hour (or partial hour)",
+        instance_type="db.m5.large",
     ),
     _case(
         "AmazonRDS",
@@ -275,9 +285,10 @@ _CASES: list[tuple[dict[str, Any], str]] = [
     # AmazonES.
     _case(
         "AmazonES",
-        "USE1-ESInstance:m5.large.search",
+        "USE1-ESInstance:m5.large",
         0.167,
         "$0.167 per m5.large.search instance hour (or partial hour)",
+        instance_type="m5.large.search",
     ),
     _case(
         "AmazonES",
@@ -294,9 +305,10 @@ _CASES: list[tuple[dict[str, Any], str]] = [
     # AmazonEKS.
     _case(
         "AmazonEKS",
-        "AmazonEKS-Hours:perCluster",
+        "USE1-AmazonEKS-Hours:perCluster",
         0.10,
         "$0.10 per hour per Amazon EKS cluster",
+        operation="CreateOperation",
     ),
     # AmazonECS.
     _case(
@@ -390,7 +402,7 @@ _CASES: list[tuple[dict[str, Any], str]] = [
         "AmazonDynamoDB",
         "TimedStorage-ByteHrs",
         0.25,
-        "$0.25 per GB-Mo of table storage",
+        "$0.25 per GB-Month of table storage",
         pricing_unit="GB-Mo",
     ),
     # AmazonCloudWatch.
@@ -439,15 +451,16 @@ _CASES: list[tuple[dict[str, Any], str]] = [
         pricing_unit="Requests",
         region="ap-southeast-1",
     ),
-    # AWSKMS - the region prefix is the full region name.
+    # awskms - the region prefix is the full region name.
     _case(
-        "AWSKMS",
+        "awskms",
         "us-east-1-KMS-Keys",
-        0.000137,
-        "$0.000137 per hour per customer managed KMS key - US East (N. Virginia)",
+        1.0,
+        "$1.00 per customer managed KMS key version - US East (N. Virginia)",
+        pricing_unit="Keys",
     ),
     _case(
-        "AWSKMS",
+        "awskms",
         "ap-southeast-2-KMS-Requests",
         0.0000003,
         "$0.003 per 10,000 requests - Asia Pacific (Sydney)",
@@ -458,15 +471,16 @@ _CASES: list[tuple[dict[str, Any], str]] = [
     _case(
         "AWSSecretsManager",
         "USE1-AWSSecretsManager-Secrets",
-        0.000548,
-        "$0.000548 per secret per hour",
+        0.40,
+        "$0.40 per Secret",
+        pricing_unit="Secrets",
     ),
     _case(
         "AWSSecretsManager",
         "USE1-AWSSecretsManagerAPIRequest",
         0.000005,
         "$0.05 per 10,000 API requests",
-        pricing_unit="Requests",
+        pricing_unit="API Requests",
     ),
     # AWSQueueService.
     _case(
@@ -584,7 +598,10 @@ _CASES: list[tuple[dict[str, Any], str]] = [
     ),
 ]
 
-_CASE_IDS = [f"{kwargs['product_code']}-{kwargs['usage_type']}" for kwargs, _expected in _CASES]
+_CASE_IDS = [
+    f"{kwargs['product_code']}-{kwargs['usage_type']}-{kwargs['operation']}"
+    for kwargs, _expected in _CASES
+]
 
 
 @pytest.mark.parametrize(("kwargs", "expected"), _CASES, ids=_CASE_IDS)
@@ -607,7 +624,7 @@ def test_describe_usage(kwargs: dict[str, Any], expected: str) -> None:
         "AmazonDynamoDB",
         "AmazonCloudWatch",
         "AmazonCloudFront",
-        "AWSKMS",
+        "awskms",
         "AWSSecretsManager",
         "AWSQueueService",
         "AmazonSNS",

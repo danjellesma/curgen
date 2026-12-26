@@ -227,7 +227,7 @@ def test_two_scripted_events_with_same_fixed_name_are_rejected(tmp_path: Path) -
     assert len(error.errors) == 1
     message = error.errors[0]
     assert "create_s3_buckets at hour 1" in message
-    assert "bucket_name 'dup' (arn:aws:s3:::dup)" in message
+    assert "bucket_name 'dup' (dup)" in message
     assert "already created at hour 0." in message
     assert "pattern" not in message
 
@@ -490,7 +490,7 @@ def test_s3_bucket_name_collides_across_accounts(tmp_path: Path) -> None:
     )
 
     assert len(error.errors) == 1
-    assert "arn:aws:s3:::global-bucket" in error.errors[0]
+    assert "bucket_name 'global-bucket' (global-bucket)" in error.errors[0]
 
 
 @pytest.mark.parametrize(
@@ -694,7 +694,7 @@ def test_start_override_runs_the_collision_check(tmp_path: Path) -> None:
                 {"hour": 0, "action": "create_s3_buckets", "bucket_name": "bypass"},
                 {"hour": 1, "action": "create_s3_buckets", "bucket_name": "bypass"},
             ],
-            r"Resource arn:aws:s3:::bypass already exists",
+            r"Resource bypass already exists",
             id="s3",
         ),
         pytest.param(

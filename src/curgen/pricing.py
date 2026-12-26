@@ -22,9 +22,12 @@ from curgen.data import PRICING_JSON
 from curgen.usage_types import (
     always_short,
     ebs_iops,
+    ebs_operation,
     ebs_throughput,
     ebs_volume,
     ec2_operation,
+    elasticache_operation,
+    elb_operation,
     inter_region_transfer,
     inter_region_transfer_type,
     opensearch_instance,
@@ -32,6 +35,7 @@ from curgen.usage_types import (
     rds_extended_support,
     rds_instance,
     rds_iops,
+    rds_operation,
     rds_storage,
     region_name,
     regional,
@@ -384,17 +388,17 @@ def _ecs_fargate_line_items(
     product_attributes = {"cpu": cpu, "memory": memory, "region": region, "spot": str(spot)}
     return [
         LineItem(
-            usage_type=regional("Fargate-vCPU-Hours:perCPU", region),
-            operation="RunTask",
-            unit="vCPU-Hours",
+            usage_type=always_short("Fargate-vCPU-Hours:perCPU", region),
+            operation="FargateTask",
+            unit="hours",
             quantity=Decimal(str(vcpu)),
             rate=Decimal(str(cpu_rate)),
             product_attributes=product_attributes,
         ),
         LineItem(
-            usage_type=regional("Fargate-GB-Hours", region),
-            operation="RunTask",
-            unit="GB-Hours",
+            usage_type=always_short("Fargate-GB-Hours", region),
+            operation="FargateTask",
+            unit="hours",
             quantity=Decimal(str(memory_gb)),
             rate=Decimal(str(memory_rate)),
             product_attributes=product_attributes,
@@ -1066,7 +1070,7 @@ class PricingLoader:
                 LineItem(
                     usage_type=regional("Lambda-GB-Second", region),
                     operation="Invoke",
-                    unit="GB-Second",
+                    unit="Lambda-GB-Second",
                     quantity=Decimal(str(gb_seconds_per_hour)),
                     rate=Decimal(str(duration_price)),
                     product_attributes=product_attributes,
@@ -1101,7 +1105,7 @@ class PricingLoader:
             LineItem(
                 usage_type=regional("Lambda-GB-Second", region),
                 operation="Invoke",
-                unit="Hrs",
+                unit="Lambda-GB-Second",
                 quantity=Decimal("1"),
                 rate=Decimal(str(base_rate)),
                 product_attributes=product_attributes,
@@ -1294,6 +1298,7 @@ class PricingLoader:
         # Default on-demand request rates (us-east-1, per million request units).
         DEFAULT_READ_REQUEST_PER_MILLION = 0.125
         DEFAULT_WRITE_REQUEST_PER_MILLION = 0.625
+        HOURS_PER_MONTH = Decimal("730")
 
         product_attributes = {
             "region": region,
@@ -1305,13 +1310,15 @@ class PricingLoader:
             storage_hourly_rate = float(
                 self._lookup("dynamodb", region, "storage", "gb_per_hour", default=0.000342)
             )
+            storage_monthly_rate = Decimal(str(storage_hourly_rate)) * HOURS_PER_MONTH
+            storage_quantity = Decimal(str(storage_gb)) / HOURS_PER_MONTH
 
             storage_item = LineItem(
                 usage_type=regional("TimedStorage-ByteHrs", region),
-                operation="CreateTable",
-                unit="GB-Hrs",
-                quantity=Decimal(str(storage_gb)),
-                rate=Decimal(str(storage_hourly_rate)),
+                operation="StandardStorage",
+                unit="GB-Mo",
+                quantity=storage_quantity,
+                rate=storage_monthly_rate,
                 product_attributes=product_attributes,
                 # S3 and CloudWatch Logs share this usage type; DynamoDB is
                 # table storage, not object or log storage.
@@ -1355,7 +1362,7 @@ class PricingLoader:
                 return [
                     LineItem(
                         usage_type=regional("ReadCapacityUnit-Hrs", region),
-                        operation="CreateTable",
+                        operation="CommittedThroughput",
                         unit="ReadCapacityUnit-Hrs",
                         quantity=Decimal(str(rcu)),
                         rate=Decimal(str(rcu_rate)),
@@ -1363,7 +1370,7 @@ class PricingLoader:
                     ),
                     LineItem(
                         usage_type=regional("WriteCapacityUnit-Hrs", region),
-                        operation="CreateTable",
+                        operation="CommittedThroughput",
                         unit="WriteCapacityUnit-Hrs",
                         quantity=Decimal(str(wcu)),
                         rate=Decimal(str(wcu_rate)),
@@ -1406,7 +1413,7 @@ class PricingLoader:
             return [
                 LineItem(
                     usage_type=regional("ReadRequestUnits", region),
-                    operation="CreateTable",
+                    operation="PayPerRequestThroughput",
                     unit="ReadRequestUnits",
                     quantity=Decimal(str(read_requests)),
                     rate=Decimal(str(read_request_rate)) / Decimal("1000000"),
@@ -1414,7 +1421,7 @@ class PricingLoader:
                 ),
                 LineItem(
                     usage_type=regional("WriteRequestUnits", region),
-                    operation="CreateTable",
+                    operation="PayPerRequestThroughput",
                     unit="WriteRequestUnits",
                     quantity=Decimal(str(write_requests)),
                     rate=Decimal(str(write_request_rate)) / Decimal("1000000"),
@@ -1440,7 +1447,7 @@ class PricingLoader:
             return [
                 LineItem(
                     usage_type=regional("ReadCapacityUnit-Hrs", region),
-                    operation="CreateTable",
+                    operation="CommittedThroughput",
                     unit="ReadCapacityUnit-Hrs",
                     quantity=Decimal(str(read_capacity_units or 5)),
                     rate=Decimal("0.00013"),
@@ -1448,7 +1455,7 @@ class PricingLoader:
                 ),
                 LineItem(
                     usage_type=regional("WriteCapacityUnit-Hrs", region),
-                    operation="CreateTable",
+                    operation="CommittedThroughput",
                     unit="WriteCapacityUnit-Hrs",
                     quantity=Decimal(str(write_capacity_units or 5)),
                     rate=Decimal("0.00065"),
@@ -1456,10 +1463,10 @@ class PricingLoader:
                 ),
                 LineItem(
                     usage_type=regional("TimedStorage-ByteHrs", region),
-                    operation="CreateTable",
-                    unit="GB-Hrs",
-                    quantity=Decimal(str(storage_gb)),
-                    rate=Decimal("0.000342"),
+                    operation="StandardStorage",
+                    unit="GB-Mo",
+                    quantity=Decimal(str(storage_gb)) / HOURS_PER_MONTH,
+                    rate=Decimal("0.000342") * HOURS_PER_MONTH,
                     product_attributes=product_attributes,
                     meter="Storage",
                 ),
@@ -1592,7 +1599,7 @@ class PricingLoader:
                 [
                     LineItem(
                         usage_type=ebs_volume(volume_type, region),
-                        operation="CreateVolume",
+                        operation=ebs_operation(volume_type),
                         unit="GB-Mo",
                         quantity=Decimal(str(size_gb)) / HOURS_PER_MONTH,
                         rate=Decimal(str(gb_month_price)),
@@ -1600,7 +1607,7 @@ class PricingLoader:
                     ),
                     LineItem(
                         usage_type=ebs_iops(volume_type, region),
-                        operation="CreateVolume",
+                        operation=ebs_operation(volume_type),
                         unit="IOPS-Mo",
                         quantity=Decimal(str(effective_iops)) / HOURS_PER_MONTH,
                         rate=Decimal(str(iops_monthly_rate)),
@@ -1608,7 +1615,7 @@ class PricingLoader:
                     ),
                     LineItem(
                         usage_type=ebs_throughput(volume_type, region),
-                        operation="CreateVolume",
+                        operation=ebs_operation(volume_type),
                         unit="GiBps-mo",
                         quantity=Decimal(str(effective_throughput))
                         / Decimal("1024")
@@ -1639,7 +1646,7 @@ class PricingLoader:
                 [
                     LineItem(
                         usage_type=ebs_volume(volume_type, region),
-                        operation="CreateVolume",
+                        operation=ebs_operation(volume_type),
                         unit="GB-Mo",
                         quantity=Decimal(str(size_gb)) / HOURS_PER_MONTH,
                         rate=Decimal(str(default_gb_month_price)),
@@ -1647,7 +1654,7 @@ class PricingLoader:
                     ),
                     LineItem(
                         usage_type=ebs_iops(volume_type, region),
-                        operation="CreateVolume",
+                        operation=ebs_operation(volume_type),
                         unit="IOPS-Mo",
                         quantity=Decimal("0"),
                         rate=Decimal("0"),
@@ -1655,7 +1662,7 @@ class PricingLoader:
                     ),
                     LineItem(
                         usage_type=ebs_throughput(volume_type, region),
-                        operation="CreateVolume",
+                        operation=ebs_operation(volume_type),
                         unit="GiBps-mo",
                         quantity=Decimal("0"),
                         rate=Decimal("0"),
@@ -1706,8 +1713,8 @@ class PricingLoader:
     }
     _LCU_USAGE_TYPES: dict[str, str] = {
         "application": "LCUUsage",
-        "network": "NLCUUsage",
-        "gateway": "GLCUUsage",
+        "network": "LCUUsage",
+        "gateway": "LCUUsage",
     }
 
     def _price_elb_uncached(
@@ -1762,7 +1769,7 @@ class PricingLoader:
         return [
             LineItem(
                 usage_type=regional("LoadBalancerUsage", region),
-                operation="CreateLoadBalancer",
+                operation=elb_operation(lb_type),
                 unit="Hrs",
                 quantity=Decimal("1"),
                 rate=Decimal(str(price)),
@@ -1770,7 +1777,7 @@ class PricingLoader:
             ),
             LineItem(
                 usage_type=regional(lcu_usage_type, region),
-                operation="CreateLoadBalancer",
+                operation=elb_operation(lb_type),
                 unit="LCU-Hrs",
                 quantity=Decimal(str(lcu_hours)),
                 rate=Decimal(str(lcu_price)),
@@ -1808,7 +1815,8 @@ class PricingLoader:
 
         The standard cluster hour always bills. With ``extended_support``, AWS
         adds a separate ``AmazonEKS-Hours:extendedSupport`` surcharge line on
-        top of it.
+        top of it, both prefixed with the region code including ``USE1`` in
+        us-east-1.
         """
         DEFAULT_CLUSTER_PRICE = 0.10
 
@@ -1829,9 +1837,10 @@ class PricingLoader:
             price = DEFAULT_CLUSTER_PRICE
 
         items = _single_line_item(
-            usage_type=regional("AmazonEKS-Hours:perCluster", region),
-            operation="CreateCluster",
+            usage_type=always_short("AmazonEKS-Hours:perCluster", region),
+            operation="CreateOperation",
             price=price,
+            unit="Hours",
             product_attributes={"region": region},
         )
 
@@ -1862,9 +1871,9 @@ class PricingLoader:
                 )
             items.append(
                 LineItem(
-                    usage_type=regional("AmazonEKS-Hours:extendedSupport", region),
+                    usage_type=always_short("AmazonEKS-Hours:extendedSupport", region),
                     operation="ExtendedSupport",
-                    unit="Hrs",
+                    unit="Hours",
                     quantity=Decimal("1"),
                     rate=Decimal(str(extended_price)),
                     product_attributes={"region": region},
@@ -2259,7 +2268,7 @@ class PricingLoader:
             items = [
                 LineItem(
                     usage_type=opensearch_instance(instance_type, region),
-                    operation="CreateDomain",
+                    operation="ESDomain",
                     unit="Hrs",
                     quantity=Decimal(instance_count),
                     rate=Decimal(str(instance_price)),
@@ -2267,7 +2276,7 @@ class PricingLoader:
                 ),
                 LineItem(
                     usage_type=opensearch_storage(ebs_volume_type, region),
-                    operation="CreateDomain",
+                    operation="ESDomain",
                     unit="GB-Mo",
                     quantity=Decimal(total_storage_gb) / HOURS_PER_MONTH,
                     rate=Decimal(str(storage_monthly_rate)),
@@ -2304,7 +2313,7 @@ class PricingLoader:
             return [
                 LineItem(
                     usage_type=opensearch_instance(instance_type, region),
-                    operation="CreateDomain",
+                    operation="ESDomain",
                     unit="Hrs",
                     quantity=Decimal(instance_count),
                     rate=Decimal(str(DEFAULT_INSTANCE_PRICE)),
@@ -2312,7 +2321,7 @@ class PricingLoader:
                 ),
                 LineItem(
                     usage_type=opensearch_storage(ebs_volume_type, region),
-                    operation="CreateDomain",
+                    operation="ESDomain",
                     unit="GB-Mo",
                     quantity=Decimal(total_storage_gb) / HOURS_PER_MONTH,
                     rate=Decimal("0.122"),
@@ -2334,7 +2343,7 @@ class PricingLoader:
         return [
             LineItem(
                 usage_type=opensearch_instance(master_type, region),
-                operation="CreateDomain",
+                operation="ESDomain",
                 unit="Hrs",
                 quantity=Decimal(count),
                 rate=Decimal(str(rate)),
@@ -2462,7 +2471,7 @@ class PricingLoader:
         return [
             LineItem(
                 usage_type=regional(f"NodeUsage:{node_type}", region),
-                operation="CreateCacheCluster",
+                operation=elasticache_operation(engine),
                 unit="Hrs",
                 quantity=Decimal(num_nodes),
                 rate=Decimal(str(per_node_price)),
@@ -2584,7 +2593,7 @@ class PricingLoader:
         return [
             LineItem(
                 usage_type=regional(f"Node:{node_type}", region),
-                operation="CreateCluster",
+                operation="RunComputeNode:0001",
                 unit="Hrs",
                 quantity=Decimal(number_of_nodes),
                 rate=Decimal(str(per_node_price)),
@@ -2878,7 +2887,7 @@ class PricingLoader:
             items: list[LineItem] = [
                 LineItem(
                     usage_type=regional(rds_instance(db_instance_class, multi_az=multi_az), region),
-                    operation="CreateDBInstance",
+                    operation=rds_operation(engine),
                     unit="Hrs",
                     quantity=Decimal("1"),
                     rate=Decimal(str(instance_price)),
@@ -2905,7 +2914,7 @@ class PricingLoader:
                 ),
                 LineItem(
                     usage_type=regional("RDS:ChargedBackupUsage", region),
-                    operation="CreateDBInstance",
+                    operation="Not Applicable",
                     unit="GB-Mo",
                     quantity=Decimal(str(backup_storage_gb)) / HOURS_PER_MONTH,
                     rate=Decimal(str(backup_monthly_rate)),
@@ -2984,7 +2993,7 @@ class PricingLoader:
         fallback_items = [
             LineItem(
                 usage_type=regional(rds_instance(db_instance_class, multi_az=multi_az), region),
-                operation="CreateDBInstance",
+                operation=rds_operation(engine),
                 unit="Hrs",
                 quantity=Decimal("1"),
                 rate=Decimal(str(default_instance_price)),
@@ -3011,7 +3020,7 @@ class PricingLoader:
             ),
             LineItem(
                 usage_type=regional("RDS:ChargedBackupUsage", region),
-                operation="CreateDBInstance",
+                operation="Not Applicable",
                 unit="GB-Mo",
                 quantity=Decimal("0"),
                 rate=Decimal("0.095"),
@@ -4507,9 +4516,9 @@ class PricingLoader:
                 LineItem(
                     usage_type=region_name("KMS-Keys", region),
                     operation="GenerateDataKey",
-                    unit="Hrs",
-                    quantity=Decimal(1),
-                    rate=Decimal(str(key_hourly_cost)),
+                    unit="Keys",
+                    quantity=Decimal("1") / Decimal("730"),
+                    rate=Decimal(str(key_per_month)),
                     product_attributes={"region": region, "key_spec": key_spec},
                 ),
                 LineItem(
@@ -4556,9 +4565,9 @@ class PricingLoader:
             LineItem(
                 usage_type=region_name("KMS-Keys", region),
                 operation="GenerateDataKey",
-                unit="Hrs",
-                quantity=Decimal(1),
-                rate=Decimal(str(key_hourly_cost)),
+                unit="Keys",
+                quantity=Decimal("1") / Decimal("730"),
+                rate=Decimal(str(DEFAULT_KEY_PER_MONTH)),
                 product_attributes={"region": region, "key_spec": key_spec},
             ),
             LineItem(
@@ -4667,7 +4676,7 @@ class PricingLoader:
                 return [
                     LineItem(
                         usage_type=always_short("ApiGatewayMessage", region),
-                        operation="ApiGatewayRequest",
+                        operation="ApiGatewayWebSocket",
                         unit="Requests",
                         quantity=Decimal(monthly_requests) / Decimal("730"),
                         rate=Decimal(str(messages_per_million)) / Decimal("1000000"),
@@ -4682,7 +4691,7 @@ class PricingLoader:
                     ),
                     LineItem(
                         usage_type=always_short("ApiGatewayMinute", region),
-                        operation="ApiGatewayRequest",
+                        operation="ApiGatewayWebSocket",
                         unit="Minutes",
                         quantity=(Decimal(monthly_requests) * Decimal("0.1")) / Decimal("730"),
                         rate=Decimal(str(connection_minutes_per_million)) / Decimal("1000000"),
@@ -4714,7 +4723,7 @@ class PricingLoader:
                         "ApiGatewayHttpRequest" if api_type == "HTTP" else "ApiGatewayRequest",
                         region,
                     ),
-                    operation="ApiGatewayRequest",
+                    operation=("ApiGatewayHttpApi" if api_type == "HTTP" else "ApiGatewayRequest"),
                     unit="Requests",
                     quantity=Decimal(monthly_requests) / Decimal("730"),
                     rate=Decimal(str(price_per_million)) / Decimal("1000000"),
@@ -4767,7 +4776,10 @@ class PricingLoader:
         return [
             LineItem(
                 usage_type=usage_type,
-                operation="ApiGatewayRequest",
+                operation={
+                    "HTTP": "ApiGatewayHttpApi",
+                    "WEBSOCKET": "ApiGatewayWebSocket",
+                }.get(api_type, "ApiGatewayRequest"),
                 unit="Requests",
                 quantity=Decimal(monthly_requests) / Decimal("730"),
                 rate=Decimal(str(price_per_million)) / Decimal("1000000"),
@@ -4865,15 +4877,15 @@ class PricingLoader:
                 LineItem(
                     usage_type=always_short("AWSSecretsManager-Secrets", region),
                     operation="GetSecretValue",
-                    unit="Hrs",
-                    quantity=Decimal(1),
-                    rate=Decimal(str(secret_cost)),
+                    unit="Secrets",
+                    quantity=Decimal("1") / Decimal("730"),
+                    rate=Decimal(str(secret_per_month)),
                     product_attributes={"region": region},
                 ),
                 LineItem(
                     usage_type=always_short("AWSSecretsManagerAPIRequest", region),
                     operation="GetSecretValue",
-                    unit="Requests",
+                    unit="API Requests",
                     quantity=Decimal(monthly_api_calls) / Decimal("730"),
                     rate=Decimal(str(api_calls_per_10000)) / Decimal("10000"),
                     product_attributes={"region": region},
@@ -4901,15 +4913,15 @@ class PricingLoader:
             LineItem(
                 usage_type=always_short("AWSSecretsManager-Secrets", region),
                 operation="GetSecretValue",
-                unit="Hrs",
-                quantity=Decimal(1),
-                rate=Decimal(str(secret_cost)),
+                unit="Secrets",
+                quantity=Decimal("1") / Decimal("730"),
+                rate=Decimal(str(DEFAULT_SECRET_PER_MONTH)),
                 product_attributes={"region": region},
             ),
             LineItem(
                 usage_type=always_short("AWSSecretsManagerAPIRequest", region),
                 operation="GetSecretValue",
-                unit="Requests",
+                unit="API Requests",
                 quantity=Decimal(monthly_api_calls) / Decimal("730"),
                 rate=Decimal(str(DEFAULT_API_CALLS_PER_10000)) / Decimal("10000"),
                 product_attributes={"region": region},

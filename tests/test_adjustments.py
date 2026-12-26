@@ -24,6 +24,7 @@ depends on:
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -828,18 +829,18 @@ class TestCUR2:
             ("2024-02-01T00:00:00", "2024-02-03T06:00:00"),
         ]
 
-    def test_identity_ids_stay_unique_across_the_run(self, shipped_run: Path) -> None:
+    def test_identity_pairs_stay_unique_per_billing_period(self, shipped_run: Path) -> None:
         rows = _cur(
             shipped_run,
-            "SELECT BILLING_PERIOD, identity_line_item_id FROM cur "
-            "ORDER BY BILLING_PERIOD, identity_line_item_id",
+            "SELECT BILLING_PERIOD, identity_line_item_id, identity_time_interval FROM cur",
         )
-        by_period: dict[str, list[str]] = {}
-        for period, line_id in rows:
-            by_period.setdefault(period, []).append(line_id)
+        by_period: dict[str, list[tuple[str, str]]] = {}
+        for period, line_id, interval in rows:
+            assert re.fullmatch(r"[a-z2-7]{52}", line_id)
+            by_period.setdefault(period, []).append((line_id, interval))
         assert set(by_period) >= {"2024-01", "2024-02"}
-        for period, ids in by_period.items():
-            assert ids == [f"{period}-{ordinal:09d}" for ordinal in range(1, len(ids) + 1)]
+        for period, pairs in by_period.items():
+            assert len(set(pairs)) == len(pairs), period
 
     def test_a_credit_uses_up_its_balance_and_stops(self, shipped_run: Path) -> None:
         ((prod_credit,),) = _cur(
@@ -853,7 +854,7 @@ class TestCUR2:
         rows = _cur(
             shipped_run,
             "SELECT DISTINCT line_item_legal_entity, bill_billing_entity, "
-            "product['product_name'], product['servicecode'] = line_item_product_code "
+            "product['product_name'], product_servicecode = line_item_product_code "
             "FROM cur WHERE line_item_tax_type = 'VAT'",
         )
         assert rows == [

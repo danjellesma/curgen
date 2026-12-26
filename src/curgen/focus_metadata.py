@@ -79,7 +79,7 @@ FOCUS_SERVICE_INFO: dict[str, FocusServiceInfo] = {
     # Security / Secret Management alongside Secrets Manager. The alternative,
     # "Other (Security)", would erase the fact that KMS is key material at
     # rest; "Secret Management" is the closest semantic match.
-    "AWSKMS": FocusServiceInfo("AWS Key Management Service", "Security", "Secret Management"),
+    "awskms": FocusServiceInfo("AWS Key Management Service", "Security", "Secret Management"),
     "AmazonApiGateway": FocusServiceInfo("Amazon API Gateway", "Integration", "API Management"),
     "AWSSecretsManager": FocusServiceInfo("AWS Secrets Manager", "Security", "Secret Management"),
     "AmazonBedrock": FocusServiceInfo("Amazon Bedrock", "AI and Machine Learning", "Generative AI"),
@@ -216,22 +216,28 @@ def focus_availability_zone(
 #: AWS CUR usage-type unit spelling -> FOCUS v1.4 Unit Format. Every
 #: ``unit=`` spelling in ``src/curgen/pricing.py`` must appear here.
 FOCUS_UNIT_MAP: dict[str, str] = {
+    "API Requests": "Requests",
     "GB": "GB",
     "GB-Hours": "GB-Hours",
     "GB-Hrs": "GB-Hours",
     "GB-Mo": "GB-Months",
     "GB-Second": "GB-Seconds",
     "Hrs": "Hours",
+    "Hours": "Hours",
     "IOPS-Mo": "IOPS-Months",
+    "Keys": "Keys",
+    "Lambda-GB-Second": "GB-Seconds",
     "LCU-Hrs": "LCU-Hours",
     "GiBps-mo": "GiBps-Months",
     "Minutes": "Minutes",
     "ReadCapacityUnit-Hrs": "ReadCapacityUnit-Hours",
     "ReadRequestUnits": "ReadRequestUnits",
     "Requests": "Requests",
+    "Secrets": "Secrets",
     "Tokens": "Tokens",
     "WriteCapacityUnit-Hrs": "WriteCapacityUnit-Hours",
     "WriteRequestUnits": "WriteRequestUnits",
+    "hours": "Hours",
     "vCPU-Hours": "vCPU-Hours",
 }
 

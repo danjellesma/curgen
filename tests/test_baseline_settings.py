@@ -244,7 +244,7 @@ def test_baseline_s3_bucket_name_is_used_as_given(tmp_path: Path) -> None:
     )
     (bucket,) = run.director.world.get_all_resources()
     assert bucket.bucket_name == "custom-bucket"
-    assert bucket.id == "arn:aws:s3:::custom-bucket"
+    assert bucket.id == "custom-bucket"
 
 
 # --------------------------------------------------------------------------- DynamoDB
@@ -290,9 +290,9 @@ def test_baseline_dynamodb_storage_gb_alias_bills_storage(tmp_path: Path) -> Non
         assert float(write["line_item_unblended_cost"]) == pytest.approx(write_cost)
 
         storage = _single_row(run, table.id, hour, "TimedStorage-ByteHrs")
-        assert float(storage["line_item_usage_amount"]) == 25.5
+        assert float(storage["line_item_usage_amount"]) == pytest.approx(25.5 / HOURS_PER_MONTH)
         assert float(storage["line_item_unblended_rate"]) == pytest.approx(
-            rate["storage"]["gb_per_hour"]
+            rate["storage"]["gb_per_hour"] * HOURS_PER_MONTH
         )
         assert float(storage["line_item_unblended_cost"]) == pytest.approx(storage_cost)
         assert _resource_hour_cost(run, table.id, hour) == pytest.approx(

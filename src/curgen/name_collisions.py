@@ -280,9 +280,7 @@ def _zone_is_valid(zone: str | None, region: str) -> bool:
 
 
 def _s3_bucket_id(bucket_name: str) -> str:
-    from curgen.director.services.s3 import S3DirectorMixin
-
-    return object.__new__(S3DirectorMixin)._generate_s3_bucket_arn(bucket_name)
+    return bucket_name
 
 
 def _sqs_queue_id(queue_name: str, account_id: str, region: str) -> str:

@@ -36,8 +36,8 @@ def test_fargate_bills_vcpu_and_memory(
     assert_line_items(
         loader.price_ecs_fargate(cpu, memory),
         [
-            ("Fargate-vCPU-Hours:perCPU", "vCPU-Hours", vcpus, rate["cpu_per_vcpu_hour"]),
-            ("Fargate-GB-Hours", "GB-Hours", gigabytes, rate["memory_per_gb_hour"]),
+            ("USE1-Fargate-vCPU-Hours:perCPU", "hours", vcpus, rate["cpu_per_vcpu_hour"]),
+            ("USE1-Fargate-GB-Hours", "hours", gigabytes, rate["memory_per_gb_hour"]),
         ],
     )
 

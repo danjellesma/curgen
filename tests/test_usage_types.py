@@ -16,7 +16,12 @@ from curgen.usage_types import (
     REGION_PREFIX,
     S3_STORAGE_USAGE,
     always_short,
+    ebs_operation,
+    elasticache_operation,
+    elb_operation,
     rds_extended_support,
+    rds_instance_class,
+    rds_operation,
     region_name,
     regional,
 )
@@ -108,6 +113,122 @@ def test_eks_nodegroup_bills_as_ec2_box_usage() -> None:
     assert items[0].operation == "RunInstances"
 
 
+def test_rds_class_spelling_shortens_xlarge_except_the_kept_families() -> None:
+    """AWS spells db.r6g.2xlarge as db.r6g.2xl but keeps legacy families in full."""
+    assert rds_instance_class("db.r6g.2xlarge") == "db.r6g.2xl"
+    assert rds_instance_class("db.m5.24xlarge") == "db.m5.24xl"
+    assert rds_instance_class("db.t3.xlarge") == "db.t3.xl"
+    assert rds_instance_class("db.m4.4xlarge") == "db.m4.4xlarge"
+    assert rds_instance_class("db.r4.xlarge") == "db.r4.xlarge"
+    assert rds_instance_class("db.t4g.xlarge") == "db.t4g.xlarge"
+    assert rds_instance_class("db.x2g.xlarge") == "db.x2g.xlarge"
+    assert rds_instance_class("db.x1e.xlarge") == "db.x1e.xlarge"
+    assert rds_instance_class("db.x1e.2xlarge") == "db.x1e.2xl"
+
+
+def test_rds_operations_are_keyed_by_engine() -> None:
+    """RDS instance hours carry the engine's CreateDBInstance operation code."""
+    assert rds_operation("mysql") == "CreateDBInstance:0002"
+    assert rds_operation("postgres") == "CreateDBInstance:0014"
+    assert rds_operation("mariadb") == "CreateDBInstance:0018"
+    assert rds_operation("sqlserver-ee") == "CreateDBInstance:0015"
+    assert rds_operation("oracle-ee") == "CreateDBInstance:0005"
+    assert rds_operation("aurora-mysql") == "CreateDBInstance:0016"
+    assert rds_operation("aurora-postgresql") == "CreateDBInstance:0021"
+    assert rds_operation("unknown") == "CreateDBInstance"
+
+
+def test_operation_helpers_match_the_aws_offer() -> None:
+    """ElastiCache, EBS and ELB operations follow AWS's published names."""
+    assert elasticache_operation("memcached") == "CreateCacheCluster:0001"
+    assert elasticache_operation("redis") == "CreateCacheCluster:0002"
+    assert elasticache_operation("valkey") == "CreateCacheCluster:Valkey"
+    assert ebs_operation("gp2") == "CreateVolume-Gp2"
+    assert ebs_operation("gp3") == "CreateVolume-Gp3"
+    assert ebs_operation("io1") == "CreateVolume-Io1"
+    assert ebs_operation("io2") == "CreateVolume-Io2"
+    assert ebs_operation("st1") == "CreateVolume-St1"
+    assert ebs_operation("sc1") == "CreateVolume-Sc1"
+    assert ebs_operation("standard") == "CreateVolume"
+    assert elb_operation("application") == "LoadBalancing:Application"
+    assert elb_operation("network") == "LoadBalancing:Network"
+    assert elb_operation("gateway") == "LoadBalancing:Gateway"
+    assert elb_operation("classic") == "LoadBalancing"
+
+
+def test_eks_and_fargate_usage_types_prefix_us_east_1() -> None:
+    """The us-east-1 price list spells EKS and Fargate usage types with USE1-."""
+    loader = PricingLoader()
+    assert [item.usage_type for item in loader.price_eks_cluster()] == [
+        "USE1-AmazonEKS-Hours:perCluster"
+    ]
+    assert [item.usage_type for item in loader.price_ecs_fargate("256", "512")] == [
+        "USE1-Fargate-vCPU-Hours:perCPU",
+        "USE1-Fargate-GB-Hours",
+    ]
+
+
+def test_rds_usage_types_and_operations() -> None:
+    """RDS usage types shorten xlarge and instance hours carry the engine operation."""
+    loader = PricingLoader()
+    items = loader.price_rds("postgres", "db.r6g.2xlarge", 100, "gp3", iops=3000)
+    by_type = {item.usage_type.removeprefix("USE1-"): item for item in items}
+    instance = by_type["InstanceUsage:db.r6g.2xl"]
+    assert instance.operation == "CreateDBInstance:0014"
+    assert by_type["RDS:GP3-Storage"].operation == "CreateDBInstance"
+    assert by_type["RDS:GP3-PIOPS"].operation == "CreateDBInstance"
+    assert by_type["RDS:ChargedBackupUsage"].operation == "Not Applicable"
+
+
+def test_dynamodb_operations_and_storage_unit() -> None:
+    """DynamoDB capacities, requests and storage carry distinct operations."""
+    loader = PricingLoader()
+    provisioned = loader.price_dynamodb("PROVISIONED", 10, 20, 20.0)
+    assert [item.operation for item in provisioned] == [
+        "CommittedThroughput",
+        "CommittedThroughput",
+        "StandardStorage",
+    ]
+    assert provisioned[2].unit == "GB-Mo"
+    on_demand = loader.price_dynamodb("PAY_PER_REQUEST", 10, 20, 20.0)
+    assert [item.operation for item in on_demand] == [
+        "PayPerRequestThroughput",
+        "PayPerRequestThroughput",
+        "StandardStorage",
+    ]
+
+
+def test_elb_and_ebs_operations() -> None:
+    assert [item.operation for item in PricingLoader().price_elb("network", lcu_hours=1)] == [
+        "LoadBalancing:Network",
+        "LoadBalancing:Network",
+    ]
+    assert [item.operation for item in PricingLoader().price_elb("gateway", lcu_hours=1)] == [
+        "LoadBalancing:Gateway",
+        "LoadBalancing:Gateway",
+    ]
+    ebs = PricingLoader().price_ebs("gp3", 100, iops=5000, throughput=200)
+    assert {item.operation for item in ebs} == {"CreateVolume-Gp3"}
+
+
+def test_apigateway_http_operation_is_the_http_api_spelling() -> None:
+    loader = PricingLoader()
+    http = loader.price_apigateway("HTTP", 1_000_000)
+    rest = loader.price_apigateway("REST", 1_000_000)
+    assert http[0].operation == "ApiGatewayHttpApi"
+    assert rest[0].operation == "ApiGatewayRequest"
+
+
+def test_opensearch_redshift_elasticache_operations() -> None:
+    loader = PricingLoader()
+    opensearch = loader.price_opensearch("m5.large.search", 1, 20)
+    assert {item.operation for item in opensearch} == {"ESDomain"}
+    redshift = loader.price_redshift("ra3.4xlarge", 1)
+    assert redshift[0].operation == "RunComputeNode:0001"
+    elasticache = loader.price_elasticache("cache.m5.large", "redis", 1)
+    assert elasticache[0].operation == "CreateCacheCluster:0002"
+
+
 def test_eks_nodegroup_interval_metadata_is_an_ec2_product() -> None:
     """The interval's product code follows the usage type: AmazonEC2, not AmazonEKS."""
     interval = BillingInterval(
@@ -179,9 +300,9 @@ def test_opensearch_uses_instance_and_gp_storage_usage_types() -> None:
         dedicated_master_count=3,
     )
     assert [item.usage_type for item in items] == [
-        "EU-ESInstance:m5.large.search",
+        "EU-ESInstance:m5.large",
         "EU-ES:GP2-Storage",
-        "EU-ESInstance:r5.large.search",
+        "EU-ESInstance:r5.large",
     ]
 
 
@@ -196,7 +317,7 @@ def test_opensearch_masters_of_the_data_node_type_fold_into_one_line() -> None:
         dedicated_master_type="m5.large.search",
         dedicated_master_count=3,
     )
-    assert [item.usage_type for item in items] == ["ESInstance:m5.large.search", "ES:GP3-Storage"]
+    assert [item.usage_type for item in items] == ["ESInstance:m5.large", "ES:GP3-Storage"]
     assert items[0].quantity == 5
 
 
