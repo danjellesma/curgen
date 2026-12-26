@@ -55,7 +55,10 @@ def test_region_validator_rejects_an_unknown_prefix() -> None:
 
 def test_every_schema_service_was_exported_not_carried_over(artifact: dict[str, Any]) -> None:
     schema = json.loads(PRICING_PATH.with_name("aws_pricing.schema.json").read_text())
-    assert set(artifact["services"]) == set(schema["properties"]["services"]["properties"])
+    declared = schema["properties"]["services"]["properties"]
+    planned = {service for service, node in declared.items() if node.get("x-planned")}
+    # A planned service is asked for before its first delivery, so it may be absent.
+    assert set(artifact["services"]) | planned == set(declared)
     provenance = artifact["provenance"]
     assert set(provenance["exported_services"]) == set(artifact["services"])
     assert provenance["preserved_services"] == []
