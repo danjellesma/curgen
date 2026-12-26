@@ -91,7 +91,7 @@ class S3DirectorMixin(DirectorCoreMixin):
             data_transfer_gb: Estimated monthly data transfer out to the internet in GB.
 
         Returns:
-            The resource ID (bucket ARN) of the newly created bucket.
+            The resource ID (bucket name) of the newly created bucket.
         """
         from curgen.models import (
             S3StateTransition,
@@ -106,7 +106,7 @@ class S3DirectorMixin(DirectorCoreMixin):
         storage_bytes = int(storage_gb * 1_073_741_824) if storage_gb is not None else 0
 
         resource = S3BucketResource(
-            id=bucket_arn,
+            id=bucket_name,
             resource_type="s3",
             account_id=account_id,
             region=region,
@@ -179,7 +179,7 @@ class S3DirectorMixin(DirectorCoreMixin):
         we allow deletion regardless of object count).
 
         Args:
-            resource_id: The ID (ARN) of the bucket to delete.
+            resource_id: The ID (bucket name) of the bucket to delete.
 
         Returns:
             True if deletion was initiated, False otherwise.
@@ -258,7 +258,7 @@ class S3DirectorMixin(DirectorCoreMixin):
         Simulates storage growth or changes to an S3 bucket.
 
         Args:
-            resource_id: The ID (ARN) of the bucket to update.
+            resource_id: The ID (bucket name) of the bucket to update.
             storage_bytes: New total storage in bytes (optional).
             object_count: New object count (optional).
             storage_class: New default storage class (optional).

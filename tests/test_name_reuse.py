@@ -125,8 +125,8 @@ _TYPES = [
         "s3_buckets",
         {"bucket_name": "again"},
         ({"storage_gb": 1000}, {"storage_gb": 5000, "storage_class": "STANDARD_IA"}),
-        "arn:aws:s3:::again",
         "again",
+        None,
         id="s3",
     ),
     pytest.param(
@@ -298,14 +298,12 @@ def test_recurring_pattern_reuses_one_name_every_day(
     )
 
     per_day: dict[int, float] = defaultdict(float)
-    for row in output.cur_rows("arn:aws:s3:::nightly"):
+    for row in output.cur_rows("nightly"):
         per_day[_hour(row["line_item_usage_start_date"]) // 24] += row["line_item_unblended_cost"]
     assert sorted(per_day) == list(range(11))
     assert list(per_day.values()) == pytest.approx([per_day[0]] * 11)
     assert per_day[0] > 0
-    terminated = [
-        e for e in output.events("arn:aws:s3:::nightly") if e["new_state"] == "terminated"
-    ]
+    terminated = [e for e in output.events("nightly") if e["new_state"] == "terminated"]
     assert len(terminated) == 11
 
 
@@ -319,8 +317,8 @@ def test_two_lifetimes_on_one_day_share_a_daily_row(run: Callable[..., _Output])
             {"hour": 6, **create},
         ]
     )
-    hourly = run(config, name="hourly").cur_rows("arn:aws:s3:::again")
-    daily = run(config, "--cur-granularity=daily", name="daily").cur_rows("arn:aws:s3:::again")
+    hourly = run(config, name="hourly").cur_rows("again")
+    daily = run(config, "--cur-granularity=daily", name="daily").cur_rows("again")
 
     assert len(daily) == 1
     assert daily[0]["line_item_unblended_cost"] == pytest.approx(
@@ -359,7 +357,7 @@ def test_baseline_bucket_name_is_reused_in_another_account(run: Callable[..., _O
             row["line_item_usage_account_id"],
             row["product_region_code"],
         )
-        for row in output.cur_rows("arn:aws:s3:::shared")
+        for row in output.cur_rows("shared")
     }
     assert {accounts[0], accounts[1]} == {(ACCOUNT_A, "us-east-1")}
     assert {accounts[hour] for hour in range(4, END)} == {(ACCOUNT_B, "us-west-2")}
@@ -393,10 +391,10 @@ def test_anomaly_reuses_a_name_and_owns_only_its_own_lifetime(
     entries = document["anomalies"] if isinstance(document, dict) else document
     observed = entries[0]["observed"]
     assert observed["status"] == "fired"
-    assert observed["resource_ids"] == ["arn:aws:s3:::again"]
+    assert observed["resource_ids"] == ["again"]
     hour_cost = sum(
         row["line_item_unblended_cost"]
-        for row in output.cur_rows("arn:aws:s3:::again")
+        for row in output.cur_rows("again")
         if _hour(row["line_item_usage_start_date"]) == 29
     )
     assert observed["cost_delta_per_hour"] == pytest.approx(hour_cost)
@@ -427,7 +425,7 @@ def test_anomaly_reusing_its_own_name_lists_the_id_once(run: Callable[..., _Outp
 
     document = json.loads((output.root / "ground_truth/anomalies.json").read_text())
     entries = document["anomalies"] if isinstance(document, dict) else document
-    assert entries[0]["observed"]["resource_ids"] == ["arn:aws:s3:::again"]
+    assert entries[0]["observed"]["resource_ids"] == ["again"]
 
 
 def test_savings_plan_covers_each_lifetime_with_its_own_usage(
@@ -541,9 +539,9 @@ def test_tag_truth_describes_each_lifetime(run: Callable[..., _Output]) -> None:
     document = json.loads((output.root / "ground_truth/tag_truth.json").read_text())
     entries = [r for r in document["resources"] if r["resource_type"] == "s3"]
     assert [(e["resource_id"], e["canonical_tags"].get("owner")) for e in entries] == [
-        ("arn:aws:s3:::again", "first"),
-        ("arn:aws:s3:::again", "second"),
-        ("arn:aws:s3:::again-not", None),
+        ("again", "first"),
+        ("again", "second"),
+        ("again-not", None),
     ]
     assert [e.get("created_at") for e in entries] == [
         (START + timedelta(hours=CREATE_1)).isoformat().replace("+00:00", "Z"),
@@ -587,7 +585,7 @@ def test_delete_that_missed_the_resource_stops_the_run_with_a_clear_error(
 
     error = capsys.readouterr().err
     assert "scripted event at hour 2 (action=create_s3_buckets)" in error
-    assert "arn:aws:s3:::again already exists (state: active)" in error
+    assert "again already exists (state: active)" in error
     assert "Traceback" not in error
 
 
@@ -695,15 +693,14 @@ def test_direct_callers_can_reuse_other_name_based_ids(
 
 
 def _bucket(state: ResourceState = ResourceState.ACTIVE) -> S3BucketResource:
-    arn = "arn:aws:s3:::again"
     return S3BucketResource(
-        id=arn,
+        id="again",
         account_id=ACCOUNT_A,
         region="us-east-1",
         state=state,
         created_at=START,
         bucket_name="again",
-        bucket_arn=arn,
+        bucket_arn="arn:aws:s3:::again",
     )
 
 

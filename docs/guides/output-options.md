@@ -57,7 +57,8 @@ What you get in CUR 2.0, per host hour:
   service's tasks already bill as their own rows, so they are not split.
 
 Every split row is an `AmazonEKS` or `AmazonECS` `Usage` line item with all cost and rate columns
-zero, and the eleven `split_line_item_*` columns filled in: the parent resource, the reserved,
+zero, operation `EKSPod-EC2` (EKS pod) or `ECSTask-EC2` (ECS task), and the eleven
+`split_line_item_*` columns filled in: the parent resource, the reserved,
 actual and split usage, the split ratio, and the split and unused cost for the unblended, net and
 public on-demand bases. `Σ(split_cost + unused_cost)` for one host hour equals that host hour's
 **amortized (effective) cost** — what its own rows bill, so a Reserved Instance or Savings Plan

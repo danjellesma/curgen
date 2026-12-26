@@ -44,7 +44,7 @@ def test_keys_bill_a_monthly_charge_and_their_requests(
     assert_line_items(
         loader.price_kms(key_spec, monthly_requests=730_000),
         [
-            ("us-east-1-KMS-Keys", "Hrs", 1, rate["key_per_month"] / 730),
+            ("us-east-1-KMS-Keys", "Keys", 1 / 730, rate["key_per_month"]),
             (usage_type, "Requests", 1_000, rate[rate_key] / 10_000),
         ],
     )

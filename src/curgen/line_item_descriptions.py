@@ -189,11 +189,13 @@ _ELB_TYPE_WORDS: Final[dict[str, str]] = {
     "gateway": "Gateway ",
 }
 
-#: Capacity-unit usage types to the load balancer kind AWS names in the wording.
-_ELB_CAPACITY_UNITS: Final[dict[str, str]] = {
-    "LCUUsage": "Application",
-    "NLCUUsage": "Network",
-    "GLCUUsage": "Gateway",
+#: Load balancer operation to the kind AWS names in the capacity-unit wording.
+#: The capacity usage type is ``LCUUsage`` for every kind, so the operation
+#: is what tells Application, Network and Gateway apart.
+_ELB_CAPACITY_KINDS: Final[dict[str, str]] = {
+    "LoadBalancing:Application": "Application",
+    "LoadBalancing:Network": "Network",
+    "LoadBalancing:Gateway": "Gateway",
 }
 
 #: RDS storage usage type, e.g. ``RDS:Multi-AZ-GP3-Storage`` or
@@ -271,7 +273,7 @@ _DYNAMODB_REQUESTS: Final[dict[str, str]] = {
 
 #: Secrets Manager usage types to the scale and wording of their descriptions.
 _SECRETS_MANAGER_WORDINGS: Final[dict[str, tuple[int, str]]] = {
-    "AWSSecretsManager-Secrets": (1, "per secret per hour"),
+    "AWSSecretsManager-Secrets": (1, "per Secret"),
     "AWSSecretsManagerAPIRequest": (10_000, "per 10,000 API requests"),
 }
 
@@ -477,7 +479,9 @@ def _elb_load_balancer(row: _Row) -> str | None:
 
 def _elb_capacity_unit(row: _Row) -> str | None:
     """Elastic Load Balancing capacity units, one wording per load balancer kind."""
-    kind = _ELB_CAPACITY_UNITS.get(row.base)
+    if row.base != "LCUUsage":
+        return None
+    kind = _ELB_CAPACITY_KINDS.get(row.operation)
     if kind is None:
         return None
     return (
@@ -486,18 +490,23 @@ def _elb_capacity_unit(row: _Row) -> str | None:
     )
 
 
+def _rds_class(row: _Row) -> str:
+    """Return the DB instance class for an RDS usage-type wording."""
+    return row.instance_type or row.suffix
+
+
 def _rds_instance_single_az(row: _Row) -> str | None:
     """RDS Single-AZ instance hours."""
     if not row.base.startswith("InstanceUsage:"):
         return None
-    return f"{format_rate(row.rate)} per RDS {row.suffix} Single-AZ instance hour (or partial hour)"
+    return f"{format_rate(row.rate)} per RDS {_rds_class(row)} Single-AZ instance hour (or partial hour)"
 
 
 def _rds_instance_multi_az(row: _Row) -> str | None:
     """RDS Multi-AZ instance hours."""
     if not row.base.startswith("Multi-AZUsage:"):
         return None
-    return f"{format_rate(row.rate)} per RDS {row.suffix} Multi-AZ instance hour (or partial hour)"
+    return f"{format_rate(row.rate)} per RDS {_rds_class(row)} Multi-AZ instance hour (or partial hour)"
 
 
 def _rds_backup(row: _Row) -> str | None:
@@ -552,7 +561,8 @@ def _opensearch_instance(row: _Row) -> str | None:
     """OpenSearch instance hours."""
     if not row.base.startswith("ESInstance:"):
         return None
-    return f"{format_rate(row.rate)} per {row.suffix} instance hour (or partial hour)"
+    node_type = row.instance_type or row.suffix
+    return f"{format_rate(row.rate)} per {node_type} instance hour (or partial hour)"
 
 
 def _opensearch_storage(row: _Row) -> str | None:
@@ -637,7 +647,7 @@ def _dynamodb_storage(row: _Row) -> str | None:
     """DynamoDB table storage."""
     if row.base != "TimedStorage-ByteHrs":
         return None
-    return f"{format_rate(row.rate)} per {row.pricing_unit} of table storage"
+    return f"{format_rate(row.rate)} per GB-Month of table storage"
 
 
 def _cloudwatch_data_processing(row: _Row) -> str | None:
@@ -678,7 +688,7 @@ def _cloudfront(row: _Row) -> str | None:
 def _kms(row: _Row) -> str | None:
     """KMS customer managed keys and API requests."""
     if row.base.endswith("KMS-Keys"):
-        return f"{format_rate(row.rate)} per hour per customer managed KMS key - {row.region_name}"
+        return f"{format_rate(row.rate)} per customer managed KMS key version - {row.region_name}"
     if row.base.endswith("KMS-Requests"):
         return f"{format_rate(row.rate, 10_000)} per 10,000 requests - {row.region_name}"
     return None
@@ -751,7 +761,7 @@ _RULES: Final[dict[str, tuple[_Rule, ...]]] = {
     "AmazonDynamoDB": (_dynamodb_capacity, _dynamodb_requests, _dynamodb_storage),
     "AmazonCloudWatch": (_cloudwatch_data_processing, _cloudwatch_storage),
     "AmazonCloudFront": (_cloudfront,),
-    "AWSKMS": (_kms,),
+    "awskms": (_kms,),
     "AWSSecretsManager": (_secrets_manager,),
     "AWSQueueService": (_sqs,),
     "AmazonSNS": (_sns,),

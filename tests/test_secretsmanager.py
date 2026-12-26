@@ -26,10 +26,15 @@ def test_secret_and_api_calls_bill_separately(tmp_path: Path, calls: int) -> Non
         tmp_path, "secretsmanager", {"secret_per_month": 0.73, "api_calls_per_10000": 0.05}
     )
     secret, requests = billed(prices.price_secretsmanager(monthly_api_calls=calls))
-    assert secret == ("USE1-AWSSecretsManager-Secrets", "Hrs", Decimal(1), Decimal("0.001"))
+    assert secret == (
+        "USE1-AWSSecretsManager-Secrets",
+        "Secrets",
+        Decimal("1") / Decimal("730"),
+        Decimal("0.73"),
+    )
     assert requests == (
         "USE1-AWSSecretsManagerAPIRequest",
-        "Requests",
+        "API Requests",
         monthly(calls),
         Decimal("0.000005"),
     )

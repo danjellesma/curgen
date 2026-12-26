@@ -20,6 +20,7 @@ tests pin the shape those tools rely on:
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -276,16 +277,17 @@ class TestCUR2:
     def test_product_map_names_the_listing(self, run_dir: Path) -> None:
         rows = _cur(
             run_dir,
-            "SELECT DISTINCT product['product_name'], product['servicecode'] = "
+            "SELECT DISTINCT product['product_name'], product_servicecode = "
             "line_item_product_code FROM cur WHERE bill_billing_entity = 'AWS Marketplace' "
             "ORDER BY 1",
         )
         assert rows == [(OBSERVABILITY, True), (SCANNER, True)]
-        # AWS rows gain no product_name entry.
+        # Every AWS row carries its AWS service name, never a listing title.
         assert _cur(
             run_dir,
             "SELECT count(*) FROM cur WHERE bill_billing_entity = 'AWS' "
-            "AND product['product_name'] IS NOT NULL",
+            "AND (product['product_name'] IS NULL "
+            f"OR product['product_name'] IN ({OBSERVABILITY!r}, {SCANNER!r}))",
         ) == [(0,)]
 
     def test_tags_follow_the_subscription(self, run_dir: Path) -> None:
@@ -334,19 +336,38 @@ class TestCUR2:
         )
         assert rows == [(74, True, True, True, True)]
 
-    def test_rows_are_numbered_uniquely(self, run_dir: Path) -> None:
+    def test_identity_ids_are_valid_and_unique_per_interval(self, run_dir: Path) -> None:
         rows = _cur(
             run_dir,
-            "SELECT BILLING_PERIOD, identity_line_item_id FROM cur "
-            "ORDER BY BILLING_PERIOD, identity_line_item_id",
+            "SELECT BILLING_PERIOD, identity_line_item_id, identity_time_interval FROM cur",
         )
-        by_period: dict[str, list[str]] = {}
-        for period, line_id in rows:
-            by_period.setdefault(period, []).append(line_id)
-        for period, ids in by_period.items():
-            assert ids == [f"{period}-{ordinal:09d}" for ordinal in range(1, len(ids) + 1)]
-        all_ids = [line_id for ids in by_period.values() for line_id in ids]
-        assert len(set(all_ids)) == len(all_ids)
+        by_period: dict[str, list[tuple[str, str]]] = {}
+        for period, line_id, interval in rows:
+            assert re.fullmatch(r"[a-z2-7]{52}", line_id)
+            by_period.setdefault(period, []).append((line_id, interval))
+        for period, pairs in by_period.items():
+            assert len(set(pairs)) == len(pairs), period
+
+        usage_ids = [
+            line_id
+            for (line_id,) in _cur(
+                run_dir,
+                "SELECT identity_line_item_id FROM cur "
+                "WHERE line_item_line_item_type = 'Usage' "
+                "AND bill_billing_entity = 'AWS Marketplace'",
+            )
+        ]
+        assert len(usage_ids) == 72
+        assert len(set(usage_ids)) == 1
+
+        fees = _cur(
+            run_dir,
+            "SELECT BILLING_PERIOD, identity_line_item_id FROM cur "
+            "WHERE line_item_line_item_type = 'Fee' "
+            "AND bill_billing_entity = 'AWS Marketplace' ORDER BY BILLING_PERIOD",
+        )
+        assert [period for period, _ in fees] == ["2024-01", "2024-02"]
+        assert fees[0][1] == fees[1][1]
 
     def test_without_commitments(self, tmp_path: Path) -> None:
         """The on-demand fast path bills the same Marketplace rows."""
@@ -380,12 +401,12 @@ class TestCUR2:
 
 
 def test_scenario_without_marketplace_is_unchanged(tmp_path: Path) -> None:
-    """No subscriptions: no Marketplace rows, no product_name key, no extra checkpoint field."""
+    """No subscriptions: no Marketplace rows, no listing name, no extra checkpoint field."""
     output = _run(_scenario(marketplace_subscriptions=[]), tmp_path)
     assert _cur(
         output,
         "SELECT count(*) FROM cur WHERE bill_billing_entity <> 'AWS' "
-        "OR product['product_name'] IS NOT NULL",
+        "OR product['product_name'] IN ('Acme Observability Pro', 'Example Vulnerability Scanner')",
     ) == [(0,)]
     checkpoints = [r for r in _ground_truth(output) if r["event_type"] == "hourly_checkpoint"]
     assert checkpoints

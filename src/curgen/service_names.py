@@ -22,7 +22,7 @@ SERVICE_PRODUCT_CODES: dict[str, str] = {
     "s3": "AmazonS3",
     "cloudwatch_logs": "AmazonCloudWatch",
     "cloudfront": "AmazonCloudFront",
-    "kms": "AWSKMS",
+    "kms": "awskms",
     "api_gateway": "AmazonApiGateway",
     "secrets_manager": "AWSSecretsManager",
     "bedrock": "AmazonBedrock",

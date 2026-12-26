@@ -262,13 +262,13 @@ class TestScaleUpPromotion:
             )
         for hour in (1, 2, 3):
             assert by_hour[hour] == {
-                "Fargate-vCPU-Hours:perCPU": 1.0,
-                "Fargate-GB-Hours": 2.0,
+                "USE1-Fargate-vCPU-Hours:perCPU": 1.0,
+                "USE1-Fargate-GB-Hours": 2.0,
             }
         for hour in (4, 5):
             assert by_hour[hour] == {
-                "Fargate-vCPU-Hours:perCPU": 2.5,
-                "Fargate-GB-Hours": 5.0,
+                "USE1-Fargate-vCPU-Hours:perCPU": 2.5,
+                "USE1-Fargate-GB-Hours": 5.0,
             }
 
         records = _read_ground_truth(tmp_path)
@@ -582,7 +582,7 @@ class TestScaleUpDemandProfile:
             row
             for row in read_cur2_table(tmp_path).to_pylist()
             if row["line_item_product_code"] == "AmazonECS"
-            and row["line_item_usage_type"] == "Fargate-GB-Hours"
+            and row["line_item_usage_type"] == "USE1-Fargate-GB-Hours"
         ]
         by_hour = {
             row["line_item_usage_start_date"].astimezone(UTC).hour: float(

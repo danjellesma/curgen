@@ -2,9 +2,10 @@
 
 AWS prefixes ``line_item_usage_type`` with a region code outside us-east-1
 (``USW2-BoxUsage:m5.large``, ``EU-BoxUsage:m5.large``, ``APS1-NatGateway-Hours``)
-and usually leaves us-east-1 unprefixed. Three services are different:
+and usually leaves us-east-1 unprefixed. Four services are different:
 
-* API Gateway and Secrets Manager prefix us-east-1 too (``USE1-...``).
+* API Gateway, Secrets Manager, EKS and Fargate prefix us-east-1 too
+  (``USE1-...``).
 * KMS uses the full region name for every region (``us-east-1-KMS-Keys``).
 * Bedrock usage types already carry the exporter's prefix and must not be
   prefixed again.
@@ -126,8 +127,8 @@ def regional(base: str, region: str) -> str:
 def always_short(base: str, region: str) -> str:
     """Prefix ``base`` with the short region code, including ``USE1`` in us-east-1.
 
-    Used by API Gateway and Secrets Manager, whose us-east-1 price-list usage
-    types carry the ``USE1-`` prefix.
+    Used by API Gateway, Secrets Manager, EKS and Fargate, whose us-east-1
+    price-list usage types carry the ``USE1-`` prefix.
 
     Args:
         base: The AWS usage-type base name, e.g. ``ApiGatewayRequest``.
@@ -195,6 +196,108 @@ S3_STORAGE_USAGE: dict[str, tuple[str, str]] = {
 
 #: EBS volume types whose usage-type suffix differs from the volume type name.
 _EBS_SUFFIX: dict[str, str] = {"io1": "piops"}
+
+#: RDS instance-class families whose usage type keeps the full ``xlarge`` size.
+_RDS_FULL_XLARGE_FAMILIES: frozenset[str] = frozenset(
+    {"m1", "m2", "m3", "m4", "r3", "r4", "t2", "t4g", "x2g"}
+)
+
+#: RDS instance classes whose usage type keeps the full ``xlarge`` size.
+_RDS_FULL_XLARGE_CLASSES: frozenset[str] = frozenset({"db.x1e.xlarge"})
+
+#: RDS instance-hour operation per engine, as AWS labels the engine in the offer.
+_RDS_INSTANCE_OPERATIONS: dict[str, str] = {
+    "mysql": "CreateDBInstance:0002",
+    "postgres": "CreateDBInstance:0014",
+    "mariadb": "CreateDBInstance:0018",
+    "aurora-mysql": "CreateDBInstance:0016",
+    "aurora-postgresql": "CreateDBInstance:0021",
+    "sqlserver-ex": "CreateDBInstance:0010",
+    "sqlserver-web": "CreateDBInstance:0011",
+    "sqlserver-se": "CreateDBInstance:0012",
+    "sqlserver-ee": "CreateDBInstance:0015",
+    "oracle-se2": "CreateDBInstance:0020",
+    "oracle-se2-byol": "CreateDBInstance:0019",
+    "oracle-ee": "CreateDBInstance:0005",
+    "db2-se": "CreateDBInstance:0028",
+    "db2-ae": "CreateDBInstance:0029",
+}
+
+#: RDS instance-hour operation AWS writes when no engine has a published code.
+_RDS_BARE_OPERATION = "CreateDBInstance"
+
+
+def rds_instance_class(db_instance_class: str) -> str:
+    """Return AWS's RDS usage-type spelling of a DB instance class.
+
+    AWS shortens the ``xlarge`` suffix to ``xl`` in RDS usage types
+    (``InstanceUsage:db.r6g.2xl``) except for the legacy families and classes
+    that keep the full size name.
+
+    Args:
+        db_instance_class: The DB instance class, e.g. ``db.r6g.2xlarge``.
+
+    Returns:
+        The class as the usage type spells it, e.g. ``db.r6g.2xl``.
+    """
+    if db_instance_class in _RDS_FULL_XLARGE_CLASSES:
+        return db_instance_class
+    if not db_instance_class.endswith("xlarge"):
+        return db_instance_class
+    family = db_instance_class.rpartition(".")[0].rpartition(".")[2]
+    if family in _RDS_FULL_XLARGE_FAMILIES:
+        return db_instance_class
+    return f"{db_instance_class[: -len('xlarge')]}xl"
+
+
+def rds_operation(engine: str) -> str:
+    """Return the CUR operation code for an RDS instance hour.
+
+    Args:
+        engine: Database engine, e.g. ``mysql`` or ``postgres``.
+
+    Returns:
+        ``CreateDBInstance:NNNN`` for a known engine, or bare
+        ``CreateDBInstance`` for an unknown one.
+    """
+    return _RDS_INSTANCE_OPERATIONS.get(engine, _RDS_BARE_OPERATION)
+
+
+def elasticache_operation(engine: str) -> str:
+    """Return the CUR operation code for an ElastiCache node hour."""
+    return {
+        "memcached": "CreateCacheCluster:0001",
+        "redis": "CreateCacheCluster:0002",
+        "valkey": "CreateCacheCluster:Valkey",
+    }.get(engine, "CreateCacheCluster")
+
+
+def ebs_operation(volume_type: str) -> str:
+    """Return the CUR operation code for an EBS volume row.
+
+    Standard/magnetic is the bare ``CreateVolume``; every other volume type
+    appends its name, e.g. ``CreateVolume-Gp3``.
+    """
+    suffix = {
+        "gp2": "Gp2",
+        "gp3": "Gp3",
+        "io1": "Io1",
+        "io2": "Io2",
+        "st1": "St1",
+        "sc1": "Sc1",
+    }.get(volume_type)
+    return f"CreateVolume-{suffix}" if suffix else "CreateVolume"
+
+
+def elb_operation(lb_type: str) -> str:
+    """Return the CUR operation code for an Elastic Load Balancer row."""
+    return {
+        "application": "LoadBalancing:Application",
+        "network": "LoadBalancing:Network",
+        "gateway": "LoadBalancing:Gateway",
+        "classic": "LoadBalancing",
+    }.get(lb_type, "LoadBalancing")
+
 
 #: Usage-type prefix AWS uses for a single-AZ RDS instance hour.
 _RDS_INSTANCE_SINGLE_AZ = "InstanceUsage:"
@@ -294,19 +397,20 @@ def rds_instance(db_instance_class: str, *, multi_az: bool = False) -> str:
     """Return the RDS instance usage-type base name for a deployment option.
 
     AWS bills Multi-AZ instance hours under ``Multi-AZUsage:<class>`` and
-    single-AZ hours under ``InstanceUsage:<class>``. This returns the
-    unprefixed base name because the interval ledger records base names; pass
-    the result through :func:`regional` to render a line item.
+    single-AZ hours under ``InstanceUsage:<class>``, spelling the class the
+    way :func:`rds_instance_class` does. This returns the unprefixed base name
+    because the interval ledger records base names; pass the result through
+    :func:`regional` to render a line item.
 
     Args:
         db_instance_class: The DB instance class, e.g. ``db.m5.large``.
         multi_az: Whether the deployment is Multi-AZ.
 
     Returns:
-        ``Multi-AZUsage:db.m5.large`` or ``InstanceUsage:db.m5.large``.
+        ``Multi-AZUsage:db.m5.xl`` or ``InstanceUsage:db.m5.xl``.
     """
     prefix = _RDS_INSTANCE_MULTI_AZ if multi_az else _RDS_INSTANCE_SINGLE_AZ
-    return f"{prefix}{db_instance_class}"
+    return f"{prefix}{rds_instance_class(db_instance_class)}"
 
 
 def rds_storage(storage_type: str, region: str, *, multi_az: bool = False) -> str:
@@ -385,12 +489,19 @@ def rds_extended_support(engine: str, engine_version: str, tier: str, region: st
     return regional(f"ExtendedSupport:{tier_label}:{engine_label}{version}", region)
 
 
-def opensearch_instance(instance_type: str, region: str) -> str:
-    """Return the OpenSearch instance usage type, e.g. ``ESInstance:m5.large.search``.
+def opensearch_node_type(instance_type: str) -> str:
+    """Return the node type without OpenSearch's trailing ``.search`` suffix."""
+    return instance_type.removesuffix(".search")
 
-    Dedicated master nodes use the same usage type as data nodes of their type.
+
+def opensearch_instance(instance_type: str, region: str) -> str:
+    """Return the OpenSearch instance usage type, e.g. ``ESInstance:m5.large``.
+
+    AWS's usage type omits the ``.search`` suffix the instance type itself
+    keeps. Dedicated master nodes use the same usage type as data nodes of
+    their type.
     """
-    return regional(f"ESInstance:{instance_type}", region)
+    return regional(f"ESInstance:{opensearch_node_type(instance_type)}", region)
 
 
 def opensearch_storage(volume_type: str, region: str) -> str:

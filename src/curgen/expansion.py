@@ -27,7 +27,9 @@ from curgen.pricing import LineItem, PricingLoader
 from curgen.usage_tiers import apply_tier_mixes
 from curgen.usage_types import (
     RDS_INSTANCE_USAGE_PREFIXES,
+    always_short,
     inter_region_transfer,
+    opensearch_node_type,
     rds_instance,
     regional,
 )
@@ -449,9 +451,7 @@ def get_interval_cur_metadata(
             storage_gb=storage_gb,
             region=interval.region,
         )
-        usage_type = (
-            "ReadCapacityUnit-Hrs" if billing_mode == "PROVISIONED" else "PayPerRequestThroughput"
-        )
+        usage_type = "ReadCapacityUnit-Hrs" if billing_mode == "PROVISIONED" else "ReadRequestUnits"
         return _IntervalCURMetadata(
             product_code="AmazonDynamoDB",
             usage_type=usage_type,
@@ -472,7 +472,7 @@ def get_interval_cur_metadata(
         )
         return _IntervalCURMetadata(
             product_code="AmazonEKS",
-            usage_type="AmazonEKS-Hours:perCluster",
+            usage_type=always_short("AmazonEKS-Hours:perCluster", interval.region),
             base_rate=rate,
             base_cost=rate,
             instance_type="",
@@ -521,7 +521,9 @@ def get_interval_cur_metadata(
             region=interval.region,
         )
         usage_type = (
-            "Fargate-vCPU-Hours:perTask" if launch_type == "FARGATE" else "EC2-Hours:perTask"
+            always_short("Fargate-vCPU-Hours:perCPU", interval.region)
+            if launch_type in ("FARGATE", "FARGATE_SPOT")
+            else "EC2-Hours:perTask"
         )
         return _IntervalCURMetadata(
             product_code="AmazonECS",
@@ -548,7 +550,7 @@ def get_interval_cur_metadata(
         )
         return _IntervalCURMetadata(
             product_code="AmazonECS",
-            usage_type="Fargate-vCPU-Hours:perTask",
+            usage_type=always_short("Fargate-vCPU-Hours:perCPU", interval.region),
             base_rate=rate,
             base_cost=rate,
             instance_type="",
@@ -623,7 +625,7 @@ def get_interval_cur_metadata(
         )
         return _IntervalCURMetadata(
             product_code="AmazonES",
-            usage_type=f"ESInstance:{instance_type}",
+            usage_type=f"ESInstance:{opensearch_node_type(instance_type)}",
             base_rate=rate,
             base_cost=rate,
             instance_type=instance_type,
@@ -850,7 +852,7 @@ def get_interval_cur_metadata(
             region=interval.region,
         )
         return _IntervalCURMetadata(
-            product_code="AWSKMS",
+            product_code="awskms",
             usage_type="KMS-Requests",
             base_rate=rate,
             base_cost=rate,

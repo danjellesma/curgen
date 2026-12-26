@@ -27,13 +27,13 @@ _STORAGE_GP3 = ("ES:GP3-Storage", "GB-Mo", monthly(300), Decimal("0.073"))
     [
         pytest.param(
             {},
-            [("ESInstance:r5.large.search", "Hrs", Decimal(3), Decimal("0.2")), _STORAGE_GP3],
+            [("ESInstance:r5.large", "Hrs", Decimal(3), Decimal("0.2")), _STORAGE_GP3],
             id="data-nodes-only",
         ),
         pytest.param(
             {"ebs_volume_type": "gp2"},
             [
-                ("ESInstance:r5.large.search", "Hrs", Decimal(3), Decimal("0.2")),
+                ("ESInstance:r5.large", "Hrs", Decimal(3), Decimal("0.2")),
                 ("ES:GP2-Storage", "GB-Mo", monthly(300), Decimal("0.146")),
             ],
             id="gp2-storage",
@@ -45,9 +45,9 @@ _STORAGE_GP3 = ("ES:GP3-Storage", "GB-Mo", monthly(300), Decimal("0.073"))
                 "dedicated_master_count": 2,
             },
             [
-                ("ESInstance:r5.large.search", "Hrs", Decimal(3), Decimal("0.2")),
+                ("ESInstance:r5.large", "Hrs", Decimal(3), Decimal("0.2")),
                 _STORAGE_GP3,
-                ("ESInstance:m5.large.search", "Hrs", Decimal(2), Decimal("0.1")),
+                ("ESInstance:m5.large", "Hrs", Decimal(2), Decimal("0.1")),
             ],
             id="masters-of-another-type",
         ),
@@ -57,7 +57,7 @@ _STORAGE_GP3 = ("ES:GP3-Storage", "GB-Mo", monthly(300), Decimal("0.073"))
                 "dedicated_master_type": "r5.large.search",
                 "dedicated_master_count": 2,
             },
-            [("ESInstance:r5.large.search", "Hrs", Decimal(5), Decimal("0.2")), _STORAGE_GP3],
+            [("ESInstance:r5.large", "Hrs", Decimal(5), Decimal("0.2")), _STORAGE_GP3],
             id="masters-of-the-same-type-share-a-line",
         ),
         pytest.param(
@@ -66,7 +66,7 @@ _STORAGE_GP3 = ("ES:GP3-Storage", "GB-Mo", monthly(300), Decimal("0.073"))
                 "dedicated_master_type": "m5.large.search",
                 "dedicated_master_count": 2,
             },
-            [("ESInstance:r5.large.search", "Hrs", Decimal(3), Decimal("0.2")), _STORAGE_GP3],
+            [("ESInstance:r5.large", "Hrs", Decimal(3), Decimal("0.2")), _STORAGE_GP3],
             id="masters-disabled",
         ),
     ],

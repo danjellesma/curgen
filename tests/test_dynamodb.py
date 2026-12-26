@@ -44,7 +44,7 @@ def test_provisioned_tables_bill_capacity_and_storage() -> None:
                 50,
                 rate["provisioned"]["write_capacity_unit_per_hour"],
             ),
-            ("TimedStorage-ByteHrs", "GB-Hrs", 20, rate["storage"]["gb_per_hour"]),
+            ("TimedStorage-ByteHrs", "GB-Mo", 20 / 730, rate["storage"]["gb_per_hour"] * 730),
         ],
     )
 
@@ -68,7 +68,7 @@ def test_on_demand_tables_bill_requests_and_storage() -> None:
                 2_000_000,
                 rate["on_demand"]["write_request_per_million"] / MILLION,
             ),
-            ("TimedStorage-ByteHrs", "GB-Hrs", 10, rate["storage"]["gb_per_hour"]),
+            ("TimedStorage-ByteHrs", "GB-Mo", 10 / 730, rate["storage"]["gb_per_hour"] * 730),
         ],
     )
 

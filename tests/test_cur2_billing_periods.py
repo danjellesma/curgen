@@ -7,13 +7,15 @@ Layout, mirroring the AWS CUR 2.0 export::
 
 A row belongs to the month its usage starts in; ``bill_billing_period_*`` are
 that month's bounds and ``bill_invoice_id`` is per month. Line item IDs are
-per-period ordinals ``YYYY-MM-000000001`` that restart each month, so the
-month prefix keeps the union of months duplicate-free.
+stable 52-character base32 SHA-256 hashes of the charge identity, so the same
+charge keeps its ID across periods while ``(identity_line_item_id,
+identity_time_interval)`` stays unique per row within a period.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -118,12 +120,19 @@ class TestPartitionedLayout:
         assert set(jan.column("bill_invoice_id").to_pylist()) == {"curgen-42-202401"}
         assert set(feb.column("bill_invoice_id").to_pylist()) == {"curgen-42-202402"}
 
-    def test_line_item_ids_restart_per_month_and_stay_unique(self, tmp_path: Path) -> None:
-        table = read_cur2_table(_run(tmp_path, FEB - timedelta(hours=4), 8))
+    def test_line_item_ids_stay_stable_across_months_and_unique(self, tmp_path: Path) -> None:
+        run = _run(tmp_path, FEB - timedelta(hours=4), 8)
+        table = read_cur2_table(run)
         ids = table.column("identity_line_item_id").to_pylist()
-        assert ids == [f"2024-01-{i:09d}" for i in range(1, 5)] + [
-            f"2024-02-{i:09d}" for i in range(1, 5)
-        ]
+        intervals = table.column("identity_time_interval").to_pylist()
+        assert len(ids) == 8
+        assert all(re.fullmatch(r"[a-z2-7]{52}", line_id) for line_id in ids)
+        assert len(set(ids)) == 1
+        assert len(set(zip(ids, intervals, strict=True))) == 8
+        jan_file, feb_file = cur2_parquet_files(run)
+        jan_ids = set(pq.read_table(jan_file).column("identity_line_item_id").to_pylist())
+        feb_ids = set(pq.read_table(feb_file).column("identity_line_item_id").to_pylist())
+        assert jan_ids == feb_ids == set(ids)
 
     def test_run_ending_at_month_end_writes_one_partition(self, tmp_path: Path) -> None:
         run = _run(tmp_path, FEB - timedelta(hours=4), 4)

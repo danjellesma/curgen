@@ -120,6 +120,10 @@ def instance_type_from_usage_type(service: str, usage_type: str, default: str = 
     only looks for ``NodeUsage:`` and Redshift only for ``Node:``, so neither
     prefix can satisfy the other.
 
+    RDS usage types spell ``xlarge`` as ``xl`` and OpenSearch usage types omit
+    the instance type's ``.search`` suffix; both spellings are converted back to
+    the instance type an RI is configured with.
+
     Args:
         service: The CURGen service code of the usage.
         usage_type: The CUR line-item usage type.
@@ -135,7 +139,18 @@ def instance_type_from_usage_type(service: str, usage_type: str, default: str = 
     for prefix in prefixes:
         index = usage_type.find(prefix)
         if index >= 0:
-            return usage_type[index + len(prefix) :] or default
+            spelled = usage_type[index + len(prefix) :] or default
+            if service == "rds":
+                # RDS usage types shorten ``xlarge`` to ``xl`` except for a few
+                # families; the RI's instance type keeps the full spelling.
+                if spelled.endswith("xl") and not spelled.endswith("xlarge"):
+                    return f"{spelled[:-2]}xlarge"
+                return spelled
+            if service == "opensearch":
+                # OpenSearch usage types omit the ``.search`` suffix the RI's
+                # instance type carries.
+                return spelled if spelled.endswith(".search") else f"{spelled}.search"
+            return spelled
     return default
 
 

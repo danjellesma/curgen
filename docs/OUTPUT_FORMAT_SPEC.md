@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.36
+**Version:** 3.38
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.38 | 2026-12-26 | **Output format change.** CUR 2.0 values use AWS's own spellings. RDS instance classes shorten `xlarge` to `xl` (except families m1, m2, m3, m4, r3, r4, t2, t4g, x2g and `db.x1e.xlarge`), OpenSearch usage types drop the trailing `.search`, Network and Gateway Load Balancers use `LCUUsage`, EKS and Fargate usage types carry `USE1-` in us-east-1, and each service uses AWS's operation codes (including `EKSPod-EC2` / `ECSTask-EC2` on split cost rows), units (`Keys`, `Secrets`, `API Requests`, `GB-Mo`, `Lambda-GB-Second`, `hours`, `Hours`) and `awskms` product code. `product_product_family`, `product_location`, `product_instance_family` and the `product` map follow the AWS price list; the map holds sorted snake_case attributes and never repeats a top-level `product_*` column. `identity_line_item_id` is a 52-character lowercase base32 SHA-256 of the charge identity, stable across hours and only unique together with `identity_time_interval`. `RIFee` rows carry the covered product's operation, an hourly rate, normalization and an AWS-style description; uncovered EC2 `BoxUsage` and RDS instance-hour rows carry normalization; S3 resource IDs are bucket names. Rates are unchanged; S3 storage quantities shift by under 1% in scenarios with demand variation. |
 | 3.37 | 2026-12-25 | API Gateway requests, CloudFront data transfer and S3 data transfer out are billed at AWS's [monthly volume tiers](#monthly-volume-tiers), counted across every account in the run. Rows of one usage type change rate during a month, and the hour that crosses a tier has two rows per resource. CloudFront previously billed each distribution one blended rate. Ground truth adds `state_change` records with cause `usage_tier` and a `usage_tiers` list. S3 buckets can bill `DataTransfer-Out-Bytes`, and AWS managed KMS keys have no `KMS-Keys` row. FOCUS rows that tie on every sort column now keep a fixed order. Runs that never leave a first tier have the same costs. |
 | 3.36 | 2026-12-24 | A scenario can delete a resource and create it again under the same fixed name, so one resource ID can now belong to several resources, one after the other. In ground truth, the first `state_change` record after a `terminated` one with the same ID starts the new resource's own chain, and `tag_truth.json` has one entry per resource, each with a `created_at` when they share an ID. Output of scenarios that do not reuse a name is unchanged. |
 | 3.35 | 2026-12-24 | FOCUS carries split cost allocation when `output.split_cost_allocation` / `--split-cost-allocation` is on. Each EKS node group and ECS-on-EC2 host charge is replaced by one row per pod or task, plus one row for unused capacity, and `AllocatedMethodId`, `AllocatedMethodDetails`, `AllocatedResourceId`, `AllocatedResourceName`, `AllocatedTags` and (1.5) `AllocatedServiceName` are filled on those rows. `ResourceId` stays the host, and costs and quantities still sum to exactly the unsplit charge. Runs with the option off are unchanged, as are CUR 2.0 and ground truth. The `kubernetes` preset has the option on, so its FOCUS output has more rows. See [Split cost allocation charges](#split-cost-allocation-charges). |
@@ -112,7 +113,7 @@ AWS bills by calendar month, and so does CURGen:
 - **Row placement.** A row belongs to the month its `line_item_usage_start_date` falls in. Rows are hourly and months start on the hour, so no row spans two months.
 - **`bill_billing_period_start_date` / `bill_billing_period_end_date`.** These are the full calendar month (first of the month 00:00 UTC to the first of the next month), even when the run covers only part of it.
 - **`bill_invoice_id`.** This is `curgen-<seed>-<YYYYMM>`, one invoice per month.
-- **`identity_line_item_id`.** IDs are `<YYYY-MM>-<9-digit ordinal>` (for example `2026-11-000000001`), restarting at `1` in each billing period in file row order. IDs are unique within a period, and the month prefix keeps them unique across the whole run; this matches AWS's per-partition uniqueness.
+- **`identity_line_item_id`.** A 52-character lowercase base32 SHA-256 of the charge's canonical identity: line item type, billing entity, payer account, usage account, product code, usage type, operation, resource ID, Availability Zone, commitment ARN, split parent resource ID, rate (omitted for Spot), and description only when there is no resource ID. The hash does not include the time interval, so a charge keeps its ID across hours, billing periods and restated-bill snapshots. `(identity_line_item_id, identity_time_interval)` is unique within a billing period; the ID alone is not. Two identical charges in the same interval get different IDs from an occurrence number appended to the identity before hashing.
 
 Each `curgen-cur2-Manifest.json` holds:
 
@@ -133,12 +134,12 @@ AWS documents what its manifest contains but not the exact field names, so these
 Off by default (`--fidelity full`). Turn it on with `--fidelity aggregated` or with `output.cur.aggregation_enabled: true`; the flag wins when both are given.
 
 - **Cutoff.** Usage starting before midnight UTC of the simulation end, minus `output.cur.hourly_window_days` days, is rolled up. Everything from the cutoff on stays hourly. If the window covers the whole run, the output is byte-identical to `full`.
-- **One daily row** per UTC day, for each distinct combination of: resource, account, region, product code, usage type, operation, rate, pricing unit, the product attributes (`instanceType`, `volumeType`, `memory`, `billingMode`, `loadbalancerType`), and tag set.
+- **One daily row** per UTC day, for each distinct combination of: resource, account, region, product code, usage type, operation, rate, pricing unit, the product attributes (instance type, volume type, memory, billing mode, load-balancer type), and tag set.
   - A tag change or a price change mid-day therefore gives two rows. Each keeps its own tags and has `line_item_unblended_cost == line_item_usage_amount × line_item_unblended_rate`.
   - A stop and restart with the same tags and rate stays one row.
 - **Amounts and cost** are the day's sums. The rate is unchanged.
 - **`line_item_usage_start_date` / `_end_date`** (and `identity_time_interval`) cover the hours actually billed that day, not the whole day. A run starting at 20:00 gives `20:00 → 00:00`. No row starts before the simulation, and none crosses a month.
-- **Order.** Daily rows come first in each billing period's file, then the hourly rows. Both are sorted by usage start, with tie-breakers that make the order and `identity_line_item_id` deterministic.
+- **Order.** Daily rows come first in each billing period's file, then the hourly rows. Both are sorted by usage start, with tie-breakers that make the row order, and with it duplicate-identity occurrence numbering, deterministic.
 
 **Commitments under aggregation.** Commitment coverage is still decided hour by hour over the whole period; `--fidelity aggregated` only changes rendering. Pre-cutoff rows roll up day-aligned across every non-additive dimension plus the tag set, so a day of steady usage and coverage collapses to one row for that combination. `Fee` and `SavingsPlanUpfrontFee` are point events and pass through unaggregated, and `RIFee` stays one monthly row per reservation. A summed column stays null when every hourly value behind it is null. Reservation tallies and `RIFee` amounts are identical at every fidelity.
 
@@ -152,7 +153,7 @@ Off by default (`--fidelity full`). Turn it on with `--fidelity aggregated` or w
 - **The same daily row shape as aggregation.** Resource usage, commitment-covered usage, unused commitment and hourly recurring fees roll up to one row per UTC day per distinct combination of resource, account, region, product, usage type, operation, rate, pricing unit, product attributes, line item type, pricing term, discount rate and tag set. A mid-day tag, rate or commitment change stays separate rows within that day, each clamped to its own hours. Days never cross; a row's `line_item_usage_start_date`/`_end_date` cover only the hours billed that day.
 - **Split cost allocation rows roll up too.** With `output.split_cost_allocation` on, the zero-cost `AmazonEKS`/`AmazonECS` rows are rolled to the same UTC day as their host's rows. Their additive usage and cost columns are summed exactly and `split_line_item_split_usage_ratio` is recomputed for the day (the day's split usage over the host dimension's capacity for the hours that had rows), so a day of split rows still reconciles against the host day's amortized cost.
 - **Non-hourly rows pass through.** `Fee`, `SavingsPlanUpfrontFee`, `RIFee`, credits, refunds, tax, support and monthly Marketplace fees are already one-off or longer rows and are not merged. Discount line items are generated for the rolled-up charges, so they share their charge's interval.
-- **Totals reconcile with hourly.** For each line-item type, account, product, usage type, resource and UTC day, the summed costs and quantities equal the hourly run's to float tolerance, and a column is null exactly when every hourly row in the group was null. Order and `identity_line_item_id` remain deterministic.
+- **Totals reconcile with hourly.** For each line-item type, account, product, usage type, resource and UTC day, the summed costs and quantities equal the hourly run's to float tolerance, and a column is null exactly when every hourly row in the group was null. Order, and with it duplicate-identity occurrence numbering, remain deterministic.
 - **Restated bills compose.** A restated-bill execution filters daily rows by their daily `line_item_usage_end_date`, and the final execution is row-for-row the same as a daily run without restatement.
 - **`manifest.json`** gains `output.cur.granularity: "daily"` only when the run used daily granularity; the default hourly run's manifest is unchanged.
 
@@ -204,8 +205,8 @@ The rates and boundaries are in the [pricing reference](reference/pricing.md). S
 | `DiscountedUsage` | Instance usage covered by a Reserved Instance, with `reservation_effective_cost` (the amortized cost), the reservation's ARN/term/payment option and its unused-quantity fields |
 | `SavingsPlanCoveredUsage` | Usage covered by a Savings Plan; the row carries the public On-Demand cost before the Plan discount, plus the `savings_plan_*` identity, term and rate fields |
 | `SavingsPlanNegation` | The offsetting negative row for a `SavingsPlanCoveredUsage` row, equal and opposite |
-| `RIFee` | The reservation's recurring fee for the billing period (and the amortized-upfront fee), including the portion no instance used |
-| `Fee` | A one-time upfront reservation payment |
+| `RIFee` | The reservation's recurring fee for the billing period (and the amortized-upfront fee), including the portion no instance used. Carries the covered product's operation, `line_item_unblended_rate` = cost / `line_item_usage_amount` (zero on an all-upfront reservation), its normalization factor and normalized usage amount, and an AWS-style description such as `USD 0.026 hourly fee per Linux/UNIX (Amazon VPC), c5.large instance` |
+| `Fee` | A one-time upfront reservation payment, rate `0` and description `Upfront fee for Reserved Instance <instance-type>` |
 | `SavingsPlanRecurringFee` | The Savings Plan's recurring charge for the hour |
 | `SavingsPlanUpfrontFee` | A one-time upfront Savings Plan payment |
 
@@ -218,6 +219,8 @@ The rates and boundaries are in the [pricing reference](reference/pricing.md). S
 - A covered Savings Plan usage row plus its `SavingsPlanNegation` row sums to zero.
 - The hour's used commitment plus its unused remainder equals the plan's hourly commitment; used commitment is `savings_plan_used_commitment`, and the unused remainder is the hourly commitment minus it.
 - Across a billing period, the sum of `DiscountedUsage.reservation_effective_cost` plus `RIFee`'s unused recurring and unused amortized-upfront amounts equals that period's `RIFee` recurring plus amortized-upfront fee.
+
+**Normalization.** Uncovered `Usage` rows for EC2 `BoxUsage` instance hours and RDS instance hours (`pricing_unit` `Hrs`) carry `line_item_normalization_factor` and `line_item_normalized_usage_amount` = factor × `line_item_usage_amount`; RDS Multi-AZ rows double the factor. Spot rows and non-instance rows leave both null, and a type with no published factor leaves both null. Commitment-covered `DiscountedUsage` rows keep the normalization the allocator assigned, and `RIFee` rows carry the factor and normalized amount for their reservation's instance type.
 
 **No commitments.** A run with an empty commitment ledger keeps every row `Usage` and is byte-identical to a run produced before commitment simulation existed.
 
@@ -232,7 +235,7 @@ Two host shapes are split, both from the same interval ledger as the rest of CUR
 | An EKS node group | Every pod on the group, per vCPU and GB hour | The node group's ARN (`arn:aws:eks:...:nodegroup/...`), whose EC2 `BoxUsage` line items are the rows that bill the nodes |
 | An EC2 instance tagged `ecs-cluster` | Every task of an EC2-launch ECS service in that cluster, per vCPU and GB hour | The instance's own `i-…` resource ID |
 
-Each split row is `line_item_line_item_type = Usage` under product code `AmazonEKS` or `AmazonECS`, with a region-prefixed usage type (`EKS-EC2-vCPU-Hours`, `EKS-EC2-GB-Hours`, `ECS-EC2-vCPU-Hours`, `ECS-EC2-GB-Hours`), the pod or task ARN as `line_item_resource_id`, and `line_item_usage_amount` = the split usage. Account, region, Availability Zone, operation, billing period and payer account are copied from the parent host row; `line_item_line_item_description` reads `$0.00 per EKS split vCPU-hour` (and so on) because the row costs nothing. `resource_tags` / `tags` carry the parent's customer tags merged with the workload's own labels (`aws:eks:namespace`, `aws:eks:workload-name`, `aws:ecs:serviceName`, ...), customer tags with the usual key prefixes. In `resource_tags` the AWS-generated labels are keyed the CUR 2.0 way, in snake case under `aws_` (`aws_eks_namespace`, `aws_ecs_service_name`); in `tags` they keep the `resourceTags/aws:...` form.
+Each split row is `line_item_line_item_type = Usage` under product code `AmazonEKS` or `AmazonECS`, with a region-prefixed usage type (`EKS-EC2-vCPU-Hours`, `EKS-EC2-GB-Hours`, `ECS-EC2-vCPU-Hours`, `ECS-EC2-GB-Hours`), the pod or task ARN as `line_item_resource_id`, and `line_item_usage_amount` = the split usage. Account, region, Availability Zone, billing period and payer account are copied from the parent host row; the operation is `EKSPod-EC2` for an EKS pod and `ECSTask-EC2` for an ECS task rather than the host's operation. `line_item_line_item_description` reads `$0.00 per EKS split vCPU-hour` (and so on) because the row costs nothing. `resource_tags` / `tags` carry the parent's customer tags merged with the workload's own labels (`aws:eks:namespace`, `aws:eks:workload-name`, `aws:ecs:serviceName`, ...), customer tags with the usual key prefixes. In `resource_tags` the AWS-generated labels are keyed the CUR 2.0 way, in snake case under `aws_` (`aws_eks_namespace`, `aws_ecs_service_name`); in `tags` they keep the `resourceTags/aws:...` form.
 
 The eleven `split_line_item_*` columns report the allocation of the host's own cost: `parent_resource_id`, the reserved and actual usage of the dimension, `split_usage`, `split_usage_ratio`, and the `split_cost` / `unused_cost` pairs on three bases. For a host hour that has rows, `Σ(split_cost + unused_cost)` across them equals that hour's **amortized (effective) cost**, summed over the host's own rows: `line_item_unblended_cost` on `Usage` rows, `reservation_effective_cost` on `DiscountedUsage` rows and `savings_plan_savings_plan_effective_cost` on `SavingsPlanCoveredUsage` rows (a `SavingsPlanNegation` row contributes zero). The `net_` pair is the same sum on the net variants (`reservation_net_effective_cost`, `savings_plan_net_savings_plan_effective_cost`), falling back to the gross figure where a row carries no net value, and so it is net of a declared [`discount`](#discounts) as well; the `public_on_demand_` pair sums `pricing_public_on_demand_cost`. So a host hour covered by a Reserved Instance or Savings Plan is split at what the coverage actually cost, not at its list price, and its `net_` pair is what the account actually pays for it.
 
@@ -296,7 +299,7 @@ A scenario's `marketplace_subscriptions` (see [Scenarios](scenarios.md#marketpla
 | `bill_billing_entity` | `AWS Marketplace` (every other row is `AWS`) |
 | `line_item_legal_entity` | The seller of record, for example `Acme Monitoring, Inc.` |
 | `line_item_product_code`, `product_servicecode` | The listing's product code: the scenario's `product_code`, or a stable 25-character code derived from the seller and product name |
-| `product` map | Gains a `product_name` key holding the listing's title. AWS rows never carry it |
+| `product` map | Carries `product_name` (the listing's title) and `region`; AWS usage rows carry `product_name` as the AWS service's name |
 | `line_item_line_item_type` | `Usage` for an hourly subscription (one row per active hour); `Fee` for a monthly subscription (one row when it starts, then one at 00:00 UTC on the first of every later month it is active) |
 | `line_item_usage_type` | `MP:SoftwareUsage-Hrs` (hourly) or `MP:MonthlySubscription` (monthly) unless the scenario overrides it. These spellings are CURGen's; real listings name their own dimensions |
 | `pricing_unit` | `Hrs` or `Mo` |
@@ -320,9 +323,11 @@ Pinned `type` strings map to pyarrow types as follows (see `src/curgen/schemas.p
 
 **Tag map keys.** CUR 2.0 prefixes tag keys by source. `resource_tags` uses `user_` — for example a resource tag `Environment=prod` is `resource_tags.user_Environment` — and the combined `tags` column repeats it as `resourceTags/Environment`. Underscore-prefixed simulator tags are filtered out of both. `cost_category` is out of scope, so `resource_tags` and `tags` are the only tag-shaped columns.
 
-**Derived identifiers.** `product_sku`, `product_instanceSKU`, `pricing_rate_code` and `pricing_rate_id` are stable hashes of the fields AWS documents (a SKU is `ProductCode + UsageType + Operation`), not AWS's own identifiers. `product_product_family` values are CURGen's display labels for each simulated service (`Storage` for EBS rows, which bill under `AmazonEC2`, and `Compute Instance` for EC2 instance rows). The `product` map carries matching keys: `sku`, `servicecode`, `location`, `locationType`, `operation`, `usagetype`, `pricingUnit`, `productFamily`, `instanceFamily`, `instanceSKU`, plus the service attributes (`instanceType`, `volumeType`, `loadbalancerType`, `memory`, `billingMode`). Marketplace rows add `product_name` (see [AWS Marketplace line items](#aws-marketplace-line-items)).
+**Derived identifiers and product attributes.** `product_sku`, `product_instanceSKU`, `pricing_rate_code` and `pricing_rate_id` are stable hashes of the fields AWS documents (a SKU is `ProductCode + UsageType + Operation`), not AWS's own identifiers. The other `product_*` columns follow AWS's price list for the row's product and usage. `product_location` is the price list's display name, for example `US East (N. Virginia)`, and is blank on data transfer rows, where `product_location_type` is blank too; elsewhere `product_location_type` is `AWS Region`. `product_servicecode` is `AWSDataTransfer` on data transfer rows and the product code otherwise; `product_product_family` is the price list's product family, for example `Compute Instance`, `Database Instance`, `Cache Instance`, `Serverless`, `Storage` or `Data Transfer`; and `product_instance_family` is the family's wording, for example `General purpose`, on rows with an instance type. The `product` map holds the price list's legacy attributes for the row as sorted snake_case keys, with empty values omitted and no key repeating a top-level `product_*` column: for example `region`, `product_name`, `operating_system`, `instance_type_family`, `volume_type`, `storage_class`, `transfer_type`, `group`, `vcpu` and `memory`. `region` and `product_name` are present on every AWS usage row, where `product_name` is the AWS service's name; Marketplace rows carry the listing's title instead (see [AWS Marketplace line items](#aws-marketplace-line-items)).
 
-`line_item_availability_zone` is populated only for zonal products (EC2 including NAT Gateway, EBS, RDS, ElastiCache, OpenSearch and Redshift) and is a real zone of the row's region — derived from the resource ID, so fixed by the seed and spread across the region's zones, or pinned per resource group by the scenario; regional and global products leave it null. Scenario-declared [inter-AZ transfer](scenarios.md#inter-az-data-transfer) rows are `AmazonEC2` `DataTransfer-Regional-Bytes` usage, and `line_item_availability_zone` carries the source zone on the sender row and the destination zone on its receiver row. Scenario-declared [inter-region transfer](scenarios.md#inter-region-data-transfer) rows are `AmazonEC2` too: `USE1-USE2-AWS-Out-Bytes` in the sending region and a free `USE2-USE1-AWS-In-Bytes` in the receiving one, each in its own resource's zone, with an empty `line_item_operation`. Transfer rows are the only ones that populate the six `product_from_location`, `product_from_location_type`, `product_from_region_code`, `product_to_location`, `product_to_location_type` and `product_to_region_code` columns. An inter-AZ row names the two zones, source first. An inter-region row names the two regions by their AWS price list names (`US East (N. Virginia)`, type `AWS Region`), and like the price list puts the billed region in `product_from_*` on both rows; its `product` map adds `transferType` (`InterRegion Outbound` or `InterRegion Inbound`). FOCUS carries the same values in `SkuPriceDetails` as `x_TransferType`, `x_FromRegionCode` and `x_ToRegionCode`. The instance fields (`product_instance_type`, `product_instance_family`, `product_instanceSKU`) are likewise populated only where the product has an instance type.
+**Resource IDs.** An S3 bucket's resource ID is its bucket name in CUR 2.0, FOCUS, ground truth and tag truth, not an ARN, so all outputs still join.
+
+`line_item_availability_zone` is populated only for zonal products (EC2 including NAT Gateway, EBS, RDS, ElastiCache, OpenSearch and Redshift) and is a real zone of the row's region, derived from the resource ID, so fixed by the seed and spread across the region's zones, or pinned per resource group by the scenario; regional and global products leave it null. Scenario-declared [inter-AZ transfer](scenarios.md#inter-az-data-transfer) rows are `AmazonEC2` `DataTransfer-Regional-Bytes` usage, and `line_item_availability_zone` carries the source zone on the sender row and the destination zone on its receiver row. Scenario-declared [inter-region transfer](scenarios.md#inter-region-data-transfer) rows are `AmazonEC2` too: `USE1-USE2-AWS-Out-Bytes` in the sending region and a free `USE2-USE1-AWS-In-Bytes` in the receiving one, each in its own resource's zone, with an empty `line_item_operation`. Transfer rows are the only ones that populate the six `product_from_location`, `product_from_location_type`, `product_from_region_code`, `product_to_location`, `product_to_location_type` and `product_to_region_code` columns. An inter-AZ row names the two zones, source first. An inter-region row names the two regions by their AWS price list names (`US East (N. Virginia)`, type `AWS Region`), and like the price list puts the billed region in `product_from_*` on both rows; its `product` map adds `transfer_type` (`InterRegion Outbound` or `InterRegion Inbound`). FOCUS carries the same values in `SkuPriceDetails` as `x_TransferType`, `x_FromRegionCode` and `x_ToRegionCode`. The instance fields (`product_instance_type`, `product_instance_family`, `product_instanceSKU`) are likewise populated only where the product has an instance type.
 
 ### Credit, refund and tax line items
 
@@ -334,7 +339,7 @@ A scenario's `credits`, `refunds` and `tax` (see [Scenarios](scenarios.md#credit
 | `Refund` | null | `Refund` | One hour on the refund's date | Negative: the refunded amount |
 | `Tax` | The declared tax type (`VAT`, `USSalesTax`, `GST`, ...) | `Anniversary` | The billing period clipped to the run | Positive: `rate` times the period's net base |
 
-Every cost column (`line_item_unblended_cost`, `line_item_blended_cost`, `line_item_net_unblended_cost`) holds the same signed amount, with the matching `*_rate` columns formatted like any other row and `line_item_usage_amount` `1`. `pricing_public_on_demand_cost` is `0`: nothing was consumed at list price. `pricing_term` and `pricing_unit` are null. `line_item_line_item_description` is the credit or refund name, or `<tax_type> on <billing entity> charges` for tax. `line_item_product_code`/`product_servicecode` is the product code the adjustment belongs to, and `bill_billing_entity` matches the entity taxed, so a tax row on Marketplace charges keeps the listing's seller as `line_item_legal_entity`. A refund that declares `resource_id` carries it as `line_item_resource_id`; all other adjustment rows leave it null. `identity_line_item_id` continues its period's ordinal sequence with the same month prefix, so it stays unique across the run.
+Every cost column (`line_item_unblended_cost`, `line_item_blended_cost`, `line_item_net_unblended_cost`) holds the same signed amount, with the matching `*_rate` columns formatted like any other row and `line_item_usage_amount` `1`. `pricing_public_on_demand_cost` is `0`: nothing was consumed at list price. `pricing_term` and `pricing_unit` are null. `line_item_line_item_description` is the credit or refund name, or `<tax_type> on <billing entity> charges` for tax. `line_item_product_code`/`product_servicecode` is the product code the adjustment belongs to, and `bill_billing_entity` matches the entity taxed, so a tax row on Marketplace charges keeps the listing's seller as `line_item_legal_entity`. A refund that declares `resource_id` carries it as `line_item_resource_id`; all other adjustment rows leave it null. Adjustment rows hash their own charge identity and share the period's occurrence state with the usage rows, so duplicate identities are numbered continuously across every row of the period.
 
 Credits are applied to *credit-eligible* charges only: AWS-entity usage and recurring-fee rows. Upfront fees and every Marketplace row are ineligible, and two credits never use the same charge. Tax is computed per `(account, product code, billing entity)` on the period's charges after credits and refunds; a key whose net base is zero or negative gets no tax row, and several tax entries tax the same base independently.
 
@@ -403,7 +408,7 @@ From `src/curgen/parquet_writer.py` (`DEFAULT_COMPRESSION`, `DEFAULT_ZSTD_LEVEL`
 | NAT Gateway | `AmazonEC2` (usage type `NatGateway-Hours`) |
 | CloudFront | `AmazonCloudFront` |
 | CloudWatch Logs | `AmazonCloudWatch` |
-| KMS | `AWSKMS` |
+| KMS | `awskms` |
 | API Gateway | `AmazonApiGateway` |
 | Secrets Manager | `AWSSecretsManager` |
 | Bedrock | `AmazonBedrock` |
@@ -416,45 +421,79 @@ Source: `product_code=` assignments in `src/curgen/expansion.py`. AWS Marketplac
 EBS is not an AWS product code. AWS bills EBS storage, provisioned IOPS and provisioned throughput under `AmazonEC2`, and CURGen does the same, so a `line_item_product_code` rollup shows a single EC2 figure. Those rows keep product family `Storage`, while EC2 instance rows are `Compute Instance`.
 
 ### Usage Type Examples (`line_item_usage_type`)
-- EC2: `BoxUsage:m5.large`
+- EC2: `BoxUsage:m5.large` / `SpotUsage:m5.large`; the operation is the platform code
+  (`RunInstances`, `RunInstances:0002` Windows, `RunInstances:0010` RHEL, `RunInstances:000g`
+  SUSE), with an approximate `:SVnnn` suffix on Spot
 - EBS: `EBS:VolumeUsage.gp3` / `EBS:VolumeP-IOPS.gp3` / `EBS:VolumeP-Throughput.gp3`
-  (io1 is `piops`; gp2, st1 and sc1 bill neither IOPS nor throughput, so no such rows)
-- ELB: `LoadBalancerUsage` / `LCUUsage`
-- Lambda: `Lambda-GB-Second` / `Request`
-- DynamoDB: `ReadCapacityUnit-Hrs` / `WriteCapacityUnit-Hrs` (provisioned),
-  `ReadRequestUnits` / `WriteRequestUnits` (on-demand), `TimedStorage-ByteHrs` (storage)
+  (io1 is `piops`; gp2, st1 and sc1 bill neither IOPS nor throughput, so no such rows); the
+  operation is `CreateVolume-Gp2`, `-Gp3`, `-Io1`, `-Io2`, `-St1` or `-Sc1`, and bare
+  `CreateVolume` for standard
+- ELB: `LoadBalancerUsage` / `LCUUsage`; every load balancer kind uses `LCUUsage` and the
+  operation tells them apart (`LoadBalancing:Application`, `LoadBalancing:Network`,
+  `LoadBalancing:Gateway`, classic `LoadBalancing`)
+- Lambda: `Lambda-GB-Second` / `Request`; the duration unit is `Lambda-GB-Second`
+- DynamoDB: `ReadCapacityUnit-Hrs` / `WriteCapacityUnit-Hrs` (provisioned, operation
+  `CommittedThroughput`), `ReadRequestUnits` / `WriteRequestUnits` (on-demand, operation
+  `PayPerRequestThroughput`), `TimedStorage-ByteHrs` (storage, unit `GB-Mo`, operation
+  `StandardStorage`)
 - NAT Gateway: `NatGateway-Hours` / `NatGateway-Bytes`
 - Data transfer: `DataTransfer-Regional-Bytes` between Availability Zones;
   `USE1-USE2-AWS-Out-Bytes` / `USE2-USE1-AWS-In-Bytes` between regions, which always name both
-  regions, the billed one first, and spell us-east-1 as `USE1`
+  regions, the billed one first, and spell us-east-1 as `USE1`; `product_servicecode` is
+  `AWSDataTransfer`
 - S3: `TimedStorage-ByteHrs` (storage; each class has its own base name, for example
-  `TimedStorage-SIA-ByteHrs`, and the `product` map carries `storageClass`),
-  `Requests-Tier1` / `Requests-Tier2` (requests), `DataTransfer-Out-Bytes` (transfer)
+  `TimedStorage-SIA-ByteHrs`, and the `product` map carries `storage_class`),
+  `Requests-Tier1` / `Requests-Tier2` (requests), `DataTransfer-Out-Bytes` (transfer); the
+  resource ID is the bucket name, not an ARN
 - CloudFront: `US-Requests-Tier2-HTTPS` / `US-DataTransfer-Out-Bytes` (the prefix is the
   edge geography whose rates apply, such as `US-` or `EU-`, not an AWS region code; both rows
   use `line_item_operation = "GET"`)
-- KMS: `KMS-Keys` / `KMS-Requests` / `KMS-Requests-Asymmetric`
-- Secrets Manager: `AWSSecretsManager-Secrets` / `AWSSecretsManagerAPIRequest`
+- KMS: product code `awskms`; `KMS-Keys` (unit `Keys`) / `KMS-Requests` /
+  `KMS-Requests-Asymmetric`
+- Secrets Manager: `AWSSecretsManager-Secrets` (unit `Secrets`) /
+  `AWSSecretsManagerAPIRequest` (unit `API Requests`)
 - CloudWatch Logs: `DataProcessing-Bytes` / `TimedStorage-ByteHrs`
-- API Gateway: `ApiGatewayRequest` / `ApiGatewayHttpRequest` /
-  `ApiGatewayMessage` / `ApiGatewayMinute`
-- ElastiCache: `NodeUsage:cache.r6g.xlarge`
-- Redshift: `Node:ra3.16xlarge`
-- EKS control plane: `AmazonEKS-Hours:perCluster`; a cluster on extended support adds
-  `AmazonEKS-Hours:extendedSupport`; EKS node groups are `AmazonEC2` `BoxUsage:<type>`
-- RDS: `InstanceUsage:<class>` (single-AZ) / `Multi-AZUsage:<class>` (Multi-AZ),
-  `RDS:GP3-Storage` / `RDS:PIOPS-Storage` (io1), `RDS:GP3-PIOPS` / `RDS:PIOPS` (io1),
-  `RDS:ChargedBackupUsage`; RDS Extended Support adds
+- API Gateway: `ApiGatewayRequest` (REST, operation `ApiGatewayRequest`),
+  `ApiGatewayHttpRequest` (HTTP API, operation `ApiGatewayHttpApi`), `ApiGatewayMessage` /
+  `ApiGatewayMinute` (WebSocket, operation `ApiGatewayWebSocket`)
+- ElastiCache: `NodeUsage:cache.r6g.xlarge`; the operation is `CreateCacheCluster:0001`
+  (Memcached), `CreateCacheCluster:0002` (Redis) or `CreateCacheCluster:Valkey` (Valkey)
+- Redshift: `Node:ra3.16xlarge`; the operation is `RunComputeNode:0001`
+- EKS control plane: `AmazonEKS-Hours:perCluster` (operation `CreateOperation`, unit `Hours`);
+  a cluster on extended support adds `AmazonEKS-Hours:extendedSupport` (operation
+  `ExtendedSupport`, unit `Hours`); EKS node groups are `AmazonEC2` `BoxUsage:<type>`
+- RDS: `InstanceUsage:<class>` (single-AZ) / `Multi-AZUsage:<class>` (Multi-AZ), where the
+  class spells `xlarge` as `xl` (for example `InstanceUsage:db.r6g.2xl`) except the families
+  m1, m2, m3, m4, r3, r4, t2, t4g and x2g and the class `db.x1e.xlarge`. An instance hour's
+  operation is `CreateDBInstance:NNNN` per engine: mysql `0002`, postgres `0014`, mariadb
+  `0018`, aurora-mysql `0016`, aurora-postgresql `0021`, SQL Server Express/Web/Standard/Enterprise
+  `0010`/`0011`/`0012`/`0015`, Oracle SE2 license-included/BYOL `0020`/`0019`, Oracle EE BYOL
+  `0005`, Db2 SE/AE BYOL `0028`/`0029`, and bare `CreateDBInstance` for an unknown engine and
+  for storage and IOPS rows. Storage and IOPS usage types are `RDS:GP3-Storage` /
+  `RDS:PIOPS-Storage` (io1) and `RDS:GP3-PIOPS` / `RDS:PIOPS` (io1);
+  `RDS:ChargedBackupUsage` has operation `Not Applicable`. RDS Extended Support adds
   `ExtendedSupport:Yr1-Yr2:MySQL5.7` or `ExtendedSupport:Yr3:PostgreSQL11`. Multi-AZ storage
   and IOPS types carry a `Multi-AZ` infix (`RDS:Multi-AZ-GP3-Storage`,
   `RDS:Multi-AZ-GP3-PIOPS`, ...); gp2 bills no IOPS type in either mode.
-- OpenSearch: `ESInstance:<type>` (data and dedicated-master nodes alike), `ES:GP3-Storage` /
-  `ES:GP2-Storage`
-- ECS Fargate: `Fargate-vCPU-Hours:perCPU` / `Fargate-GB-Hours`; EC2-launch-type services emit no
-  ECS row (AWS bills only the instances)
+- OpenSearch: `ESInstance:<type>` (data and dedicated-master nodes alike; the usage type drops
+  the instance type's trailing `.search`, so `ESInstance:r6g.2xlarge` while
+  `product_instance_type` keeps `r6g.2xlarge.search`), `ES:GP3-Storage` / `ES:GP2-Storage`;
+  operation `ESDomain`
+- ECS Fargate: `Fargate-vCPU-Hours:perCPU` / `Fargate-GB-Hours`, both unit `hours` and
+  operation `FargateTask`; EC2-launch-type services emit no ECS row (AWS bills only the
+  instances)
+- Split cost rows: operation `EKSPod-EC2` for EKS pods and `ECSTask-EC2` for ECS tasks
 - SQS: `Requests-RBP` / `Requests-FIFO-RBP` in us-east-1, `<prefix>-Requests-Tier1` /
   `<prefix>-Requests-FIFO-Tier1` elsewhere
 - SNS: `Requests-Tier1` / `F-Request-Tier1`
+
+**Units.** `pricing_unit` uses AWS's names: KMS keys `Keys` (monthly rate, quantity = keys / 730
+per hour), Secrets Manager secrets `Secrets` (monthly rate, prorated by 1/730 per hour) and API
+requests `API Requests`, DynamoDB storage `GB-Mo` (monthly rate, prorated by 1/730 per hour),
+Lambda duration `Lambda-GB-Second`, Fargate `hours`, and EKS cluster and extended support
+`Hours`. Every row still satisfies `line_item_unblended_cost = line_item_usage_amount *
+line_item_unblended_rate`; switching a row to a monthly unit prorates its quantity and
+multiplies its rate by 730, so costs are unchanged.
 
 Extended support is never inferred from version end-of-support dates: a scenario turns it on
 explicitly with the `extended_support` event field, and for RDS also picks the pricing year with
@@ -466,8 +505,9 @@ the standard `InstanceUsage:<class>` / `Multi-AZUsage:<class>` and
 
 These base names match AWS's offer spelling. Outside us-east-1 the emitted type is
 prefixed with the region code (`USW2-BoxUsage:m5.large`, `EU-Requests-Tier1`,
-`APS1-NatGateway-Hours`); us-east-1 is unprefixed. Four services differ: API Gateway
-and Secrets Manager also prefix us-east-1 (`USE1-...`), KMS uses the full region name
+`APS1-NatGateway-Hours`); us-east-1 is unprefixed. Four services differ: API Gateway,
+Secrets Manager, EKS and Fargate also prefix us-east-1 (`USE1-...`, for example
+`USE1-AmazonEKS-Hours:perCluster` and `USE1-Fargate-GB-Hours`), KMS uses the full region name
 (`us-east-1-KMS-Keys`), Bedrock usage types already carry the exporter's prefix, and
 CloudFront uses the edge geography its region maps to (`US-DataTransfer-Out-Bytes`,
 `EU-Requests-Tier2-HTTPS`). What is still different

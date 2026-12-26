@@ -78,6 +78,12 @@ We have not tested this end to end against Athena, so treat it as a starting poi
 - **Everything is on-demand unless a scenario says otherwise.** Reserved Instances, Savings Plans,
   Marketplace subscriptions, a negotiated discount, credits, refunds and tax only appear when a
   scenario declares them, so a default run exercises none of those code paths.
+- **A charge keeps its `identity_line_item_id` across hours.** The ID identifies the charge, not
+  the row, and a second identical charge in the same interval gets its own ID. Join or deduplicate
+  on `(identity_line_item_id, identity_time_interval)`.
+- **Usage types, operations, units and product codes are AWS's spellings.** Filter on the values
+  in the [output spec](../OUTPUT_FORMAT_SPEC.md#usage-type-examples-line_item_usage_type) rather
+  than on earlier CURGen spellings.
 - **A discount is two rows in CUR 2.0 and one netted row in FOCUS.** CUR 2.0 keeps the gross in
   `line_item_unblended_cost` and adds a negative `EdpDiscount`/`PrivateRateDiscount` line item, so
   gross plus discount is what the account pays; FOCUS bills the reduced price in `BilledCost` and

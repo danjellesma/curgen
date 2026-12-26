@@ -16,27 +16,33 @@ from tests.service_helpers import ACCOUNT, REGION, assert_line_items, make_direc
 
 
 @pytest.mark.parametrize(
-    ("lb_type", "capacity_usage_type", "rate_key"),
+    ("lb_type", "capacity_usage_type", "operation", "rate_key"),
     [
-        ("application", "LCUUsage", "lcu_hour_price"),
-        ("network", "NLCUUsage", "nlcu_hour_price"),
-        ("gateway", "GLCUUsage", "glcu_hour_price"),
+        ("application", "LCUUsage", "LoadBalancing:Application", "lcu_hour_price"),
+        ("network", "LCUUsage", "LoadBalancing:Network", "nlcu_hour_price"),
+        ("gateway", "LCUUsage", "LoadBalancing:Gateway", "glcu_hour_price"),
     ],
 )
 @pytest.mark.parametrize("lcu_hours", [0.0, 2.5])
 def test_each_type_bills_its_hour_and_its_own_capacity_unit(
-    lb_type: str, capacity_usage_type: str, rate_key: str, lcu_hours: float
+    lb_type: str,
+    capacity_usage_type: str,
+    operation: str,
+    rate_key: str,
+    lcu_hours: float,
 ) -> None:
-    """LCU, NLCU and GLCU are different units at different rates; idle ones bill zero of them."""
+    """ALB, NLB and GWLB share the LCUUsage name and differ by operation and rate."""
     loader = PricingLoader()
     rate = rates(loader, "elb")[lb_type]
+    items = loader.price_elb(lb_type, lcu_hours=lcu_hours)
     assert_line_items(
-        loader.price_elb(lb_type, lcu_hours=lcu_hours),
+        items,
         [
             ("LoadBalancerUsage", "Hrs", 1, rate["hourly_price"]),
             (capacity_usage_type, "LCU-Hrs", lcu_hours, rate[rate_key]),
         ],
     )
+    assert [item.operation for item in items] == [operation, operation]
 
 
 @pytest.mark.parametrize(

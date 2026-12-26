@@ -698,7 +698,7 @@ class TestHourlyCheckpointReconciliation:
             SELECT DISTINCT line_item_line_item_type, pricing_public_on_demand_rate
             FROM read_parquet('{p}')
             WHERE line_item_product_code = 'AmazonECS'
-              AND line_item_usage_type LIKE 'Fargate-vCPU-Hours%'
+              AND line_item_usage_type LIKE '%Fargate-vCPU-Hours%'
             """,
         )
         spot_rows = {

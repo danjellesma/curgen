@@ -7,6 +7,7 @@ state changes, and the per-row line item type and public on-demand figures.
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -25,8 +26,10 @@ from curgen.observers.cur2 import (
     _daily_rows,
     _IntervalUsage,
     _iter_hourly_windows,
+    _product_map_column,
     _tags_per_interval_array,
     _with_derived_product_columns,
+    _with_product_attributes,
 )
 from curgen.pricing import PricingLoader
 from curgen.scenario import (
@@ -257,8 +260,8 @@ class TestEmittedSchemaConformance:
         assert row["product_sku"] == row["product_sku"].upper()
         assert row["pricing_rate_code"] and row["pricing_rate_id"]
         assert row["product_instanceSKU"]
-        assert row["product_instance_family"] == "m5"
-        assert row["product_location"] == REGION
+        assert row["product_instance_family"] == "General purpose"
+        assert row["product_location"] == "US East (N. Virginia)"
         assert row["product_location_type"] == "AWS Region"
         assert row["product_operation"] == "RunInstances"
         assert row["product_pricing_unit"] == "Hrs"
@@ -269,16 +272,28 @@ class TestEmittedSchemaConformance:
         assert row["line_item_legal_entity"] == "Amazon Web Services, Inc."
 
         product_map = dict(pylist(table, "product")[0])
-        assert product_map["sku"] == row["product_sku"]
-        assert product_map["servicecode"] == "AmazonEC2"
-        assert product_map["location"] == REGION
-        assert product_map["locationType"] == "AWS Region"
-        assert product_map["operation"] == "RunInstances"
-        assert product_map["usagetype"] == "BoxUsage:m5.large"
-        assert product_map["pricingUnit"] == "Hrs"
-        assert product_map["productFamily"] == "Compute Instance"
-        assert product_map["instanceFamily"] == "m5"
-        assert product_map["instanceSKU"] == row["product_instanceSKU"]
+        assert product_map["product_name"] == "Amazon Elastic Compute Cloud"
+        assert product_map["servicename"] == "Amazon Elastic Compute Cloud"
+        assert product_map["region"] == REGION
+        assert product_map["instance_type_family"] == "m5"
+        assert product_map["operating_system"] == "Linux"
+        assert product_map["tenancy"] == "Shared"
+        assert product_map["vcpu"] == "2"
+        assert product_map["memory"] == "8 GiB"
+        for old_key in (
+            "sku",
+            "servicecode",
+            "location",
+            "locationType",
+            "operation",
+            "usagetype",
+            "pricingUnit",
+            "productFamily",
+            "instanceFamily",
+            "instanceSKU",
+            "instanceType",
+        ):
+            assert old_key not in product_map
 
     def test_availability_zone_is_resolved_only_for_zonal_products(self) -> None:
         """Zonal products get the resolver's zone; regional/global stay null."""
@@ -307,13 +322,97 @@ class TestEmittedSchemaConformance:
             resolve_availability_zone("i-nat", REGION, None),
             None,
         ]
-        assert derived["product_instance_family"].to_list() == ["m5", None, None]
+        assert derived["product_instance_family"].to_list() == [
+            "General purpose",
+            None,
+            None,
+        ]
         assert derived["product_storage_class"].to_list() == [None, None, "Infrequent Access"]
         assert derived["product_product_family"].to_list() == [
             "Compute Instance",
             "NAT Gateway",
             "Storage",
         ]
+
+
+class TestProductAttributeInputs:
+    """The lookup receives the fields usage type and operation do not reveal."""
+
+    def test_platform_engine_storage_and_lb_inputs_are_passed_without_leaking(
+        self,
+    ) -> None:
+        frame = pl.DataFrame(
+            {
+                "product_code": [
+                    "AmazonRDS",
+                    "AmazonEC2",
+                    "AmazonEC2",
+                    "AWSELB",
+                    "AmazonS3",
+                ],
+                "usage_type": [
+                    "InstanceUsage:db.r6g.xl",
+                    "BoxUsage:m5.large",
+                    "EBS:VolumeUsage",
+                    "LCUUsage",
+                    "TimedStorage-ByteHrs",
+                ],
+                "operation": [
+                    "CreateDBInstance:0014",
+                    "RunInstances:0002",
+                    "CreateVolume",
+                    "LoadBalancing:Network",
+                    "StandardStorage",
+                ],
+                "region": ["us-east-1", "us-east-1", "us-east-1", "eu-west-1", "us-east-1"],
+                "instance_type": ["db.r6g.xlarge", "m5.large", "", "", ""],
+                "volume_type": ["", "", "gp3", "", "STANDARD_IA"],
+                "billing_mode": ["postgres", "", "", "", ""],
+                "lb_type": ["", "", "", "network", ""],
+                "memory_size": ["", "", "", "", ""],
+                "operating_system": ["", "Windows", "", "", ""],
+                "tenancy": ["", "Dedicated", "", "", ""],
+                "multi_az": [False, False, False, False, False],
+            }
+        )
+        derived = _with_product_attributes(frame)
+        maps = [dict(entry) for entry in _product_map_column(derived).to_pylist()]
+        assert derived["product_product_family"].to_list() == [
+            "Database Instance",
+            "Compute Instance",
+            "Storage",
+            "Load Balancer-Network",
+            "Storage",
+        ]
+        assert derived["product_instance_family"].to_list() == [
+            "Memory optimized",
+            "General purpose",
+            None,
+            None,
+            None,
+        ]
+        assert derived["product_location"].to_list() == [
+            "US East (N. Virginia)",
+            "US East (N. Virginia)",
+            "US East (N. Virginia)",
+            "EU (Ireland)",
+            "US East (N. Virginia)",
+        ]
+        # RDS engine arrives in billing_mode, selects the engine attrs, and
+        # never appears as a product attribute of its own.
+        assert maps[0]["database_engine"] == "PostgreSQL"
+        assert maps[0]["engine_code"] == "14"
+        assert "billing_mode" not in maps[0]
+        # Explicit OS/tenancy reach the EC2 map.
+        assert maps[1]["operating_system"] == "Windows"
+        assert maps[1]["tenancy"] == "Dedicated"
+        # EBS API name and S3 storage class are passed through volume_type.
+        assert maps[2]["volume_api_name"] == "gp3"
+        assert maps[2]["volume_type"] == "General Purpose"
+        assert maps[4]["storage_class"] == "Infrequent Access"
+        assert maps[4]["volume_type"] == "Standard - Infrequent Access"
+        # LB type selects the NLB family/group description.
+        assert maps[3]["group_description"] == "Used Network Load Balancer capacity units-hr"
 
 
 class TestResourceTags:
@@ -384,7 +483,7 @@ class TestBillAndIdentityColumns:
         assert pylist(table, "pricing_currency") == ["USD"] * 2
 
     def test_identity_columns_populated(self, tmp_path: Path) -> None:
-        """Line item IDs are month-prefixed per-period ordinals; intervals are hourly ISO ranges."""
+        """Line item IDs are 52-char base32 hashes; intervals are hourly ISO ranges."""
         resource = make_ec2("i-ident")
         world = WorldState(seed=1)
         world.add_resource(resource)
@@ -392,10 +491,10 @@ class TestBillAndIdentityColumns:
         make_observer(tmp_path, ledger, world).finalize()
 
         table = read_cur2(tmp_path)
-        assert pylist(table, "identity_line_item_id") == [
-            "2026-01-000000001",
-            "2026-01-000000002",
-        ]
+        ids = pylist(table, "identity_line_item_id")
+        assert len(ids) == 2
+        assert all(re.fullmatch(r"[a-z2-7]{52}", line_id) for line_id in ids)
+        assert ids[0] == ids[1]
         assert pylist(table, "identity_time_interval") == [
             "2026-01-01T00:00:00Z/2026-01-01T01:00:00Z",
             "2026-01-01T01:00:00Z/2026-01-01T02:00:00Z",

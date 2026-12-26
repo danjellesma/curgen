@@ -6,8 +6,65 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-**Output changes** for scenarios with API Gateway or CloudFront. Prices already in the snapshot and
-the CUR 2.0 and FOCUS schemas are unchanged.
+**Breaking output change.** CUR 2.0 values now use AWS's own spellings. Queries and filters on
+the old usage types, operations, units, product codes and `product` map keys break; there are
+no aliases. Costs are unchanged, except that S3 storage quantities and cost shift by under 1%
+in scenarios with demand variation because growth noise is now seeded by the bucket name.
+`identity_line_item_id` is no longer a per-period row ordinal: key on
+`(identity_line_item_id, identity_time_interval)`.
+
+Prices already in the snapshot and the CUR 2.0 and FOCUS schemas are unchanged. Also in this
+release: output changes for scenarios with API Gateway or CloudFront (below).
+
+| Where | Old | New |
+|---|---|---|
+| KMS product code | `AWSKMS` | `awskms` (CUR 2.0, FOCUS and scenario service maps) |
+| RDS instance-hour usage type | `InstanceUsage:db.<family>.<n>xlarge` | `InstanceUsage:db.<family>.<n>xl`; families m1, m2, m3, m4, r3, r4, t2, t4g, x2g and `db.x1e.xlarge` keep the full `xlarge` |
+| OpenSearch usage type | `ESInstance:<type>.search` | `ESInstance:<type>`; `product_instance_type` keeps `.search` |
+| Network and Gateway Load Balancer usage type | `NLCUUsage`, `GLCUUsage` | `LCUUsage`; the operation tells the kinds apart |
+| us-east-1 EKS and Fargate usage types | `AmazonEKS-Hours:*`, `Fargate-vCPU-Hours:perCPU`, `Fargate-GB-Hours` | `USE1-AmazonEKS-Hours:*`, `USE1-Fargate-vCPU-Hours:perCPU`, `USE1-Fargate-GB-Hours` |
+| RDS instance-hour operation | `CreateDBInstance` | `CreateDBInstance:NNNN` by engine (`0002` mysql, `0014` postgres, `0018` mariadb, `0016` aurora-mysql, `0021` aurora-postgresql, `0010`/`0011`/`0012`/`0015` SQL Server Express/Web/Standard/Enterprise, `0020`/`0019` Oracle SE2 license-included/BYOL, `0005` Oracle EE BYOL, `0028`/`0029` Db2 SE/AE BYOL); storage and IOPS rows stay bare `CreateDBInstance`, and `RDS:ChargedBackupUsage` is `Not Applicable` |
+| ElastiCache operation | `CreateCacheCluster` | `CreateCacheCluster:0001` (Memcached), `CreateCacheCluster:0002` (Redis), `CreateCacheCluster:Valkey` |
+| DynamoDB operation | `CreateTable` | `CommittedThroughput` (provisioned capacity), `PayPerRequestThroughput` (on-demand requests), `StandardStorage` (storage) |
+| OpenSearch operation | `CreateDomain` | `ESDomain` |
+| Redshift operation | `CreateCluster` | `RunComputeNode:0001` |
+| Load balancer operation | `CreateLoadBalancer` | `LoadBalancing:Application`, `LoadBalancing:Network`, `LoadBalancing:Gateway`, classic `LoadBalancing` |
+| EKS cluster operation | `CreateCluster` | `CreateOperation` (extended support stays `ExtendedSupport`) |
+| ECS Fargate operation | `RunTask` | `FargateTask` |
+| API Gateway operation | `ApiGatewayRequest` | `ApiGatewayHttpApi` on HTTP APIs, `ApiGatewayWebSocket` on WebSocket rows (REST stays `ApiGatewayRequest`) |
+| EBS operation | `CreateVolume` | `CreateVolume-Gp2`, `-Gp3`, `-Io1`, `-Io2`, `-St1`, `-Sc1` (standard stays `CreateVolume`) |
+| Split cost row operation | the host's operation | `EKSPod-EC2` (EKS pods), `ECSTask-EC2` (ECS tasks) |
+| KMS keys unit | `Hrs` | `Keys` (monthly rate, prorated quantity) |
+| Secrets Manager units | `Hrs`, `Requests` | `Secrets`, `API Requests` |
+| DynamoDB storage unit | `GB-Hrs` | `GB-Mo` |
+| Lambda duration unit | `GB-Second` | `Lambda-GB-Second` |
+| Fargate unit | `vCPU-Hours`, `GB-Hours` | `hours` |
+| EKS unit | `Hrs` | `Hours` |
+| `product` map | camelCase keys (`instanceType`, `regionCode`, `volumeType`, `storageClass`, `transferType`, ...) | sorted snake_case price-list attributes (`region`, `product_name`, `instance_type_family`, `operating_system`, `volume_type`, `storage_class`, `transfer_type`, `vcpu`, `memory`, ...); keys with a top-level column are gone (`instanceType` -> `product_instance_type`, `instanceFamily` -> `product_instance_family`, `instanceSKU` -> `product_instanceSKU`, `location` -> `product_location`, `locationType` -> `product_location_type`, `operation` -> `product_operation`, `usagetype` -> `product_usagetype`, `pricingUnit` -> `product_pricing_unit`, `productFamily` -> `product_product_family`, `sku` -> `product_sku`, `servicecode` -> `product_servicecode`); `billingMode` and `loadbalancerType` are removed |
+| `product_location` | region code (`us-east-1`) | AWS price-list name (`US East (N. Virginia)`), blank on data transfer rows where `product_location_type` is blank too |
+| `product_instance_family` | short family code (`r6g`, `db.r5`) | price-list wording (`General purpose`, `Memory optimized`, ...) |
+| S3 `line_item_resource_id` | bucket ARN | bucket name |
+| `identity_line_item_id` | `<YYYY-MM>-<9-digit ordinal>`, unique per row | 52-character lowercase base32 SHA-256 of the charge; the same charge keeps its ID across hours |
+| `RIFee` | zero rate, blank operation, generic description, null normalization | hourly rate (cost / quantity), the covered product's operation, an AWS-style description and normalization |
+| Normalization columns | null on uncovered EC2 and RDS `Usage` rows | filled on EC2 `BoxUsage` and RDS instance-hour rows (RDS Multi-AZ doubles the factor); null on Spot and non-instance rows |
+
+### Changed
+
+- **CUR 2.0 values use AWS's real spellings.** Usage types, operations, units, product codes,
+  product columns and the `product` map follow the AWS price list (see the migration table).
+- **`identity_line_item_id` is stable per charge.** The same charge keeps one ID across hours,
+  billing periods and restated-bill snapshots. A second identical charge in the same interval
+  gets a different ID.
+- **`RIFee` and uncovered usage rows carry what AWS writes.** `RIFee` rows have an hourly rate,
+  the covered product's operation, an AWS-style description and normalization. Uncovered EC2
+  `BoxUsage` and RDS instance-hour rows carry normalization; Spot rows stay null.
+- **The `product` map holds the AWS price list's snake_case attributes.** Every AWS usage row
+  carries `region` and `product_name`, and no map key repeats a top-level `product_*` column.
+- **Split cost rows use `EKSPod-EC2` and `ECSTask-EC2`.** They no longer copy the host's
+  operation.
+- **S3 resource IDs are bucket names in every output.** S3 storage growth noise is seeded by
+  that ID, so storage quantities move by under 1% in scenarios with demand variation; rates and
+  other costs are unchanged.
 
 ### Added
 

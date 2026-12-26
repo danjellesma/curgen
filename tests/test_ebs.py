@@ -137,9 +137,13 @@ def test_storage_product_family(tmp_path: Path) -> None:
     assert run.cur_rows
     for row in run.cur_rows:
         product = dict(row["product"])
-        assert row["product_servicecode"] == product["servicecode"] == "AmazonEC2"
-        assert row["product_product_family"] == product["productFamily"] == "Storage"
-        assert product["volumeType"] == "gp3"
+        assert row["product_servicecode"] == "AmazonEC2"
+        assert row["product_product_family"] == "Storage"
+        assert product["product_name"] == "Amazon Elastic Compute Cloud"
+        assert product["region"] == REGION
+        assert product["volume_type"] == "General Purpose"
+        assert product["volume_api_name"] == "gp3"
+        assert product["storage_media"] == "SSD-backed"
 
 
 @pytest.fixture

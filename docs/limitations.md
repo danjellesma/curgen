@@ -50,7 +50,7 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
 - **Split cost allocation is opt-in and approximate.** With
   `output.split_cost_allocation` (or `--split-cost-allocation`) CUR 2.0 gains zero-cost
   `AmazonEKS`/`AmazonECS` rows that divide an EKS node group's or an ECS-on-EC2 host's cost across
-  the pods or tasks that ran on it. Off by default, and its limits matter: the pod and task
+  the pods or tasks that ran on it, with operation `EKSPod-EC2` or `ECSTask-EC2`. Off by default, and its limits matter: the pod and task
   inventory is synthesized from the seed rather than simulated, a node group is one aggregated
   parent row (so an EKS pod's parent is the node-group ARN, never an `i-…` ID), ECS hosts are only
   EC2 instances tagged `ecs-cluster`, Fargate tasks are not split at all (AWS bills them as their
@@ -116,10 +116,10 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   of that tier with EC2 and other services does not arise.
 - **Usage types are region-prefixed.** Outside us-east-1, `line_item_usage_type` carries the
   AWS region code (`USW2-BoxUsage:...`, `EU-Requests-Tier1`, `APS1-NatGateway-Hours`);
-  us-east-1 is unprefixed except API Gateway and Secrets Manager (`USE1-`) and KMS (the full
-  region name, `us-east-1-KMS-Keys`). CloudFront carries an edge-geography prefix instead
-  (`US-DataTransfer-Out-Bytes`, `EU-Requests-Tier2-HTTPS`). Each distribution bills all its
-  traffic to the one geography its region maps to; a mix of viewer geographies is not modelled.
+  us-east-1 is unprefixed except API Gateway, Secrets Manager, EKS and Fargate (`USE1-`) and KMS
+  (the full region name, `us-east-1-KMS-Keys`). CloudFront carries an edge-geography prefix
+  instead (`US-DataTransfer-Out-Bytes`, `EU-Requests-Tier2-HTTPS`). Each distribution bills all
+  its traffic to the one geography its region maps to; a mix of viewer geographies is not modelled.
 - **Some columns are out of scope, not merely null.** The remaining always-null columns are
   `discount_bundled_discount`, the `capacity_reservation_*` columns,
   `line_item_user_identifier`, `line_item_iam_principal`, `cost_category`, `product_comment` and
@@ -145,9 +145,14 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   of final canonical tags, not a time series: scripts that modify tags mid-run mean
   `canonical_tags` reflects each resource's final tags, while `projected` describes the
   steady-state projection and bill rows are time-gated by `activation`.
-- **SKUs, rate IDs and product families are synthetic.** `product_sku`, `product_instanceSKU`,
-  `pricing_rate_code` and `pricing_rate_id` are stable hashes of the fields AWS documents, not
-  AWS's own identifiers, and `product_product_family` is a CURGen display label.
+- **SKUs and rate IDs are synthetic.** `product_sku`, `product_instanceSKU`, `pricing_rate_code`
+  and `pricing_rate_id` are stable hashes of the fields AWS documents, not AWS's own identifiers.
+  The `product` map, `product_product_family`, `product_location` and `product_instance_family`
+  follow the AWS price list where it publishes a value; unknown products, usage kinds and
+  instance families get fewer map keys or blank columns rather than guessed values.
+- **Some resource IDs are unverified against real CUR data.** S3 resource IDs are bare bucket
+  names, as in AWS's data. DynamoDB table IDs and load balancer IDs are CURGen's own spellings
+  and have not been checked against a real CUR export.
 - **Inter-region traffic is billed only when a scenario declares it, and only as EC2 transfer.**
   [`traffic.inter_region`](scenarios.md#inter-region-data-transfer) flows bill under `AmazonEC2`
   between zonal resources. Transfer that AWS bills under another product, such as S3 replication or

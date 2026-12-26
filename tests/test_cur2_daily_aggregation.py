@@ -10,6 +10,7 @@ from the cutoff on stays hourly.
 from __future__ import annotations
 
 import hashlib
+import re
 from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -236,9 +237,13 @@ class TestDailyRows:
             24 * hourly[0]["line_item_unblended_cost"]
         )
         assert daily[0]["line_item_unblended_rate"] == hourly[0]["line_item_unblended_rate"]
-        assert [r["identity_line_item_id"] for r in rows] == [
-            f"2024-01-{i:09d}" for i in range(1, 27)
-        ]
+        ids = [r["identity_line_item_id"] for r in rows]
+        assert len(rows) == 26
+        assert all(re.fullmatch(r"[a-z2-7]{52}", line_id) for line_id in ids)
+        assert len(set(ids)) == 1
+        assert daily[0]["identity_line_item_id"] == hourly[0]["identity_line_item_id"]
+        pairs = {(r["identity_line_item_id"], r["identity_time_interval"]) for r in rows}
+        assert len(pairs) == len(rows)
         starts = [r["line_item_usage_start_date"] for r in rows]
         assert starts == sorted(starts)
 
