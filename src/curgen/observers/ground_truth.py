@@ -28,6 +28,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from json.encoder import encode_basestring_ascii
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, TextIO
 
@@ -148,11 +149,66 @@ from curgen.zones import resolve_availability_zone
 #: shared encoder with ``check_circular=False`` emits the same bytes faster.
 _JSON_ENCODER = json.JSONEncoder(default=str, check_circular=False)
 
+
+def _json_float(value: float) -> str:
+    """Format a float exactly as ``json.JSONEncoder(allow_nan=True)`` does.
+
+    ``repr`` matches the encoder's finite-value path; the three non-finite
+    spellings differ, and costs or factors should never be non-finite but the
+    output has to match the generic encoder if one ever is.
+
+    Args:
+        value: The float to format.
+
+    Returns:
+        The JSON literal text for ``value``.
+    """
+    text = repr(value)
+    if text == "nan":
+        return "NaN"
+    if text == "inf":
+        return "Infinity"
+    if text == "-inf":
+        return "-Infinity"
+    return text
+
+
 #: Character count at which buffered JSONL lines are written in one call. A
 #: demand-varied run writes tens of thousands of small records; batching them by
 #: about a megabyte keeps peak memory flat while removing the per-record write
 #: call. The joined text is byte-for-byte what the per-line writes produced.
 _WRITE_BUFFER_CHARS = 1 << 20
+
+#: Entries the per-billing-key demand cost cache may hold before it is cleared.
+#: The cache only saves recomputation, so clearing is always safe and keeps a
+#: long run's memory bounded.
+_DEMAND_COST_CACHE_LIMIT = 16384
+
+#: Entries the direct demand-record writer may cache before its chunk map is
+#: cleared. Only pre-encoded static JSON text is cached, so clearing is safe.
+_DEMAND_RECORD_CACHE_LIMIT = 8192
+
+#: Resource types whose demand ``state_change`` records add no type-specific
+#: fields beyond Lambda's, so the direct writer matches the generic encoder.
+#: Deliberately a closed allowlist: a new service or one whose record grows
+#: extra fields stays on the generic path until added here with a test.
+_DIRECT_DEMAND_RECORD_TYPES: frozenset[type[Resource]] = frozenset(
+    {
+        APIGatewayResource,
+        BedrockResource,
+        CloudFrontDistributionResource,
+        CloudWatchLogsResource,
+        ECSServiceResource,
+        EKSNodeGroupResource,
+        KMSKeyResource,
+        LambdaResource,
+        NATGatewayResource,
+        S3BucketResource,
+        SecretsManagerResource,
+        SNSTopicResource,
+        SQSQueueResource,
+    }
+)
 
 #: AWS product codes whose usage is zonal; their hourly rows carry an
 #: Availability Zone. Mirrors the set CUR 2.0 uses, so ground truth's
@@ -328,6 +384,10 @@ class GroundTruthObserver(Observer):
         self.changes_this_hour: int = 0
         self.current_file_date: str | None = None
         self._current_file_day: date | None = None
+        #: The timestamp the open file was last confirmed for. One hour tick writes
+        #: dozens of records at the same instant under hourly demand variation, so a
+        #: repeat short-circuits the date computation.
+        self._last_file_timestamp: datetime | None = None
         self.current_file: TextIO | None = None
         self._file_lock = threading.Lock()
         self._write_buffer: list[str] = []
@@ -385,6 +445,16 @@ class GroundTruthObserver(Observer):
         # holds the baselines it was priced at, so a moved baseline is a cache miss; a
         # scripted event drops the entry because it can change other priced attributes.
         self._demand_baseline_cost: dict[str, tuple[Mapping[str, float], float]] = {}
+        # Billing key (+ pooled tier mix for tiered services) -> hourly list cost
+        # for demand-varied resources. Identical parameter sets recur across
+        # resources and hours; the cache is cleared wholesale at
+        # `_DEMAND_COST_CACHE_LIMIT` entries to stay bounded.
+        self._demand_cost_cache: dict[tuple[Any, ...], float] = {}
+        # (resource id, state, resource type) -> pre-encoded static JSON chunks for
+        # the direct demand-record writer (middle up to cost_delta, Lambda prefix
+        # up to invocations, Lambda label before avg_duration). Cleared at
+        # _DEMAND_RECORD_CACHE_LIMIT entries.
+        self._demand_record_chunks: dict[tuple[str, ResourceState, str], tuple[str, str, str]] = {}
         # resource_id -> current hourly list cost minus the cost priced at the
         # demand baseline attributes. Updated only when a demand change, scripted
         # state/attribute change or termination touches the resource; the hourly
@@ -485,10 +555,12 @@ class GroundTruthObserver(Observer):
         Args:
             timestamp: The timestamp determining which file to use.
         """
-        day = timestamp.date()
-
         with self._file_lock:
+            if self._last_file_timestamp == timestamp:
+                return
+            day = timestamp.date()
             if self._current_file_day == day:
+                self._last_file_timestamp = timestamp
                 return
             date_str = timestamp.strftime("%Y-%m-%d")
             if self.current_file_date != date_str:
@@ -502,6 +574,7 @@ class GroundTruthObserver(Observer):
                 self.current_file = output_path.open("a", encoding="utf-8")
                 self.current_file_date = date_str
             self._current_file_day = day
+            self._last_file_timestamp = timestamp
 
     def _flush_records_locked(self) -> None:
         """Write buffered JSONL lines to the open file.
@@ -526,7 +599,17 @@ class GroundTruthObserver(Observer):
         """
         # One-shot encode uses the C encoder, matching ``json.dumps``/``json.dump``
         # byte for byte while reusing the module-level encoder instance.
-        line = _JSON_ENCODER.encode(record) + "\n"
+        self._write_encoded_line(_JSON_ENCODER.encode(record) + "\n")
+
+    def _write_encoded_line(self, line: str) -> None:
+        """Buffer one already-encoded JSONL line.
+
+        Thread-safe: writes are serialized by a lock. Buffered lines are
+        written as one string once about a megabyte has accumulated.
+
+        Args:
+            line: The JSON line, including its trailing newline.
+        """
         with self._file_lock:
             if self.current_file is not None:
                 self._write_buffer.append(line)
@@ -1044,8 +1127,39 @@ class GroundTruthObserver(Observer):
             self._demand_baseline_cost[resource.id] = (baselines, baseline_cost)
         # Pricing the live resource directly yields the same list cost as the
         # interval-line-item path (both call the same price_* method with the same
-        # arguments) without rebuilding a billing key and line-item list.
-        hourly_cost = self._get_hourly_cost(resource, use_lambda_cache=True)
+        # arguments) without rebuilding a billing key and line-item list. Lambda is
+        # the majority of demand changes and its memoized price takes the same
+        # four attributes directly, skipping the type dispatch.
+        if isinstance(resource, LambdaResource):
+            hourly_cost = self.pricing_loader.get_lambda_hourly_price_cached(
+                memory_mb=resource.memory_mb,
+                region=resource.region,
+                estimated_invocations_per_hour=resource.invocations_per_hour,
+                avg_duration_ms=resource.avg_duration_ms,
+            )
+        else:
+            # Identical parameter sets recur across resources and hours (the
+            # same rounded demand values), so caching the list price by the
+            # billing key avoids repeating the line-item copy and Decimal sum.
+            # Tiered services also depend on the current pooled tier mix, so
+            # that mix is part of their cache key.
+            if resource.resource_type in TIERED_SERVICES:
+                mixes_key = tuple(sorted(self._tier_mixes.items()))
+                cost_key: tuple[Any, ...] = (
+                    resource.resource_type,
+                    extract_billing_key(resource),
+                    mixes_key,
+                )
+            else:
+                cost_key = (resource.resource_type, extract_billing_key(resource))
+            cache = self._demand_cost_cache
+            cached_hourly = cache.get(cost_key)
+            if cached_hourly is None:
+                cached_hourly = self._get_hourly_cost(resource, use_lambda_cache=True)
+                if len(cache) >= _DEMAND_COST_CACHE_LIMIT:
+                    cache.clear()
+                cache[cost_key] = cached_hourly
+            hourly_cost = cached_hourly
         return baseline_cost, hourly_cost
 
     def _refresh_demand_variation(self, resource: Resource) -> None:
@@ -1629,6 +1743,11 @@ class GroundTruthObserver(Observer):
         demand_payload: dict[str, object] | None = None
         known_cost_now: float | None = None
         if detail is not None:
+            # The JSON encoder's per-record setup costs more than a hand-built line
+            # for the common shapes. Only the allowlisted record shapes take the
+            # direct path; anomaly runs and every other service keep the generic
+            # encoder.
+            direct = not self._anomaly_event_stats and type(resource) in _DIRECT_DEMAND_RECORD_TYPES
             attributes: dict[str, tuple[float, float]] = {}
             baselines: dict[str, float] = {}
             payload_attributes: dict[str, dict[str, float]] = {}
@@ -1637,13 +1756,24 @@ class GroundTruthObserver(Observer):
                 value_f = float(value)
                 attributes[name] = (baseline_f, value_f)
                 baselines[name] = baseline_f
-                payload_attributes[name] = {"baseline": baseline_f, "value": value_f}
+                if not direct:
+                    payload_attributes[name] = {"baseline": baseline_f, "value": value_f}
             self._demand_attribute_state[resource.id] = attributes
             baseline_cost, hourly_cost = self._demand_hourly_costs(
                 resource, baselines, known_billable=True
             )
             self._demand_variation[resource.id] = hourly_cost - baseline_cost
             known_cost_now = hourly_cost
+            if direct:
+                self._record_demand_change_direct(
+                    resource,
+                    timestamp,
+                    float(detail.factor),
+                    attributes,
+                    baseline_cost,
+                    hourly_cost,
+                )
+                return
             demand_payload = {
                 "factor": float(detail.factor),
                 "attributes": payload_attributes,
@@ -1659,6 +1789,107 @@ class GroundTruthObserver(Observer):
             demand=demand_payload,
             known_cost_now=known_cost_now,
         )
+
+    def _record_demand_change_direct(
+        self,
+        resource: Resource,
+        timestamp: datetime,
+        factor: float,
+        attributes: Mapping[str, tuple[float, float]],
+        baseline_cost: float,
+        hourly_cost: float,
+    ) -> None:
+        """Append a demand ``state_change`` line without a record dict or encoder.
+
+        Byte-for-byte the line :meth:`_record_state_change` writes for the same
+        change, for a resource whose record adds no type-specific fields beyond
+        Lambda's and in a run with no anomalies (so no settlement snapshot is
+        read). Demand changes are the bulk of ground truth in a business-cadence
+        run, and building the nested payload dicts then encoding one small record
+        at a time was a large share of its cost.
+
+        Args:
+            resource: The re-priced resource.
+            timestamp: When the demand change happened.
+            factor: The multiplier applied (``DemandChangeDetail.factor``).
+            attributes: ``{attribute: (baseline, value)}`` in record order.
+            baseline_cost: Hourly list cost at the baseline attributes.
+            hourly_cost: Hourly list cost at the current attributes.
+        """
+        if self._last_file_timestamp != timestamp or self.current_file is None:
+            self._ensure_file_for_date(timestamp)
+        cost_before = self._billed_cost.get(resource.id, 0.0)
+        self._billed_cost[resource.id] = hourly_cost
+        cost_delta = hourly_cost - cost_before
+        if not self._tier_mixes or resource.resource_type not in TIERED_SERVICES:
+            # Matches _settlement_cost's fast path without the extra call.
+            self._settlement_costs[resource.id] = hourly_cost
+        else:
+            self._settlement_costs[resource.id] = self._settlement_cost(resource)
+        state = self._last_recorded_state.get(resource.id, resource.state)
+        self._last_recorded_state[resource.id] = state
+        cache_key = (resource.id, state, resource.resource_type)
+        chunks = self._demand_record_chunks.get(cache_key)
+        if chunks is None:
+            state_text = encode_basestring_ascii(state.value)
+            middle = (
+                ', "event_type": "state_change", "resource_id": '
+                + encode_basestring_ascii(resource.aws_id)
+                + ', "resource_type": '
+                + encode_basestring_ascii(resource.resource_type)
+                + ', "previous_state": '
+                + state_text
+                + ', "new_state": '
+                + state_text
+                + ', "cost_delta": '
+            )
+            if isinstance(resource, LambdaResource):
+                lambda_head = (
+                    ', "function_name": '
+                    + encode_basestring_ascii(resource.function_name)
+                    + ', "runtime": '
+                    + encode_basestring_ascii(resource.runtime)
+                    + ', "memory_mb": '
+                    + str(resource.memory_mb)
+                    + ', "invocations_per_hour": '
+                )
+                lambda_tail = ', "avg_duration_ms": '
+            else:
+                lambda_head = ""
+                lambda_tail = ""
+            chunks = (middle, lambda_head, lambda_tail)
+            cache = self._demand_record_chunks
+            if len(cache) >= _DEMAND_RECORD_CACHE_LIMIT:
+                cache.clear()
+            cache[cache_key] = chunks
+        middle, lambda_head, lambda_tail = chunks
+        fmt = _json_float
+        if isinstance(resource, LambdaResource):
+            lambda_middle = (
+                f"{lambda_head}{resource.invocations_per_hour}"
+                f"{lambda_tail}{resource.avg_duration_ms}"
+            )
+        else:
+            lambda_middle = ""
+        if len(attributes) == 1:
+            ((attribute_name, (baseline, value)),) = attributes.items()
+            rendered_attributes = (
+                f'"{attribute_name}": {{"baseline": {fmt(baseline)}, "value": {fmt(value)}}}'
+            )
+        else:
+            rendered_attributes = ", ".join(
+                f'"{name}": {{"baseline": {fmt(baseline)}, "value": {fmt(value)}}}'
+                for name, (baseline, value) in attributes.items()
+            )
+        line = (
+            f'{{"timestamp": "{format_utc(timestamp)}"{middle}{fmt(cost_delta)}'
+            f', "cause": "demand"{lambda_middle}, "demand": {{"factor": {fmt(factor)}'
+            f', "attributes": {{{rendered_attributes}}}'
+            f', "baseline_hourly_cost": {fmt(baseline_cost)}'
+            f', "hourly_cost": {fmt(hourly_cost)}}}}}\n'
+        )
+        self._write_encoded_line(line)
+        self.changes_this_hour += 1
 
     def _record_state_change(
         self,
@@ -2713,3 +2944,4 @@ class GroundTruthObserver(Observer):
                 self.current_file = None
                 self.current_file_date = None
                 self._current_file_day = None
+                self._last_file_timestamp = None

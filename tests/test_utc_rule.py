@@ -11,11 +11,13 @@ from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from pydantic import ValidationError
 
 from curgen.adjustments import CreditConfig, RefundConfig
+from curgen.observers.cur2 import _ensure_utc
 from curgen.scenario import SimulationConfig
 from curgen.score import _load_manifest_start_time
 from curgen.timestamps import format_utc
@@ -240,6 +242,18 @@ def test_format_utc_converts_and_marks() -> None:
     offset = datetime.fromisoformat("2024-02-01T01:30:00.250000+05:30")
     assert format_utc(offset) == "2024-01-31T20:00:00.250000Z"
     assert format_utc(datetime(2024, 1, 31, 20)) == "2024-01-31T20:00:00Z"
+
+
+def test_format_utc_keeps_dst_folds_distinct() -> None:
+    """Two fall-back folds compare and hash equal but are different instants."""
+    zone = ZoneInfo("America/New_York")
+    first = datetime(2025, 11, 2, 1, 30, tzinfo=zone, fold=0)
+    second = datetime(2025, 11, 2, 1, 30, tzinfo=zone, fold=1)
+    assert first == second and hash(first) == hash(second)
+    assert format_utc(first) == "2025-11-02T05:30:00Z"
+    assert format_utc(second) == "2025-11-02T06:30:00Z"
+    assert _ensure_utc(first) == datetime(2025, 11, 2, 5, 30, tzinfo=UTC)
+    assert _ensure_utc(second) == datetime(2025, 11, 2, 6, 30, tzinfo=UTC)
 
 
 def test_datetime_inputs_are_converted_to_utc() -> None:

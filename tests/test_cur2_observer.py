@@ -16,14 +16,17 @@ import polars as pl
 import pyarrow as pa  # type: ignore[import-untyped]
 import pytest
 
-from curgen.billing_interval import IntervalLedger
+from curgen.billing_interval import BillingInterval, IntervalLedger
 from curgen.cur2_files import read_cur2_table
+from curgen.discounts import DiscountPolicy
 from curgen.models import EC2Resource, ResourceState
 from curgen.observers.cur2 import (
     CUR2Observer,
     _anchored_intervals,
+    _anchored_intervals_columnar,
     _build_cur2_table,
     _daily_rows,
+    _interval_usage_items,
     _IntervalUsage,
     _iter_hourly_windows,
     _product_map_column,
@@ -729,3 +732,100 @@ class TestDailyRowsPerLineItemType:
         # Public on-demand cost totals the whole day, not just the charged spend.
         assert sum(row["hourly_cost"] for row in daily) == pytest.approx(0.3)
         assert sum(row["public_on_demand_cost"] for row in daily) == pytest.approx(0.6)
+
+
+class TestColumnarAnchoredIntervals:
+    """The columnar interval frame matches the materialized-record path."""
+
+    def test_matches_records_across_services_and_discount(self) -> None:
+        """Lambda, DynamoDB, S3 and inter-region transfer frames are equal."""
+        loader = PricingLoader()
+        discount = DiscountPolicy(
+            kind="edp",
+            line_item_type="EdpDiscount",
+            map_key="edp_discount",
+            description="EDP discount",
+            default_rate=0.1,
+            service_rates={"lambda": 0.2},
+            include_marketplace=False,
+        )
+        end = T0 + timedelta(hours=3)
+        intervals = [
+            BillingInterval(
+                resource_id="fn-1",
+                resource_type="lambda",
+                account_id=ACCOUNT_ID,
+                region=REGION,
+                start_time=T0,
+                end_time=end,
+                key=(ResourceState.ACTIVE, "Active", ACCOUNT_ID, REGION, 1024, 1500, 100),
+                is_billable=True,
+            ),
+            BillingInterval(
+                resource_id="table-1",
+                resource_type="dynamodb",
+                account_id=ACCOUNT_ID,
+                region=REGION,
+                start_time=T0,
+                end_time=T0 + timedelta(hours=1),
+                key=(ResourceState.ACTIVE, ACCOUNT_ID, REGION, "PROVISIONED", 10, 5, 5.0),
+                is_billable=True,
+            ),
+            BillingInterval(
+                resource_id="bucket-1",
+                resource_type="s3",
+                account_id=ACCOUNT_ID,
+                region=REGION,
+                start_time=T0 + timedelta(hours=1),
+                end_time=end,
+                key=(ResourceState.ACTIVE, ACCOUNT_ID, REGION, "STANDARD", 1024**3, 10.0),
+                is_billable=True,
+            ),
+            BillingInterval(
+                resource_id="transfer-1",
+                resource_type="data_transfer",
+                account_id=ACCOUNT_ID,
+                region=REGION,
+                start_time=T0,
+                end_time=end,
+                key=(
+                    ResourceState.ACTIVE,
+                    ACCOUNT_ID,
+                    REGION,
+                    10.0,
+                    "us-east-1a",
+                    "us-east-2a",
+                    "us-east-1",
+                    "us-east-2",
+                ),
+                is_billable=True,
+            ),
+            BillingInterval(
+                resource_id="transfer-2",
+                resource_type="data_transfer",
+                account_id=ACCOUNT_ID,
+                region="us-east-2",
+                start_time=T0,
+                end_time=end,
+                key=(
+                    ResourceState.ACTIVE,
+                    ACCOUNT_ID,
+                    "us-east-2",
+                    10.0,
+                    "us-east-1a",
+                    "us-east-2a",
+                    "us-east-1",
+                    "us-east-2",
+                ),
+                is_billable=True,
+            ),
+        ]
+        records = [
+            item
+            for idx, interval in enumerate(intervals)
+            for item in _interval_usage_items(interval, loader, idx, discount)
+        ]
+        expected = _anchored_intervals(records)
+        actual = _anchored_intervals_columnar(intervals, loader, discount)
+        assert actual.columns == expected.columns
+        assert actual.equals(expected)

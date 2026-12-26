@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from curgen.commitments.models import Commitment
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DemandChangeDetail:
     """What the demand process changed on one resource.
 

@@ -552,6 +552,65 @@ class TestElasticFastPath:
         assert resource_id in cache
         assert len(cache) == 1
 
+    def test_zero_task_ecs_service_gets_demand_after_scale_up(self, tmp_path: Path) -> None:
+        """A service created at zero tasks is billable again once tasks are running."""
+        start = datetime(2024, 1, 3, tzinfo=UTC)
+        director, _ = _business_director(
+            tmp_path,
+            start_date=start.isoformat(),
+            duration_hours=24,
+            timezone="UTC",
+            hours="09:00-18:00",
+            ramp_hours=2.0,
+            noise=0.12,
+        )
+        director.create_ecs_cluster(
+            cluster_name="cluster", account_id="123456789012", region="us-east-1"
+        )
+        service_id = director.create_ecs_service(
+            cluster_name="cluster",
+            service_name="service",
+            task_definition="task:1",
+            desired_count=0,
+            launch_type="FARGATE",
+            cpu="256",
+            memory="512",
+            account_id="123456789012",
+            region="us-east-1",
+        )
+        director.env.run(until=director.env.now + 100)
+        service = director.world.get_resource(service_id)
+        assert service is not None
+        assert service.running_count == 0
+
+        # The off-hours demand pass sees the zero-task service as non-billable.
+        director._apply_demand(start + timedelta(hours=1))
+        assert service.running_count == 0
+
+        assert director.update_ecs_service(service_id, desired_count=10) is True
+        director.env.run(until=director.env.now + 100)
+        assert service.running_count == 10
+
+        # It is billable now, so the next off-hours block must move its count.
+        director._apply_demand(start + timedelta(hours=2))
+        assert service.desired_count == service.running_count
+        assert 1 <= service.running_count < 10
+
+    def test_billability_cache_allowlist_is_state_only(self) -> None:
+        """Types whose billability reads a plain attribute are never cached."""
+        from curgen.director.demand import _STATE_BILLABLE_TYPES
+        from curgen.models import (
+            CloudFrontDistributionResource,
+            DataTransferResource,
+            ECSServiceResource,
+            LambdaResource,
+        )
+
+        assert ECSServiceResource not in _STATE_BILLABLE_TYPES
+        assert CloudFrontDistributionResource not in _STATE_BILLABLE_TYPES
+        assert DataTransferResource not in _STATE_BILLABLE_TYPES
+        assert LambdaResource in _STATE_BILLABLE_TYPES
+
 
 class TestCadenceConfigValidation:
     """Reject a cadence that could not be evaluated or would cross local midnight."""

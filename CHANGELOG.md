@@ -66,6 +66,9 @@ release: output changes for scenarios with API Gateway or CloudFront (below).
 - **S3 resource IDs are bucket names in every output.** S3 storage growth noise is seeded by
   that ID, so storage quantities move by under 1% in scenarios with demand variation; rates and
   other costs are unchanged.
+- **Business-cadence runs are faster, with byte-identical output.** With ground truth on,
+  `--preset serverless --cadence business` drops from 9.8 s to 7.7 s and the default curve from
+  7.0 s to 6.1 s, narrowing the business overhead from about 41% to about 25%. (#69)
 
 ### Added
 

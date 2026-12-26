@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,9 +30,21 @@ import pytest
 
 from curgen.director import FluxDirector
 from curgen.director.demand import DEMAND_ATTRIBUTES
-from curgen.models import Resource
-from curgen.observers.ground_truth import GroundTruthObserver
+from curgen.models import (
+    CloudWatchLogsResource,
+    LambdaResource,
+    LambdaState,
+    Resource,
+    ResourceState,
+)
+from curgen.observers.ground_truth import (
+    _DIRECT_DEMAND_RECORD_TYPES,
+    GroundTruthObserver,
+    _json_float,
+)
+from curgen.pricing import PricingLoader
 from curgen.scenario import load_scenario
+from curgen.world import WorldState
 from tests.test_demand import SEED, WEEK_HOURS, WEEK_START, QuietObserver
 
 _HEADER = f"""\
@@ -434,3 +446,146 @@ def test_observer_with_the_two_argument_demand_hook_still_runs(tmp_path: Path) -
     director.add_observer(observer)
     director.run()
     assert ("lambda", 13) in observer.changes
+
+
+class TestDirectDemandRecordEncoding:
+    """The hand-built demand line matches the generic JSON encoder byte for byte."""
+
+    @staticmethod
+    def _write_lines(tmp_path: Path, write: Any) -> str:
+        output = tmp_path / "run"
+        output.mkdir(parents=True)
+        observer = GroundTruthObserver(
+            output_dir=output,
+            world_state=WorldState(seed=1),
+            pricing_loader=PricingLoader(),
+        )
+        write(observer)
+        observer.finalize()
+        files = sorted((output / "ground_truth").glob("*.jsonl"))
+        assert len(files) == 1
+        return files[0].read_text(encoding="utf-8")
+
+    def _assert_matches_generic(self, tmp_path: Path, resource: Resource, attributes: Any) -> None:
+        timestamp = datetime(2024, 1, 1, 12, 0, tzinfo=UTC)
+        factor = 0.6812345678901234
+        baseline_cost = 0.02700005
+        hourly_cost = 0.018408634089999997
+        payload = {
+            "factor": factor,
+            "attributes": {
+                name: {"baseline": baseline, "value": value}
+                for name, (baseline, value) in attributes.items()
+            },
+            "baseline_hourly_cost": baseline_cost,
+            "hourly_cost": hourly_cost,
+        }
+        direct = self._write_lines(
+            tmp_path / "direct",
+            lambda observer: observer._record_demand_change_direct(
+                resource, timestamp, factor, attributes, baseline_cost, hourly_cost
+            ),
+        )
+        generic = self._write_lines(
+            tmp_path / "generic",
+            lambda observer: observer._record_state_change(
+                resource,
+                resource.state,
+                resource.state,
+                timestamp,
+                cause="demand",
+                demand=payload,
+                known_cost_now=hourly_cost,
+            ),
+        )
+        assert direct == generic
+        assert json.loads(direct)["cause"] == "demand"
+
+    def test_lambda_direct_record_matches_generic(self, tmp_path: Path) -> None:
+        """Quotes, escapes and a reused-name lifetime suffix survive unchanged."""
+        resource = LambdaResource(
+            id='arn:aws:lambda:us-east-1:123456789012:function:fn "q" é\\s\x1f#2',
+            account_id="123456789012",
+            region="us-east-1",
+            state=ResourceState.ACTIVE,
+            created_at=datetime(2024, 1, 1),
+            function_name='fn "q" é\\s',
+            function_arn="arn:aws:lambda:us-east-1:123456789012:function:fn",
+            runtime="python3.12",
+            memory_mb=1024,
+            invocations_per_hour=1234,
+            avg_duration_ms=150,
+            lambda_state=LambdaState.ACTIVE,
+        )
+        self._assert_matches_generic(
+            tmp_path, resource, {"invocations_per_hour": (10000.0, 1234.0)}
+        )
+
+    @pytest.mark.parametrize(
+        "resource_cls", sorted(_DIRECT_DEMAND_RECORD_TYPES, key=lambda cls: cls.__name__)
+    )
+    def test_every_allowlisted_type_matches_generic(
+        self, tmp_path: Path, resource_cls: type[Resource]
+    ) -> None:
+        """Every type allowed on the direct path matches the generic encoder."""
+        extra: dict[str, Any] = {}
+        if resource_cls is LambdaResource:
+            extra = {
+                "function_name": 'fn "quoted" é\\s',
+                "function_arn": "arn:aws:lambda:us-east-1:123456789012:function:fn",
+                "runtime": "python3.12",
+                "memory_mb": 1024,
+                "invocations_per_hour": 1234,
+                "avg_duration_ms": 150,
+                "lambda_state": LambdaState.ACTIVE,
+            }
+        resource = resource_cls.model_construct(
+            id="resource-id\x1f#2",
+            account_id="123456789012",
+            region="us-east-1",
+            state=ResourceState.ACTIVE,
+            created_at=datetime(2024, 1, 1),
+            **extra,
+        )
+        self._assert_matches_generic(tmp_path, resource, {"attribute": (1.0, 2.0)})
+
+    def test_multi_attribute_direct_record_matches_generic(self, tmp_path: Path) -> None:
+        """A service with no extra record fields still matches with two attributes."""
+        resource = CloudWatchLogsResource(
+            id="arn:aws:logs:us-east-1:123456789012:log-group:logs",
+            account_id="123456789012",
+            region="us-east-1",
+            state=ResourceState.ACTIVE,
+            created_at=datetime(2024, 1, 1),
+            log_group_name="logs",
+            log_group_arn="arn:aws:logs:us-east-1:123456789012:log-group:logs",
+            retention_days=30,
+            stored_bytes=2 * 1024**3,
+            ingested_bytes_per_month=1024**3,
+        )
+        self._assert_matches_generic(
+            tmp_path,
+            resource,
+            {
+                "ingested_bytes_per_month": (float(1024**3), float(950 * 1024**2)),
+                "stored_bytes": (float(2 * 1024**3), float(2.01 * 1024**3)),
+            },
+        )
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            0.0,
+            -0.0,
+            1.0,
+            10000.0,
+            1e-7,
+            1e20,
+            -0.008591415910000004,
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+        ],
+    )
+    def test_json_float_matches_the_encoder(self, value: float) -> None:
+        assert _json_float(value) == json.dumps(value)

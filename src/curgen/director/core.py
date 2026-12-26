@@ -213,6 +213,10 @@ class DirectorCoreMixin:
             else start_date.astimezone(UTC)
         )
         self._demand_state: dict[str, dict[str, DemandState]] = {}
+        # Resource id -> last demand-pass billability answer for the state-only
+        # types (see demand._STATE_BILLABLE_TYPES). Dropped by every state
+        # notification; other types are checked every pass.
+        self._demand_billable: dict[str, bool] = {}
 
         # Reserved Instances and Savings Plans the scenario holds, in purchase
         # order. Populated once at baseline initialization.
@@ -351,6 +355,7 @@ class DirectorCoreMixin:
             new_state: The new state.
             timestamp: When the change occurred.
         """
+        self._demand_billable.pop(resource.id, None)
         if self._in_scripted_event:
             self._resource_origin[resource.id] = self._active_event_origin
         if self._active_change_cause is not None:

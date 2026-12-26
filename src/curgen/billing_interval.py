@@ -84,6 +84,19 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
     - Universal prefix: (state, account_id, region, ...) or (state, sub_state, account_id, region, ...)
     - Plus per-service priced attributes.
     """
+    if isinstance(resource, LambdaResource):
+        # Checked first: Lambda is by far the most common resource and this
+        # function runs once per demand-driven interval split.
+        return (
+            resource.state,
+            resource.lambda_state,
+            resource.account_id,
+            resource.region,
+            resource.memory_mb,
+            resource.invocations_per_hour,
+            resource.avg_duration_ms,
+        )
+
     if isinstance(resource, DataTransferResource):
         return (
             resource.state,
@@ -283,17 +296,6 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             resource.region,
             resource.node_type,
             resource.number_of_nodes,
-        )
-
-    if isinstance(resource, LambdaResource):
-        return (
-            resource.state,
-            resource.lambda_state,
-            resource.account_id,
-            resource.region,
-            resource.memory_mb,
-            resource.invocations_per_hour,
-            resource.avg_duration_ms,
         )
 
     if isinstance(resource, ELBResource):
@@ -944,7 +946,7 @@ def is_billable(
     return False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BillingInterval:
     """Represents a closed billing interval for a resource.
 
@@ -996,7 +998,7 @@ class BillingInterval:
         return (self.end_time - self.start_time).total_seconds() / 3600.0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ActiveInterval:
     """Represents an active (open) billing interval currently in progress.
 
