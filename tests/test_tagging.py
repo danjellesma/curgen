@@ -762,7 +762,7 @@ class TestSelectorIsolation:
         ):
             if resource_id != prod_resource.id or product != "AmazonEC2":
                 continue
-            assert "user_Environment" not in dict(resource_tags or [])
+            assert "user_environment" not in dict(resource_tags or [])
             assert "resourceTags/Environment" not in dict(tags or [])
             tag_map = dict(resource_tags or [])
             prod_tag_maps.append(tag_map)

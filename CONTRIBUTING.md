@@ -342,6 +342,9 @@ checks; don't use it to replace the bundled file.
 - **`tests/test_scenario_determinism.py`** re-runs scenarios and diffs the output.
 - **`tests/test_generated_docs.py`** fails if anything under `docs/reference/` is stale.
 - **`tests/test_service_lifecycles.py`** drives every service's lifecycle through the director.
+- **`tests/test_cid_dashboards.py`** runs AWS's own Cloud Intelligence Dashboards queries on
+  CURGen output. If a change leaves a column blank, fix the value or add a true reason to
+  `ALLOWED_BLANK`. `tests/fixtures/cid/README.md` explains how to refresh AWS's queries.
 
 ---
 

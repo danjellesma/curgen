@@ -152,6 +152,26 @@ def test_ec2_platform_operation_details() -> None:
     assert attrs["region"] == "us-east-2"
 
 
+@pytest.mark.parametrize(
+    ("usage_type", "gpu"),
+    [
+        ("BoxUsage:g5.12xlarge", "4"),
+        ("EUW1-SpotUsage:g6f.large", "0.125"),
+        ("BoxUsage:p5.48xlarge", "8"),
+        ("BoxUsage:m5.large", None),
+    ],
+)
+def test_ec2_gpu_count(usage_type: str, gpu: str | None) -> None:
+    result = product_attributes(
+        product_code="AmazonEC2",
+        usage_type=usage_type,
+        operation="RunInstances",
+        region="us-east-1",
+        instance_type=usage_type.split(":")[1],
+    )
+    assert _attrs(result).get("gpu") == gpu
+
+
 def test_ec2_t3_medium_burstable_vcpu_and_memory() -> None:
     result = product_attributes(
         product_code="AmazonEC2",

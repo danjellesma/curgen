@@ -319,7 +319,7 @@ class TestSplitRowsReconcile:
         assert parents
         for parent, tags in parents.items():
             assert parent.startswith("i-"), parent
-            assert tags["user_ecs-cluster"] == CLUSTER
+            assert tags["user_ecs_cluster"] == CLUSTER
             # The task's own labels ride along with the host's customer tags.
             assert tags["aws_ecs_cluster_name"] == CLUSTER
             assert "aws_ecs_service_name" in tags

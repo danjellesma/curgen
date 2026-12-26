@@ -140,11 +140,11 @@ class TestActivationInCur:
             combined = dict(tags or [])
             if usage_date < date(2024, 1, 2):
                 pre_rows += 1
-                assert "user_Environment" not in tag_map
+                assert "user_environment" not in tag_map
                 assert "resourceTags/Environment" not in combined
             else:
                 post_rows += 1
-                assert tag_map["user_Environment"] == "prod"
+                assert tag_map["user_environment"] == "prod"
                 assert combined["resourceTags/Environment"] == "prod"
         assert pre_rows > 0, "expected CUR rows before the activation date"
         assert post_rows > 0, "expected CUR rows at/after the activation date"
@@ -199,7 +199,7 @@ class TestActivationInCur:
 
         (row,) = table.to_pylist()
         assert row["line_item_usage_start_date"] == datetime(2024, 1, 2, tzinfo=UTC)
-        assert dict(row["resource_tags"])["user_Environment"] == "prod"
+        assert dict(row["resource_tags"])["user_environment"] == "prod"
         assert dict(row["tags"])["resourceTags/Environment"] == "prod"
 
 
@@ -437,7 +437,7 @@ class TestSplitCostWithTaggingPolicy:
         assert split_parents, "expected AmazonECS split rows"
         for parent, tags in split_parents.items():
             assert parent.startswith("i-"), parent
-            assert tags["user_ecs-cluster"] == CLUSTER
+            assert tags["user_ecs_cluster"] == CLUSTER
             assert "user_team" not in tags
             assert "aws_ecs_cluster_name" in tags
             assert "aws_ecs_service_name" in tags

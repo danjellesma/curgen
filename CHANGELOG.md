@@ -43,6 +43,7 @@ release: output changes for scenarios with API Gateway or CloudFront (below).
 | `product` map | camelCase keys (`instanceType`, `regionCode`, `volumeType`, `storageClass`, `transferType`, ...) | sorted snake_case price-list attributes (`region`, `product_name`, `instance_type_family`, `operating_system`, `volume_type`, `storage_class`, `transfer_type`, `vcpu`, `memory`, ...); keys with a top-level column are gone (`instanceType` -> `product_instance_type`, `instanceFamily` -> `product_instance_family`, `instanceSKU` -> `product_instanceSKU`, `location` -> `product_location`, `locationType` -> `product_location_type`, `operation` -> `product_operation`, `usagetype` -> `product_usagetype`, `pricingUnit` -> `product_pricing_unit`, `productFamily` -> `product_product_family`, `sku` -> `product_sku`, `servicecode` -> `product_servicecode`); `billingMode` and `loadbalancerType` are removed |
 | `product_location` | region code (`us-east-1`) | AWS price-list name (`US East (N. Virginia)`), blank on data transfer rows where `product_location_type` is blank too |
 | `product_instance_family` | short family code (`r6g`, `db.r5`) | price-list wording (`General purpose`, `Memory optimized`, ...) |
+| `resource_tags` keys | `user_CostCenter`, `user_app.kubernetes.io/name` | `user_cost_center`, `user_app_kubernetes_io_name`; the `tags` column keeps the original key |
 | S3 `line_item_resource_id` | bucket ARN | bucket name |
 | `identity_line_item_id` | `<YYYY-MM>-<9-digit ordinal>`, unique per row | 52-character lowercase base32 SHA-256 of the charge; the same charge keeps its ID across hours |
 | `RIFee` | zero rate, blank operation, generic description, null normalization | hourly rate (cost / quantity), the covered product's operation, an AWS-style description and normalization |
@@ -74,6 +75,10 @@ release: output changes for scenarios with API Gateway or CloudFront (below).
   charges no monthly fee for them. They cannot be disabled or deleted.
 - **`teaching/volume_tiers.yaml`** shows usage passing volume tiers across two accounts and a month
   boundary.
+- **AWS's own dashboard queries now run in CI.** A test runs 14 of AWS's Cloud Intelligence
+  Dashboards views on CURGen output, translated to DuckDB, and fails on blank columns or totals
+  that do not match the CUR.
+- **`gpu` in the `product` map** for EC2 instance types with a GPU count in AWS's price list.
 
 ### Fixed
 

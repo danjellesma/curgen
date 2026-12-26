@@ -1027,6 +1027,67 @@ def _product_map_column(hourly: pl.DataFrame) -> pa.Array[Any]:
 _TAG_SENTINEL_OFFSET = 1
 
 
+def _normalized_tag_name(key: str) -> str:
+    """Spell a tag key the way AWS normalizes names in ``resource_tags``.
+
+    AWS documents that CUR 2.0 normalizes resource tag names, with the rules it
+    uses for Athena column names: an underscore before each uppercase letter,
+    lowercase, every other character an underscore, and no repeated, leading or
+    trailing underscores. So ``CostCenter`` and ``cost-center`` are both
+    ``cost_center``, and ``app.kubernetes.io/name`` is ``app_kubernetes_io_name``.
+
+    Args:
+        key: The tag key as recorded on the resource.
+
+    Returns:
+        The normalized key, without a source prefix.
+    """
+    spaced = re.sub(r"([A-Z])", r"_\1", key).lower()
+    return re.sub(r"[\W_]+", "_", spaced).strip("_")
+
+
+@cache
+def _tag_column_key(prefix: str, key: str) -> str:
+    """Render one tag key for a tag column.
+
+    ``resource_tags`` normalizes names and marks their source: ``user_`` for
+    customer tags and ``aws_`` for AWS-generated labels (``aws:eks:namespace``
+    is ``aws_eks_namespace``). The combined ``tags`` column is not normalized,
+    so it keeps the raw key after ``resourceTags/``.
+
+    Args:
+        prefix: ``user_`` for ``resource_tags``, ``resourceTags/`` for ``tags``.
+        key: The tag key as recorded on the resource or workload.
+
+    Returns:
+        The rendered key.
+    """
+    if prefix != "user_":
+        return f"{prefix}{key}"
+    if key.startswith("aws:"):
+        return f"aws_{_normalized_tag_name(key.removeprefix('aws:'))}"
+    return f"{prefix}{_normalized_tag_name(key)}"
+
+
+def _tag_column_entries(prefix: str, tags: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Render one tag set's entries for a tag column.
+
+    When two keys normalize to the same name, AWS keeps only one value and does
+    not say which. The first in ``tags`` order wins here, so output is stable.
+
+    Args:
+        prefix: The column's key prefix; see :func:`_tag_column_key`.
+        tags: ``(key, value)`` pairs in sorted order.
+
+    Returns:
+        ``(rendered key, value)`` pairs with no repeated key.
+    """
+    entries: dict[str, str] = {}
+    for key, value in tags:
+        entries.setdefault(_tag_column_key(prefix, key), value)
+    return list(entries.items())
+
+
 def _tags_per_interval_array(
     tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
     *,
@@ -1069,7 +1130,7 @@ def _tags_per_interval_array(
             continue
         formatted = converted.get(tags)
         if formatted is None:
-            formatted = [(f"{prefix}{key}", value) for key, value in tags]
+            formatted = _tag_column_entries(prefix, tags)
             converted[tags] = formatted
         dense[idx + _TAG_SENTINEL_OFFSET] = formatted
     return pa.array(dense, type=_TAG_LIST_STRUCT_TYPE)
@@ -1096,32 +1157,6 @@ def _resource_tags_column(hourly: pl.DataFrame, tags_per_interval: pa.Array[Any]
     indices = pc.add(hourly["interval_idx"].to_arrow(), _TAG_SENTINEL_OFFSET)
     gathered = pc.take(tags_per_interval, indices)
     return _map_array_from_struct_list(gathered)
-
-
-@cache
-def _split_tag_key(prefix: str, key: str) -> str:
-    """Render one split cost row tag key for a tag column.
-
-    Customer tags take ``prefix`` as usual. AWS-generated split cost allocation
-    labels (``aws:eks:namespace``, ``aws:ecs:serviceName``, ...) are not user
-    tags: CUR 2.0 ``resource_tags`` keys them as snake case under ``aws_``
-    (``aws_eks_namespace``, ``aws_ecs_service_name``), while the legacy-style
-    ``tags`` column keeps the raw ``resourceTags/aws:...`` form.
-
-    Args:
-        prefix: ``user_`` for ``resource_tags``, ``resourceTags/`` for ``tags``.
-        key: The tag key as recorded on the workload or host.
-
-    Cached: a tag key is rendered once per block rather than once per row, and
-    the AWS-generated branch runs a regular expression.
-
-    Returns:
-        The rendered key.
-    """
-    if key.startswith("aws:") and prefix == "user_":
-        body = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", key[len("aws:") :])
-        return "aws_" + re.sub(r"[^A-Za-z0-9]+", "_", body).lower()
-    return f"{prefix}{key}"
 
 
 @cache
@@ -1182,11 +1217,7 @@ def _split_tags_column(hourly: pl.DataFrame, *, prefix: str) -> pa.Array[Any]:
     unique = list(dict.fromkeys(blobs))
     positions = {blob: index for index, blob in enumerate(unique)}
     mapped = pa.array(
-        [
-            [(_split_tag_key(prefix, key), value) for key, value in _decode_split_tags(blob)]
-            or None
-            for blob in unique
-        ],
+        [_tag_column_entries(prefix, _decode_split_tags(blob)) or None for blob in unique],
         type=_TAG_LIST_STRUCT_TYPE,
     )
     indices = pa.array([positions[blob] for blob in blobs], type=pa.int64())
