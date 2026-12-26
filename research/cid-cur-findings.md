@@ -4,7 +4,8 @@
 
 > **Status, 2026-12-26:** P0 is done and unreleased, except DynamoDB and load balancer resource
 > IDs, which need a real CUR 2.0 row to confirm. The findings below describe 0.9.0 before the fix.
-> P1 and P2 have not been started.
+> Item 6, the CID compatibility test, is also done. It exposed two more wrong values, now fixed:
+> `resource_tags` names were not normalized, and GPU instances had no `gpu` attribute.
 
 ## Summary
 

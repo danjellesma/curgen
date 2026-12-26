@@ -1,0 +1,536 @@
+# Cloud Intelligence Dashboards fixture.
+#
+# One deterministic three-day estate in two accounts (us-east-1 and us-west-2,
+# consolidated billing) with split cost allocation enabled. It is sized to feed
+# every value the vendored CID views read: EC2 on-demand, Spot, a Reserved
+# Instance and a Savings Plan with unused capacity, Windows and RHEL, Graviton
+# and AMD families, all EBS volume types CURGen supports, seven S3 storage
+# classes, six RDS engines including Multi-AZ, ElastiCache, OpenSearch,
+# Redshift, DynamoDB, Lambda, ELB, NAT, inter-AZ and inter-region traffic,
+# EKS pods and ECS tasks on split cost rows, and Fargate.
+scenario_name: "CID Dashboards Fixture"
+version: "1.0"
+company: "CURGen Test Fixture"
+seed: 4242
+
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 72
+  accounts:
+    - id: "111122223333"
+      name: "cid-prod"
+      regions:
+        - "us-east-1"
+    - id: "444455556666"
+      name: "cid-dr"
+      regions:
+        - "us-west-2"
+      payer_account_id: "111122223333"
+
+output:
+  split_cost_allocation: true
+
+spot:
+  discount_percent: 65
+  price_variation_percent: 10
+
+commitments:
+  # Each commitment holds more capacity than the estate consumes so the
+  # unused-capacity paths in the dashboards have values too.
+  - type: reserved_instance
+    name: "ri-ec2-r5"
+    region: "us-east-1"
+    instance_type: "r5.large"
+    count: 2
+    scope: Region
+    payment_option: "Partial Upfront"
+    term: "1yr"
+    owner_account_id: "111122223333"
+    sharing_enabled: true
+    discount_rate: "0.40"
+    tags:
+      Commitment: "ec2-ri"
+
+  - type: reserved_instance
+    name: "ri-rds-r6g"
+    service: rds
+    region: "us-east-1"
+    instance_type: "db.r6g.large"
+    engine: postgres
+    deployment_option: Single-AZ
+    count: 2
+    payment_option: "Partial Upfront"
+    term: "1yr"
+    owner_account_id: "111122223333"
+    sharing_enabled: true
+    discount_rate: "0.40"
+    tags:
+      Commitment: "rds-ri"
+
+  - type: reserved_instance
+    name: "ri-cache-r6g"
+    service: elasticache
+    region: "us-east-1"
+    instance_type: "cache.r6g.large"
+    engine: redis
+    count: 2
+    payment_option: "No Upfront"
+    term: "1yr"
+    owner_account_id: "111122223333"
+    sharing_enabled: true
+    discount_rate: "0.35"
+    tags:
+      Commitment: "cache-ri"
+
+  - type: reserved_instance
+    name: "ri-search-m6g"
+    service: opensearch
+    region: "us-east-1"
+    instance_type: "m6g.large.search"
+    count: 2
+    payment_option: "No Upfront"
+    term: "1yr"
+    owner_account_id: "111122223333"
+    sharing_enabled: true
+    discount_rate: "0.35"
+    tags:
+      Commitment: "search-ri"
+
+  - type: reserved_instance
+    name: "ri-redshift-dc2"
+    service: redshift
+    region: "us-east-1"
+    instance_type: "dc2.large"
+    count: 2
+    payment_option: "No Upfront"
+    term: "1yr"
+    owner_account_id: "111122223333"
+    sharing_enabled: true
+    discount_rate: "0.35"
+    tags:
+      Commitment: "redshift-ri"
+
+  - type: savings_plan
+    name: "sp-ec2-m5"
+    offering_type: "EC2InstanceSavingsPlans"
+    region: "us-east-1"
+    instance_type_family: "m5"
+    hourly_commitment: "0.15"
+    payment_option: "No Upfront"
+    term: "1yr"
+    owner_account_id: "111122223333"
+    sharing_enabled: true
+    discount_rate: "0.30"
+    tags:
+      Commitment: "ec2-instance-sp"
+
+baseline:
+  resources:
+    # --- EC2 coverage: RI, Savings Plan, on-demand, Spot, OSes, families ---
+    - service: ec2
+      account_id: "111122223333"
+      count: 1
+      instance_type: r5.large
+      age_days: 90
+      tags: {env: prod, role: ec2-ri}
+    - service: ec2
+      account_id: "111122223333"
+      count: 1
+      instance_type: m5.large
+      age_days: 90
+      tags: {env: prod, role: ec2-sp}
+    - service: ec2
+      account_id: "111122223333"
+      count: 1
+      instance_type: c5.large
+      availability_zone: us-east-1a
+      age_days: 90
+      tags: {env: prod, az_role: az-src, region_role: reg-src}
+    - service: ec2
+      account_id: "111122223333"
+      count: 1
+      instance_type: c6g.large
+      availability_zone: us-east-1b
+      age_days: 90
+      tags: {env: prod, az_role: az-dst}
+    - service: ec2
+      account_id: "111122223333"
+      count: 1
+      instance_type: c6a.large
+      age_days: 90
+      tags: {env: prod, role: amd}
+    - service: ec2
+      account_id: "111122223333"
+      count: 1
+      instance_type: c5.large
+      purchase_option: spot
+      age_days: 90
+      tags: {env: prod, role: spot}
+    - service: ec2
+      account_id: "111122223333"
+      count: 1
+      instance_type: c5.large
+      operating_system: Windows
+      age_days: 90
+      tags: {env: prod, role: windows}
+    - service: ec2
+      account_id: "111122223333"
+      count: 1
+      instance_type: c5.large
+      operating_system: RHEL
+      age_days: 90
+      tags: {env: prod, role: rhel}
+    # ECS-on-EC2 cluster hosts; the ecs-cluster tag attaches them to the
+    # cluster running the EC2-launch service below.
+    - service: ec2
+      account_id: "111122223333"
+      count: 2
+      instance_type: m6i.large
+      age_days: 90
+      tags: {env: prod, ecs-cluster: cid-ecs}
+
+    # --- EBS: every volume type CURGen models ---
+    - service: ebs
+      account_id: "111122223333"
+      count: 1
+      volume_type: gp2
+      size_gb: 16000
+      age_days: 120
+    - service: ebs
+      account_id: "111122223333"
+      count: 1
+      volume_type: gp3
+      size_gb: 1000
+      iops: 6000
+      throughput: 300
+      age_days: 120
+    - service: ebs
+      account_id: "111122223333"
+      count: 1
+      volume_type: io1
+      size_gb: 500
+      iops: 5000
+      age_days: 120
+    - service: ebs
+      account_id: "111122223333"
+      count: 1
+      volume_type: io2
+      size_gb: 500
+      iops: 5000
+      age_days: 120
+    - service: ebs
+      account_id: "111122223333"
+      count: 1
+      volume_type: st1
+      size_gb: 2000
+      age_days: 120
+    - service: ebs
+      account_id: "111122223333"
+      count: 1
+      volume_type: sc1
+      size_gb: 2000
+      age_days: 120
+
+    # --- ELB ---
+    - service: elb
+      account_id: "111122223333"
+      count: 1
+      lb_type: application
+      lcu_hours: 2.0
+      age_days: 120
+      tags:
+        env: prod
+        role: alb
+        # A Kubernetes-created Service load balancer. The SCAD cost allocation
+        # view reads these label keys to include non-container resources in
+        # its "Other AWS Services" branch.
+        app.kubernetes.io/name: cid-ingress
+        app.kubernetes.io/component: controller
+    - service: elb
+      account_id: "111122223333"
+      count: 1
+      lb_type: network
+      lcu_hours: 1.5
+      age_days: 120
+      tags: {env: prod, role: nlb}
+    - service: elb
+      account_id: "111122223333"
+      count: 1
+      lb_type: gateway
+      lcu_hours: 1.0
+      age_days: 120
+      tags: {env: prod, role: glb}
+
+    # --- Lambda ---
+    - service: lambda
+      account_id: "111122223333"
+      count: 2
+      runtime: python3.12
+      memory_mb: 512
+      invocations_per_hour: 100000
+      avg_duration_ms: 200
+      age_days: 60
+      tags: {env: prod, role: handler}
+
+    # --- DynamoDB: provisioned plus on-demand ---
+    - service: dynamodb
+      account_id: "111122223333"
+      count: 1
+      billing_mode: PROVISIONED
+      read_capacity_units: 100
+      write_capacity_units: 50
+      storage_gb_ddb: 20.0
+      age_days: 120
+    - service: dynamodb
+      account_id: "111122223333"
+      count: 1
+      billing_mode: PAY_PER_REQUEST
+      storage_gb_ddb: 10.0
+      age_days: 120
+
+    # --- RDS: six engines, including Multi-AZ ---
+    - service: rds
+      account_id: "111122223333"
+      count: 1
+      db_instance_class: db.r6g.large
+      engine: postgres
+      allocated_storage: 100
+      storage_type: gp3
+      multi_az: false
+      age_days: 120
+      tags: {env: prod, role: rds-ri}
+    - service: rds
+      account_id: "111122223333"
+      count: 1
+      db_instance_class: db.r5.large
+      engine: postgres
+      allocated_storage: 100
+      storage_type: gp2
+      multi_az: true
+      age_days: 120
+      tags: {env: prod, role: rds-multiaz}
+    - service: rds
+      account_id: "111122223333"
+      count: 1
+      db_instance_class: db.t3.micro
+      engine: mysql
+      allocated_storage: 20
+      storage_type: gp2
+      age_days: 120
+    - service: rds
+      account_id: "111122223333"
+      count: 1
+      db_instance_class: db.t3.small
+      engine: mariadb
+      allocated_storage: 20
+      storage_type: gp3
+      age_days: 120
+    - service: rds
+      account_id: "111122223333"
+      count: 1
+      db_instance_class: db.m5.large
+      engine: oracle-ee
+      allocated_storage: 100
+      storage_type: io1
+      iops: 1000
+      age_days: 120
+    - service: rds
+      account_id: "111122223333"
+      count: 1
+      db_instance_class: db.m5.large
+      engine: sqlserver-ee
+      allocated_storage: 100
+      storage_type: gp2
+      age_days: 120
+
+    # --- ElastiCache: Graviton Redis and a non-Graviton Memcached ---
+    - service: elasticache
+      account_id: "111122223333"
+      count: 1
+      engine: redis
+      node_type: cache.r6g.large
+      num_cache_nodes: 1
+      age_days: 120
+    - service: elasticache
+      account_id: "111122223333"
+      count: 1
+      engine: memcached
+      node_type: cache.m5.large
+      num_cache_nodes: 1
+      age_days: 120
+
+    # --- S3: every storage class CURGen models ---
+    - service: s3
+      account_id: "111122223333"
+      count: 1
+      storage_class: STANDARD
+      storage_gb: 500
+      age_days: 200
+      tags: {env: prod, role: s3-standard}
+    - service: s3
+      account_id: "111122223333"
+      count: 1
+      storage_class: STANDARD_IA
+      storage_gb: 500
+      age_days: 200
+      tags: {env: prod, role: s3-standard-ia}
+    - service: s3
+      account_id: "111122223333"
+      count: 1
+      storage_class: ONEZONE_IA
+      storage_gb: 500
+      age_days: 200
+      tags: {env: prod, role: s3-onezone-ia}
+    - service: s3
+      account_id: "111122223333"
+      count: 1
+      storage_class: GLACIER
+      storage_gb: 500
+      age_days: 200
+      tags: {env: prod, role: s3-glacier}
+    - service: s3
+      account_id: "111122223333"
+      count: 1
+      storage_class: GLACIER_IR
+      storage_gb: 500
+      age_days: 200
+      tags: {env: prod, role: s3-glacier-ir}
+    - service: s3
+      account_id: "111122223333"
+      count: 1
+      storage_class: DEEP_ARCHIVE
+      storage_gb: 500
+      age_days: 200
+      tags: {env: prod, role: s3-deep-archive}
+    - service: s3
+      account_id: "111122223333"
+      count: 1
+      storage_class: INTELLIGENT_TIERING
+      storage_gb: 500
+      age_days: 200
+      tags: {env: prod, role: s3-intelligent}
+
+    # --- Second account (us-west-2): inter-region endpoint and linked bill ---
+    - service: ec2
+      account_id: "444455556666"
+      count: 1
+      instance_type: c5.large
+      availability_zone: us-west-2a
+      age_days: 90
+      tags: {env: dr, region_role: reg-dst}
+    - service: s3
+      account_id: "444455556666"
+      count: 1
+      storage_class: STANDARD
+      storage_gb: 200
+      age_days: 200
+      tags: {env: dr, role: s3-dr}
+
+traffic:
+  inter_az:
+    - name: az-replication
+      from_selector: "tag:az_role=az-src"
+      to_selector: "tag:az_role=az-dst"
+      gb_per_hour: 5.0
+      start_hour: 0
+  inter_region:
+    - name: region-dr
+      from_region: us-east-1
+      to_region: us-west-2
+      from_selector: "tag:region_role=reg-src"
+      to_selector: "tag:region_role=reg-dst"
+      from_account_id: "111122223333"
+      to_account_id: "444455556666"
+      gb_per_hour: 4.0
+      start_hour: 0
+
+scripted_events:
+  - hour: 0
+    action: create_eks_clusters
+    account_id: "111122223333"
+    count: 1
+    cluster_name: cid-eks
+    kubernetes_version: "1.31"
+    tags: {env: prod, team: platform}
+  - hour: 0
+    action: create_eks_nodegroups
+    account_id: "111122223333"
+    count: 1
+    cluster_name: cid-eks
+    nodegroup_name: general
+    instance_types: [g4dn.xlarge]
+    desired_size: 2
+    min_size: 1
+    max_size: 4
+    disk_size: 20
+    tags: {env: prod, team: platform, service: nodes}
+  - hour: 0
+    action: create_ecs_clusters
+    account_id: "111122223333"
+    count: 1
+    cluster_name: cid-ecs
+    tags: {env: prod, team: containers}
+  - hour: 0
+    action: create_ecs_services
+    account_id: "111122223333"
+    count: 1
+    cluster_name: cid-ecs
+    service_name: web
+    launch_type: EC2
+    desired_size: 4
+    task_definition: "web:1"
+    cpu: "512"
+    memory: "1024"
+    tags: {env: prod, team: containers, service: web}
+  - hour: 0
+    action: create_ecs_services
+    account_id: "111122223333"
+    count: 1
+    cluster_name: cid-ecs
+    service_name: api
+    launch_type: FARGATE
+    desired_size: 2
+    task_definition: "api:1"
+    cpu: "1024"
+    memory: "2048"
+    tags: {env: prod, team: containers, service: api}
+  - hour: 0
+    action: create_opensearch_domains
+    account_id: "111122223333"
+    count: 1
+    instance_type: m6g.large.search
+    instance_count: 1
+    ebs_volume_type: gp3
+    ebs_volume_size: 100
+    engine_version: "OpenSearch_2.11"
+    tags: {env: prod, team: search}
+  - hour: 0
+    action: create_opensearch_domains
+    account_id: "111122223333"
+    count: 1
+    instance_type: m5.large.search
+    instance_count: 1
+    ebs_volume_type: gp3
+    ebs_volume_size: 100
+    engine_version: "OpenSearch_2.11"
+    tags: {env: prod, team: search}
+  - hour: 0
+    action: create_redshift_clusters
+    account_id: "111122223333"
+    count: 1
+    node_type: dc2.large
+    number_of_nodes: 1
+    tags: {env: prod, team: analytics}
+  - hour: 0
+    action: create_redshift_clusters
+    account_id: "444455556666"
+    count: 1
+    node_type: ra3.xlplus
+    number_of_nodes: 1
+    tags: {env: dr, team: analytics}
+  - hour: 0
+    action: create_nat_gateways
+    account_id: "111122223333"
+    count: 1
+    data_transfer_gb: 50.0
+    tags: {env: prod, team: network}
