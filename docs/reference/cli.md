@@ -33,7 +33,7 @@ Generated from the argparse parsers in `src/curgen/cli.py`, so this table cannot
 | `--no-ground-truth` | unset | Skip ground-truth JSONL generation and emit CUR only. Saves the per-hour full re-pricing of every resource (~27% of runtime) |
 | `--ground-truth` | off | Force ground-truth output on, overriding output.ground_truth_enabled: false |
 | `--focus`, `--no-focus` | unset | Also emit FOCUS Parquet under focus/ (--no-focus to force it off). Versions come from output.focus_versions / --focus-version, default 1.5. Default: the scenario's output.focus_enabled, which is off unless set |
-| `--focus-version` | unset, one of `1.4`, `1.5` | FOCUS spec version to write; repeat for more than one (e.g. --focus-version 1.4 --focus-version 1.5). Implies --focus unless --no-focus is given. Default: the scenario's output.focus_versions, which is 1.5 (latest) unless set |
+| `--focus-version` | unset, one of `1.2`, `1.4`, `1.5` | FOCUS spec version to write; repeat for more than one (e.g. --focus-version 1.4 --focus-version 1.5). Implies --focus unless --no-focus is given. Default: the scenario's output.focus_versions, which is 1.5 (latest) unless set |
 | `--focus-granularity` | unset, one of `hourly`, `daily` | FOCUS row granularity. daily rolls every one-hour charge period up to its UTC day; one-off and longer rows are unchanged. Implies --focus unless --no-focus is given. Default: the scenario's output.focus_granularity, which is hourly unless set |
 | `--cur-granularity` | unset, one of `hourly`, `daily` | CUR 2.0 row granularity. daily rolls every one-hour row up to its UTC day in every period, including commitment-covered and split cost allocation rows, and takes precedence over --fidelity aggregated and output.cur.hourly_window_days. One-off and longer rows are unchanged. Default: the scenario's output.cur.granularity, which is hourly unless set |
 | `--split-cost-allocation`, `--no-split-cost-allocation` | unset | Render CUR 2.0 split cost allocation rows for EKS node groups and EC2 instances tagged ecs-cluster: one zero-cost AmazonEKS/AmazonECS row per synthesized pod or task per vCPU and GB hour, with the split_line_item_* columns filled. FOCUS output splits each host charge into one row per pod or task, plus one for unused capacity. Totals are unchanged. --no-split-cost-allocation forces it off. Default: the scenario's output.split_cost_allocation, which is off unless set |
@@ -69,7 +69,7 @@ Runs SQL over a finished run's output via DuckDB. The argument is a **run direct
 | `-h`, `--help` | — | show this help message and exit |
 | `--file` | unset | Path to a file containing the SQL query, as an alternative to passing SQL inline |
 
-Every CUR 2.0 Parquet file under `cur2/` is registered as one view named `cur2`. When the run wrote FOCUS output (`curgen run --focus` or `--focus-version`, or `output.focus_enabled: true`), `focus` points at the highest version present and `focus_v1_4` / `focus_v1_5` views cover each file the run actually wrote.
+Every CUR 2.0 Parquet file under `cur2/` is registered as one view named `cur2`. When the run wrote FOCUS output (`curgen run --focus` or `--focus-version`, or `output.focus_enabled: true`), `focus` points at the highest version present and a versioned view (`focus_v1_2`, `focus_v1_4`, `focus_v1_5`) covers each file the run actually wrote.
 
 ## `curgen score`
 

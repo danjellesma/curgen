@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.42
+**Version:** 3.43
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.43 | 2026-12-27 | FOCUS output adds spec version 1.2, written as AWS Data Exports' `FOCUS_1_2_AWS` table: 60 columns, including `x_Discounts`, `x_Operation` and `x_ServiceCode`, with double costs and quantities, map-typed `Tags` and `SkuPriceDetails`, and unsplit host charges. Select it with `--focus-version 1.2` / `output.focus_versions`. The default stays 1.5, and the 1.4 and 1.5 files, CUR 2.0 and ground truth are unchanged. See [FOCUS 1.2: the AWS export table](#focus-12-the-aws-export-table). |
 | 3.42 | 2026-12-26 | **Output format change.** FOCUS renders the optional AWS Support plan fee as one `Usage` row per billing period (the CUR Support `Usage` row): `ChargeFrequency="Usage-Based"`, `PricingCategory="Standard"`, quantity `1` `Months`, `ListCost` at the gross plan fee and, when a discount is declared, `BilledCost`, `ContractedCost` and `EffectiveCost` net of it. `SUM(BilledCost)` and `SUM(ListCost)` therefore equal CUR 2.0's `SUM(line_item_unblended_cost)` and `SUM(pricing_public_on_demand_cost)` on support runs. The service identity is `Management and Governance` / `Support`, named after the plan's CUR product name. Runs without a `support:` block are unchanged, as are CUR 2.0 and ground truth. |
 | 3.41 | 2026-12-26 | **Output format change.** FOCUS `ListUnitPrice`, `ListCost` and `PricingCurrencyListUnitPrice` on EC2 Spot rows are the public On-Demand price instead of the Spot rate, so `SUM(ListCost)` equals CUR 2.0's `SUM(pricing_public_on_demand_cost)` on Spot runs. Contracted, billed and effective figures, `SkuPriceId`, CUR 2.0 and ground truth are unchanged. |
 | 3.40 | 2026-12-26 | **Output format change.** Savings Plan fee rows use AWS's usage-type and description spelling: `ComputeSP:1yrPartialUpfront` for a Compute plan and `USE2-EC2SP:t3.1yrPartialUpfront` for an EC2 Instance plan (term in `1yr`/`3yr`, payment option compacted; EC2 plans carry the regional prefix and family, Compute plans none), with descriptions such as `1 year Partial Upfront Compute Savings Plan` and `USD $43.80 one-time fee for ...`. `SavingsPlanRecurringFee` rows carry quantity `1` `Hrs` and rate = hourly recurring fee (quantity becomes the day's hours after a daily rollup, rate stays hourly); `SavingsPlanUpfrontFee` rows carry quantity `1` `Quantity` and rate = cost. `savings_plan_*` columns, costs, covered usage and FOCUS are unchanged; `identity_line_item_id` changes on these rows because usage type, rate and description are part of the hash. |
@@ -75,9 +76,11 @@ so successive runs accumulate side by side. Every path in this document, and the
 │       └── curgen-cur2-Manifest.json
 ├── focus/                             # only with --focus (§1b)
 │   ├── data/BILLING_PERIOD={YYYY-MM}/
+│   │   ├── curgen-focus-v1_2.parquet   # only when 1.2 is requested
 │   │   ├── curgen-focus-v1_4.parquet   # only when 1.4 is requested
 │   │   └── curgen-focus-v1_5.parquet   # the default; one file per version per month
 │   ├── metadata/BILLING_PERIOD={YYYY-MM}/
+│   │   ├── curgen-focus-Manifest-v1_2.json
 │   │   ├── curgen-focus-Manifest-v1_4.json
 │   │   └── curgen-focus-Manifest-v1_5.json
 │   └── README.md
@@ -527,7 +530,7 @@ The bundled CLI is the intended way to query a run without loading it into panda
 curgen query <run_output_dir> "SELECT line_item_product_code, SUM(line_item_unblended_cost) FROM cur2 GROUP BY 1"
 ```
 
-This registers every `cur2/data/**/*.parquet` file as one DuckDB view named `cur2` (and, when the run wrote FOCUS output — see §1b — a `focus` view over the highest version written, plus `focus_v1_4`/`focus_v1_5` for each file present). Raw pyarrow also works directly:
+This registers every `cur2/data/**/*.parquet` file as one DuckDB view named `cur2` (and, when the run wrote FOCUS output — see §1b — a `focus` view over the highest version written, plus a versioned view such as `focus_v1_5` for each file present). Raw pyarrow also works directly:
 
 ```python
 import pyarrow.parquet as pq
@@ -545,20 +548,21 @@ df = table.to_pandas()
 
 ---
 
-## 1b. FOCUS v1.4 / v1.5 (opt-in: `--focus`)
+## 1b. FOCUS v1.2 / v1.4 / v1.5 (opt-in: `--focus`)
 
-CURGen also renders FOCUS through `FocusObserver` (`src/curgen/observers/focus.py`). It is a supported, opt-in output. Two spec versions are available, **1.4** and **1.5**, and **1.5 is the default**. Each has its own pinned schema under `schemas/focus_v1_*_columns.json`, built by `curgen.schemas.focus_schema(version)` and listed in `curgen.schemas.SUPPORTED_FOCUS_VERSIONS`. Every pinned column is present in the Parquet file; the columns for features CURGen does not model are present-but-null. The [schema reference](reference/schema.md) lists every column and whether it is populated; [Known gaps](#known-gaps) explains why each null column is null.
+CURGen also renders FOCUS through `FocusObserver` (`src/curgen/observers/focus.py`). It is a supported, opt-in output. Three spec versions are available, **1.2**, **1.4** and **1.5**, and **1.5 is the default**. Each has its own pinned schema under `schemas/focus_v1_*_columns.json`, built by `curgen.schemas.focus_schema(version)` and listed in `curgen.schemas.SUPPORTED_FOCUS_VERSIONS`. Every pinned column is present in the Parquet file; the columns for features CURGen does not model are present-but-null. The [schema reference](reference/schema.md) lists every column and whether it is populated; [Known gaps](#known-gaps) explains why each null column is null.
 
 | Version | Columns | In scope | Present-but-null | Data file | Manifest |
 |---|---|---|---|---|---|
+| 1.2 | 60 | 57 | 3 | `curgen-focus-v1_2.parquet` | `curgen-focus-Manifest-v1_2.json` |
 | 1.4 | 65 | 60 | 5 | `curgen-focus-v1_4.parquet` | `curgen-focus-Manifest-v1_4.json` |
 | 1.5 | 69 | 61 | 8 | `curgen-focus-v1_5.parquet` | `curgen-focus-Manifest-v1_5.json` |
 
-v1.5 is v1.4 plus four `Conditional` columns: `AllocatedServiceName`, which CURGen fills when [split cost allocation](#split-cost-allocation-charges) is on, and `CredentialId`, `PrincipalId` and `RequesterDetails`, which it never populates. There is no official changelog for the 1.5 column list yet, so the delta was established by diffing the published v1.4 and v1.5 column lists.
+v1.5 is v1.4 plus four `Conditional` columns: `AllocatedServiceName`, which CURGen fills when [split cost allocation](#split-cost-allocation-charges) is on, and `CredentialId`, `PrincipalId` and `RequesterDetails`, which it never populates. There is no official changelog for the 1.5 column list yet, so the delta was established by diffing the published v1.4 and v1.5 column lists. v1.2 is the version AWS exports, so CURGen writes AWS's table for it; the rest of this section describes v1.4 and v1.5, and [FOCUS 1.2: the AWS export table](#focus-12-the-aws-export-table) says where v1.2 differs.
 
 Like `CUR2Observer`, it is ledger-driven: rendering happens once, in `finalize()`, one calendar month at a time. Within a month it expands one window of hours at a time and streams Arrow chunks to that month's file, so no step holds the whole run's rows in memory. Under the daily granularity it steps day-aligned windows and rolls each window up before rendering the next, so a UTC day is never split and at most one window of hourly rows is resident. That ledger expansion and any commitment allocation happen **once per period, however many versions are requested**. Each rendered chunk is then projected into every requested version: one more Arrow table build and one more file write per version, but no second pass over the ledger.
 
-It is **off by default**. Turn it on with `curgen run --focus` or with `output.focus_enabled: true` in the scenario; `--no-focus` forces it off. Choose versions with the repeatable `--focus-version VERSION` flag or with `output.focus_versions` (a list; default `["1.5"]`, canonical order `1.4` then `1.5`). `--focus-version` implies `--focus`, and an explicit `--no-focus` still wins. `--focus-version 1.4 --focus-version 1.5` writes both files, plus both manifests, in every month's partition. Choose row granularity with `--focus-granularity {hourly,daily}` or `output.focus_granularity` (default `hourly`); it also implies `--focus`, and `--no-focus` still wins. It renders from the same interval ledger as CUR 2.0, so:
+It is **off by default**. Turn it on with `curgen run --focus` or with `output.focus_enabled: true` in the scenario; `--no-focus` forces it off. Choose versions with the repeatable `--focus-version VERSION` flag or with `output.focus_versions` (a list; default `["1.5"]`, canonical order oldest first). `--focus-version` implies `--focus`, and an explicit `--no-focus` still wins. `--focus-version 1.4 --focus-version 1.5` writes both files, plus both manifests, in every month's partition. Choose row granularity with `--focus-granularity {hourly,daily}` or `output.focus_granularity` (default `hourly`); it also implies `--focus`, and `--no-focus` still wins. It renders from the same interval ledger as CUR 2.0, so:
 
 - **CUR is unaffected.** Turning FOCUS on never changes a CUR byte.
 - **Costs agree.** FOCUS renders from the same ledger as CUR 2.0, and each cost basis (`BilledCost`, `EffectiveCost`, `ListCost`) reconciles to the corresponding CUR total over a billing period (see Commitment charges).
@@ -707,6 +711,18 @@ A row's share of the host charge is the sum of its `AllocatedRatio`s, and the ra
 
 **Daily granularity.** The host's hours are rolled up first, then split. Each hour's shares are weighted by the quantity it billed, and `UsageQuantity` is the day's total. Hours with no task on the host stay in a separate row for that day.
 
+### FOCUS 1.2: the AWS export table
+
+v1.2 follows the schema AWS publishes for `FOCUS_1_2_AWS`, the FOCUS 1.2 table of AWS Data Exports: its columns, their order and their types. The rows and amounts are those of v1.4 and v1.5, with these differences:
+
+- **AWS columns.** `x_ServiceCode` and `x_Operation` are the `line_item_product_code` and `line_item_operation` CUR 2.0 writes for the same charge, null where that is blank. On a discounted charge `x_Discounts` is a one-entry map from the discount's CUR key (`edp_discount` or `private_rate_discount`) to the amount taken off, which is negative: `BilledCost` minus that amount is the charge before the discount.
+- **Provider columns.** `ProviderName` and `PublisherName` take the place of `ServiceProviderName` and `HostProviderName`. `ProviderName` is always `AWS`. `PublisherName` is `Amazon Web Services, Inc.`, or the seller on a Marketplace charge.
+- **Types.** Costs, prices and quantities are doubles, so compare sums with a tolerance. `Tags` and `SkuPriceDetails` are string maps and timestamps have millisecond precision.
+- **No split rows.** The table has no `Allocated*` columns and AWS offers no split cost option for it, so a container host's charge stays one row even when [split cost allocation](#split-cost-allocation-charges) is on. Other versions in the same run are still split, so v1.2 can have fewer rows than they do.
+- **No AI properties.** `SkuPriceDetails` omits the FOCUS 1.5 model properties, as v1.4 does.
+
+AWS's documentation does not settle every value, and CURGen has not been checked against a real export. These are assumptions: the keys and sign of `x_Discounts`, the exact spelling of `ProviderName` and `PublisherName`, and the keys in `SkuPriceDetails`. File names, compression and the partition layout are CURGen's own, and AWS's `MONTHLY` granularity is not offered.
+
 ### Known gaps
 
 FOCUS output is complete for what CURGen simulates. Everything below follows from a feature CURGen does not simulate.
@@ -725,9 +741,9 @@ FOCUS output is complete for what CURGen simulates. Everything below follows fro
 
 **Service identity.** `ServiceName`, `ServiceCategory` and `ServiceSubcategory` follow the AWS product code CUR 2.0 emits as `line_item_product_code`, the same way AWS's own FOCUS export names services. Every row billed under `AmazonEC2` is therefore `Amazon Elastic Compute Cloud` / `Compute` / `Virtual Machines` -- EC2 instances, EBS volumes, NAT Gateways and EKS node groups alike. `AmazonEKS` is `Amazon Elastic Kubernetes Service` (the control plane), `AmazonECS` is `Amazon Elastic Container Service`, and `AmazonBedrock` is `Amazon Bedrock` / `AI and Machine Learning` / `Generative AI`. Marketplace rows keep the listing's product name. `SkuId` is derived from the service name, among other inputs, so it changes wherever the service name does; match FOCUS to CUR 2.0 on `ResourceId`.
 
-**Validation.** The upstream `focus-validator` (run by `make focus-validate`) targets the 1.4 rule set and passes except for two rules that ask for `PublisherName` and `ProviderName`. Neither is part of the 65-column FOCUS v1.4 or 69-column v1.5 Cost and Usage dataset. The validator pins older DuckDB and Polars versions than CURGen uses, so it runs in an isolated `uvx` environment; it validates the v1.4 file, so run with `--focus-version 1.4` for that check.
+**Validation.** The upstream `focus-validator` (run by `make focus-validate`) targets the 1.4 rule set and passes except for two rules that ask for `PublisherName` and `ProviderName`. Neither is part of the 65-column FOCUS v1.4 or 69-column v1.5 Cost and Usage dataset. The validator pins older DuckDB and Polars versions than CURGen uses, so it runs in an isolated `uvx` environment; it validates the v1.4 and v1.2 files. Against the 1.2 rule set, three failures are expected on any run: `InvoiceId-C-004-C`, whose condition the rule set leaves out, and `BilledCost-C-005-C` with its parent `BilledCost-C-000-M`, which treat a charge as third-party whenever `ProviderName` and `InvoiceIssuerName` are spelled differently. A monthly Marketplace fee adds `EffectiveCost-C-005-C`, which expects a purchase to be amortized onto usage.
 
-**Spec version.** The output defaults to FOCUS v1.5, with v1.4 selectable. Both target the Cost and Usage dataset; the v1.5 delta is the four Conditional columns listed above, of which only `AllocatedServiceName` is ever populated.
+**Spec version.** The output defaults to FOCUS v1.5, with v1.4 and v1.2 selectable. All target the Cost and Usage dataset; the v1.5 delta is the four Conditional columns listed above, of which only `AllocatedServiceName` is ever populated.
 
 ### Path pattern
 
@@ -736,9 +752,11 @@ FOCUS is partitioned by calendar month in the same shape as CUR 2.0:
 ```
 focus/
 ├── data/BILLING_PERIOD={YYYY-MM}/
+│   ├── curgen-focus-v1_2.parquet      # only when 1.2 is requested
 │   ├── curgen-focus-v1_4.parquet      # only when 1.4 is requested
 │   └── curgen-focus-v1_5.parquet      # only when 1.5 is requested (the default)
 ├── metadata/BILLING_PERIOD={YYYY-MM}/
+│   ├── curgen-focus-Manifest-v1_2.json
 │   ├── curgen-focus-Manifest-v1_4.json
 │   └── curgen-focus-Manifest-v1_5.json
 └── README.md                          # names the version(s) written
@@ -762,7 +780,7 @@ All three agreements are asserted in `tests/test_cli_focus.py`; the partition la
 
 `focus/README.md` carries a caveat that any consumer must read before trusting a passing FOCUS validator, and it differs by run. A **commitment-free** run gets the thinness caveat: with no reservations or Savings Plans and no discount, every row has `EffectiveCost == BilledCost == ContractedCost == ListCost` and `ChargeCategory == "Usage"`. A **commitment-aware** run gets the commitment caveat instead, describing the four charge shapes above and the ways `BilledCost`, `EffectiveCost` and `ListCost` diverge. A run that declares a discount gets a caveat describing the reduced prices on its charges, combined with the commitment one when the run has both. A run that declares credits, refunds or tax gets a section appended to whichever caveat applies, describing the extra charge categories, and so does a run that splits container host charges. Either way the README names every version written in that run, and a green validator proves schema, structural and commitment-discount conformance only; capacity reservations remain out of scope.
 
-`curgen query` (§1, above) registers a versioned DuckDB view for each FOCUS version present — `focus_v1_4` and/or `focus_v1_5` — across all of that version's monthly partitions, plus a `focus` view over the **highest version present** (1.5 if it was written, otherwise 1.4).
+`curgen query` (§1, above) registers a versioned DuckDB view for each FOCUS version present (`focus_v1_2`, `focus_v1_4`, `focus_v1_5`) across all of that version's monthly partitions, plus a `focus` view over the **highest version present** (1.5 if it was written).
 
 ---
 
@@ -1553,7 +1571,7 @@ Generated by `FluxDirector._generate_manifest()` (`src/curgen/director/core.py`)
 | `output.cur.restated_bill.service_lag_hours` | object | Per-product-code lag overrides in hours, keys sorted; `{}` by default |
 | `output.cur.restated_bill.post_close_days` | integer | Effective days after period close for the final snapshot (default `3`) |
 | `output.focus_enabled` | boolean | Whether the run wrote FOCUS output |
-| `output.focus_versions` | array | FOCUS spec versions written, in canonical order (`1.4` before `1.5`); empty when FOCUS is off, even though the scenario config may still name `["1.5"]` |
+| `output.focus_versions` | array | FOCUS spec versions written, in canonical order (oldest first); empty when FOCUS is off, even though the scenario config may still name `["1.5"]` |
 | `output.focus_granularity` | string or null | Effective FOCUS row granularity, `hourly` or `daily`; `null` when FOCUS is off, even though the scenario config still carries its default |
 | `output.split_cost_allocation` | boolean | Whether CUR 2.0 output carried split cost allocation rows (`--split-cost-allocation`); `false` unless the scenario or the flag turned it on |
 | `output.focus_files` | array | Run-relative POSIX paths of the FOCUS Parquet files written, sorted; empty when FOCUS is off |

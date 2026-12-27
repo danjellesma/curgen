@@ -49,11 +49,13 @@ if TYPE_CHECKING:
     from curgen.commitments.models import CommitmentLedger
     from curgen.commitments.records import AllocatedUsageRow
     from curgen.expansion import _IntervalCURMetadata
+    from curgen.marketplace import MarketplaceSubscription
     from curgen.pricing import LineItem, PricingLoader
 
 __all__ = [
     "ZONAL_PRODUCT_CODES",
     "IntervalLineItem",
+    "aws_operation",
     "build_hourly_usage_row",
     "build_interval_line_items",
     "build_window_usage_rows",
@@ -227,6 +229,22 @@ def usage_join_key(item: LineItem | AllocatedUsageRow) -> str:
         The usage-type string joining the two sides.
     """
     return str(item.usage_type)
+
+
+def aws_operation(item: LineItem | AllocatedUsageRow | MarketplaceSubscription) -> str:
+    """Return the AWS operation a charge bills, e.g. ``RunInstances``.
+
+    The FOCUS renderer must not read AWS/CUR vocabulary, with one exception: the
+    ``x_Operation`` column of AWS's own FOCUS 1.2 table. This is where it gets
+    that value, which is the one CUR 2.0 writes as ``line_item_operation``.
+
+    Args:
+        item: A priced line item, an allocated row, or a Marketplace subscription.
+
+    Returns:
+        The operation, possibly empty.
+    """
+    return str(item.operation)
 
 
 def _first_billed_hour(start: datetime) -> datetime:

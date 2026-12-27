@@ -2,11 +2,11 @@
 
 # Schema Reference
 
-Generated from `schemas/cur2_columns.json`, `schemas/focus_v1_4_columns.json` and `schemas/focus_v1_5_columns.json`, which are the pinned source of truth: `curgen.schemas` builds its pyarrow schemas from these files rather than hand-deriving them in code.
+Generated from `schemas/cur2_columns.json` and `schemas/focus_v1_*_columns.json`, which are the pinned source of truth: `curgen.schemas` builds its pyarrow schemas from these files rather than hand-deriving them in code.
 
 Every pinned column is written to the Parquet output, in this order. Columns CURGen does not populate today are still present and correctly typed, but always `null` — a CUR 2.0 consumer expects the full data dictionary, not a subset. `in_scope: false` means **not populated today**, not unsupported: the column ships in the schema and a later change may start filling it.
 
-FOCUS columns also carry the specification's requirement level — `Mandatory`, `Conditional`, `Recommended` or `Optional` — as `level` metadata in each `schemas/focus_v1_*_columns.json` file. It is spec metadata only: it does not change the Parquet schema, which is identical whether or not a record declares a level. CUR 2.0 has no equivalent notion, so its table has no Level column.
+FOCUS columns also carry the specification's requirement level — `Mandatory`, `Conditional`, `Recommended` or `Optional` — as `level` metadata in each `schemas/focus_v1_*_columns.json` file. It is spec metadata only: it does not change the Parquet schema, which is identical whether or not a record declares a level. CUR 2.0 has no equivalent notion, so its table has no Level column. FOCUS v1.2 is pinned from AWS's own export table, `FOCUS_1_2_AWS`; its three `x_` columns are AWS's and have no level.
 
 ## CUR 2.0 — 131 columns
 
@@ -164,6 +164,84 @@ FOCUS columns also carry the specification's requirement level — `Mandatory`, 
 | `capacity_reservation_capacity_reservation_arn` | `string` | no | **Table configuration:** Added by: INCLUDE CAPACITY RESERVATION DATA The capacity reservation ARN represents the unique identifier of the capacity reservation |
 | `capacity_reservation_capacity_reservation_status` | `string` | no | **Table configuration:** Added by: INCLUDE CAPACITY RESERVATION DATA Indicates whether the line item represents either the consumption or the cancellation (in the case of Future-dated Capacity reservation) of the capacity reservation identified in the capacity\_reservation\_capacity\_reservation\_arn column or when the capacity reservation is unused or when the capacity reservation is reserved. |
 | `capacity_reservation_capacity_reservation_type` | `string` | no | **Table configuration:** Added by: INCLUDE CAPACITY RESERVATION DATA The capacity reservation type field represents the type of capacity reservation purchased. Currently, there are 2 types ODCR and EC2 Capacity Blocks for ML |
+
+</details>
+
+## FOCUS v1.2 (AWS) — 60 columns
+
+57 in scope, 3 present-but-null. File: `schemas/focus_v1_2_columns.json`.
+
+| Group | In scope / total | Columns |
+|---|---|---|
+| `AWS` | 3 / 3 | `x_Discounts`, `x_Operation`, `x_ServiceCode` |
+| `Dimension` | 42 / 45 | `AvailabilityZone`, `BillingAccountId`, `BillingAccountName`, `BillingAccountType`, `BillingCurrency`, `BillingPeriodEnd`, `BillingPeriodStart`, `CapacityReservationId`, `CapacityReservationStatus`, `ChargeCategory`, `ChargeClass`, `ChargeDescription`, `ChargeFrequency`, `ChargePeriodEnd`, `ChargePeriodStart`, `CommitmentDiscountCategory`, `CommitmentDiscountId`, `CommitmentDiscountName`, `CommitmentDiscountStatus`, `CommitmentDiscountType`, `CommitmentDiscountUnit`, `ConsumedUnit`, `InvoiceId`, `InvoiceIssuerName`, `PricingCategory`, `PricingCurrency`, `PricingUnit`, `ProviderName`, `PublisherName`, `RegionId`, `RegionName`, `ResourceId`, `ResourceName`, `ResourceType`, `ServiceCategory`, `ServiceName`, `ServiceSubcategory`, `SkuId`, `SkuMeter`, `SkuPriceDetails`, `SkuPriceId`, `SubAccountId`, `SubAccountName`, `SubAccountType`, `Tags` |
+| `Metric` | 12 / 12 | `BilledCost`, `CommitmentDiscountQuantity`, `ConsumedQuantity`, `ContractedCost`, `ContractedUnitPrice`, `EffectiveCost`, `ListCost`, `ListUnitPrice`, `PricingCurrencyContractedUnitPrice`, `PricingCurrencyEffectiveCost`, `PricingCurrencyListUnitPrice`, `PricingQuantity` |
+
+<details>
+<summary>All columns, with type, requirement level, scope and description</summary>
+
+| Column | Type | Level | In scope | Description |
+|---|---|---|---|---|
+| `AvailabilityZone` | `string` | Recommended | yes | A provider-assigned identifier for a physically separated and isolated area within a Region that provides high availability and fault tolerance. |
+| `BilledCost` | `double` | Mandatory | yes | A charge serving as the basis for invoicing, inclusive of all reduced rates and discounts while excluding the amortization of upfront charges (one-time or recurring). |
+| `BillingAccountId` | `string` | Mandatory | yes | The identifier assigned to a billing account by the provider. |
+| `BillingAccountName` | `string` | Mandatory | yes | The display name assigned to a billing account. |
+| `BillingAccountType` | `string` | Conditional | yes | A provider-assigned name to identify the type of billing account. |
+| `BillingCurrency` | `string` | Mandatory | yes | Represents the currency that a charge was billed in. |
+| `BillingPeriodEnd` | `timestamp_milliseconds` | Mandatory | yes | The exclusive end bound of a billing period. |
+| `BillingPeriodStart` | `timestamp_milliseconds` | Mandatory | yes | The inclusive start bound of a billing period. |
+| `CapacityReservationId` | `string` | Conditional | no | The identifier assigned to a capacity reservation by the provider. |
+| `CapacityReservationStatus` | `string` | Conditional | no | Indicates whether the charge represents either the consumption of a capacity reservation or when a capacity reservation is unused. |
+| `ChargeCategory` | `string` | Mandatory | yes | Represents the highest-level classification of a charge based on the nature of how it is billed. |
+| `ChargeClass` | `string` | Mandatory | no | Indicates whether the row represents a correction to a previously invoiced billing period. |
+| `ChargeDescription` | `string` | Mandatory | yes | Self-contained summary of the charge's purpose and price. |
+| `ChargeFrequency` | `string` | Recommended | yes | Indicates how often a charge will occur. |
+| `ChargePeriodEnd` | `timestamp_milliseconds` | Mandatory | yes | The exclusive end bound of a charge period. |
+| `ChargePeriodStart` | `timestamp_milliseconds` | Mandatory | yes | The inclusive start bound of a charge period. |
+| `CommitmentDiscountCategory` | `string` | Conditional | yes | Indicates whether the commitment discount identified in the CommitmentDiscountId column is based on usage quantity or cost (aka "spend"). |
+| `CommitmentDiscountId` | `string` | Conditional | yes | The identifier assigned to a commitment discount by the provider. |
+| `CommitmentDiscountName` | `string` | Conditional | yes | The display name assigned to a commitment discount. |
+| `CommitmentDiscountQuantity` | `double` | Conditional | yes | The amount of a commitment discount purchased or accounted for in commitment discount related rows that is denominated in Commitment Discount Units. |
+| `CommitmentDiscountStatus` | `string` | Conditional | yes | Indicates whether the charge corresponds with the consumption of a commitment discount or the unused portion of the committed amount. |
+| `CommitmentDiscountType` | `string` | Conditional | yes | A provider-assigned identifier for the type of commitment discount applied to the row. |
+| `CommitmentDiscountUnit` | `string` | Conditional | yes | The provider-specified measurement unit indicating how a provider measures the Commitment Discount Quantity of a commitment discount. |
+| `ConsumedQuantity` | `double` | Conditional | yes | The volume of a metered SKU associated with a resource or service used, based on the Consumed Unit. |
+| `ConsumedUnit` | `string` | Conditional | yes | Provider-specified measurement unit indicating how a provider measures usage of a metered SKU associated with a resource or service. |
+| `ContractedCost` | `double` | Mandatory | yes | Cost calculated by multiplying contracted unit price and the corresponding Pricing Quantity. |
+| `ContractedUnitPrice` | `double` | Conditional | yes | The agreed-upon unit price for a single Pricing Unit of the associated SKU, inclusive of negotiated discounts, if present, while excluding negotiated commitment discounts or any other discounts. |
+| `EffectiveCost` | `double` | Mandatory | yes | The amortized cost of the charge after applying all reduced rates, discounts, and the applicable portion of relevant, prepaid purchases (one-time or recurring) that covered this charge. |
+| `InvoiceId` | `string` | Recommended | yes | The provider-assigned identifier for an invoice encapsulating some or all charges in the corresponding billing period for a given billing account. |
+| `InvoiceIssuerName` | `string` | Mandatory | yes | The name of the entity responsible for invoicing for the resources or services consumed. |
+| `ListCost` | `double` | Mandatory | yes | Cost calculated by multiplying List Unit Price and the corresponding Pricing Quantity. |
+| `ListUnitPrice` | `double` | Conditional | yes | The suggested provider-published unit price for a single Pricing Unit of the associated SKU, exclusive of any discounts. |
+| `PricingCategory` | `string` | Conditional | yes | Describes the pricing model used for a charge at the time of use or purchase. |
+| `PricingCurrency` | `string` | Conditional | yes | The national or virtual currency denomination that a resource or service was priced in. |
+| `PricingCurrencyContractedUnitPrice` | `double` | Conditional | yes | The agreed-upon unit price for a single Pricing Unit of the associated SKU, inclusive of negotiated discounts, if present, while excluding negotiated commitment discounts or any other discounts, and expressed in Pricing Currency. |
+| `PricingCurrencyEffectiveCost` | `double` | Conditional | yes | The cost of the charge after applying all reduced rates, discounts, and the applicable portion of relevant, prepaid purchases (one-time or recurring) that covered this charge, as denominated in Pricing Currency. |
+| `PricingCurrencyListUnitPrice` | `double` | Conditional | yes | The suggested provider-published unit price for a single Pricing Unit of the associated SKU, exclusive of any discounts and expressed in Pricing Currency. |
+| `PricingQuantity` | `double` | Mandatory | yes | The volume of a given SKU associated with a resource or service used or purchased, based on the Pricing Unit. |
+| `PricingUnit` | `string` | Mandatory | yes | Provider-specified measurement unit for determining unit prices, indicating how the provider rates measured usage and purchase quantities after applying pricing rules like block pricing. |
+| `ProviderName` | `string` | Mandatory | yes | The name of the entity that made the resources or services available for purchase. |
+| `PublisherName` | `string` | Mandatory | yes | The name of the entity that produced the resources or services that were purchased. |
+| `RegionId` | `string` | Conditional | yes | Provider-assigned identifier for an isolated geographic area where a resource is provisioned or a service is provided. |
+| `RegionName` | `string` | Conditional | yes | The name of an isolated geographic area where a resource is provisioned or a service is provided. |
+| `ResourceId` | `string` | Conditional | yes | Identifier assigned to a resource by the provider. |
+| `ResourceName` | `string` | Conditional | yes | Display name assigned to a resource. |
+| `ResourceType` | `string` | Conditional | yes | The kind of resource the charge applies to. |
+| `ServiceCategory` | `string` | Mandatory | yes | Highest-level classification of a service based on the core function of the service. |
+| `ServiceName` | `string` | Mandatory | yes | An offering that can be purchased from a provider (e.g., cloud virtual machine, SaaS database, professional services from a systems integrator). |
+| `ServiceSubcategory` | `string` | Recommended | yes | Secondary classification of the Service Category for a service based on its core function. |
+| `SkuId` | `string` | Conditional | yes | Provider-specified unique identifier that represents a specific SKU (e.g., a quantifiable good or service offering). |
+| `SkuMeter` | `string` | Conditional | yes | Describes the functionality being metered or measured by a particular SKU in a charge. |
+| `SkuPriceId` | `string` | Conditional | yes | A provider-specified unique identifier that represents a specific SKU Price associated with a resource or service used or purchased. |
+| `SkuPriceDetails` | `map <string, string>` | Conditional | yes | A set of properties of a SKU Price ID which are meaningful and common to all instances of that SKU Price ID. |
+| `SubAccountId` | `string` | Conditional | yes | An ID assigned to a grouping of resources or services, often used to manage access and/or cost. |
+| `SubAccountName` | `string` | Conditional | yes | A name assigned to a grouping of resources or services, often used to manage access and/or cost. |
+| `SubAccountType` | `string` | Conditional | yes | A provider-assigned name to identify the type of sub account. |
+| `Tags` | `map <string, string>` | Conditional | yes | The set of tags assigned to tag sources that account for potential provider-defined or user-defined tag evaluations. |
+| `x_Discounts` | `map <string, double>` | — | yes | A map column containing key-value pairs of any specific discounts that apply to this line item. |
+| `x_Operation` | `string` | — | yes | The specific AWS operation covered by this line item. This describes the specific usage of the line item. For example, a value of RunInstances indicates the operation of an Amazon EC2 instance. |
+| `x_ServiceCode` | `string` | — | yes | The code of the product measured. For example, Amazon EC2 is the product code for Amazon Elastic Compute Cloud. |
 
 </details>
 

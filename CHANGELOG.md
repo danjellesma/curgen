@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **FOCUS 1.2, as AWS exports it.** `--focus-version 1.2` writes the published schema of AWS Data
+  Exports' `FOCUS_1_2_AWS` table: its `x_` columns, doubles and maps, and unsplit host charges. The
+  default stays 1.5, and 1.4 and 1.5 files are unchanged. Values AWS does not document are listed
+  as [assumptions](docs/OUTPUT_FORMAT_SPEC.md#focus-12-the-aws-export-table).
+
 ## [0.10.0] - 2026-12-27
 
 This release writes CUR 2.0 values the way AWS spells them, makes a business day the default usage

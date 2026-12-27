@@ -45,6 +45,7 @@ PRICING_PATH = REPO_ROOT / "pricing" / "aws_pricing.json"
 PRICING_SCHEMA_PATH = REPO_ROOT / "pricing" / "aws_pricing.schema.json"
 SCHEMA_PATHS = {
     "CUR 2.0": REPO_ROOT / "schemas" / "cur2_columns.json",
+    "FOCUS v1.2 (AWS)": REPO_ROOT / "schemas" / "focus_v1_2_columns.json",
     "FOCUS v1.4": REPO_ROOT / "schemas" / "focus_v1_4_columns.json",
     "FOCUS v1.5": REPO_ROOT / "schemas" / "focus_v1_5_columns.json",
 }
@@ -175,7 +176,8 @@ def gen_cli() -> Path:
         "Every CUR 2.0 Parquet file under `cur2/` is registered as one view named `cur2`. "
         "When the run wrote FOCUS output (`curgen run --focus` or `--focus-version`, or "
         "`output.focus_enabled: true`), `focus` points at the highest version present and "
-        "`focus_v1_4` / `focus_v1_5` views cover each file the run actually wrote.",
+        "a versioned view (`focus_v1_2`, `focus_v1_4`, `focus_v1_5`) covers each file the run "
+        "actually wrote.",
         "",
     ]
     sections += [
@@ -822,8 +824,8 @@ def gen_schema() -> Path:
     sections = [
         "# Schema Reference",
         "",
-        "Generated from `schemas/cur2_columns.json`, `schemas/focus_v1_4_columns.json` and "
-        "`schemas/focus_v1_5_columns.json`, which are the pinned source of truth: "
+        "Generated from `schemas/cur2_columns.json` and `schemas/focus_v1_*_columns.json`, "
+        "which are the pinned source of truth: "
         "`curgen.schemas` builds its pyarrow schemas from these files rather than "
         "hand-deriving them in code.",
         "",
@@ -837,7 +839,9 @@ def gen_schema() -> Path:
         "`Conditional`, `Recommended` or `Optional` — as `level` metadata in each "
         "`schemas/focus_v1_*_columns.json` file. It is spec metadata only: it does not change "
         "the Parquet schema, which is identical whether or not a record declares a level. "
-        "CUR 2.0 has no equivalent notion, so its table has no Level column.",
+        "CUR 2.0 has no equivalent notion, so its table has no Level column. FOCUS v1.2 is "
+        "pinned from AWS's own export table, `FOCUS_1_2_AWS`; its three `x_` columns are AWS's "
+        "and have no level.",
         "",
     ]
 

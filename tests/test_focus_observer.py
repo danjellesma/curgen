@@ -295,7 +295,7 @@ class TestVersionSelection:
 
     def test_unsupported_version_is_rejected(self, tmp_path: Path) -> None:
         """An explicit unsupported version fails at construction, naming the set."""
-        with pytest.raises(ValueError, match="supported: 1.4, 1.5"):
+        with pytest.raises(ValueError, match="supported: 1.2, 1.4, 1.5"):
             make_observer(
                 tmp_path,
                 IntervalLedger(),

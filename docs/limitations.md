@@ -246,8 +246,9 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
 - **FOCUS is opt-in and hourly by default.** It has its own `--focus-granularity daily`
   (`output.focus_granularity`) and never follows `--fidelity aggregated`; the two are independent.
   Daily rolls each one-hour charge period up to its UTC day and leaves one-off or longer rows
-  alone. Two spec versions are
-  supported, 1.4 (65 columns: 60 populated, 5 null) and 1.5 (69 columns: 61 populated, 8 null),
+  alone. Three spec versions are
+  supported, 1.2 (60 columns: 57 populated, 3 null), 1.4 (65 columns: 60 populated, 5 null) and
+  1.5 (69 columns: 61 populated, 8 null),
   with 1.5 the default; `--focus-version` selects others and is repeatable. The columns for
   features CURGen does not model (capacity reservations, contracts, corrections) are present but
   null, and the `Allocated*` columns are filled only when split cost allocation is on. Declared credits,
@@ -257,6 +258,10 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   `Amazon Elastic Compute Cloud`, as in AWS's own FOCUS export. A declared discount shows up as
   reduced `BilledCost`/`ContractedCost`/`EffectiveCost` on the charge itself. See
   [Known gaps](OUTPUT_FORMAT_SPEC.md#known-gaps).
+- **FOCUS 1.2 follows AWS's published table, not a captured export.** Its columns, order and types
+  are those AWS documents for `FOCUS_1_2_AWS`. AWS does not document every value, so some are
+  assumptions, listed under [FOCUS 1.2](OUTPUT_FORMAT_SPEC.md#focus-12-the-aws-export-table). It
+  has no split cost allocation rows, and AWS's `MONTHLY` granularity is not offered.
 - **There is no CSV output.** CUR 2.0 is Parquet only. CloudTrail and inventory outputs were
   removed to keep CURGen focused on billing data. The tag `pre-cloudtrail-inventory-removal` marks
   the last commit that had them.

@@ -12,6 +12,7 @@ import pytest
 
 from curgen.cur2_files import read_cur2_table
 from curgen.focus_files import read_focus_table
+from curgen.schemas import SUPPORTED_FOCUS_VERSIONS
 from tests.cli_helpers import TEACHING_DIR, run_cli, simulate
 
 SCENARIO = TEACHING_DIR / "cost_change_detection.yaml"
@@ -24,8 +25,8 @@ def cur_only(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture(scope="module")
-def both_versions(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    flags = ("--focus-version", "1.4", "--focus-version", "1.5")
+def all_versions(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    flags = [part for version in SUPPORTED_FOCUS_VERSIONS for part in ("--focus-version", version)]
     return simulate(SCENARIO, tmp_path_factory.mktemp("query_focus"), *flags)
 
 
@@ -55,17 +56,18 @@ def test_view_has_no_partition_column(cur_only: Path) -> None:
     assert "BILLING_PERIOD" in result.err
 
 
-def test_focus_views(cur_only: Path, both_versions: Path) -> None:
+def test_focus_views(cur_only: Path, all_versions: Path) -> None:
     """Each version has a view, and ``focus`` is the highest version the run wrote.
 
-    v1.5 adds columns to v1.4, so the column count tells which file a view reads.
+    Every version has a different number of columns, so the count tells which file a view reads.
     """
-    for view, version in (("focus", "1.5"), ("focus_v1_4", "1.4"), ("focus_v1_5", "1.5")):
-        expected = read_focus_table(both_versions, version=version)
-        result = run_cli("query", both_versions, f"SELECT count(*) AS n FROM {view}")
+    views = {f"focus_v{v.replace('.', '_')}": v for v in SUPPORTED_FOCUS_VERSIONS}
+    for view, version in {"focus": "1.5", **views}.items():
+        expected = read_focus_table(all_versions, version=version)
+        result = run_cli("query", all_versions, f"SELECT count(*) AS n FROM {view}")
         assert _cells(result.out) == [[str(expected.num_rows)]]
         described = f"SELECT count(*) AS n FROM (DESCRIBE {view})"
-        result = run_cli("query", both_versions, described)
+        result = run_cli("query", all_versions, described)
         assert _cells(result.out) == [[str(expected.num_columns)]]
 
     missing = run_cli("query", cur_only, "SELECT 1 FROM focus")

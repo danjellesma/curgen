@@ -20,7 +20,7 @@ help:
 	@echo "  make docs         - Serve the documentation site locally"
 	@echo "  make docs-build   - Build the documentation site into site/ (strict)"
 	@echo "  make focus-check  - Run the FOCUS conformance, reconciliation and golden-fixture tests"
-	@echo "  make focus-validate - Run the opt-in external FOCUS 1.4 validator (slow, downloads rules)"
+	@echo "  make focus-validate - Run the opt-in external FOCUS validator (slow, downloads rules)"
 	@echo ""
 
 install:

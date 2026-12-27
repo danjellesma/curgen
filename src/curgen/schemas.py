@@ -1,4 +1,4 @@
-"""pyarrow schemas for CUR 2.0 and FOCUS (v1.4 / v1.5), generated from the pinned columns.
+"""pyarrow schemas for CUR 2.0 and FOCUS (v1.2 / v1.4 / v1.5), generated from the pinned columns.
 
 The column
 dictionaries pinned in ``schemas/*.json`` are the authoritative spec.
@@ -28,6 +28,9 @@ Pinned type string             pyarrow type
 ``mapmap<string, double>``     ``pa.map_(pa.string(), pa.float64())``
 ``Decimal``                    ``pa.decimal128(20, 10)``
 ``JSON``                       ``pa.string()``
+``timestamp_milliseconds``     ``pa.timestamp("ms", tz="UTC")``
+``map <string, string>``       ``pa.map_(pa.string(), pa.string())``
+``map <string, double>``       ``pa.map_(pa.string(), pa.float64())``
 =============================  =========================================
 
 Rationale:
@@ -40,6 +43,8 @@ Rationale:
   prose describes heterogeneous values; the pinned type wins per D-B.
 - ``timestamp`` / ``Date/Time`` columns are UTC in both specifications; unit
   and tz follow the existing Parquet writer convention in this repo.
+- FOCUS v1.2 is pinned from AWS's ``FOCUS_1_2_AWS`` export table rather than the
+  specification (see :mod:`curgen.focus_aws`), so its type strings are AWS's own.
 - FOCUS leaves ``Decimal`` precision to the data generator; the repo money
   convention is ``decimal128(20, 10)``.
 - FOCUS ``JSON`` columns carry structured payloads as UTF-8 text; Parquet has
@@ -61,11 +66,13 @@ from curgen import data
 # Re-exported from curgen.data so there is one resolution strategy for all bundled
 # data. Kept module-level under their original names for existing importers.
 CUR2_COLUMNS_JSON = data.CUR2_COLUMNS_JSON
+FOCUS_V1_2_COLUMNS_JSON = data.FOCUS_V1_2_COLUMNS_JSON
 FOCUS_V1_4_COLUMNS_JSON = data.FOCUS_V1_4_COLUMNS_JSON
 FOCUS_V1_5_COLUMNS_JSON = data.FOCUS_V1_5_COLUMNS_JSON
 
 #: Pinned FOCUS columns files, keyed by spec version, in canonical order.
 FOCUS_COLUMNS_JSON: dict[str, Path] = {
+    "1.2": FOCUS_V1_2_COLUMNS_JSON,
     "1.4": FOCUS_V1_4_COLUMNS_JSON,
     "1.5": FOCUS_V1_5_COLUMNS_JSON,
 }
@@ -95,6 +102,9 @@ _PINNED_TYPE_MAP: dict[str, pa.DataType] = {
     "Decimal": pa.decimal128(20, 10),
     "JSON": pa.string(),
     "Date/Time": pa.timestamp("us", tz="UTC"),
+    "timestamp_milliseconds": pa.timestamp("ms", tz="UTC"),
+    "map <string, string>": pa.map_(pa.string(), pa.string()),
+    "map <string, double>": pa.map_(pa.string(), pa.float64()),
 }
 
 
