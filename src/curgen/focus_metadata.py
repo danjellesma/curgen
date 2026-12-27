@@ -83,6 +83,15 @@ FOCUS_SERVICE_INFO: dict[str, FocusServiceInfo] = {
     "AmazonApiGateway": FocusServiceInfo("Amazon API Gateway", "Integration", "API Management"),
     "AWSSecretsManager": FocusServiceInfo("AWS Secrets Manager", "Security", "Secret Management"),
     "AmazonBedrock": FocusServiceInfo("Amazon Bedrock", "AI and Machine Learning", "Generative AI"),
+    "AWSSupportDeveloper": FocusServiceInfo(
+        "AWS Support (Developer)", "Management and Governance", "Support"
+    ),
+    "AWSSupportBusiness": FocusServiceInfo(
+        "AWS Support (Business)", "Management and Governance", "Support"
+    ),
+    "AWSSupportEnterprise": FocusServiceInfo(
+        "AWS Support (Enterprise)", "Management and Governance", "Support"
+    ),
 }
 
 #: Lower-cased view of :data:`FOCUS_SERVICE_INFO` for the lookup below. Derived,
@@ -230,6 +239,7 @@ FOCUS_UNIT_MAP: dict[str, str] = {
     "LCU-Hrs": "LCU-Hours",
     "GiBps-mo": "GiBps-Months",
     "Minutes": "Minutes",
+    "Months": "Months",
     "ReadCapacityUnit-Hrs": "ReadCapacityUnit-Hours",
     "ReadRequestUnits": "ReadRequestUnits",
     "Requests": "Requests",

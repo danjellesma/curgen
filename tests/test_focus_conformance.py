@@ -130,6 +130,33 @@ CONSOLIDATED_MEMBER_NAMES = {
     "400000000000": "Sandbox",
 }
 
+#: An AWS Support plan with a discount, for the Support row's allowed values and
+#: columns. The EC2 baseline keeps the zonal-resource coverage in the matrix.
+SUPPORT_SCENARIO_YAML = """\
+scenario_name: focus-support-coverage
+company: Test Corp
+seed: 42
+simulation:
+  start_date: 2024-01-01T00:00:00
+  duration_hours: 24
+  accounts:
+    - id: "123456789012"
+      name: Production
+      regions: [us-east-1]
+baseline:
+  resources:
+    - service: ec2
+      account_id: "123456789012"
+      count: 1
+      instance_type: m5.large
+      state: running
+support:
+  plan: business
+discount:
+  type: edp
+  percent: 10
+"""
+
 
 @pytest.fixture(scope="module")
 def datasets(tmp_path_factory: pytest.TempPathFactory) -> dict[str, FocusDataset]:
@@ -139,14 +166,21 @@ def datasets(tmp_path_factory: pytest.TempPathFactory) -> dict[str, FocusDataset
     commitments.write_text(COMMITMENT_SCENARIO_YAML, encoding="utf-8")
     split_cost = base / "split_cost.yaml"
     split_cost.write_text(SPLIT_COST_SCENARIO_YAML, encoding="utf-8")
-    scenarios = {**SCENARIOS, "commitments": commitments, "split_cost": split_cost}
+    support = base / "support.yaml"
+    support.write_text(SUPPORT_SCENARIO_YAML, encoding="utf-8")
+    scenarios = {
+        **SCENARIOS,
+        "commitments": commitments,
+        "split_cost": split_cost,
+        "support": support,
+    }
     return {
         name: read_focus_dataset(run_focus_scenario(path, base / name))
         for name, path in scenarios.items()
     }
 
 
-@pytest.fixture(params=[*SCENARIOS, "commitments", "split_cost"])
+@pytest.fixture(params=[*SCENARIOS, "commitments", "split_cost", "support"])
 def rows(request: pytest.FixtureRequest, datasets: dict[str, FocusDataset]) -> list[dict[str, Any]]:
     """Rows from one scenario, parametrised over the matrix."""
     return datasets[request.param].rows

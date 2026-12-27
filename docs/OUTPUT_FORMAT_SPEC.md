@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.41
+**Version:** 3.42
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.42 | 2026-12-26 | **Output format change.** FOCUS renders the optional AWS Support plan fee as one `Usage` row per billing period (the CUR Support `Usage` row): `ChargeFrequency="Usage-Based"`, `PricingCategory="Standard"`, quantity `1` `Months`, `ListCost` at the gross plan fee and, when a discount is declared, `BilledCost`, `ContractedCost` and `EffectiveCost` net of it. `SUM(BilledCost)` and `SUM(ListCost)` therefore equal CUR 2.0's `SUM(line_item_unblended_cost)` and `SUM(pricing_public_on_demand_cost)` on support runs. The service identity is `Management and Governance` / `Support`, named after the plan's CUR product name. Runs without a `support:` block are unchanged, as are CUR 2.0 and ground truth. |
 | 3.41 | 2026-12-26 | **Output format change.** FOCUS `ListUnitPrice`, `ListCost` and `PricingCurrencyListUnitPrice` on EC2 Spot rows are the public On-Demand price instead of the Spot rate, so `SUM(ListCost)` equals CUR 2.0's `SUM(pricing_public_on_demand_cost)` on Spot runs. Contracted, billed and effective figures, `SkuPriceId`, CUR 2.0 and ground truth are unchanged. |
 | 3.40 | 2026-12-26 | **Output format change.** Savings Plan fee rows use AWS's usage-type and description spelling: `ComputeSP:1yrPartialUpfront` for a Compute plan and `USE2-EC2SP:t3.1yrPartialUpfront` for an EC2 Instance plan (term in `1yr`/`3yr`, payment option compacted; EC2 plans carry the regional prefix and family, Compute plans none), with descriptions such as `1 year Partial Upfront Compute Savings Plan` and `USD $43.80 one-time fee for ...`. `SavingsPlanRecurringFee` rows carry quantity `1` `Hrs` and rate = hourly recurring fee (quantity becomes the day's hours after a daily rollup, rate stays hourly); `SavingsPlanUpfrontFee` rows carry quantity `1` `Quantity` and rate = cost. `savings_plan_*` columns, costs, covered usage and FOCUS are unchanged; `identity_line_item_id` changes on these rows because usage type, rate and description are part of the hash. |
 | 3.39 | 2026-12-26 | **Output format change.** `resource_tags` names are normalized the way AWS documents, so `user_CostCenter` becomes `user_cost_center`; the combined `tags` column keeps keys verbatim. The `product` map gains `gpu` on EC2 instance types for which AWS publishes a GPU count. |
@@ -382,7 +383,7 @@ The base is the period's gross charges before the scenario [`discount`](#discoun
 
 A declared discount nets the support line like any other charge: gross `line_item_unblended_cost` stays the plan fee, every `*_net_*` column is scaled by `1 - rate`, `discount_total_discount` and the `discount` map are filled, and one negative `EdpDiscount` / `PrivateRateDiscount` row follows it. The fee base itself stays gross, so the discount never moves which tier the fee lands in.
 
-Support rows are outside the [credit, refund and tax](#credit-refund-and-tax-line-items) bases: a credit never pays for a support fee and a tax entry never taxes one. Hourly ground-truth checkpoints exclude the charge as well; its `support_charge` record (§2) is the answer key. FOCUS output does not include support at all (see [Known gaps](#known-gaps)).
+Support rows are outside the [credit, refund and tax](#credit-refund-and-tax-line-items) bases: a credit never pays for a support fee and a tax entry never taxes one. Hourly ground-truth checkpoints exclude the charge as well; its `support_charge` record (§2) is the answer key. FOCUS renders the same fee as one `Usage` row per billing period (see [AWS Support charges](#aws-support-charges)); on a FOCUS run with a support plan, `SUM(BilledCost)` and `SUM(ListCost)` include it and equal CUR 2.0's totals.
 
 ### Write Settings
 
@@ -649,6 +650,26 @@ A run that declares adjustments writes one FOCUS row per credit, refund or tax r
 
 `BilledCost`, `EffectiveCost`, `ListCost`, `ContractedCost` and `PricingCurrencyEffectiveCost` are all the signed amount; unit prices, quantities and the `Sku*` columns are null. `ChargeClass` stays null: an adjustment is not a correction to a closed period. `ServiceName`/`ServiceCategory`/`ServiceSubcategory` come from the CUR product code, exactly as on a usage row, and a Marketplace adjustment keeps the listing's name, category and seller. Daily granularity passes these rows through unchanged: they are already one row per period or per refund hour. The amounts themselves are the after-discount ones: a credit or tax row is computed from the charge net of a declared [`discount`](scenarios.md#discount), so the same scenario yields smaller adjustments with a discount than without.
 
+### AWS Support charges
+
+Each CUR 2.0 [Support line item](#aws-support-line-items) has one FOCUS row, written after the billing period's usage, commitment, Marketplace and adjustment rows:
+
+| Column | Support value |
+|---|---|
+| `ChargeCategory` | `Usage` |
+| `ChargeFrequency` | `Usage-Based` |
+| `PricingCategory` | `Standard` |
+| `PricingUnit`, `ConsumedUnit` | `Months` |
+| `PricingQuantity`, `ConsumedQuantity` | `1` |
+| `ServiceName` | The plan's CUR product name: `AWS Support (Developer)`, `AWS Support (Business)`, `AWS Support (Enterprise)` or `AWS Enterprise On Ramp` |
+| `ServiceCategory`, `ServiceSubcategory` | `Management and Governance`, `Support` |
+| `ResourceId`, `ResourceName`, `ResourceType`, `RegionId`, `RegionName`, `AvailabilityZone`, `Tags` | null |
+| `SkuMeter` | `Support` |
+| `ListUnitPrice`, `ListCost`, `PricingCurrencyListUnitPrice` | The gross plan fee |
+| `ContractedUnitPrice`, `PricingCurrencyContractedUnitPrice`, `ContractedCost`, `BilledCost`, `EffectiveCost`, `PricingCurrencyEffectiveCost` | The fee net of a declared discount; equal to the gross fee without one |
+
+`ChargeDescription` is the plan's product name. Commitment columns and `ChargeClass` stay null. The charge period is the billing period clipped to the simulated part of the month, as on every other row; `BillingPeriodStart` / `BillingPeriodEnd` are the full calendar month. The row has its own `InvoiceDetailId`, continues the period's sequence, and is unchanged by daily granularity. Support stays outside the credit, refund and tax bases, as in CUR 2.0. The Support row's charge category (`Usage`) and quantity (`1` `Months`) have not been checked against a real AWS FOCUS export.
+
 ### Split cost allocation charges
 
 With `output.split_cost_allocation` (or `--split-cost-allocation`) on, FOCUS splits the same hosts CUR 2.0 does (see [Split cost allocation](#split-cost-allocation-opt-in)): EKS node groups, and EC2 instances tagged `ecs-cluster` that run EC2-launch tasks. The pods, tasks and shares are the same in both formats, but the rows are shaped differently. CUR 2.0 keeps the host's rows and adds zero-cost rows beside them. FOCUS **replaces** the host's charge (the *origin charge*) with *allocated charges* that carry the money, as its Data Generator-Calculated Split Cost Allocation Handling attribute requires.
@@ -699,7 +720,6 @@ FOCUS output is complete for what CURGen simulates. Everything below follows fro
 | `CapacityReservationId`, `CapacityReservationStatus` | Capacity reservations are not modelled. |
 | `ContractApplied` | CURGen applies a scenario-level discount rate rather than modelling contract commitments, so there is no contract for a charge to reference (see [Discounts](#discounts)). |
 | `CommitmentProgramEligibilityDetails` | Not populated. CURGen does not publish which commitment programs each usage row is eligible for, even though the Reserved Instances and Savings Plans it does model are applied correctly. |
-| AWS Support charges | The optional `support:` plan fee is CUR 2.0 and ground-truth only; FOCUS output carries no support charge, so a FOCUS-only total is the usage bill without it. |
 
 **Charge categories.** Rows are `Usage` and `Purchase` (see [Commitment charges](#commitment-charges)), plus `Credit`, `Adjustment` and `Tax` when the scenario declares credits, refunds or tax (see [Credit, refund and tax charges](#credit-refund-and-tax-charges)). `ChargeClass` stays null everywhere, because CURGen never corrects a closed billing period.
 

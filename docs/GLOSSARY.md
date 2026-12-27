@@ -198,8 +198,9 @@ the marginal tier rate applied to the period's **gross** AWS charges, so it is c
 without moving the tier the fee lands in. Developer and Business are billed per account on that
 account's own spend, while the two Enterprise plans aggregate every account under the same payer. The
 fee is monthly and not prorated, so a partial month pays a whole month's plan fee. CUR 2.0 gains one
-`Usage` row per billing period and ground truth a `support_charge` record; FOCUS output does not
-include it. See [AWS Support line items](OUTPUT_FORMAT_SPEC.md#aws-support-line-items).
+`Usage` row per billing period, FOCUS one `Usage` row per billing period with the same fee, and
+ground truth a `support_charge` record. See
+[AWS Support line items](OUTPUT_FORMAT_SPEC.md#aws-support-line-items).
 
 ### Split cost allocation
 AWS's way of attributing a container host's cost to the pods or tasks that ran on it, using the

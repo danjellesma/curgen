@@ -107,9 +107,9 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   [Scenarios](scenarios.md#support)); CUR 2.0 then gains one plan-fee `Usage` row per billing
   period. The fee is the greater of the plan minimum or the tiered percentage of the period's gross
   AWS charges, is not prorated for a partial month, excludes Marketplace unless
-  `include_marketplace` opts in, and is outside the credit/refund/tax bases. FOCUS output does not
-  include it, and hourly ground-truth checkpoints exclude it; the `support_charge` record is the
-  answer key.
+  `include_marketplace` opts in, and is outside the credit/refund/tax bases. FOCUS renders it as
+  one `Usage` row per billing period (gross in `ListCost`, net of a discount in `BilledCost`), and
+  hourly ground-truth checkpoints exclude it; the `support_charge` record is the answer key.
 - **`line_item_line_item_type` is `Usage` for on-demand and Spot usage, plus the commitment and
   adjustment line-item types.** That covers `Fee`, `RIFee`, `DiscountedUsage`, the
   `SavingsPlan*` rows, and `Credit`, `Refund` and `Tax` when declared.

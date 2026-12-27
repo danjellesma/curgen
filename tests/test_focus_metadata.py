@@ -28,6 +28,7 @@ from curgen.focus_metadata import (
 )
 from curgen.models import EC2Resource, ResourceState
 from curgen.pricing import PricingLoader
+from curgen.support import SUPPORT_SCHEDULES
 from curgen.zones import region_availability_zones, resolve_availability_zone
 from tests.focus_helpers import SERVICE_CATEGORIES, SERVICE_SUBCATEGORIES
 
@@ -59,9 +60,20 @@ class TestServiceIdentity:
     """Every AWS product code resolves to a valid, non-empty FOCUS identity."""
 
     def test_keys_cover_the_product_codes_cur_2_0_emits(self) -> None:
-        """The table is keyed by exactly the product codes ``expansion.py`` emits."""
+        """The table is keyed by the product codes CUR 2.0 emits from expansion or support."""
         emitted = set(re.findall(r'product_code="([^"]+)"', EXPANSION_SOURCE.read_text()))
-        assert frozenset(FOCUS_SERVICE_INFO) == frozenset(emitted)
+        support_codes = {schedule.product_code for schedule in SUPPORT_SCHEDULES.values()}
+        assert frozenset(FOCUS_SERVICE_INFO) == frozenset(emitted) | support_codes
+
+    def test_support_product_codes_resolve_to_support_service(self) -> None:
+        """Every AWS Support product code maps to Management and Governance / Support."""
+        support_codes = {schedule.product_code for schedule in SUPPORT_SCHEDULES.values()}
+        assert support_codes
+        for code in support_codes:
+            info = focus_service_info(code)
+            assert info.category == "Management and Governance", code
+            assert info.subcategory == "Support", code
+            assert info.name.startswith("AWS Support"), code
 
     def test_every_category_and_subcategory_pair_is_allowed(self) -> None:
         """Both values come from the FOCUS v1.4 allowed sets, and belong together."""
