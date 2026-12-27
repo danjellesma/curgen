@@ -92,6 +92,10 @@ release: output changes for scenarios with API Gateway or CloudFront (below).
 
 ### Fixed
 
+- **FOCUS carries the AWS Support plan fee.** A support run gains one `Usage` row per billing
+  period with `ListCost` gross and `BilledCost`/`ContractedCost`/`EffectiveCost` net of any
+  discount, so `SUM(BilledCost)` and `SUM(ListCost)` match CUR 2.0. Runs without a `support:`
+  block are unchanged. (#150)
 - **FOCUS uses the On-Demand price as the list price of EC2 Spot rows.** `ListUnitPrice` and
   `ListCost` were at the Spot rate, so `SUM(ListCost)` fell short of CUR 2.0's
   `SUM(pricing_public_on_demand_cost)`. Contracted, billed and effective costs stay at the Spot

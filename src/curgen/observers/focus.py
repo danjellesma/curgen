@@ -170,6 +170,13 @@ from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, ParquetTarget, write_b
 from curgen.scenario import ACCOUNT_TYPE_STANDALONE, normalize_focus_versions, resolve_accounts
 from curgen.schemas import SUPPORTED_FOCUS_VERSIONS, focus_schema
 from curgen.split_hosts import build_split_context
+from curgen.support import (
+    SupportCharge,
+    SupportPolicy,
+    compute_period_support,
+    credit_total_for_period,
+    resolve_support,
+)
 from curgen.usage_tiers import apply_usage_tiers
 
 if TYPE_CHECKING:
@@ -253,6 +260,9 @@ _METER_MARKETPLACE_USAGE = "Software Usage"
 _METER_MARKETPLACE_SUBSCRIPTION = "Software Subscription"
 _MARKETPLACE_SERVICE_CATEGORY = "Other"
 _MARKETPLACE_SERVICE_SUBCATEGORY = "Other (Other)"
+#: AWS Support plan fees are monthly charges billed in `Months`.
+_METER_SUPPORT = "Support"
+_SUPPORT_PRICING_UNIT = "Months"
 
 #: Service key a savings plan's own charges are discounted under.
 #:
@@ -1683,6 +1693,16 @@ price, and every cost metric (`BilledCost`, `EffectiveCost`, `ListCost`,
 period.
 """
 
+_FOCUS_SUPPORT_README = """
+## AWS Support
+
+This run declares an AWS Support plan. Each billing period gains one `Usage`
+row with `ChargeFrequency == "Usage-Based"` and quantity `1` `Months` at the
+period's plan fee: `ListCost` is the gross fee and, when the scenario declares a
+discount, `BilledCost`, `ContractedCost` and `EffectiveCost` are net of it.
+Support is outside the credit, refund and tax bases.
+"""
+
 _FOCUS_SPLIT_README = """
 ## Split cost allocation
 
@@ -1736,6 +1756,7 @@ def write_focus_thinness_readme(
     has_discount: bool = False,
     discounts_marketplace: bool = False,
     has_split_charges: bool = False,
+    has_support: bool = False,
 ) -> Path:
     """Write the FOCUS caveat statement alongside the FOCUS output.
 
@@ -1750,7 +1771,8 @@ def write_focus_thinness_readme(
     whichever statement applies. A run that declares credits, refunds or tax gets
     a final section describing the adjustment rows, and the statement's sentences
     that only hold without them are rewritten; so are those of a run that splits
-    container host charges. The caveat names every
+    container host charges. A run that declares an AWS Support plan gets a
+    section describing its monthly fee row. The caveat names every
     spec version written, so a reader knows what the neighbouring Parquet files
     contain.
 
@@ -1765,6 +1787,7 @@ def write_focus_thinness_readme(
         discounts_marketplace: Whether that discount also covers Marketplace
             charges (``discount.include_marketplace``).
         has_split_charges: Whether the run splits container host charges.
+        has_support: Whether the run declares an AWS Support plan.
 
     Returns:
         The path of the written README file.
@@ -1788,6 +1811,8 @@ def write_focus_thinness_readme(
         for stale, current in _ADJUSTMENT_CAVEAT_REWRITES:
             text = text.replace(stale, current)
         text += _FOCUS_ADJUSTMENTS_README
+    if has_support:
+        text += _FOCUS_SUPPORT_README
     if has_split_charges:
         for stale, current in _SPLIT_CAVEAT_REWRITES:
             text = text.replace(stale, current)
@@ -2780,6 +2805,87 @@ def _adjustment_row_values(
     return values
 
 
+def _support_row_values(
+    charge: SupportCharge,
+    policy: SupportPolicy,
+    discount: DiscountPolicy | None,
+    *,
+    accounts: Mapping[str, ResolvedAccount],
+    usage_start: datetime,
+    usage_end: datetime,
+) -> dict[str, Any]:
+    """Render one billing period's AWS Support fee as FOCUS columns.
+
+    AWS Support bills a monthly percentage of the period's gross AWS charges,
+    so the row is ``Usage``/``Usage-Based`` at a standard rate with quantity
+    ``1`` ``Months``. The gross plan fee is every cost metric before discount:
+    :func:`_discounted` then moves the contracted, billed and effective figures
+    to the net fee while list cost and list unit price stay at the gross fee.
+    The row carries no resource or commitment identity and sits outside the
+    credit, refund and tax bases, as in CUR 2.0.
+
+    Args:
+        charge: The period's computed support charge.
+        policy: The resolved support policy, for account, product and service.
+        discount: The scenario's resolved discount, or ``None``.
+        accounts: Resolved scenario accounts.
+        usage_start: First hour of the charge period.
+        usage_end: Exclusive end of the charge period.
+
+    Returns:
+        The row's FOCUS column values, with any discount applied.
+    """
+    product = focus_service_info(policy.product_code)
+    # CUR writes the plan's product name as the line item description; use it
+    # as the FOCUS service name too, since Enterprise On-Ramp shares its product
+    # code with Enterprise.
+    service = FocusServiceInfo(policy.product_name, product.category, product.subcategory)
+    meter = _METER_SUPPORT
+    attributes = {"product_code": policy.product_code, "plan": policy.plan.value}
+    identity = _SkuIdentity(
+        sku_id=_stable_sku_id(service.name, meter, attributes),
+        sku_meter=meter,
+        sku_details=_sku_price_details(meter, attributes),
+    )
+    amount = _quantize(charge.fee)
+    quantity = _quantize(Decimal(1))
+    unit = _SUPPORT_PRICING_UNIT
+    values: dict[str, Any] = {
+        **_focus_identity_columns(
+            account_id=policy.billing_account,
+            region=None,
+            availability_zone=None,
+            service=service,
+            resource_id=None,
+            resource_name=None,
+            resource_type=None,
+            tags=None,
+            accounts=accounts,
+        ),
+        **_sku_columns(identity, region=None, unit=unit, rate=amount),
+        "ChargeCategory": _DEFAULT_CHARGE_CATEGORY,
+        "ChargeDescription": policy.line_item_description,
+        "ChargeFrequency": _FREQUENCY_USAGE_BASED,
+        "ChargePeriodStart": usage_start,
+        "ChargePeriodEnd": usage_end,
+        "PricingCategory": _DEFAULT_PRICING_CATEGORY,
+        "PricingUnit": unit,
+        "PricingQuantity": quantity,
+        "ConsumedUnit": unit,
+        "ConsumedQuantity": quantity,
+        "ListUnitPrice": amount,
+        "PricingCurrencyListUnitPrice": amount,
+        "ListCost": amount,
+        "ContractedUnitPrice": amount,
+        "PricingCurrencyContractedUnitPrice": amount,
+        "ContractedCost": amount,
+        "BilledCost": amount,
+        "EffectiveCost": amount,
+        "PricingCurrencyEffectiveCost": amount,
+    }
+    return _discounted(values, discount, service=policy.discount_service_key)
+
+
 def _discount_rate_expr(discount: DiscountPolicy | None, column: str) -> pl.Expr:
     """Return a per-row discount fraction keyed by a frame's service column.
 
@@ -2804,11 +2910,13 @@ def _discount_rate_expr(discount: DiscountPolicy | None, column: str) -> pl.Expr
 
 def _record_frame_costs(
     frame: pl.DataFrame,
-    accumulator: BaseCostAccumulator,
+    accumulator: BaseCostAccumulator | None,
     period: tuple[datetime, datetime],
     discount: DiscountPolicy | None = None,
+    *,
+    support_costs: BaseCostAccumulator | None = None,
 ) -> None:
-    """Fold one rendered window's charges into the adjustment buckets.
+    """Fold one rendered window's charges into the adjustment and support buckets.
 
     These frames are the on-demand fast path's rows: every one is AWS usage, so
     the whole charge is credit-eligible and the billing entity is AWS. Rows are
@@ -2819,74 +2927,122 @@ def _record_frame_costs(
     an offsetting row, so a declared discount is applied here, per row, at the
     same rate that prices the row itself: the base a credit or tax is computed
     from is the after-discount charge, identically to CUR 2.0's gross-plus-
-    discount-row total.
+    discount-row total. ``support_costs`` receives the opposite, the gross
+    ``hourly_cost`` before any discount, because the AWS Support fee base is
+    the period's spend before discounts.
 
     Args:
         frame: A block of rendered row columns (hourly or rolled up to a day).
-        accumulator: The run's adjustment accumulator.
+        accumulator: The run's adjustment accumulator, or ``None`` when the
+            scenario declares no adjustments.
         period: The block's billing period ``(start, exclusive end)``.
         discount: The scenario's resolved discount, or ``None``.
+        support_costs: The run's gross-charge accumulator the support fee base
+            reads, or ``None`` when no support plan is declared.
     """
-    if frame.height == 0:
+    if frame.height == 0 or (accumulator is None and support_costs is None):
         return
-    charge = pl.col("hourly_cost") * (1.0 - _discount_rate_expr(discount, "resource_type"))
-    grouped = (
-        frame.with_columns(day=pl.col("usage_start").dt.date(), charge=charge)
-        .group_by(["account_id", "product_code", "day"])
-        # Fixed-point: f64 group sums depend on reduction order once hourly
-        # charges differ (see :mod:`curgen.exact_sum`).
-        .agg(charge=exact_sum(pl.col("charge")))
-    )
-    for row in grouped.iter_rows(named=True):
-        accumulator.add(
-            period_start=period[0],
-            account_id=str(row["account_id"]),
-            product_code=str(row["product_code"]),
-            billing_entity=AWS_BILLING_ENTITY,
-            usage_date=row["day"],
-            amount=float(row["charge"]),
-            eligible=float(row["charge"]),
+    columns: dict[str, pl.Expr] = {}
+    if accumulator is not None:
+        columns["charge"] = pl.col("hourly_cost") * (
+            1.0 - _discount_rate_expr(discount, "resource_type")
         )
+    if support_costs is not None:
+        columns["support_charge"] = pl.col("hourly_cost")
+    grouped_by = frame.with_columns(day=pl.col("usage_start").dt.date(), **columns).group_by(
+        ["account_id", "product_code", "day"]
+    )
+    # Fixed-point: f64 group sums depend on reduction order once hourly
+    # charges differ (see :mod:`curgen.exact_sum`).
+    if accumulator is not None and support_costs is not None:
+        grouped = grouped_by.agg(
+            charge=exact_sum(pl.col("charge")),
+            support_charge=exact_sum(pl.col("support_charge")),
+        )
+    elif accumulator is not None:
+        grouped = grouped_by.agg(charge=exact_sum(pl.col("charge")))
+    else:
+        grouped = grouped_by.agg(support_charge=exact_sum(pl.col("support_charge")))
+    for row in grouped.iter_rows(named=True):
+        if accumulator is not None:
+            accumulator.add(
+                period_start=period[0],
+                account_id=str(row["account_id"]),
+                product_code=str(row["product_code"]),
+                billing_entity=AWS_BILLING_ENTITY,
+                usage_date=row["day"],
+                amount=float(row["charge"]),
+                eligible=float(row["charge"]),
+            )
+        if support_costs is not None:
+            support_costs.add(
+                period_start=period[0],
+                account_id=str(row["account_id"]),
+                product_code=str(row["product_code"]),
+                billing_entity=AWS_BILLING_ENTITY,
+                usage_date=row["day"],
+                amount=float(row["support_charge"]),
+                eligible=0,
+            )
 
 
 def _record_fee_rows(
     fees: Iterable[CommitmentFeeRow],
-    accumulator: BaseCostAccumulator,
+    accumulator: BaseCostAccumulator | None,
     context: _CommitmentRenderContext,
+    *,
+    support_costs: BaseCostAccumulator | None = None,
 ) -> None:
-    """Fold period-end commitment fee rows into the adjustment buckets.
+    """Fold period-end commitment fee rows into the adjustment and support buckets.
 
     Reservations bill their recurring cash once per calendar month, as a
     ``RIFee`` row emitted after the period's windows, so they never reach
-    :func:`_record_allocation_costs`. The base is the after-discount fee, at the
-    same rate the rendered ``RIFee`` ``Purchase`` row bills.
+    :func:`_record_allocation_costs`. The adjustment base is the after-discount
+    fee, at the same rate the rendered ``RIFee`` ``Purchase`` row bills; the
+    support base is the gross fee, because the AWS Support fee base is monthly
+    spend before discounts.
 
     Args:
         fees: The period's ``RIFee`` rows from
             :meth:`~curgen.commitments.ri_allocator.PeriodRIAccumulator.finalize`.
-        accumulator: The run's adjustment accumulator.
+        accumulator: The run's adjustment accumulator, or ``None`` when no
+            adjustments are declared.
         context: Per-run commitment rendering state, for the discount policy and
             the ledger the fee's rate is resolved from.
+        support_costs: The run's gross-charge accumulator the support fee base
+            reads, or ``None`` when no support plan is declared.
     """
     for fee in fees:
-        commitment = context.commitments_by_id.get(fee.commitment_id)
-        amount = _net_of_discount(
-            fee.unblended_cost,
-            context.discount,
-            _commitment_discount_service(commitment) if commitment is not None else fee.service,
+        period_start = _ensure_utc(fee.usage_start).replace(
+            day=1, hour=0, minute=0, second=0, microsecond=0
         )
-        eligible = Decimal(0) if fee.line_item_type in _UPFRONT_FEE_LINE_ITEM_TYPES else amount
-        accumulator.add(
-            period_start=_ensure_utc(fee.usage_start).replace(
-                day=1, hour=0, minute=0, second=0, microsecond=0
-            ),
-            account_id=fee.account_id,
-            product_code=fee.product_code,
-            billing_entity=AWS_BILLING_ENTITY,
-            usage_date=_ensure_utc(fee.usage_start).date(),
-            amount=amount,
-            eligible=eligible,
-        )
+        if accumulator is not None:
+            commitment = context.commitments_by_id.get(fee.commitment_id)
+            amount = _net_of_discount(
+                fee.unblended_cost,
+                context.discount,
+                _commitment_discount_service(commitment) if commitment is not None else fee.service,
+            )
+            eligible = Decimal(0) if fee.line_item_type in _UPFRONT_FEE_LINE_ITEM_TYPES else amount
+            accumulator.add(
+                period_start=period_start,
+                account_id=fee.account_id,
+                product_code=fee.product_code,
+                billing_entity=AWS_BILLING_ENTITY,
+                usage_date=_ensure_utc(fee.usage_start).date(),
+                amount=amount,
+                eligible=eligible,
+            )
+        if support_costs is not None:
+            support_costs.add(
+                period_start=period_start,
+                account_id=fee.account_id,
+                product_code=fee.product_code,
+                billing_entity=AWS_BILLING_ENTITY,
+                usage_date=_ensure_utc(fee.usage_start).date(),
+                amount=fee.unblended_cost,
+                eligible=0,
+            )
 
 
 def _net_of_discount(
@@ -2917,11 +3073,13 @@ def _net_of_discount(
 
 def _record_allocation_costs(
     result: WindowAllocationResult,
-    accumulator: BaseCostAccumulator,
+    accumulator: BaseCostAccumulator | None,
     period: tuple[datetime, datetime],
     context: _CommitmentRenderContext,
+    *,
+    support_costs: BaseCostAccumulator | None = None,
 ) -> None:
-    """Fold one window's allocation into the adjustment buckets.
+    """Fold one window's allocation into the adjustment and support buckets.
 
     The allocator's rows are the same records CUR 2.0 renders, so both
     renderers key identical base costs by (period, account, product code,
@@ -2931,37 +3089,50 @@ def _record_allocation_costs(
     credit or tax applies to the after-discount charge. The ``SavingsPlan*``
     pair is exempt, exactly as in CUR 2.0: the covered-usage row and the
     negation cancelling it already reconcile to nothing, so discounting either
-    would invent a charge.
+    would invent a charge. ``support_costs`` receives each row's gross
+    ``unblended_cost`` instead, matching CUR 2.0's gross support fee base.
 
     Args:
         result: The window's :class:`~curgen.commitments.engine.WindowAllocationResult`.
-        accumulator: The run's adjustment accumulator.
+        accumulator: The run's adjustment accumulator, or ``None`` when no
+            adjustments are declared.
         period: The window's billing period ``(start, exclusive end)``.
         context: Per-run commitment rendering state, for the discount policy and
             the ledger each row's rate is resolved from.
+        support_costs: The run's gross-charge accumulator the support fee base
+            reads, or ``None`` when no support plan is declared.
     """
+    if accumulator is None and support_costs is None:
+        return
     buckets: dict[tuple[str, str, Any], list[Decimal]] = {}
+    support_buckets: dict[tuple[str, str, Any], Decimal] = {}
     rows: list[AllocatedUsageRow | CommitmentFeeRow] = [
         *result.allocated_rows,
         *result.sp_recurring_fee_rows,
         *result.upfront_fee_rows,
     ]
     for row in rows:
-        amount = _net_of_discount(
-            row.unblended_cost,
-            None if row.line_item_type in _DISCOUNT_EXEMPT_LINE_ITEM_TYPES else context.discount,
-            _allocation_discount_service(row, context),
-        )
         key = (row.account_id, row.product_code, _ensure_utc(row.usage_start).date())
-        bucket = buckets.setdefault(key, [Decimal(0), Decimal(0)])
-        bucket[0] += amount
-        if row.line_item_type not in _UPFRONT_FEE_LINE_ITEM_TYPES:
-            bucket[1] += amount
-        if isinstance(row, AllocatedUsageRow):
-            accumulator.note_resource(row.account_id, row.product_code, row.resource_id)
+        if accumulator is not None:
+            amount = _net_of_discount(
+                row.unblended_cost,
+                None
+                if row.line_item_type in _DISCOUNT_EXEMPT_LINE_ITEM_TYPES
+                else context.discount,
+                _allocation_discount_service(row, context),
+            )
+            bucket = buckets.setdefault(key, [Decimal(0), Decimal(0)])
+            bucket[0] += amount
+            if row.line_item_type not in _UPFRONT_FEE_LINE_ITEM_TYPES:
+                bucket[1] += amount
+            if isinstance(row, AllocatedUsageRow):
+                accumulator.note_resource(row.account_id, row.product_code, row.resource_id)
+        if support_costs is not None:
+            support_buckets[key] = support_buckets.get(key, Decimal(0)) + row.unblended_cost
     for key in sorted(buckets):
         account_id, product_code, day = key
         charge, eligible = buckets[key]
+        assert accumulator is not None
         accumulator.add(
             period_start=period[0],
             account_id=account_id,
@@ -2970,6 +3141,18 @@ def _record_allocation_costs(
             usage_date=day,
             amount=charge,
             eligible=eligible,
+        )
+    for key in sorted(support_buckets):
+        account_id, product_code, day = key
+        assert support_costs is not None
+        support_costs.add(
+            period_start=period[0],
+            account_id=account_id,
+            product_code=product_code,
+            billing_entity=AWS_BILLING_ENTITY,
+            usage_date=day,
+            amount=support_buckets[key],
+            eligible=0,
         )
 
 
@@ -3164,6 +3347,11 @@ class FocusObserver(Observer):
         # every charge of the run is discounted at the same rate and the policy
         # object is shared by the on-demand and commitment rendering paths.
         self._discount: DiscountPolicy | None = resolve_discount(scenario)
+        #: The scenario's AWS Support plan, or ``None``. When set, each billing
+        #: period gains one plan-fee Usage row; a scenario without a ``support``
+        #: block (or with ``plan: none``) resolves to ``None`` and its output is
+        #: byte-identical to before.
+        self._support: SupportPolicy | None = resolve_support(scenario)
 
     def invoice_id(self, period_start: datetime) -> str:
         """Deterministic invoice ID for one billing period, the same one CUR 2.0 uses.
@@ -3276,6 +3464,12 @@ class FocusObserver(Observer):
         accumulator: BaseCostAccumulator | None = (
             None if self._adjustments.is_empty else BaseCostAccumulator()
         )
+        #: Gross AWS charges, one accumulator for the whole run. Built only when
+        #: a support plan is declared: the fee is a monthly figure, so every
+        #: period's base has to be summed until that period is complete.
+        support_costs: BaseCostAccumulator | None = (
+            None if self._support is None else BaseCostAccumulator()
+        )
         allocator = self._build_split_allocator(intervals, anchored)
         if allocator is not None:
             width = min(width, _SPLIT_WINDOW_WIDTH)
@@ -3292,6 +3486,7 @@ class FocusObserver(Observer):
                         tags_by_interval=tags_by_interval,
                         resources=resources_by_interval,
                         accumulator=accumulator,
+                        support_costs=support_costs,
                         allocator=allocator,
                     )
                 else:
@@ -3303,8 +3498,10 @@ class FocusObserver(Observer):
                         row_columns=_ROW_COLUMNS,
                         sort_key=_HOURLY_SORT_KEY,
                     )
-                    if accumulator is not None:
-                        windows = self._accumulating_windows(windows, accumulator, period)
+                    if accumulator is not None or support_costs is not None:
+                        windows = self._accumulating_windows(
+                            windows, accumulator, period, support_costs=support_costs
+                        )
                     tables = _iter_focus_tables(
                         rechunk(windows, _RENDER_CHUNK_ROWS),
                         tags_by_interval=tags_by_interval,
@@ -3321,7 +3518,11 @@ class FocusObserver(Observer):
                 self._write_period(
                     period,
                     self._period_tables(
-                        period, tables, accumulator=accumulator, renumber=allocator is not None
+                        period,
+                        tables,
+                        accumulator=accumulator,
+                        support_costs=support_costs,
+                        renumber=allocator is not None,
                     ),
                 )
 
@@ -3333,6 +3534,7 @@ class FocusObserver(Observer):
                 has_discount=self._discount is not None,
                 discounts_marketplace=bool(self._discount and self._discount.include_marketplace),
                 has_split_charges=allocator is not None,
+                has_support=self._support is not None,
             )
             return
 
@@ -3346,12 +3548,17 @@ class FocusObserver(Observer):
                 tags_by_interval=tags_by_interval,
                 resources=resources_by_interval,
                 accumulator=accumulator,
+                support_costs=support_costs,
                 allocator=allocator,
             )
             self._write_period(
                 period,
                 self._period_tables(
-                    period, tables, accumulator=accumulator, renumber=allocator is not None
+                    period,
+                    tables,
+                    accumulator=accumulator,
+                    support_costs=support_costs,
+                    renumber=allocator is not None,
                 ),
             )
 
@@ -3364,6 +3571,7 @@ class FocusObserver(Observer):
             has_discount=self._discount is not None,
             discounts_marketplace=bool(self._discount and self._discount.include_marketplace),
             has_split_charges=allocator is not None,
+            has_support=self._support is not None,
         )
 
     def _build_split_allocator(
@@ -3410,6 +3618,7 @@ class FocusObserver(Observer):
         tables: Iterable[pa.Table],
         *,
         accumulator: BaseCostAccumulator | None = None,
+        support_costs: BaseCostAccumulator | None = None,
         renumber: bool = False,
     ) -> Iterator[pa.Table]:
         """Finish a period's table stream for the configured granularity.
@@ -3420,17 +3629,19 @@ class FocusObserver(Observer):
         reassigned here, in one pass, in row order. So are those of a run with
         split host charges, whose allocated rows are extra rows.
 
-        Adjustment rows are appended after the period's usage, commitment and
-        Marketplace rows. They are already one row per period (or per refund
-        hour), so a rollup leaves them unchanged; they are renumbered with
-        everything else when the granularity is daily.
+        Adjustment rows and the AWS Support fee are appended after the period's
+        usage, commitment and Marketplace rows. They are already one row per
+        period (or per refund hour), so a rollup leaves them unchanged; they
+        are renumbered with everything else when the granularity is daily.
 
         Args:
             period: The billing period's ``(start, exclusive end)``.
-            tables: The period's rendered tables, without Marketplace or
-                adjustment rows.
+            tables: The period's rendered tables, without Marketplace,
+                adjustment or Support rows.
             accumulator: The run's adjustment accumulator, when the scenario
                 declares adjustments.
+            support_costs: The run's gross-charge accumulator, when the
+                scenario declares a support plan.
             renumber: Whether to reassign the IDs at hourly granularity too.
 
         Returns:
@@ -3442,8 +3653,8 @@ class FocusObserver(Observer):
             daily=self.granularity == "daily",
         )
         stream: Iterable[pa.Table] = with_marketplace
-        if accumulator is not None:
-            stream = self._with_adjustment_rows(period, with_marketplace, accumulator)
+        if accumulator is not None or support_costs is not None:
+            stream = self._with_period_tail(period, with_marketplace, accumulator, support_costs)
         if self.granularity != "daily" and not renumber:
             return iter(stream)
         return _renumber_invoice_details(stream, self.invoice_id(period[0]))
@@ -3451,82 +3662,137 @@ class FocusObserver(Observer):
     def _accumulating_windows(
         self,
         windows: Iterable[pl.DataFrame],
-        accumulator: BaseCostAccumulator,
+        accumulator: BaseCostAccumulator | None,
         period: tuple[datetime, datetime],
+        *,
+        support_costs: BaseCostAccumulator | None = None,
     ) -> Iterator[pl.DataFrame]:
         """Pass period windows through while folding their charges into the buckets."""
         for frame in windows:
-            _record_frame_costs(frame, accumulator, period, self._discount)
+            _record_frame_costs(
+                frame, accumulator, period, self._discount, support_costs=support_costs
+            )
             yield frame
 
-    def _with_adjustment_rows(
+    def _with_period_tail(
         self,
         period: tuple[datetime, datetime],
         tables: Iterable[pa.Table],
-        accumulator: BaseCostAccumulator,
+        accumulator: BaseCostAccumulator | None,
+        support_costs: BaseCostAccumulator | None,
     ) -> Iterator[pa.Table]:
-        """Yield a period's tables, then its credit, refund and tax rows.
+        """Yield a period's tables, then its adjustments and Support fee row.
 
-        The period's Marketplace charges are folded into the buckets here too,
-        because those rows never pass through the usage frames. Once every row
-        of the period has been streamed, the shared calculation runs and its
-        records are rendered. Their ``InvoiceDetailId`` continues from the
-        rows already emitted in the period.
+        The period's Marketplace charges are folded into both accumulators here
+        too, because those rows never pass through the usage frames. Once every
+        row of the period has been streamed, the shared adjustment calculation
+        runs and its records are rendered, followed by the shared AWS Support
+        fee calculation when a plan is declared. The Support row's
+        ``InvoiceDetailId`` continues from the rows already emitted in the
+        period, and its charge period is clipped to the simulated month, as
+        CUR 2.0 does.
 
         Args:
             period: The billing period's ``(start, exclusive end)``.
             tables: The period's rendered tables (Marketplace rows included).
-            accumulator: The run's adjustment accumulator.
+            accumulator: The run's adjustment accumulator, or ``None``.
+            support_costs: The run's gross-charge accumulator, or ``None``.
 
         Yields:
-            ``tables``, then one adjustment table when the period has records.
+            ``tables``, then one adjustment table when the period has records,
+            then one Support table when a plan is declared.
         """
         start = max(_ensure_utc(period[0]), self._sim_start)
         end = min(_ensure_utc(period[1]), self._sim_end)
-        for charge in marketplace_charges(self._marketplace, start, end):
-            accumulator.add(
-                period_start=period[0],
-                account_id=charge.subscription.account_id,
-                product_code=charge.subscription.product_code,
-                billing_entity=MARKETPLACE_BILLING_ENTITY,
-                usage_date=charge.start.date(),
-                # Marketplace is only discounted when the scenario opts in, and
-                # these rows are rendered the same way, so the tax base is the
-                # after-discount fee. They are never credit-eligible.
-                amount=_net_of_discount(
-                    charge.amount,
-                    self._discount,
-                    MARKETPLACE_SERVICE,
-                    marketplace=True,
-                ),
-            )
+        if accumulator is not None or support_costs is not None:
+            for marketplace_charge in marketplace_charges(self._marketplace, start, end):
+                if accumulator is not None:
+                    accumulator.add(
+                        period_start=period[0],
+                        account_id=marketplace_charge.subscription.account_id,
+                        product_code=marketplace_charge.subscription.product_code,
+                        billing_entity=MARKETPLACE_BILLING_ENTITY,
+                        usage_date=marketplace_charge.start.date(),
+                        # Marketplace is only discounted when the scenario opts
+                        # in, and these rows are rendered the same way, so the
+                        # tax base is the after-discount fee. They are never
+                        # credit-eligible.
+                        amount=_net_of_discount(
+                            marketplace_charge.amount,
+                            self._discount,
+                            MARKETPLACE_SERVICE,
+                            marketplace=True,
+                        ),
+                    )
+                if support_costs is not None:
+                    support_costs.add(
+                        period_start=period[0],
+                        account_id=marketplace_charge.subscription.account_id,
+                        product_code=marketplace_charge.subscription.product_code,
+                        billing_entity=MARKETPLACE_BILLING_ENTITY,
+                        usage_date=marketplace_charge.start.date(),
+                        amount=marketplace_charge.amount,
+                        eligible=0,
+                    )
         written = 0
         for table in tables:
             written += table.num_rows
             yield table
-        records, self._adjustment_state = compute_adjustments(
-            self._adjustments,
-            period_start=period[0],
-            period_end=period[1],
-            run_start=self._sim_start,
-            run_end=self._sim_end,
-            costs=accumulator.costs,
-            state=self._adjustment_state,
-        )
-        if not records:
-            return
-        rows = [
-            _adjustment_row_values(
-                record, accounts=self._accounts, marketplace=self._marketplace_products
+        period_records: Sequence[AdjustmentRecord] = []
+        if accumulator is not None:
+            period_records, self._adjustment_state = compute_adjustments(
+                self._adjustments,
+                period_start=period[0],
+                period_end=period[1],
+                run_start=self._sim_start,
+                run_end=self._sim_end,
+                costs=accumulator.costs,
+                state=self._adjustment_state,
             )
-            for record in records
-        ]
-        yield _build_commitment_focus_table(
-            rows,
-            billing_period=period,
-            invoice_id=self.invoice_id(period[0]),
-            row_offset=written,
-        )
+            if period_records:
+                rows = [
+                    _adjustment_row_values(
+                        record,
+                        accounts=self._accounts,
+                        marketplace=self._marketplace_products,
+                    )
+                    for record in period_records
+                ]
+                adjustment_table = _build_commitment_focus_table(
+                    rows,
+                    billing_period=period,
+                    invoice_id=self.invoice_id(period[0]),
+                    row_offset=written,
+                )
+                written += adjustment_table.num_rows
+                yield adjustment_table
+        if support_costs is not None:
+            assert self._support is not None
+            credit_total = (
+                credit_total_for_period(period_records, self._support)
+                if period_records
+                else Decimal(0)
+            )
+            support_charge = compute_period_support(
+                self._support,
+                costs=support_costs.costs,
+                period_start=period[0],
+                credit_total=credit_total,
+            )
+            support_row = _support_row_values(
+                support_charge,
+                self._support,
+                self._discount,
+                accounts=self._accounts,
+                usage_start=start,
+                usage_end=end,
+            )
+            yield _build_commitment_focus_table(
+                [support_row],
+                billing_period=period,
+                invoice_id=self.invoice_id(period[0]),
+                row_offset=written,
+            )
 
     def _daily_usage_tables(
         self,
@@ -3537,6 +3803,7 @@ class FocusObserver(Observer):
         tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
         resources: Mapping[int, Resource],
         accumulator: BaseCostAccumulator | None = None,
+        support_costs: BaseCostAccumulator | None = None,
         allocator: FocusSplitAllocator | None = None,
     ) -> Iterator[pa.Table]:
         """Render one period's on-demand usage as one rolled-up table per day window.
@@ -3554,6 +3821,7 @@ class FocusObserver(Observer):
             tags_by_interval: Tags in force for each interval.
             resources: The resource behind each interval, for display names.
             accumulator: The run's adjustment accumulator, if any.
+            support_costs: The run's gross-charge accumulator, if any.
             allocator: The run's split cost allocator, if any.
 
         Yields:
@@ -3570,8 +3838,10 @@ class FocusObserver(Observer):
                 row_columns=_ROW_COLUMNS,
                 sort_key=_HOURLY_SORT_KEY,
             )
-            if accumulator is not None:
-                windows = self._accumulating_windows(windows, accumulator, period)
+            if accumulator is not None or support_costs is not None:
+                windows = self._accumulating_windows(
+                    windows, accumulator, period, support_costs=support_costs
+                )
             chunk = _concat_tables(
                 _iter_focus_tables(
                     rechunk(windows, _RENDER_CHUNK_ROWS),
@@ -3693,6 +3963,7 @@ class FocusObserver(Observer):
         tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
         resources: Mapping[int, Resource],
         accumulator: BaseCostAccumulator | None = None,
+        support_costs: BaseCostAccumulator | None = None,
         allocator: FocusSplitAllocator | None = None,
     ) -> Iterator[pa.Table]:
         """Allocate one billing period's hours and yield its FOCUS tables.
@@ -3716,6 +3987,7 @@ class FocusObserver(Observer):
             tags_by_interval: Tags in force for each interval.
             resources: The resource behind each interval, for display names.
             accumulator: The run's adjustment accumulator, if any.
+            support_costs: The run's gross-charge accumulator, if any.
             allocator: The run's split cost allocator, if any.
 
         Yields:
@@ -3753,8 +4025,10 @@ class FocusObserver(Observer):
                 ri_accumulator=ri_accumulator,
                 ri_od_rates=context.ri_od_rates,
             )
-            if accumulator is not None:
-                _record_allocation_costs(result, accumulator, period, context)
+            if accumulator is not None or support_costs is not None:
+                _record_allocation_costs(
+                    result, accumulator, period, context, support_costs=support_costs
+                )
             rows = _window_rows(
                 result,
                 context=context,
@@ -3778,8 +4052,8 @@ class FocusObserver(Observer):
                     yield table
 
         fees = ri_accumulator.finalize()
-        if accumulator is not None:
-            _record_fee_rows(fees, accumulator, context)
+        if accumulator is not None or support_costs is not None:
+            _record_fee_rows(fees, accumulator, context, support_costs=support_costs)
         monthly_rows = _monthly_ri_purchase_rows(fees, context=context, accounts=self._accounts)
         if monthly_rows:
             yield _build_commitment_focus_table(

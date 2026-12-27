@@ -1,7 +1,7 @@
 # AWS Support Plans Teaching Scenario
 #
-# Purpose: show how an AWS Support plan fee lands in CUR 2.0 and ground truth,
-# and two of the rules that make the fee non-obvious:
+# Purpose: show how an AWS Support plan fee lands in CUR 2.0, FOCUS and ground
+# truth, and two of the rules that make the fee non-obvious:
 #   1. The fee is charged on the *gross* monthly AWS spend, before any scenario
 #      discount. The discount below nets the rendered support line like any
 #      other charge -- the row's gross stays the plan fee and a negative
@@ -42,7 +42,9 @@
 # Ground truth writes one `support_charge` record per billing period with this
 # reconciliation (gross base, credits, fee base, tier breakdown, gross and net
 # fee); its hourly checkpoints exclude the support charge, as they exclude
-# credits, refunds and tax. FOCUS output does not render AWS Support.
+# credits, refunds and tax. FOCUS renders one `Usage` row per billing period
+# carrying the same fee: ListCost is the gross fee and BilledCost is net of the
+# 5% EDP.
 #
 # Shipped for tests and readers; the fee semantics are pinned by
 # `tests/test_support.py` and the rendered output by
