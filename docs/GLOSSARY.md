@@ -130,7 +130,8 @@ A commitment to spend a fixed hourly amount on eligible compute for a term, in e
 discounted rate. A **Compute** SP covers EC2, ECS Fargate and Lambda broadly; an **EC2 Instance** SP
 is narrowed to one region and one instance family. Covered usage emits `SavingsPlanCoveredUsage`
 with a cancelling `SavingsPlanNegation`, while `SavingsPlanRecurringFee` and `SavingsPlanUpfrontFee`
-carry the plan's own cost.
+carry the plan's own cost. Savings Plan fee rows use AWS's usage-type spelling (`ComputeSP:...`
+or `USE2-EC2SP:...`) and a quantity of one, so the rate equals the cost on each row.
 
 ### Amortized cost / Effective cost
 The commitment's true hourly cost: the upfront fee spread evenly across the term's hours plus the
