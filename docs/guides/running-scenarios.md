@@ -15,7 +15,7 @@ curgen run --scenario scenarios/teaching/simple_lifecycle.yaml
 ```
 
 ```
-CURGen v0.9.0  Simple Lifecycle
+CURGen v0.10.0  Simple Lifecycle
   Period       2024-01-01 to 2024-01-08 (7 days)
   Estate       1 account, 1 region
   Seed         42
@@ -23,7 +23,7 @@ CURGen v0.9.0  Simple Lifecycle
 
 Done in 0.2s  (setup 0.0s, simulate 0.0s, write 0.1s)
   Resources    10
-  CUR rows     1,430  (100.5 KB on disk)
+  CUR rows     1,430  (104.4 KB on disk)
   Spend        $14.87 total, about $64.62/month
   Top services AmazonEC2 $14.87 (100%)
   Output       output/simple_lifecycle_20261209T031746Z
