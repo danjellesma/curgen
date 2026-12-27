@@ -92,6 +92,10 @@ release: output changes for scenarios with API Gateway or CloudFront (below).
 
 ### Fixed
 
+- **FOCUS uses the On-Demand price as the list price of EC2 Spot rows.** `ListUnitPrice` and
+  `ListCost` were at the Spot rate, so `SUM(ListCost)` fell short of CUR 2.0's
+  `SUM(pricing_public_on_demand_cost)`. Contracted, billed and effective costs stay at the Spot
+  rate. (#151)
 - **High-volume API Gateway and CloudFront usage is billed at AWS's monthly volume tiers.** API
   Gateway charged its first-tier rate at any volume. CloudFront worked out tiers for each
   distribution alone and billed one blended rate that AWS never publishes. Usage is now counted

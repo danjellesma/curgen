@@ -881,16 +881,18 @@ Unknown keys in the block are errors. Spot with `Dedicated` or `Host` tenancy is
 
 Use it on `launch_instances` events, EC2 `baseline.resources` groups, and pattern/anomaly actions
 with `purchase_option: spot`. Spot instances are never covered by a Reserved Instance or Savings
-Plan, though their spend stays in the coverage denominator (as Fargate Spot does). A declared
-[`discount`](#discount) applies to Spot like any other EC2 usage. `interrupt_spot_instances`
-terminates running Spot instances; selecting an on-demand instance is refused and recorded in
-`manifest.json` diagnostics. Ground-truth records for Spot carry `purchase_option: "spot"`, an
-interrupted instance's records carry `interrupted: true`, and daily re-pricing records use
-`cause: "spot_price"`. CUR uses `SpotUsage:<type>` with an approximate `:SVnnn` operation suffix
-and keeps the public on-demand columns at the on-demand rate; FOCUS uses `PricingCategory: Dynamic`
-at the Spot rate. Partial-hour interruption billing is not modelled: billing stops at the next hour
-boundary. EKS node groups and ECS capacity on Spot are not supported, and interruptions happen only
-through scripted `interrupt_spot_instances` events.
+Plan, though their spend stays in the coverage denominator (as Fargate Spot does).
+A declared [`discount`](#discount) applies to Spot like any other EC2 usage.
+`interrupt_spot_instances` terminates running Spot instances; selecting an on-demand instance is
+refused and recorded in `manifest.json` diagnostics. Ground-truth records for Spot carry
+`purchase_option: "spot"`, an interrupted instance's records carry `interrupted: true`, and daily
+re-pricing records use `cause: "spot_price"`. CUR uses `SpotUsage:<type>` with an approximate
+`:SVnnn` operation suffix and keeps the public on-demand columns at the on-demand rate; FOCUS uses
+`PricingCategory: Dynamic`, keeps contracted, billed and effective amounts at the Spot rate, and
+prices `ListUnitPrice` and `ListCost` at the public on-demand rate so `SUM(ListCost)` matches CUR's
+`SUM(pricing_public_on_demand_cost)`. Partial-hour interruption billing is not modelled: billing
+stops at the next hour boundary. EKS node groups and ECS capacity on Spot are not supported, and
+interruptions happen only through scripted `interrupt_spot_instances` events.
 
 ## `demand`
 

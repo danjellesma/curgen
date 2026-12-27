@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.40
+**Version:** 3.41
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.41 | 2026-12-26 | **Output format change.** FOCUS `ListUnitPrice`, `ListCost` and `PricingCurrencyListUnitPrice` on EC2 Spot rows are the public On-Demand price instead of the Spot rate, so `SUM(ListCost)` equals CUR 2.0's `SUM(pricing_public_on_demand_cost)` on Spot runs. Contracted, billed and effective figures, `SkuPriceId`, CUR 2.0 and ground truth are unchanged. |
 | 3.40 | 2026-12-26 | **Output format change.** Savings Plan fee rows use AWS's usage-type and description spelling: `ComputeSP:1yrPartialUpfront` for a Compute plan and `USE2-EC2SP:t3.1yrPartialUpfront` for an EC2 Instance plan (term in `1yr`/`3yr`, payment option compacted; EC2 plans carry the regional prefix and family, Compute plans none), with descriptions such as `1 year Partial Upfront Compute Savings Plan` and `USD $43.80 one-time fee for ...`. `SavingsPlanRecurringFee` rows carry quantity `1` `Hrs` and rate = hourly recurring fee (quantity becomes the day's hours after a daily rollup, rate stays hourly); `SavingsPlanUpfrontFee` rows carry quantity `1` `Quantity` and rate = cost. `savings_plan_*` columns, costs, covered usage and FOCUS are unchanged; `identity_line_item_id` changes on these rows because usage type, rate and description are part of the hash. |
 | 3.39 | 2026-12-26 | **Output format change.** `resource_tags` names are normalized the way AWS documents, so `user_CostCenter` becomes `user_cost_center`; the combined `tags` column keeps keys verbatim. The `product` map gains `gpu` on EC2 instance types for which AWS publishes a GPU count. |
 | 3.38 | 2026-12-26 | **Output format change.** CUR 2.0 values use AWS's own spellings. RDS instance classes shorten `xlarge` to `xl` (except families m1, m2, m3, m4, r3, r4, t2, t4g, x2g and `db.x1e.xlarge`), OpenSearch usage types drop the trailing `.search`, Network and Gateway Load Balancers use `LCUUsage`, EKS and Fargate usage types carry `USE1-` in us-east-1, and each service uses AWS's operation codes (including `EKSPod-EC2` / `ECSTask-EC2` on split cost rows), units (`Keys`, `Secrets`, `API Requests`, `GB-Mo`, `Lambda-GB-Second`, `hours`, `Hours`) and `awskms` product code. `product_product_family`, `product_location`, `product_instance_family` and the `product` map follow the AWS price list; the map holds sorted snake_case attributes and never repeats a top-level `product_*` column. `identity_line_item_id` is a 52-character lowercase base32 SHA-256 of the charge identity, stable across hours and only unique together with `identity_time_interval`. `RIFee` rows carry the covered product's operation, an hourly rate, normalization and an AWS-style description; uncovered EC2 `BoxUsage` and RDS instance-hour rows carry normalization; S3 resource IDs are bucket names. Rates are unchanged; S3 storage quantities shift by under 1% in scenarios with demand variation. |
@@ -568,7 +569,7 @@ One difference from CUR remains:
 
 ### Spot pricing
 
-EC2 Spot usage rows carry `PricingCategory="Dynamic"`. The Spot rate is the published market price for this dataset, so `ListUnitPrice`, `ListCost`, `ContractedUnitPrice`, `ContractedCost`, `BilledCost` and `EffectiveCost` are all at the Spot rate (and the `PricingCurrency*` twins match). Spot rows are never covered by a commitment, so their seven `CommitmentDiscount*` columns stay null. A declared discount still nets the billed, contracted and effective figures while `ListCost` stays at the Spot rate.
+EC2 Spot usage rows carry `PricingCategory="Dynamic"`. `ListUnitPrice` and `ListCost` are at the public On-Demand price, the same figures CUR 2.0 reports in `pricing_public_on_demand_rate` and `pricing_public_on_demand_cost`. `ContractedUnitPrice`, `ContractedCost`, `BilledCost` and `EffectiveCost` are at the Spot rate. The `PricingCurrency*` twins match. `SkuPriceId` follows the Spot rate. Spot rows are never covered by a commitment, so their seven `CommitmentDiscount*` columns stay null. A declared discount still nets the billed, contracted and effective figures and leaves the list price alone.
 
 ### AI token rows
 
