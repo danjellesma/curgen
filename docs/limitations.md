@@ -23,7 +23,8 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   has no Spot prices, so a scenario using Spot must state its discount in a
   [`spot`](scenarios.md#spot) block; there is no default. Spot spend is never covered by a
   commitment but stays in the coverage denominator, so it lowers coverage percentages, as Fargate
-  Spot does. FOCUS marks EC2 Spot as `Dynamic` but still marks Fargate Spot as `Standard`.
+  Spot does. FOCUS marks EC2 Spot as `Dynamic`, with the On-Demand price as its
+  list price, but still marks Fargate Spot as `Standard`.
   **Not modelled:** random interruptions, AWS's partial-hour billing for interruptions, Spot Fleet,
   and Spot capacity for EKS node groups or ECS.
 - **Some Spot column values are CURGen's best reading.** AWS documents no Spot value for

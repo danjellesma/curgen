@@ -488,6 +488,8 @@ _INTERVAL_USAGE_DTYPE: dict[str, Any] = {
     "quantity": pl.Float64,
     "rate": pl.Float64,
     "hourly_cost": pl.Float64,
+    "list_rate": pl.Float64,
+    "list_cost": pl.Float64,
     "consumed_unit": pl.String,
     "pricing_unit": pl.String,
     "sku_meter": pl.String,
@@ -496,6 +498,7 @@ _INTERVAL_USAGE_DTYPE: dict[str, Any] = {
     "sku_details": pl.String,
     "pricing_quantity": pl.String,
     "pricing_rate": pl.String,
+    "list_pricing_rate": pl.String,
     "interval_idx": pl.Int64,
     "is_spot": pl.Boolean,
 }
@@ -521,9 +524,17 @@ class _IntervalUsage:
         quantity: Real usage quantity for this line item (FOCUS
             ``ConsumedQuantity``; this simulator does not distinguish consumed
             and pricing quantities before pricing blocks).
-        rate: Per-unit rate for this line item (FOCUS ``ListUnitPrice`` before a
-            pricing block). ``hourly_cost == quantity * rate``.
-        hourly_cost: Cost for one hour of this line item's usage.
+        rate: Per-unit billed rate for this line item (FOCUS
+            ``ContractedUnitPrice`` before a pricing block). ``hourly_cost ==
+            quantity * rate``. For EC2 Spot this is the Spot rate.
+        hourly_cost: Cost for one hour of this line item's usage at the billed
+            rate.
+        list_rate: Per-unit public On-Demand rate for this line item (FOCUS
+            ``ListUnitPrice`` before a pricing block). Equal to :attr:`rate`
+            except on EC2 Spot rows, where the line item carries the on-demand
+            rate the Spot rate was discounted from.
+        list_cost: Cost for one hour of this line item's usage at the public
+            On-Demand rate.
         consumed_unit: FOCUS ``ConsumedUnit``, from the line item's real unit
             translated through :func:`curgen.focus_metadata.focus_unit`
             (for example ``GB-Mo`` becomes ``GB-Months``), not a hardcoded
@@ -544,6 +555,9 @@ class _IntervalUsage:
         pricing_rate: Exact decimal string of ``rate * pricing_block`` when the
             line item prices in blocks, computed in Decimal before any rounding
             or float conversion; empty when the pricing rate equals ``rate``.
+        list_pricing_rate: Exact decimal string of
+            ``list_rate * pricing_block`` when the line item prices in blocks;
+            empty when the list pricing rate equals ``list_rate``.
         interval_idx: Position of the source interval in the finalize-time
             ``intervals`` list, threaded through the Polars expansion so each
             hourly row can be traced back to the interval's tags (see
@@ -567,6 +581,8 @@ class _IntervalUsage:
     quantity: float
     rate: float
     hourly_cost: float
+    list_rate: float
+    list_cost: float
     consumed_unit: str
     pricing_unit: str
     sku_meter: str
@@ -575,6 +591,7 @@ class _IntervalUsage:
     sku_details: str
     pricing_quantity: str
     pricing_rate: str
+    list_pricing_rate: str
     interval_idx: int
     availability_zone_pin: str | None = None
     is_spot: bool = False
@@ -806,6 +823,7 @@ def _interval_usage_items(
         sku_meter = item.meter
         sku_id = _stable_sku_id(meta.service_name, sku_meter, item.product_attributes)
         unit = focus_unit(item.unit)
+        list_pricing_rate = ""
         if item.pricing_block == 1:
             pricing_unit = unit
             pricing_quantity = ""
@@ -817,6 +835,7 @@ def _interval_usage_items(
             pricing_quantity = format(item.quantity / block, "f")
             sku_price_rate = item.rate * block
             pricing_rate = format(sku_price_rate, "f")
+            list_pricing_rate = format(item.on_demand_rate * block, "f")
         items.append(
             _IntervalUsage(
                 resource_id=interval.resource_id,
@@ -832,6 +851,8 @@ def _interval_usage_items(
                 quantity=float(item.quantity),
                 rate=float(item.rate),
                 hourly_cost=float(item.cost),
+                list_rate=float(item.on_demand_rate),
+                list_cost=float(item.public_on_demand_cost),
                 consumed_unit=unit,
                 pricing_unit=pricing_unit,
                 sku_meter=sku_meter,
@@ -844,6 +865,7 @@ def _interval_usage_items(
                 ),
                 pricing_quantity=pricing_quantity,
                 pricing_rate=pricing_rate,
+                list_pricing_rate=list_pricing_rate,
                 interval_idx=interval_idx,
                 availability_zone_pin=interval.availability_zone,
                 is_spot=(
@@ -1030,10 +1052,13 @@ def _build_focus_table(
     n = hourly.height
     hourly_costs = hourly["hourly_cost"].to_list()
     costs = [Decimal(f"{value:.10f}") for value in hourly_costs]
+    list_costs = [Decimal(f"{value:.10f}") for value in hourly["list_cost"].to_list()]
     quantities = [Decimal(f"{value:.10f}") for value in hourly["quantity"].to_list()]
     rates = [Decimal(f"{value:.10f}") for value in hourly["rate"].to_list()]
+    list_rates = [Decimal(f"{value:.10f}") for value in hourly["list_rate"].to_list()]
     raw_pricing_quantities = hourly["pricing_quantity"].to_list()
     raw_pricing_rates = hourly["pricing_rate"].to_list()
+    raw_list_pricing_rates = hourly["list_pricing_rate"].to_list()
     pricing_quantities = [
         _quantize(Decimal(value)) if value else quantity
         for value, quantity in zip(raw_pricing_quantities, quantities, strict=True)
@@ -1041,6 +1066,10 @@ def _build_focus_table(
     unit_prices = [
         _quantize(Decimal(value)) if value else rate
         for value, rate in zip(raw_pricing_rates, rates, strict=True)
+    ]
+    list_unit_prices = [
+        _quantize(Decimal(value)) if value else rate
+        for value, rate in zip(raw_list_pricing_rates, list_rates, strict=True)
     ]
     starts = hourly["usage_start"].to_list()
     ends = hourly["usage_end"].to_list()
@@ -1133,8 +1162,8 @@ def _build_focus_table(
         "InvoiceDetailId": detail_ids,
         "InvoiceId": [invoice_id] * n,
         "InvoiceIssuerName": [_DEFAULT_INVOICE_ISSUER] * n,
-        "ListCost": costs,
-        "ListUnitPrice": unit_prices,
+        "ListCost": list_costs,
+        "ListUnitPrice": list_unit_prices,
         "PricingCategory": [
             _PRICING_CATEGORY_DYNAMIC if is_spot else _DEFAULT_PRICING_CATEGORY
             for is_spot in hourly["is_spot"].to_list()
@@ -1142,7 +1171,7 @@ def _build_focus_table(
         "PricingCurrency": [_DEFAULT_CURRENCY] * n,
         "PricingCurrencyContractedUnitPrice": unit_prices,
         "PricingCurrencyEffectiveCost": costs,
-        "PricingCurrencyListUnitPrice": unit_prices,
+        "PricingCurrencyListUnitPrice": list_unit_prices,
         "PricingQuantity": pricing_quantities,
         "PricingUnit": pricing_units,
         "RegionId": region_codes,
@@ -2120,24 +2149,35 @@ def _usage_row_values(
     region = row.region or None
     unit = focus_unit(row.pricing_unit)
     ec2_spot = row.is_spot and row.product_code == "AmazonEC2"
-    # Spot's published market price is its own rate; every cost metric is at
-    # that price. Other rows keep the public on-demand rate on List/Contracted.
-    list_rate = row.unblended_rate if ec2_spot else row.public_on_demand_rate
-    list_cost = row.unblended_cost if ec2_spot else row.public_on_demand_cost
-    identity = context.sku_identity(row.interval_idx, usage_join_key(row), unit, list_rate)
+    # Contracted and billed pricing is the line item's own rate, which for EC2
+    # Spot is the Spot rate. The list price is always the public On-Demand price,
+    # as CUR 2.0 reports it in ``pricing_public_on_demand_*``.
+    contracted_rate = row.unblended_rate if ec2_spot else row.public_on_demand_rate
+    contracted_cost = row.unblended_cost if ec2_spot else row.public_on_demand_cost
+    list_rate = row.public_on_demand_rate
+    list_cost = row.public_on_demand_cost
+    # Look the SKU up, and hash ``SkuPriceId``, with the actual line-item rate
+    # so neither identifier changes when the list price is published apart from
+    # the Spot rate.
+    identity = context.sku_identity(row.interval_idx, usage_join_key(row), unit, contracted_rate)
     pricing_block = identity.pricing_block if identity is not None else 1
     if pricing_block != 1:
+        block = Decimal(pricing_block)
         pricing_unit = f"{pricing_block} {unit}"
-        pricing_quantity = _quantize(row.quantity / Decimal(pricing_block))
+        pricing_quantity = _quantize(row.quantity / block)
         unit_price_rate = (
             identity.pricing_rate
             if identity is not None and identity.pricing_rate is not None
-            else list_rate * Decimal(pricing_block)
+            else contracted_rate * block
+        )
+        list_unit_price_rate = (
+            unit_price_rate if list_rate == contracted_rate else list_rate * block
         )
     else:
         pricing_unit = unit
         pricing_quantity = _quantize(row.quantity)
-        unit_price_rate = list_rate
+        unit_price_rate = contracted_rate
+        list_unit_price_rate = list_rate
     sku = (
         _sku_columns(identity, region=region, unit=pricing_unit, rate=unit_price_rate)
         if identity is not None
@@ -2180,12 +2220,12 @@ def _usage_row_values(
         "ConsumedQuantity": _quantize(row.quantity),
         "PricingCurrencyEffectiveCost": _quantize(row.effective_cost),
         "EffectiveCost": _quantize(row.effective_cost),
-        "PricingCurrencyListUnitPrice": _quantize(unit_price_rate),
-        "ListUnitPrice": _quantize(unit_price_rate),
+        "PricingCurrencyListUnitPrice": _quantize(list_unit_price_rate),
+        "ListUnitPrice": _quantize(list_unit_price_rate),
         "ListCost": _quantize(list_cost),
         "PricingCurrencyContractedUnitPrice": _quantize(unit_price_rate),
         "ContractedUnitPrice": _quantize(unit_price_rate),
-        "ContractedCost": _quantize(list_cost),
+        "ContractedCost": _quantize(contracted_cost),
         "BilledCost": _ZERO_COST,
     }
     if not covered:

@@ -809,6 +809,7 @@ class TestCurFocusGroundTruthAgreement:
         records = _gt_records(output)
 
         cur_total = sum(float(row["line_item_unblended_cost"]) for row in cur_rows)
+        cur_list = sum(float(row["pricing_public_on_demand_cost"]) for row in cur_rows)
         focus_billed = sum(Decimal(str(row["BilledCost"])) for row in focus_rows)
         focus_effective = sum(Decimal(str(row["EffectiveCost"])) for row in focus_rows)
         focus_list = sum(Decimal(str(row["ListCost"])) for row in focus_rows)
@@ -820,7 +821,7 @@ class TestCurFocusGroundTruthAgreement:
         )
         assert focus_billed == pytest.approx(Decimal(str(cur_total)), abs=Decimal("1e-6"))
         assert focus_effective == pytest.approx(Decimal(str(cur_total)), abs=Decimal("1e-6"))
-        assert focus_list == pytest.approx(Decimal(str(cur_total)), abs=Decimal("1e-6"))
+        assert focus_list == pytest.approx(Decimal(str(cur_list)), abs=Decimal("1e-6"))
         assert focus_contracted == pytest.approx(Decimal(str(cur_total)), abs=Decimal("1e-6"))
         assert gt_total == pytest.approx(cur_total, abs=1e-6)
         assert _reconciliation_errors(records) == []
@@ -873,12 +874,16 @@ class TestCurFocusGroundTruthAgreement:
             assert row["SkuMeter"] == "Compute Usage"
             assert float(row["BilledCost"]) == pytest.approx(float(expected_rate), abs=1e-12)
             assert float(row["ContractedCost"]) == pytest.approx(float(expected_rate), abs=1e-12)
-            assert float(row["ListCost"]) == pytest.approx(float(expected_rate), abs=1e-12)
+            assert float(row["ListCost"]) == pytest.approx(0.096, abs=1e-12)
             assert float(row["EffectiveCost"]) == pytest.approx(float(expected_rate), abs=1e-12)
             assert float(row["ContractedUnitPrice"]) == pytest.approx(
                 float(expected_rate), abs=1e-12
             )
-            assert float(row["ListUnitPrice"]) == pytest.approx(float(expected_rate), abs=1e-12)
+            assert float(row["PricingCurrencyContractedUnitPrice"]) == pytest.approx(
+                float(expected_rate), abs=1e-12
+            )
+            assert float(row["ListUnitPrice"]) == pytest.approx(0.096, abs=1e-12)
+            assert float(row["PricingCurrencyListUnitPrice"]) == pytest.approx(0.096, abs=1e-12)
             for column in (
                 "CommitmentDiscountId",
                 "CommitmentDiscountName",
@@ -1090,8 +1095,8 @@ class TestEdpDiscount:
         assert len(focus_spot) == 2
         for focus_row in focus_spot:
             assert focus_row["PricingCategory"] == "Dynamic"
-            assert float(focus_row["ListCost"]) == pytest.approx(gross)
-            assert float(focus_row["ListUnitPrice"]) == pytest.approx(gross)
+            assert float(focus_row["ListCost"]) == pytest.approx(0.096)
+            assert float(focus_row["ListUnitPrice"]) == pytest.approx(0.096)
             assert float(focus_row["BilledCost"]) == pytest.approx(net)
             assert float(focus_row["ContractedCost"]) == pytest.approx(net)
             assert float(focus_row["EffectiveCost"]) == pytest.approx(net)
