@@ -50,7 +50,8 @@ or `baseline.waste[]` entry. A declared **scripted-event** field that its action
 different: it still loads (so annotations can live beside events), but it is reported in
 `manifest.json` under `diagnostics.ignored_fields`, warned about on stderr, and fails
 `--strict`. Fields a baseline service or waste type never reads are reported the same way, as are
-the reserved `growth_curve` and `tech_mix` sections. See [baseline](#baseline) and
+the reserved `growth_curve` and `tech_mix` sections and a `demand` `business_hours_utc` that the
+`business` cadence ignores. See [baseline](#baseline) and
 [scripted_events](#scripted_events).
 
 ---
@@ -912,7 +913,7 @@ three-block UTC curve.
 demand:
   enabled: true                 # false restores flat quantities
   weekend_factor: 0.55          # Saturday and Sunday, against 1.0 on a weekday
-  business_hours_utc: [13, 23]  # start inclusive, end exclusive; ignored under the default business profile
+  # business_hours_utc: [13, 23]  # start inclusive, end exclusive; only with cadence profile none
   off_hours_factor: 0.6         # outside business hours
   noise: 0.12                   # uniform ±12%, one draw per resource per day (local date under business cadence)
   storage_growth_pct_per_month: 3.0
@@ -935,12 +936,12 @@ demand:
 |---|---|---|
 | `enabled` | `true` | Whether the curve runs at all |
 | `weekend_factor` | `0.55` | Multiplier on Saturday and Sunday, against `1.0` on a weekday |
-| `business_hours_utc` | `[13, 23]` | The working day as UTC hours, start inclusive and end exclusive; used only with `cadence.profile: none` and ignored under the default `business` profile, so setting only this key has no effect unless `cadence.profile: none` is also set |
+| `business_hours_utc` | `[13, 23]` | The working day as UTC hours, start inclusive and end exclusive; used only with `cadence.profile: none` and ignored under the default `business` profile, where setting it is reported as an ignored field and fails `--strict` |
 | `off_hours_factor` | `0.6` | Multiplier outside business hours |
 | `noise` | `0.12` | Half-width of the uniform per-resource, per-day noise |
 | `storage_growth_pct_per_month` | `3.0` | Monthly compound growth of storage attributes |
 | `cadence.profile` | `business` | `business` is the default smooth, hourly, time-zone-aware working week; `none` keeps the three-block UTC curve and reproduces pre-change output byte for byte |
-| `cadence.timezone` | `America/New_York` | IANA time-zone name the business profile evaluates its local clock in |
+| `cadence.timezone` | `America/New_York` | IANA time-zone name the business profile evaluates its local clock in. The default was `UTC` up to 0.9.0 |
 | `cadence.hours` | `"09:00-18:00"` | Local working day as `HH:MM-HH:MM`, start before end |
 | `cadence.ramp_hours` | `2` | Hours of cosine-eased ramp before open and after close; `0` makes the transitions steps |
 | `trend_pct_per_month` | `0.0` | Compound monthly growth (negative declines) of elastic demand, anchored at the simulation start; `-50..100` |

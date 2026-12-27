@@ -8,10 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 **Breaking output change.** CUR 2.0 values now use AWS's own spellings. Queries and filters on
 the old usage types, operations, units, product codes and `product` map keys break; there are
-no aliases. Costs are unchanged, except that S3 storage quantities and cost shift by under 1%
-in scenarios with demand variation because growth noise is now seeded by the bucket name.
+no aliases. The new spellings leave costs unchanged, except that S3 storage quantities and cost
+shift by under 1% in scenarios with demand variation because growth noise is now seeded by the
+bucket name.
 `identity_line_item_id` is no longer a per-period row ordinal: key on
 `(identity_line_item_id, identity_time_interval)`.
+
+**Default usage and costs also change.** Demand-driven usage now follows a New York business day
+unless the scenario sets `demand.cadence.profile: none` or `demand.enabled: false`. Scenarios that
+already use `profile: business` without a `timezone` move from UTC to New York. See
+[Changed](#changed) below.
 
 Prices already in the snapshot and the CUR 2.0 and FOCUS schemas are unchanged. Also in this
 release: output changes for scenarios with API Gateway or CloudFront (below).
@@ -82,10 +88,15 @@ release: output changes for scenarios with API Gateway or CloudFront (below).
 - **Breaking: the default demand cadence is now `business`.** Scenarios that don't set
   `demand.cadence.profile` follow a smooth business day in `America/New_York`, 09:00 to 18:00 with
   two-hour ramps and daylight saving, instead of the three-block UTC curve. Usage quantities and
-  costs move. `demand.business_hours_utc` is ignored under this profile. Set
-  `demand: {cadence: {profile: none}}` to get the previous output byte for byte.
-  `demand.enabled: false` now means flat usage whatever the profile, and combining it with
-  `profile: business` is no longer an error. (#72)
+  costs move. Set `demand: {cadence: {profile: none}}` to get the previous output byte for byte.
+  - `demand.cadence.timezone` now defaults to `America/New_York` instead of `UTC`. Scenarios that
+    use `profile: business` or `--cadence business` without a time zone peak four or five hours
+    later. Set `timezone: UTC` to keep the old hours.
+  - `business_hours_utc` has no effect under this profile, on the `demand` block or an override.
+    Setting it there now logs a warning, is listed in `diagnostics.ignored_fields` and fails
+    `--strict`.
+  - `demand.enabled: false` now means flat usage whatever the profile, and combining it with
+    `profile: business` is no longer an error. (#72)
 
 ### Added
 
