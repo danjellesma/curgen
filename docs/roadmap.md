@@ -48,8 +48,9 @@ Earlier, in 0.6.0:
   [inter-AZ data transfer](scenarios.md#inter-az-data-transfer) and opt-in split cost
   allocation for EKS pods and ECS tasks.
 - **Realistic demand.** Non-EC2 usage follows a [demand curve](scenarios.md#demand) by default,
-  with an optional time-zone-aware business-hours cadence, yearly seasonality, a growth trend and
-  month-end peaks. Ground truth separates that normal variation from real changes.
+  with a time-zone-aware business-hours cadence (America/New_York 09:00-18:00 by default), yearly
+  seasonality, a growth trend and month-end peaks. Ground truth separates that normal variation
+  from real changes.
 - **FOCUS 1.5**, now the default, with 1.4 still selectable, and opt-in daily FOCUS rows.
 - **Scenario templates** with `curgen new`, and a guide to running and customizing scenarios.
 - **Faster long runs.** Rendering runs on worker threads and billing periods are written

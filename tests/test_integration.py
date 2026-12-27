@@ -102,8 +102,8 @@ def test_manifest_contents(cur2_run: CUR2Run) -> None:
     assert manifest["demand"] == {
         "enabled": True,
         "cadence": {
-            "profile": "none",
-            "timezone": "UTC",
+            "profile": "business",
+            "timezone": "America/New_York",
             "hours": "09:00-18:00",
             "ramp_hours": 2.0,
         },

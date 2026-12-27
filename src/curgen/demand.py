@@ -138,14 +138,17 @@ DEMAND_FIXED_SERVICES: Mapping[str, str] = {
 
 @dataclass(frozen=True)
 class CadencePolicy:
-    """The shape and time zone of the business-hours cadence.
+    """The shape and time zone of the demand curve's working day.
+
+    ``"business"`` (the default) replaces the business-hours step with a smooth,
+    hourly-resolution curve evaluated in :attr:`timezone`. ``"none"`` keeps the coarse
+    three-block UTC curve.
 
     Attributes:
-        profile: ``"none"`` keeps the coarse three-block UTC curve; ``"business"`` replaces
-            the business-hours step with a smooth, hourly-resolution curve evaluated in
-            :attr:`timezone`.
-        timezone: IANA time-zone name (for example ``"America/New_York"``). Only the
-            ``"business"`` profile reads it.
+        profile: ``"business"`` (default) uses the smooth hourly curve evaluated in
+            :attr:`timezone`; ``"none"`` keeps the three-block UTC curve.
+        timezone: IANA time-zone name (for example ``"America/New_York"``), defaulting to
+            ``"America/New_York"``. Only the ``"business"`` profile reads it.
         hours: The local working day as ``"HH:MM-HH:MM"``, start inclusive and end inclusive
             at the evaluated instant, with start before end.
         ramp_hours: Hours before the open and after the close over which the level smoothly
@@ -153,8 +156,8 @@ class CadencePolicy:
             transition an instant step.
     """
 
-    profile: Literal["none", "business"] = "none"
-    timezone: str = "UTC"
+    profile: Literal["none", "business"] = "business"
+    timezone: str = "America/New_York"
     hours: str = "09:00-18:00"
     ramp_hours: float = 2.0
 
@@ -193,8 +196,8 @@ class DemandOverride:
         noise: Half-width of the uniform per-resource, per-day noise, so ``0.12`` means
             ``+-12%``.
         storage_growth_pct_per_month: Compound monthly growth of storage attributes.
-        cadence: Optional cadence profile for this resource type: ``"none"`` falls back to the
-            default three-block curve even when the account uses ``"business"``, and
+        cadence: Optional cadence profile for this resource type: ``"none"`` falls back to
+            the three-block UTC curve even when the account uses ``"business"``, and
             ``"business"`` opts a type into the smooth business-hours profile.
         trend_pct_per_month: Optional compound monthly growth (negative for decline) of
             elastic demand, replacing the account trend for this type.

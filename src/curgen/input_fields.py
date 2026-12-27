@@ -19,6 +19,7 @@ from typing import Any
 
 from curgen.scenario import (
     BASELINE_STATE_ANNOTATIONS,
+    DemandConfig,
     ScenarioConfig,
     ScriptedEvent,
 )
@@ -450,14 +451,38 @@ def missing_update_fields(event: ScriptedEvent) -> list[str]:
     return fields
 
 
+def _ignored_business_hours(demand: DemandConfig) -> Iterator[tuple[str, str]]:
+    """Yield ``(label, location)`` for each ``business_hours_utc`` the curve never reads.
+
+    Only the ``none`` cadence reads the window. The account's window still counts as read
+    under ``business`` when an override switches its type to ``none`` without setting a
+    window of its own. A disabled block is off on purpose, so nothing in it is reported.
+    """
+    if not demand.enabled:
+        return
+    profile = demand.cadence.profile
+    if "business_hours_utc" in demand.model_fields_set:
+        inherited = any(
+            override.cadence == "none" and override.business_hours_utc is None
+            for override in demand.overrides.values()
+        )
+        if profile == "business" and not inherited:
+            yield "demand", "demand"
+    for resource_type, override in demand.overrides.items():
+        if override.business_hours_utc is None:
+            continue
+        if (override.cadence or profile) == "business":
+            yield f"demand.overrides.{resource_type}", f"demand.overrides.{resource_type}"
+
+
 def _iter_ignored_fields(
     scenario: ScenarioConfig,
 ) -> Iterator[tuple[str, str, dict[str, str]]]:
     """Yield ``(kind, label, entry)`` for every ignored field, in scenario order.
 
     ``kind`` is a human-readable category (``"scripted event"``, ``"baseline
-    service"``, ``"waste type"`` or ``"scenario section"``) and ``label`` is the
-    action, service, waste type or section that ignores it. ``entry`` is the
+    service"``, ``"waste type"``, ``"scenario section"`` or ``"demand setting"``) and
+    ``label`` is the action, service, waste type or section that ignores it. ``entry`` is the
     manifest shape, ``{"location": ..., "field": ...}``.
     """
     if scenario.growth_curve is not None:
@@ -471,6 +496,13 @@ def _iter_ignored_fields(
             "scenario section",
             "tech_mix",
             {"location": "scenario", "field": "tech_mix"},
+        )
+
+    for label, location in _ignored_business_hours(scenario.demand):
+        yield (
+            "demand setting",
+            label,
+            {"location": location, "field": "business_hours_utc"},
         )
 
     # Patterns and anomalies are merged into this list, so an index would not match the
@@ -559,6 +591,14 @@ def log_ignored_field_warnings(scenario: ScenarioConfig) -> None:
             logger.warning(
                 "Scenario section %r is parsed but never used; its settings are ignored "
                 "(location: %s)",
+                entry["field"],
+                entry["location"],
+            )
+        elif kind == "demand setting":
+            logger.warning(
+                "Ignored field %r (location: %s): the 'business' cadence does not read it. "
+                "Set the cadence to 'none' to use it, or set demand.cadence.hours and "
+                "demand.cadence.timezone instead",
                 entry["field"],
                 entry["location"],
             )

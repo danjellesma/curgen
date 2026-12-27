@@ -2568,16 +2568,17 @@ def _validate_business_hours_window(
 class CadenceConfig(BaseModel):
     """Shape and time zone of the demand curve's working day.
 
-    The default ``profile: none`` keeps the coarse three-block UTC curve and leaves every
-    existing scenario byte-identical. ``profile: business`` replaces the business-hours part
-    with a smooth, hourly-resolution curve evaluated in :attr:`timezone`: the working day runs
-    from :attr:`hours`, the weekend is the local Saturday/Sunday, the noise draw is keyed by
-    the local date, and :attr:`ramp_hours` eases between ``off_hours_factor`` and ``1.0`` on
-    both sides. Ramps may not cross local midnight.
+    The default ``profile: business`` uses a smooth, hourly-resolution curve evaluated in
+    :attr:`timezone` (``America/New_York`` by default), with the working day running from
+    :attr:`hours` (``09:00-18:00``) and :attr:`ramp_hours` (``2.0``) easing between
+    ``off_hours_factor`` and ``1.0`` on both sides. The weekend is the local Saturday/Sunday
+    and the noise draw is keyed by the local date. ``profile: none`` keeps the coarse
+    three-block UTC curve and reproduces pre-change output byte for byte. Ramps may not cross
+    local midnight.
 
     Attributes:
-        profile: ``"none"`` (default) or ``"business"``.
-        timezone: IANA time-zone name, e.g. ``"America/New_York"``.
+        profile: ``"business"`` (default) or ``"none"``.
+        timezone: IANA time-zone name, e.g. ``"America/New_York"``. Only read under ``business``.
         hours: Local working day as ``"HH:MM-HH:MM"``, start before end.
         ramp_hours: Hours of smooth ramp before open and after close, ``>= 0``; ``0`` is a step.
     """
@@ -2585,9 +2586,16 @@ class CadenceConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     profile: Literal["none", "business"] = Field(
-        default="none", description="Cadence profile: 'none' (three-block UTC curve) or 'business'"
+        default="business",
+        description=(
+            "Cadence profile: 'business' (default, smooth hourly time-zone-aware curve) or "
+            "'none' (three-block UTC curve)"
+        ),
     )
-    timezone: str = Field(default="UTC", description="IANA time-zone name for the business profile")
+    timezone: str = Field(
+        default="America/New_York",
+        description="IANA time-zone name, read only by the 'business' profile",
+    )
     hours: str = Field(
         default="09:00-18:00",
         description="Local working day as 'HH:MM-HH:MM', start before end",
@@ -2771,22 +2779,26 @@ class DemandConfig(BaseModel):
     A real bill is not flat. Weekday traffic beats weekend traffic, business hours beat the
     night, every resource carries its own day-to-day noise, and the capacity behind a managed
     service autoscales with load. This block is on by default, so a scenario that says nothing
-    still gets a realistic curve; ``demand: {enabled: false}`` restores flat quantities, where
-    every metered attribute keeps whatever its create or update path gave it.
+    still gets a realistic curve using the default ``business`` cadence; ``demand: {enabled:
+    false}`` restores flat quantities whatever the cadence profile, where every metered
+    attribute keeps whatever its create or update path gave it.
 
     See :mod:`curgen.demand` for the pure curve and the services it varies.
 
     Attributes:
-        enabled: Whether the demand process runs at all.
+        enabled: Whether the demand process runs at all. ``false`` makes demand flat
+            whatever the cadence profile.
         weekend_factor: Multiplier on Saturday and Sunday, against ``1.0`` on weekdays.
         business_hours_utc: ``(start, end)`` UTC hours, start inclusive and end exclusive.
-            Defaults to a US business day, ``(13, 23)``.
+            Defaults to a US business day, ``(13, 23)``. Ignored under the default
+            ``business`` cadence; set ``cadence.profile: none`` to use it.
         off_hours_factor: Multiplier outside business hours.
         noise: Half-width of the uniform per-resource, per-day noise.
         storage_growth_pct_per_month: Monthly compound growth of storage attributes.
-        cadence: Shape and time zone of the working day. The default ``profile: none`` keeps
-            the three-block UTC curve; ``profile: business`` enables the smooth, hourly,
-            time-zone-aware working week.
+        cadence: Shape and time zone of the working day. The default ``profile: business``
+            uses the smooth, hourly, time-zone-aware working week in ``America/New_York``
+            (``09:00-18:00``, two-hour ramps); ``profile: none`` keeps the three-block UTC
+            curve and reproduces pre-change output.
         trend_pct_per_month: Compound monthly growth (negative for decline) of elastic
             demand, ``-50 <= x <= 100``; applied from the simulation start date.
         month_end_factor: Multiplier on the last three UTC calendar days of each month,
@@ -2805,7 +2817,10 @@ class DemandConfig(BaseModel):
     )
     business_hours_utc: tuple[int, int] = Field(
         default=(13, 23),
-        description="Business hours as (start, end) UTC, start inclusive and end exclusive",
+        description=(
+            "Business hours as (start, end) UTC, start inclusive and end exclusive; ignored "
+            "under the default 'business' cadence (set cadence.profile: none to use it)"
+        ),
     )
     off_hours_factor: float = Field(
         default=0.6, ge=0, le=1, description="Multiplier outside business hours"
@@ -3255,16 +3270,6 @@ class ScenarioConfig(BaseModel):
             raise ValueError(
                 f"demand.overrides has key {resource_type!r}, which is not a resource type the "
                 f"demand process varies. Valid resource types: {valid}."
-            )
-        return self
-
-    @model_validator(mode="after")
-    def validate_demand_cadence(self) -> ScenarioConfig:
-        """Reject a business cadence configured alongside a disabled demand process."""
-        if self.demand.cadence.profile == "business" and not self.demand.enabled:
-            raise ValueError(
-                "demand.cadence.profile is 'business' but demand.enabled is false; "
-                "enable demand or set demand.cadence.profile to 'none'"
             )
         return self
 

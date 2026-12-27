@@ -23,8 +23,8 @@
   "demand": {
     "enabled": true,
     "cadence": {
-      "profile": "none",
-      "timezone": "UTC",
+      "profile": "business",
+      "timezone": "America/New_York",
       "hours": "09:00-18:00",
       "ramp_hours": 2.0
     }

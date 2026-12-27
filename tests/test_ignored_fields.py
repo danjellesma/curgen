@@ -251,6 +251,72 @@ def test_ignored_fields_fail_strict_and_are_in_the_manifest(tmp_path: Path) -> N
     assert "see warnings above and manifest.json" in strict.err
 
 
+_WINDOW = [9, 17]
+
+
+@pytest.mark.parametrize(
+    ("demand", "locations"),
+    [
+        ({"business_hours_utc": _WINDOW}, ["demand"]),
+        ({"business_hours_utc": _WINDOW, "cadence": {"profile": "none"}}, []),
+        ({"business_hours_utc": _WINDOW, "enabled": False}, []),
+        ({"cadence": {"profile": "business"}}, []),
+        ({"overrides": {"sqs": {"business_hours_utc": _WINDOW}}}, ["demand.overrides.sqs"]),
+        ({"overrides": {"sqs": {"business_hours_utc": _WINDOW, "cadence": "none"}}}, []),
+        (
+            {
+                "cadence": {"profile": "none"},
+                "overrides": {"sqs": {"business_hours_utc": _WINDOW, "cadence": "business"}},
+            },
+            ["demand.overrides.sqs"],
+        ),
+        # The override falls back to the account's window, so that window is read.
+        ({"business_hours_utc": _WINDOW, "overrides": {"sqs": {"cadence": "none"}}}, []),
+        # It brings its own window, so nothing reads the account's.
+        (
+            {
+                "business_hours_utc": _WINDOW,
+                "overrides": {"sqs": {"cadence": "none", "business_hours_utc": [1, 5]}},
+            },
+            ["demand"],
+        ),
+    ],
+)
+def test_business_hours_utc_is_reported_only_when_no_curve_reads_it(
+    demand: dict[str, Any], locations: list[str]
+) -> None:
+    assert collect_ignored_fields(_scenario(demand=demand)) == [
+        {"location": location, "field": "business_hours_utc"} for location in locations
+    ]
+
+
+def test_ignored_business_hours_warn_and_fail_strict(tmp_path: Path) -> None:
+    scenario = write_scenario(
+        tmp_path / "scenario.yaml", _raw_scenario(demand={"business_hours_utc": _WINDOW})
+    )
+    strict = run_cli("run", "--scenario", scenario, "--output", tmp_path / "strict", "--strict")
+    assert strict.code == 3
+    assert "business_hours_utc" in strict.err
+    assert "demand.cadence.hours" in strict.err
+    (run_dir,) = (tmp_path / "strict").iterdir()
+    assert read_manifest(run_dir)["diagnostics"]["ignored_fields"] == [
+        {"location": "demand", "field": "business_hours_utc"}
+    ]
+
+    # The effective cadence decides, so the CLI override makes the same scenario clean.
+    none = run_cli(
+        "run",
+        "--scenario",
+        scenario,
+        "--output",
+        tmp_path / "none",
+        "--strict",
+        "--cadence",
+        "none",
+    )
+    assert none.code == 0
+
+
 def test_dry_run_shows_ignored_field_warnings_and_leaves_exit_code_alone(tmp_path: Path) -> None:
     scenario = write_scenario(
         tmp_path / "scenario.yaml",

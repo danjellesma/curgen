@@ -39,6 +39,7 @@ from curgen.cur2_files import read_cur2_table
 from curgen.demand import (
     DEMAND_FIXED_SERVICES,
     DEMAND_VARIABLE_SERVICES,
+    CadencePolicy,
     DemandOverride,
     DemandPolicy,
     damped,
@@ -99,7 +100,9 @@ class TestWeekdayAndHoursShape:
     @pytest.mark.parametrize("hour", [4, 14])
     def test_weekend_is_lower_than_the_same_weekday_hour(self, hour: int) -> None:
         """Saturday's factor is the same hour's weekday factor times ``weekend_factor``."""
-        policy = DemandPolicy(noise=0.0)  # isolate the structural multipliers
+        policy = DemandPolicy(
+            cadence=CadencePolicy(profile="none"), noise=0.0
+        )  # isolate the structural multipliers
         weekday_block = datetime(WEDNESDAY.year, WEDNESDAY.month, WEDNESDAY.day, hour, tzinfo=UTC)
         weekend_block = datetime(SATURDAY.year, SATURDAY.month, SATURDAY.day, hour, tzinfo=UTC)
 
@@ -118,7 +121,7 @@ class TestWeekdayAndHoursShape:
     @pytest.mark.parametrize("day", [WEDNESDAY, SATURDAY])
     def test_business_hours_beat_off_hours(self, day: date) -> None:
         """14:00 UTC draws a higher multiplier than 04:00 UTC on the same day."""
-        policy = DemandPolicy()
+        policy = DemandPolicy(cadence=CadencePolicy(profile="none"))
         business = demand_factor(
             policy, SEED, "queue-1", datetime(day.year, day.month, day.day, 14, tzinfo=UTC)
         )
@@ -151,7 +154,11 @@ class TestDeterminism:
         """
         resource_id = "arn:aws:lambda:us-east-1:123456789012:function:orders"
         assert demand_factor(
-            DemandPolicy(), SEED, resource_id, block, resource_type="lambda"
+            DemandPolicy(cadence=CadencePolicy(profile="none")),
+            SEED,
+            resource_id,
+            block,
+            resource_type="lambda",
         ) == pytest.approx(expected, abs=1e-15)
 
 
@@ -159,8 +166,8 @@ class TestNoise:
     """Per-resource, per-day jitter: bounded, and not in lockstep."""
 
     def test_noise_stays_inside_its_declared_band(self) -> None:
-        noisy = DemandPolicy(noise=0.12)
-        clean = DemandPolicy(noise=0.0)
+        noisy = DemandPolicy(cadence=CadencePolicy(profile="none"), noise=0.12)
+        clean = DemandPolicy(cadence=CadencePolicy(profile="none"), noise=0.0)
         for index in range(40):
             resource_id = f"resource-{index:03d}"
             with_noise = demand_factor(noisy, SEED, resource_id, BUSINESS_BLOCK)
@@ -168,8 +175,8 @@ class TestNoise:
             assert without * (1.0 - 0.12) <= with_noise <= without * (1.0 + 0.12)
 
     def test_noise_differs_between_resources_on_one_day(self) -> None:
-        policy = DemandPolicy(noise=0.12)
-        clean = DemandPolicy(noise=0.0)
+        policy = DemandPolicy(cadence=CadencePolicy(profile="none"), noise=0.12)
+        clean = DemandPolicy(cadence=CadencePolicy(profile="none"), noise=0.0)
         ratios = {
             demand_factor(policy, SEED, f"resource-{index}", BUSINESS_BLOCK)
             / demand_factor(clean, SEED, f"resource-{index}", BUSINESS_BLOCK)
@@ -180,8 +187,8 @@ class TestNoise:
         assert len(ratios) > 30
 
     def test_noise_differs_between_days_for_one_resource(self) -> None:
-        policy = DemandPolicy(noise=0.12)
-        clean = DemandPolicy(noise=0.0)
+        policy = DemandPolicy(cadence=CadencePolicy(profile="none"), noise=0.12)
+        clean = DemandPolicy(cadence=CadencePolicy(profile="none"), noise=0.0)
         ratios = set()
         for day in range(3, 10):
             block = datetime(2024, 1, day, 13, 0, tzinfo=UTC)
@@ -237,11 +244,11 @@ class TestBlockStart:
     def test_blocks_cut_at_the_window_boundaries(
         self, timestamp: datetime, expected_hour: int
     ) -> None:
-        start = demand_block_start(timestamp, DemandPolicy())
+        start = demand_block_start(timestamp, DemandPolicy(cadence=CadencePolicy(profile="none")))
         assert start == datetime(2024, 1, 3, expected_hour, 0, tzinfo=UTC)
 
     def test_naive_and_aware_timestamps_agree(self) -> None:
-        policy = DemandPolicy()
+        policy = DemandPolicy(cadence=CadencePolicy(profile="none"))
         naive = datetime(2024, 1, 3, 14, 30)
         assert demand_block_start(naive, policy) == demand_block_start(
             naive.replace(tzinfo=UTC), policy
@@ -250,9 +257,9 @@ class TestBlockStart:
     def test_aware_timestamp_in_another_zone_lands_in_the_utc_block(self) -> None:
         # 15:30+02:00 is 13:30 UTC, the first half-hour of the business block.
         in_berlin = datetime(2024, 1, 3, 15, 30, tzinfo=timezone(timedelta(hours=2)))
-        assert demand_block_start(in_berlin, DemandPolicy()) == datetime(
-            2024, 1, 3, 13, 0, tzinfo=UTC
-        )
+        assert demand_block_start(
+            in_berlin, DemandPolicy(cadence=CadencePolicy(profile="none"))
+        ) == datetime(2024, 1, 3, 13, 0, tzinfo=UTC)
 
 
 class TestForResourceType:
@@ -340,6 +347,13 @@ class TestDemandConfigValidation:
         assert DemandConfig().enabled is True
         assert ScenarioConfig.model_validate(_MINIMAL_SCENARIO).demand.enabled is True
 
+    def test_default_cadence_is_business_in_new_york(self) -> None:
+        cadence = DemandConfig().cadence
+        assert cadence.profile == "business"
+        assert cadence.timezone == "America/New_York"
+        assert cadence.hours == "09:00-18:00"
+        assert cadence.ramp_hours == 2.0
+
 
 # ---------------------------------------------------------------------------
 # Integration: a real week of billing
@@ -364,9 +378,7 @@ simulation:
       regions: [us-east-1]
 """
 
-_WEEK_SCENARIO_YAML = (
-    _HEADER
-    + """\
+_WEEK_EVENTS_YAML = """\
 scripted_events:
   - hour: 0
     action: create_functions
@@ -387,14 +399,24 @@ scripted_events:
     selector: resource_type=natgateway
     data_transfer_gb: 100.0
 """
+
+_WEEK_SCENARIO_YAML = (
+    _HEADER
+    + """\
+demand:
+  cadence:
+    profile: none
+"""
+    + _WEEK_EVENTS_YAML
 )
 
 _FLAT_SCENARIO_YAML = (
-    _WEEK_SCENARIO_YAML
+    _HEADER
     + """\
 demand:
   enabled: false
 """
+    + _WEEK_EVENTS_YAML
 )
 
 _STORAGE_SCENARIO_YAML = (
@@ -713,7 +735,9 @@ class TestScriptedRebaseCoincidesWithDemand:
 
     def test_scripted_write_equal_to_demanded_value_rebases(self, tmp_path: Path) -> None:
         """Issue #71: writing the value demand just wrote is a new baseline, not a no-op."""
-        policy = DemandPolicy(overrides={"sqs": DemandOverride(noise=0)})
+        policy = DemandPolicy(
+            cadence=CadencePolicy(profile="none"), overrides={"sqs": DemandOverride(noise=0)}
+        )
         block = demand_block_start(
             datetime(2024, 1, 1, 1, 0, tzinfo=UTC), policy, resource_type="sqs"
         )
@@ -725,6 +749,8 @@ class TestScriptedRebaseCoincidesWithDemand:
             _HEADER.replace(f"duration_hours: {WEEK_HOURS}", "duration_hours: 24")
             + f"""\
 demand:
+  cadence:
+    profile: none
   overrides:
     sqs:
       noise: 0
@@ -800,7 +826,10 @@ scripted_events:
         self, tmp_path: Path
     ) -> None:
         """Updating only RCU must not re-base WCU at its currently demand-scaled value."""
-        policy = DemandPolicy(overrides={"dynamodb": DemandOverride(noise=0)})
+        policy = DemandPolicy(
+            cadence=CadencePolicy(profile="none"),
+            overrides={"dynamodb": DemandOverride(noise=0)},
+        )
         block = demand_block_start(
             datetime(2024, 1, 1, 1, 0, tzinfo=UTC), policy, resource_type="dynamodb"
         )
@@ -813,6 +842,8 @@ scripted_events:
             _HEADER.replace(f"duration_hours: {WEEK_HOURS}", "duration_hours: 4")
             + f"""\
 demand:
+  cadence:
+    profile: none
   overrides:
     dynamodb:
       noise: 0

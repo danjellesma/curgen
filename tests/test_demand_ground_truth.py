@@ -155,6 +155,14 @@ demand:
     profile: business
 """
 )
+_THREE_BLOCK_SCENARIO_YAML = (
+    _MULTI_SCENARIO_YAML
+    + """\
+demand:
+  cadence:
+    profile: none
+"""
+)
 
 _EC2_ONLY_YAML = f"""\
 scenario_name: demand-ground-truth-ec2-only
@@ -234,6 +242,11 @@ def flat_multi_run(tmp_path_factory: pytest.TempPathFactory) -> _Run:
 @pytest.fixture(scope="module")
 def business_run(tmp_path_factory: pytest.TempPathFactory) -> _Run:
     return _run_scenario(tmp_path_factory.mktemp("multi-business"), _BUSINESS_SCENARIO_YAML)
+
+
+@pytest.fixture(scope="module")
+def three_block_run(tmp_path_factory: pytest.TempPathFactory) -> _Run:
+    return _run_scenario(tmp_path_factory.mktemp("multi-three-block"), _THREE_BLOCK_SCENARIO_YAML)
 
 
 def _price_record_attributes(
@@ -400,10 +413,10 @@ class TestDemandVariationReconciliation:
         self._assert_reconciles(multi_run, flat_multi_run)
 
     def test_business_cadence_reconciles_with_disabled_run(
-        self, business_run: _Run, flat_multi_run: _Run, multi_run: _Run
+        self, business_run: _Run, flat_multi_run: _Run, three_block_run: _Run
     ) -> None:
         self._assert_reconciles(business_run, flat_multi_run)
-        assert len(_demand_records(business_run)) > len(_demand_records(multi_run))
+        assert len(_demand_records(business_run)) > len(_demand_records(three_block_run))
 
 
 class TestZeroVariation:
