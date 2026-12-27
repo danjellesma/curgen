@@ -3,7 +3,18 @@
 Nothing here is scheduled. CURGen has one maintainer, so work is ordered by what makes the output
 more trustworthy and more useful rather than by a calendar.
 
-Recently finished, in 0.9.0:
+Recently finished, in 0.10.0:
+
+- **CUR 2.0 values spelled the way AWS spells them.** Usage types, operations, units, the `product`
+  map and line item IDs. The
+  [changelog](https://github.com/danjellesma/curgen/blob/main/CHANGELOG.md) has a migration table.
+- **A business day by default.** Usage follows [New York office hours](scenarios.md#demand) unless a
+  scenario turns that off.
+- **Monthly volume tiers.** API Gateway, CloudFront and S3 transfer are billed at the tier the month
+  has reached, counted across every account.
+- **FOCUS totals that match CUR 2.0** for AWS Support fees and Spot list prices.
+
+Earlier, in 0.9.0:
 
 - **Bills corrected against AWS's rules.** Stopped RDS instances, bare metal reservations, EKS and
   ECS scaling, and usage settings that were accepted but never billed. The

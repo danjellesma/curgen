@@ -47,23 +47,23 @@ directory:
 
 ```text
 $ curgen run --preset startup
-CURGen v0.9.0  startup (preset)
+CURGen v0.10.0  startup (preset)
   Period       2026-10-01 to 2026-10-31 (30 days)
   Estate       3 accounts, 1 region
   Seed         102
   Output       output/startup_preset_20261220T144901Z
 
    25%  day 8 11:00  141 resources  elapsed 0:00
-   50%  day 15 23:00  172 resources  elapsed 0:00
-   75%  day 23 11:00  209 resources  elapsed 0:00
+   50%  day 15 23:00  172 resources  elapsed 0:01
+   75%  day 23 11:00  209 resources  elapsed 0:01
 Writing output files (this can take a while)...
 
-Done in 1.3s  (setup 0.1s, simulate 0.5s, write 0.8s)
+Done in 2.1s  (setup 0.1s, simulate 1.0s, write 1.1s)
   Resources    239
-  CUR rows     107,543  (2.7 MB on disk)
-  Spend        $12,794 total, about $12,972/month
-  Top services AmazonEC2 $6,336 (50%), AmazonRDS $2,064 (16%), AmazonCloudWatch $1,517 (12%)
-  Stochastic churn: 1 random removal found nothing eligible
+  CUR rows     113,168  (5.4 MB on disk)
+  Spend        $12,839 total, about $13,018/month
+  Top services AmazonEC2 $6,334 (49%), AmazonRDS $2,064 (16%), AmazonCloudWatch $1,548 (12%)
+  Stochastic churn: 6 random removals found nothing eligible
   Output       /home/user/curgen-demo/output/startup_preset_20261220T144901Z
 
 Try it:

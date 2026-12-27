@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-27
+
+This release writes CUR 2.0 values the way AWS spells them, makes a business day the default usage
+pattern, bills API Gateway, CloudFront and S3 transfer at monthly volume tiers, and makes FOCUS
+carry AWS Support fees and Spot list prices. It is breaking: check saved queries, filters and
+expected costs when you upgrade.
+
 **Breaking output change.** CUR 2.0 values now use AWS's own spellings. Queries and filters on
 the old usage types, operations, units, product codes and `product` map keys break; there are
 no aliases. The new spellings leave costs unchanged, except that S3 storage quantities and cost
@@ -19,8 +26,11 @@ unless the scenario sets `demand.cadence.profile: none` or `demand.enabled: fals
 already use `profile: business` without a `timezone` move from UTC to New York. See
 [Changed](#changed) below.
 
-Prices already in the snapshot and the CUR 2.0 and FOCUS schemas are unchanged. Also in this
-release: output changes for scenarios with API Gateway or CloudFront (below).
+**Some totals change too.** FOCUS billed and list totals rise in scenarios with a `support:` block,
+and FOCUS list totals rise in scenarios with EC2 Spot. High-volume API Gateway and CloudFront usage
+costs less. See [Fixed](#fixed) below.
+
+Prices already in the snapshot and the CUR 2.0 and FOCUS schemas are unchanged.
 
 | Where | Old | New |
 |---|---|---|
@@ -1176,7 +1186,8 @@ or quantities against a 0.5.0 run.
 - Teaching, attribution and scale scenarios.
 - Offline operation with bundled pricing data.
 
-[Unreleased]: https://github.com/danjellesma/curgen/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/danjellesma/curgen/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/danjellesma/curgen/releases/tag/v0.10.0
 [0.9.0]: https://github.com/danjellesma/curgen/releases/tag/v0.9.0
 [0.8.0]: https://github.com/danjellesma/curgen/releases/tag/v0.8.0
 [0.7.0]: https://github.com/danjellesma/curgen/releases/tag/v0.7.0
