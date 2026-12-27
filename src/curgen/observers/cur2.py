@@ -209,6 +209,7 @@ from curgen.usage_types import (
     elasticache_operation,
     rds_operation,
     regional,
+    savings_plan_usage_type,
 )
 from curgen.zones import resolve_availability_zone
 
@@ -3538,12 +3539,19 @@ def _fee_row_dict(
         usage_type = f"HeavyUsage:{fee.instance_type}"
         pricing_unit = "Hrs" if fee.line_item_type == "RIFee" else "Quantity"
     else:
-        usage_type = f"{fee.offering_type}:{fee.lease_contract_length}"
+        usage_type = savings_plan_usage_type(
+            fee.offering_type or "",
+            fee.lease_contract_length,
+            fee.purchase_option,
+            region=fee.commitment_region,
+            instance_type_family=fee.commitment_instance_family,
+        )
         pricing_unit = "Hrs" if fee.line_item_type == "SavingsPlanRecurringFee" else "Quantity"
     quantity = _fee_quantity(fee)
     rate = (
         float(fee.unblended_cost / Decimal(str(quantity)))
-        if fee.line_item_type == "RIFee" and quantity > 0
+        if fee.line_item_type in ("RIFee", "SavingsPlanRecurringFee", "SavingsPlanUpfrontFee")
+        and quantity > 0
         else 0.0
     )
     multi_az = (
@@ -3672,10 +3680,13 @@ def _fee_row_dict(
                 "reservation_net_unused_amortized_upfront_fee_for_billing_period",
             )
     else:
-        values["line_item_line_item_description"] = (
-            f"Savings Plan {fee.offering_type or ''} "
-            f"{'recurring' if fee.line_item_type == 'SavingsPlanRecurringFee' else 'upfront'} fee"
-        )
+        phrase = _savings_plan_fee_phrase(fee)
+        if fee.line_item_type == "SavingsPlanRecurringFee":
+            values["line_item_line_item_description"] = phrase
+        else:
+            values["line_item_line_item_description"] = (
+                f"USD ${fee.unblended_cost:.2f} one-time fee for {phrase}"
+            )
         values["savings_plan_savings_plan_a_r_n"] = fee.commitment_arn
         values["savings_plan_offering_type"] = fee.offering_type
         values["savings_plan_payment_option"] = fee.purchase_option
@@ -3703,14 +3714,37 @@ def _fee_row_dict(
     return values
 
 
+def _savings_plan_fee_phrase(fee: CommitmentFeeRow) -> str:
+    """Return AWS's description phrase for a Savings Plan fee row.
+
+    Args:
+        fee: The Savings Plan fee row.
+
+    Returns:
+        A phrase such as ``1 year Partial Upfront Compute Savings Plan`` or
+        ``3 year No Upfront t3 EC2 Instance Savings Plan in us-east-2``.
+    """
+    term = {"1yr": "1 year", "3yr": "3 year"}.get(
+        fee.lease_contract_length, fee.lease_contract_length
+    )
+    offering = fee.offering_type or ""
+    if offering == "EC2InstanceSavingsPlans":
+        return (
+            f"{term} {fee.purchase_option} {fee.commitment_instance_family} "
+            f"EC2 Instance Savings Plan in {fee.commitment_region}"
+        )
+    if offering == "ComputeSavingsPlans":
+        return f"{term} {fee.purchase_option} Compute Savings Plan"
+    return f"{term} {fee.purchase_option} {offering} Savings Plan"
+
+
 def _fee_quantity(fee: CommitmentFeeRow) -> float:
     """Return the CUR ``line_item_usage_amount`` for one fee row."""
     if fee.line_item_type == "Fee":
         return float(fee.ri_number_of_reservations or 1)
     if fee.line_item_type == "RIFee":
         return float(fee.ri_total_reserved_units or 0)
-    if fee.line_item_type == "SavingsPlanRecurringFee":
-        return float(fee.sp_total_commitment_to_date or 0)
+    # Savings Plan fees (recurring and upfront) are a quantity of one.
     return 1.0
 
 

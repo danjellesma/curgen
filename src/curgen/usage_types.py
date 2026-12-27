@@ -350,6 +350,53 @@ _ES_STORAGE: dict[str, str] = {
 }
 
 
+#: AWS's Savings Plan usage-type code per CURGen offering type.
+_SAVINGS_PLAN_USAGE_CODES: dict[str, str] = {
+    "ComputeSavingsPlans": "ComputeSP",
+    "EC2InstanceSavingsPlans": "EC2SP",
+}
+
+#: Compact payment-option spelling used in Savings Plan usage types.
+_SAVINGS_PLAN_PAYMENT_OPTIONS: dict[str, str] = {
+    "No Upfront": "NoUpfront",
+    "Partial Upfront": "PartialUpfront",
+    "All Upfront": "AllUpfront",
+}
+
+
+def savings_plan_usage_type(
+    offering_type: str,
+    term: str,
+    payment_option: str,
+    *,
+    region: str = "",
+    instance_type_family: str = "",
+) -> str:
+    """Return the CUR 2.0 usage type for a Savings Plan fee row.
+
+    AWS's Savings Plans page spells a Compute plan ``ComputeSP:1yrPartialUpfront``
+    and an EC2 Instance plan ``USE2-EC2SP:t3.1yrPartialUpfront``: Compute plans
+    carry no region prefix, while EC2 Instance plans name the covered family and
+    use the usual regional prefix (none in us-east-1).
+
+    Args:
+        offering_type: ``ComputeSavingsPlans`` or ``EC2InstanceSavingsPlans``.
+        term: The plan term, ``1yr`` or ``3yr``.
+        payment_option: ``No Upfront``, ``Partial Upfront`` or ``All Upfront``.
+        region: The EC2 Instance plan's covered region (ignored for Compute plans).
+        instance_type_family: The EC2 Instance plan's covered family.
+
+    Returns:
+        The Savings Plan fee usage type, e.g. ``ComputeSP:1yrNoUpfront`` or
+        ``USE2-EC2SP:t3.1yrPartialUpfront``.
+    """
+    payment = _SAVINGS_PLAN_PAYMENT_OPTIONS.get(payment_option, payment_option.replace(" ", ""))
+    code = _SAVINGS_PLAN_USAGE_CODES.get(offering_type, offering_type)
+    if code == "EC2SP":
+        return regional(f"EC2SP:{instance_type_family}.{term}{payment}", region)
+    return f"{code}:{term}{payment}"
+
+
 def s3_storage(storage_class: str, region: str) -> str:
     """Return the S3 storage usage type for a storage class.
 

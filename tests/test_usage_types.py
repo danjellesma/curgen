@@ -24,6 +24,7 @@ from curgen.usage_types import (
     rds_operation,
     region_name,
     regional,
+    savings_plan_usage_type,
 )
 
 PROJECT_ROOT = Path(__file__).parent.parent
@@ -58,6 +59,80 @@ def test_regional_prefixes_known_regions(region: str, expected: str) -> None:
 def test_api_gateway_and_secrets_prefix_us_east_1() -> None:
     assert always_short("ApiGatewayRequest", "us-east-1") == "USE1-ApiGatewayRequest"
     assert always_short("AWSSecretsManager-Secrets", "eu-west-1") == "EU-AWSSecretsManager-Secrets"
+
+
+@pytest.mark.parametrize(
+    ("offering_type", "term", "payment_option", "region", "family", "expected"),
+    [
+        (
+            "ComputeSavingsPlans",
+            "1yr",
+            "Partial Upfront",
+            "us-east-1",
+            "",
+            "ComputeSP:1yrPartialUpfront",
+        ),
+        (
+            "ComputeSavingsPlans",
+            "3yr",
+            "No Upfront",
+            "us-east-2",
+            "",
+            "ComputeSP:3yrNoUpfront",
+        ),
+        (
+            "ComputeSavingsPlans",
+            "1yr",
+            "All Upfront",
+            "eu-west-1",
+            "",
+            "ComputeSP:1yrAllUpfront",
+        ),
+        (
+            "EC2InstanceSavingsPlans",
+            "1yr",
+            "Partial Upfront",
+            "us-east-2",
+            "t3",
+            "USE2-EC2SP:t3.1yrPartialUpfront",
+        ),
+        (
+            "EC2InstanceSavingsPlans",
+            "3yr",
+            "No Upfront",
+            "us-east-1",
+            "m5",
+            "EC2SP:m5.3yrNoUpfront",
+        ),
+        (
+            "EC2InstanceSavingsPlans",
+            "1yr",
+            "All Upfront",
+            "eu-west-1",
+            "c5",
+            "EU-EC2SP:c5.1yrAllUpfront",
+        ),
+    ],
+)
+def test_savings_plan_usage_types(
+    offering_type: str,
+    term: str,
+    payment_option: str,
+    region: str,
+    family: str,
+    expected: str,
+) -> None:
+    """Savings Plan usage types name offering, term and payment option, plus EC2 scope."""
+    assert (
+        savings_plan_usage_type(
+            offering_type,
+            term,
+            payment_option,
+            region=region,
+            instance_type_family=family,
+        )
+        == expected
+    )
 
 
 def test_kms_uses_the_full_region_name() -> None:

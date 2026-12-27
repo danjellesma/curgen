@@ -47,6 +47,8 @@ release: output changes for scenarios with API Gateway or CloudFront (below).
 | S3 `line_item_resource_id` | bucket ARN | bucket name |
 | `identity_line_item_id` | `<YYYY-MM>-<9-digit ordinal>`, unique per row | 52-character lowercase base32 SHA-256 of the charge; the same charge keeps its ID across hours |
 | `RIFee` | zero rate, blank operation, generic description, null normalization | hourly rate (cost / quantity), the covered product's operation, an AWS-style description and normalization |
+| Savings Plan fee usage types | `ComputeSavingsPlans:1yr`, `EC2InstanceSavingsPlans:1yr` | `ComputeSP:<term><payment-option>` and `<region-prefix>-EC2SP:<family>.<term><payment-option>`, e.g. `ComputeSP:1yrPartialUpfront` and `USE2-EC2SP:t3.1yrPartialUpfront` |
+| Savings Plan fee quantity, rate and description | `SavingsPlanRecurringFee` used the hourly dollar commitment as `line_item_usage_amount` with rate 0; `SavingsPlanUpfrontFee` had rate 0; descriptions said `Savings Plan <offering> recurring/upfront fee` | recurring fee has quantity `1` `Hrs` and rate = hourly recurring fee (quantity becomes the day's hours after rollup, rate stays hourly); upfront fee has quantity `1` `Quantity` and rate = cost; descriptions are `1 year Partial Upfront Compute Savings Plan` and `USD $43.80 one-time fee for ...` |
 | Normalization columns | null on uncovered EC2 and RDS `Usage` rows | filled on EC2 `BoxUsage` and RDS instance-hour rows (RDS Multi-AZ doubles the factor); null on Spot and non-instance rows |
 
 ### Changed
@@ -59,6 +61,14 @@ release: output changes for scenarios with API Gateway or CloudFront (below).
 - **`RIFee` and uncovered usage rows carry what AWS writes.** `RIFee` rows have an hourly rate,
   the covered product's operation, an AWS-style description and normalization. Uncovered EC2
   `BoxUsage` and RDS instance-hour rows carry normalization; Spot rows stay null.
+- **Savings Plan fee rows match AWS's spelling and rate arithmetic.** `SavingsPlanRecurringFee`
+  rows use quantity `1` `Hrs` and the hourly recurring fee as both rate and cost (0 on an All
+  Upfront plan); `SavingsPlanUpfrontFee` rows use quantity `1` `Quantity` and rate = cost. Usage
+  types follow AWS's page (`ComputeSP:1yrPartialUpfront`, `USE2-EC2SP:t3.1yrPartialUpfront`) and
+  descriptions read `1 year Partial Upfront Compute Savings Plan` or
+  `USD $43.80 one-time fee for ...`. Quantity and rate are CURGen's reading, not shown on AWS's
+  page. `savings_plan_*`, costs, covered usage and FOCUS are unchanged; `identity_line_item_id`
+  changes on these rows because usage type, rate and description are in the hash.
 - **The `product` map holds the AWS price list's snake_case attributes.** Every AWS usage row
   carries `region` and `product_name`, and no map key repeats a top-level `product_*` column.
 - **Split cost rows use `EKSPod-EC2` and `ECSTask-EC2`.** They no longer copy the host's

@@ -45,23 +45,27 @@ def _scenario(
     events: list[dict[str, Any]] | None = None,
     accounts: list[dict[str, Any]] | None = None,
     start: str = START,
+    granularity: str = "hourly",
+    discount: dict[str, Any] | None = None,
 ) -> ScenarioConfig:
     """Build a scenario from the pieces a commitment test varies."""
-    return ScenarioConfig.model_validate(
-        {
-            "scenario_name": "commitments-cur2",
-            "company": "Test Corp",
-            "seed": 42,
-            "simulation": {
-                "start_date": start,
-                "duration_hours": duration_hours,
-                "accounts": accounts
-                or [{"id": ACCOUNT, "name": "Production", "regions": [REGION]}],
-            },
-            "commitments": commitments or [],
-            "scripted_events": events or [],
-        }
-    )
+    data: dict[str, Any] = {
+        "scenario_name": "commitments-cur2",
+        "company": "Test Corp",
+        "seed": 42,
+        "simulation": {
+            "start_date": start,
+            "duration_hours": duration_hours,
+            "accounts": accounts or [{"id": ACCOUNT, "name": "Production", "regions": [REGION]}],
+        },
+        "commitments": commitments or [],
+        "scripted_events": events or [],
+    }
+    if granularity != "hourly":
+        data["output"] = {"cur": {"granularity": granularity}}
+    if discount is not None:
+        data["discount"] = discount
+    return ScenarioConfig.model_validate(data)
 
 
 def _run(tmp_path: Path, scenario: ScenarioConfig, name: str = "run") -> Path:
@@ -144,6 +148,7 @@ def _sp(
     offering_type: str = "ComputeSavingsPlans",
     hourly_commitment: str = "5",
     payment_option: str = "No Upfront",
+    term: str = "1yr",
     discount_rate: str = "0.1",
     name: str = "sp",
     region: str | None = None,
@@ -155,7 +160,7 @@ def _sp(
         "offering_type": offering_type,
         "hourly_commitment": hourly_commitment,
         "payment_option": payment_option,
-        "term": "1yr",
+        "term": term,
         "discount_rate": discount_rate,
         "name": name,
     }
@@ -484,8 +489,10 @@ class TestSavingsPlanEndToEnd:
         fee_rows = _rows(
             out,
             """
-            SELECT line_item_line_item_type, line_item_unblended_cost, line_item_usage_amount,
-                   pricing_unit, savings_plan_payment_option, savings_plan_savings_plan_a_r_n,
+            SELECT line_item_line_item_type, line_item_unblended_cost,
+                   CAST(line_item_unblended_rate AS DOUBLE), line_item_usage_amount,
+                   line_item_usage_type, pricing_unit,
+                   savings_plan_payment_option, savings_plan_savings_plan_a_r_n,
                    savings_plan_total_commitment_to_date, savings_plan_used_commitment,
                    savings_plan_amortized_upfront_commitment_for_billing_period,
                    savings_plan_recurring_commitment_for_billing_period,
@@ -498,19 +505,38 @@ class TestSavingsPlanEndToEnd:
         recurring = [row for row in fee_rows if row[0] == "SavingsPlanRecurringFee"]
         # A mid-run, non-No-Upfront purchase emits exactly one one-time fee.
         assert len(upfront) == 1
-        _, cost, usage_amount, unit, payment, arn, _, _, _, _, desc = upfront[0]
+        (
+            _,
+            cost,
+            rate,
+            usage_amount,
+            usage_type,
+            unit,
+            payment,
+            arn,
+            _,
+            _,
+            _,
+            _,
+            desc,
+        ) = upfront[0]
         assert payment == "Partial Upfront"
+        assert usage_type == "ComputeSP:1yrPartialUpfront"
         assert unit == "Quantity"
         assert usage_amount == pytest.approx(1.0)
-        assert cost > 0.0
+        assert rate == pytest.approx(cost)
+        assert rate * usage_amount == pytest.approx(cost)
+        assert cost == pytest.approx(43.80)
+        assert desc == "USD $43.80 one-time fee for 1 year Partial Upfront Compute Savings Plan"
         assert arn.startswith("arn:aws:savingsplans:")
-        assert desc
         assert recurring
         for row in recurring:
             (
                 _,
                 cost,
+                rate,
                 usage_amount,
+                usage_type,
                 unit,
                 payment,
                 arn,
@@ -521,13 +547,16 @@ class TestSavingsPlanEndToEnd:
                 desc,
             ) = row
             assert payment == "Partial Upfront"
+            assert usage_type == "ComputeSP:1yrPartialUpfront"
             assert unit == "Hrs"
+            assert usage_amount == pytest.approx(1.0)
             assert cost == pytest.approx(recurring_fee)
-            assert usage_amount == pytest.approx(total)
+            assert rate == pytest.approx(cost)
+            assert rate * usage_amount == pytest.approx(cost)
             assert amortized + recurring_fee == pytest.approx(total)
             assert 0.0 <= used <= total + 1e-12
             assert arn.startswith("arn:aws:savingsplans:")
-            assert desc
+            assert desc == "1 year Partial Upfront Compute Savings Plan"
 
     def test_fargate_spot_is_never_covered_by_a_compute_plan(self, tmp_path: Path) -> None:
         """Fargate Spot bills the same usage type as on-demand Fargate.
@@ -572,6 +601,192 @@ class TestSavingsPlanEndToEnd:
             )
             == 0.0
         )
+
+    @pytest.mark.parametrize("term", ["1yr", "3yr"])
+    @pytest.mark.parametrize("payment_option", ["No Upfront", "Partial Upfront", "All Upfront"])
+    @pytest.mark.parametrize("offering_type", ["ComputeSavingsPlans", "EC2InstanceSavingsPlans"])
+    def test_fee_rows_follow_aws_shape(
+        self,
+        tmp_path: Path,
+        offering_type: str,
+        term: str,
+        payment_option: str,
+    ) -> None:
+        region = "us-east-2"
+        is_ec2_plan = offering_type == "EC2InstanceSavingsPlans"
+        scenario = _scenario(
+            duration_hours=3,
+            accounts=[{"id": ACCOUNT, "name": "Production", "regions": [region]}],
+            commitments=[
+                _sp(
+                    offering_type=offering_type,
+                    hourly_commitment="0.30",
+                    payment_option=payment_option,
+                    term=term,
+                    region=region if is_ec2_plan else None,
+                    instance_type_family="t3" if is_ec2_plan else None,
+                    start_hour=1,
+                )
+            ],
+            events=[_launch(instance_type="t3.medium")],
+            discount={"type": "edp", "percent": 10},
+        )
+        out = _run(tmp_path, scenario)
+
+        compact = payment_option.replace(" ", "")
+        term_label = "1 year" if term == "1yr" else "3 year"
+        if is_ec2_plan:
+            usage_type = f"USE2-EC2SP:t3.{term}{compact}"
+            phrase = f"{term_label} {payment_option} t3 EC2 Instance Savings Plan in {region}"
+        else:
+            usage_type = f"ComputeSP:{term}{compact}"
+            phrase = f"{term_label} {payment_option} Compute Savings Plan"
+
+        rows = _rows(
+            out,
+            """
+            SELECT line_item_line_item_type, line_item_usage_type, pricing_unit,
+                   line_item_usage_amount, CAST(line_item_unblended_rate AS DOUBLE),
+                   line_item_unblended_cost, line_item_net_unblended_cost,
+                   line_item_line_item_description, discount_total_discount
+            FROM read_parquet('{p}')
+            WHERE line_item_line_item_type LIKE 'SavingsPlan%Fee'
+            """,
+        )
+        recurring = [row for row in rows if row[0] == "SavingsPlanRecurringFee"]
+        upfront = [row for row in rows if row[0] == "SavingsPlanUpfrontFee"]
+
+        expected_recurring = {
+            "No Upfront": 0.30,
+            "Partial Upfront": 0.15,
+            "All Upfront": 0.0,
+        }[payment_option]
+        assert len(recurring) == 2
+        for line_type, usage, unit, qty, rate, cost, net, desc, discount in recurring:
+            assert line_type == "SavingsPlanRecurringFee"
+            assert usage == usage_type
+            assert unit == "Hrs"
+            assert qty == pytest.approx(1.0)
+            assert cost == pytest.approx(expected_recurring)
+            assert rate == pytest.approx(cost)
+            assert rate * qty == pytest.approx(cost, rel=1e-9, abs=1e-9)
+            assert desc == phrase
+            if expected_recurring > 0:
+                assert net == pytest.approx(cost * 0.90)
+                assert discount == pytest.approx(-cost * 0.10)
+            else:
+                assert net == pytest.approx(0.0)
+                assert discount is None
+
+        if payment_option == "No Upfront":
+            assert upfront == []
+            return
+        assert len(upfront) == 1
+        term_hours = 8760 if term == "1yr" else 26280
+        expected_upfront = (0.30 if payment_option == "All Upfront" else 0.15) * term_hours
+        line_type, usage, unit, qty, rate, cost, net, desc, discount = upfront[0]
+        assert line_type == "SavingsPlanUpfrontFee"
+        assert usage == usage_type
+        assert unit == "Quantity"
+        assert qty == pytest.approx(1.0)
+        assert cost == pytest.approx(expected_upfront)
+        assert rate == pytest.approx(cost)
+        assert rate * qty == pytest.approx(cost, rel=1e-9, abs=1e-9)
+        assert desc == f"USD ${expected_upfront:.2f} one-time fee for {phrase}"
+        assert net == pytest.approx(cost * 0.90)
+        assert discount == pytest.approx(-cost * 0.10)
+
+    def test_daily_recurring_fee_quantity_is_hours_and_rate_stays_hourly(
+        self, tmp_path: Path
+    ) -> None:
+        region = "us-east-2"
+        scenario = _scenario(
+            duration_hours=24,
+            accounts=[{"id": ACCOUNT, "name": "Production", "regions": [region]}],
+            commitments=[
+                _sp(
+                    offering_type="ComputeSavingsPlans",
+                    hourly_commitment="0.30",
+                    payment_option="No Upfront",
+                    term="1yr",
+                    name="csp",
+                    start_hour=0,
+                ),
+                _sp(
+                    offering_type="EC2InstanceSavingsPlans",
+                    region=region,
+                    instance_type_family="t3",
+                    hourly_commitment="0.20",
+                    payment_option="Partial Upfront",
+                    term="3yr",
+                    name="isp",
+                    start_hour=0,
+                ),
+            ],
+            events=[_launch(instance_type="t3.medium")],
+            granularity="daily",
+            discount={"type": "edp", "percent": 10},
+        )
+        out = _run(tmp_path, scenario)
+
+        rows = _rows(
+            out,
+            """
+            SELECT line_item_line_item_type, line_item_usage_type, pricing_unit,
+                   line_item_usage_amount, CAST(line_item_unblended_rate AS DOUBLE),
+                   line_item_unblended_cost, line_item_line_item_description,
+                   savings_plan_total_commitment_to_date
+            FROM read_parquet('{p}')
+            WHERE line_item_line_item_type LIKE 'SavingsPlan%Fee'
+            ORDER BY line_item_line_item_type, line_item_usage_type
+            """,
+        )
+        recurring = {row[1]: row for row in rows if row[0] == "SavingsPlanRecurringFee"}
+        upfront = [row for row in rows if row[0] == "SavingsPlanUpfrontFee"]
+        assert len(recurring) == 2
+        assert len(upfront) == 1
+
+        compute = recurring["ComputeSP:1yrNoUpfront"]
+        assert compute[2] == "Hrs"
+        assert compute[3] == pytest.approx(24.0)
+        assert compute[4] == pytest.approx(0.30)
+        assert compute[5] == pytest.approx(7.20)
+        assert compute[4] * compute[3] == pytest.approx(compute[5], rel=1e-9, abs=1e-9)
+        assert compute[6] == "1 year No Upfront Compute Savings Plan"
+        # The commitment columns still roll up exactly as before.
+        assert compute[7] == pytest.approx(7.20)
+
+        instance = recurring["USE2-EC2SP:t3.3yrPartialUpfront"]
+        assert instance[2] == "Hrs"
+        assert instance[3] == pytest.approx(24.0)
+        assert instance[4] == pytest.approx(0.10)
+        assert instance[5] == pytest.approx(2.40)
+        assert instance[4] * instance[3] == pytest.approx(instance[5], rel=1e-9, abs=1e-9)
+        assert instance[6] == ("3 year Partial Upfront t3 EC2 Instance Savings Plan in us-east-2")
+        assert instance[7] == pytest.approx(4.80)
+
+        (
+            line_type,
+            usage,
+            unit,
+            qty,
+            rate,
+            cost,
+            desc,
+            total,
+        ) = upfront[0]
+        assert line_type == "SavingsPlanUpfrontFee"
+        assert usage == "USE2-EC2SP:t3.3yrPartialUpfront"
+        assert unit == "Quantity"
+        assert qty == pytest.approx(1.0)
+        assert rate == pytest.approx(2628.00)
+        assert cost == pytest.approx(2628.00)
+        assert rate * qty == pytest.approx(cost, rel=1e-9, abs=1e-9)
+        assert desc == (
+            "USD $2628.00 one-time fee for "
+            "3 year Partial Upfront t3 EC2 Instance Savings Plan in us-east-2"
+        )
+        assert total == pytest.approx(0.20)
 
 
 class TestMultiMonthRI:
