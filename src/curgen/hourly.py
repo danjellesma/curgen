@@ -45,6 +45,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "anchored_intervals",
+    "anchor_intervals",
     "iter_day_aligned_windows",
     "iter_hourly_windows",
     "rechunk",
@@ -83,10 +84,36 @@ def anchored_intervals(usage: Sequence[Any], dtype: Mapping[str, Any]) -> pl.Dat
     # Column-wise from the attributes the schema names. ``dataclasses.asdict``
     # deep-copies every field of every record, which cost more than the whole
     # Polars expansion on a year-long ledger; the fields are flat scalars, so a
-    # plain attribute read builds the identical frame.
-    df = pl.DataFrame({name: [getattr(u, name) for u in billable] for name in dtype}, schema=dtype)
+    # plain attribute read builds the identical frame. Named tuples (CUR 2.0's
+    # records) are transposed in C with ``zip(*rows)`` instead: under the hourly
+    # business cadence there are more than twice as many interval records, and
+    # reading 35 attributes per record from Python dominated this step.
+    columns: dict[str, Any]
+    if billable and isinstance(billable[0], tuple) and hasattr(billable[0], "_fields"):
+        by_name = dict(zip(billable[0]._fields, zip(*billable, strict=False), strict=False))
+        columns = {name: by_name[name] for name in dtype}
+    else:
+        columns = {name: [getattr(u, name) for u in billable] for name in dtype}
+    df = pl.DataFrame(columns, schema=dtype)
+    return anchor_intervals(df)
+
+
+def anchor_intervals(intervals: pl.DataFrame) -> pl.DataFrame:
+    """Add ``start_hour`` and ``n_hours`` and drop intervals that bill no hour.
+
+    The second half of :func:`anchored_intervals`, exposed for renderers that
+    build the interval frame column-wise instead of from per-interval records.
+
+    Args:
+        intervals: One row per interval line item, carrying ``start_time`` and
+            ``end_time`` on the dtype's timestamp columns.
+
+    Returns:
+        The frame with its first billed hour and hour count, less intervals
+        that bill no hour.
+    """
     return (
-        df.with_columns(start_hour=hourly_expansion_anchor_expr())
+        intervals.with_columns(start_hour=hourly_expansion_anchor_expr())
         .filter(pl.col("start_hour") < pl.col("end_time"))
         .with_columns(
             # Hour starts h with start_hour <= h < end_time: ceil((end - start_hour) / 1h).

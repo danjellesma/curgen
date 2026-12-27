@@ -151,6 +151,7 @@ from curgen.discounts import (
 from curgen.exact_sum import exact_sum
 from curgen.expansion import get_interval_cur_metadata, get_interval_line_items
 from curgen.hourly import (
+    anchor_intervals,
     anchored_intervals,
     iter_day_aligned_windows,
     iter_hourly_windows,
@@ -167,7 +168,6 @@ from curgen.marketplace import (
 from curgen.observers.base import Observer
 from curgen.parallel import ordered_map, resolve_jobs
 from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, settings_for_compression, write_batches
-from curgen.pricing import LineItem
 from curgen.product_attributes import ProductAttributes, product_attributes
 from curgen.restated_bill import (
     snapshot_data_path,
@@ -443,7 +443,9 @@ def _ensure_utc(timestamp: datetime) -> datetime:
     """Return the timestamp as an aware UTC datetime.
 
     Naive timestamps (scenario YAMLs without an explicit offset) are
-    interpreted as UTC, matching the director's simulation clock.
+    interpreted as UTC, matching the director's simulation clock. Ambiguous
+    local times differing only in ``fold`` are converted directly rather than
+    memoized: they compare and hash equal but name different instants.
 
     Args:
         timestamp: The timestamp to normalize.
@@ -451,6 +453,8 @@ def _ensure_utc(timestamp: datetime) -> datetime:
     Returns:
         An equivalent timezone-aware UTC datetime.
     """
+    if timestamp.tzinfo is UTC:
+        return timestamp
     if timestamp.tzinfo is None:
         return timestamp.replace(tzinfo=UTC)
     return timestamp.astimezone(UTC)
@@ -504,21 +508,6 @@ _IntervalUsageTemplate = tuple[
 ]
 
 
-def _line_item_scalars(item: LineItem) -> _LineItemScalars:
-    """Convert one :class:`~curgen.pricing.LineItem` to the floats CUR 2.0 renders."""
-    return (
-        item.usage_type,
-        item.operation,
-        float(item.quantity),
-        float(item.rate),
-        item.unit,
-        float(item.cost),
-        float(item.public_on_demand_cost),
-        float(item.on_demand_rate),
-        (item.product_attributes.get("spot") == "True") or ("Spot" in item.usage_type),
-    )
-
-
 def _interval_template(
     interval: BillingInterval,
     pricing_loader: PricingLoader,
@@ -527,7 +516,18 @@ def _interval_template(
     """Resolve the values shared by every usage row of an interval's billing key."""
     meta = get_interval_cur_metadata(interval, pricing_loader, include_pricing=False)
     scalars = tuple(
-        _line_item_scalars(item) for item in get_interval_line_items(interval, pricing_loader)
+        (
+            item.usage_type,
+            item.operation,
+            float(item.quantity),
+            float(item.rate),
+            item.unit,
+            float(item.cost),
+            float(item.public_on_demand_cost),
+            float(item.on_demand_rate),
+            (item.product_attributes.get("spot") == "True") or ("Spot" in item.usage_type),
+        )
+        for item in get_interval_line_items(interval, pricing_loader)
     )
     # EC2 billing keys carry the platform at slots 4 and 5 (WP-16). Every other
     # service's key is shorter, so its rows keep the neutral defaults; the
@@ -660,8 +660,11 @@ def _interval_usage_items(
     region = interval.region
     service = interval.resource_type
     availability_zone_pin = interval.availability_zone
+    new_usage = tuple.__new__
+    usage_cls = _IntervalUsage
     return [
-        _IntervalUsage._make(
+        new_usage(
+            usage_cls,
             (
                 resource_id,
                 account_id,
@@ -701,7 +704,7 @@ def _interval_usage_items(
                 from_location_type,
                 to_region,
                 multi_az,
-            )
+            ),
         )
         for (
             usage_type,
@@ -744,6 +747,224 @@ _ROW_COLUMNS = [
 def _anchored_intervals(usage: Sequence[_IntervalUsage]) -> pl.DataFrame:
     """CUR 2.0's column set over :func:`curgen.hourly.anchored_intervals`."""
     return anchored_intervals(usage, _INTERVAL_USAGE_DTYPE)
+
+
+#: Per-template columns that every line item of one billing key shares, and the
+#: matching source names in :data:`_INTERVAL_USAGE_DTYPE`.
+_TEMPLATE_META_DTYPE: dict[str, Any] = {
+    "product_code": pl.String,
+    "instance_type": pl.String,
+    "volume_type": pl.String,
+    "memory_size": pl.String,
+    "billing_mode": pl.String,
+    "lb_type": pl.String,
+    "operating_system": pl.String,
+    "tenancy": pl.String,
+    "from_location": pl.String,
+    "from_location_type": pl.String,
+    "from_region_code": pl.String,
+    "to_location": pl.String,
+    "to_location_type": pl.String,
+    "to_region_code": pl.String,
+    "discount_rate": pl.Float64,
+    "multi_az": pl.Boolean,
+}
+
+#: Per-line-item scalar columns resolved by :func:`_interval_template` into
+#: :data:`_INTERVAL_USAGE_DTYPE` order.
+_SCALAR_DTYPE: dict[str, Any] = {
+    "usage_type": pl.String,
+    "operation": pl.String,
+    "quantity": pl.Float64,
+    "rate": pl.Float64,
+    "pricing_unit": pl.String,
+    "hourly_cost": pl.Float64,
+    "public_on_demand_cost": pl.Float64,
+    "public_on_demand_rate": pl.Float64,
+}
+
+
+def _anchored_intervals_columnar(
+    intervals: Sequence[BillingInterval],
+    pricing_loader: PricingLoader,
+    discount: DiscountPolicy | None,
+) -> pl.DataFrame:
+    """Build CUR 2.0's anchored interval frame without per-line-item records.
+
+    Equivalent to ``_anchored_intervals`` over the list of
+    :class:`_IntervalUsage` records for the same intervals, byte for byte, but
+    it builds three narrow tables -- one row per interval, one per distinct
+    :func:`_interval_template` key, one per line-item scalar the templates
+    resolve -- and lets Polars join and sort them into the wide frame. Under
+    the hourly business cadence a demand change adds an interval every hour,
+    so materialising 35-field Python records for every interval line item (more
+    than twice as many as the default curve) dominated the finalize step. Used
+    by :meth:`CUR2Observer.finalize` for runs with no commitments and no
+    Marketplace subscriptions; those still need the materialized records for
+    their allocators.
+
+    Args:
+        intervals: Closed billable intervals, in ledger order.
+        pricing_loader: Loader for AWS pricing data.
+        discount: The scenario's resolved discount, if it declares one.
+
+    Returns:
+        The same frame ``_anchored_intervals`` returns for the same intervals.
+    """
+    meta_columns: dict[str, list[Any]] = {name: [] for name in _TEMPLATE_META_DTYPE}
+    scalar_columns: dict[str, list[Any]] = {name: [] for name in _SCALAR_DTYPE}
+    scalar_columns["template_id"] = []
+    scalar_columns["scalar_idx"] = []
+    interval_schema: dict[str, Any] = {
+        "interval_idx": pl.Int64,
+        "resource_id": pl.String,
+        "account_id": pl.String,
+        "region": pl.String,
+        "availability_zone_pin": pl.String,
+        "start_time": pl.Datetime("us", "UTC"),
+        "end_time": pl.Datetime("us", "UTC"),
+        "template_id": pl.Int64,
+    }
+    interval_columns: dict[str, list[Any]] = {name: [] for name in interval_schema}
+    templates: dict[tuple[Any, ...], int] = {}
+    meta_names = tuple(_TEMPLATE_META_DTYPE)
+    scalar_names = tuple(_SCALAR_DTYPE)
+    meta_lists = tuple(meta_columns[name] for name in meta_names)
+    scalar_lists = tuple(scalar_columns[name] for name in scalar_names)
+    scalar_template_ids = scalar_columns["template_id"]
+    scalar_indices = scalar_columns["scalar_idx"]
+    interval_idx_col = interval_columns["interval_idx"]
+    resource_id_col = interval_columns["resource_id"]
+    account_id_col = interval_columns["account_id"]
+    region_col = interval_columns["region"]
+    availability_zone_col = interval_columns["availability_zone_pin"]
+    start_time_col = interval_columns["start_time"]
+    end_time_col = interval_columns["end_time"]
+    interval_template_col = interval_columns["template_id"]
+    append_interval_idx = interval_idx_col.append
+    append_resource_id = resource_id_col.append
+    append_account_id = account_id_col.append
+    append_region = region_col.append
+    append_availability_zone = availability_zone_col.append
+    append_start_time = start_time_col.append
+    append_end_time = end_time_col.append
+    append_interval_template = interval_template_col.append
+    # Naive timestamps repeat at every hour tick, so normalize each naive value
+    # once per finalize. Only naive values are cached here: two aware datetimes
+    # differing only in fold compare and hash equal but name different instants,
+    # so those always go through astimezone() directly.
+    utc_cache: dict[datetime, datetime] = {}
+    for idx, interval in enumerate(intervals):
+        template_key: tuple[Any, ...] = (
+            interval.resource_type,
+            interval.region,
+            interval.key,
+            interval.availability_zone,
+            interval.tier_mixes,
+        )
+        if interval.resource_type == "ec2":
+            template_key += (interval.resource_id,)
+        template_id = templates.get(template_key)
+        if template_id is None:
+            template = _interval_template(interval, pricing_loader, discount)
+            template_id = len(templates)
+            templates[template_key] = template_id
+            (
+                product_code,
+                instance_type,
+                volume_type,
+                memory_size,
+                billing_mode,
+                lb_type,
+                operating_system,
+                tenancy,
+                from_zone,
+                to_zone,
+                from_region,
+                to_region,
+                location_type,
+                discount_rate,
+                scalars,
+                multi_az,
+            ) = template
+            meta_values = (
+                product_code,
+                instance_type,
+                volume_type,
+                memory_size,
+                billing_mode,
+                lb_type,
+                operating_system,
+                tenancy,
+                from_zone,
+                location_type,
+                from_region,
+                to_zone,
+                location_type,
+                to_region,
+                discount_rate,
+                multi_az,
+            )
+            for target, value in zip(meta_lists, meta_values, strict=True):
+                target.append(value)
+            for scalar_idx, scalar in enumerate(scalars):
+                scalar_template_ids.append(template_id)
+                scalar_indices.append(scalar_idx)
+                for target, value in zip(scalar_lists, scalar[: len(scalar_names)], strict=True):
+                    target.append(value)
+        append_interval_idx(idx)
+        append_resource_id(interval.resource_id)
+        append_account_id(interval.account_id)
+        append_region(interval.region)
+        append_availability_zone(interval.availability_zone)
+        start_time = interval.start_time
+        if start_time.tzinfo is None:
+            normalized_start = utc_cache.get(start_time)
+            if normalized_start is None:
+                normalized_start = start_time.replace(tzinfo=UTC)
+                utc_cache[start_time] = normalized_start
+            start_time = normalized_start
+        elif start_time.tzinfo is not UTC:
+            start_time = start_time.astimezone(UTC)
+        append_start_time(start_time)
+        end_time = interval.end_time
+        if end_time.tzinfo is None:
+            normalized_end = utc_cache.get(end_time)
+            if normalized_end is None:
+                normalized_end = end_time.replace(tzinfo=UTC)
+                utc_cache[end_time] = normalized_end
+            end_time = normalized_end
+        elif end_time.tzinfo is not UTC:
+            end_time = end_time.astimezone(UTC)
+        append_end_time(end_time)
+        append_interval_template(template_id)
+
+    meta = pl.DataFrame(meta_columns, schema=_TEMPLATE_META_DTYPE).with_columns(
+        template_id=pl.Series("template_id", range(len(templates)), dtype=pl.Int64)
+    )
+    scalar_schema: dict[str, Any] = {
+        **_SCALAR_DTYPE,
+        "template_id": pl.Int64,
+        "scalar_idx": pl.Int64,
+    }
+    scalars_frame = pl.DataFrame(scalar_columns, schema=scalar_schema)
+    interval_frame = pl.DataFrame(interval_columns, schema=interval_schema)
+    frame = (
+        interval_frame.join(scalars_frame, on="template_id", how="inner")
+        .sort(["interval_idx", "scalar_idx"])
+        .join(meta, on="template_id", how="inner", maintain_order="left")
+    )
+    columns: list[pl.Expr] = []
+    for name, dtype in _INTERVAL_USAGE_DTYPE.items():
+        if name in frame.columns:
+            columns.append(pl.col(name).cast(dtype).alias(name))
+        elif name == "line_item_type":
+            columns.append(pl.lit(_DEFAULT_LINE_ITEM_TYPE, dtype=dtype).alias(name))
+        elif name == "pricing_term":
+            columns.append(pl.lit(_DEFAULT_PRICING_TERM, dtype=dtype).alias(name))
+        else:
+            columns.append(pl.lit(None, dtype=dtype).alias(name))
+    return anchor_intervals(frame.select(columns))
 
 
 #: CUR 2.0's window sizing is the shared one (see :func:`curgen.hourly.window_width`).
@@ -4846,18 +5067,6 @@ class CUR2Observer(Observer):
             [i for i in self.interval_ledger.closed_intervals if i.is_billable],
             self.pricing_loader,
         )
-        usage_template_cache: dict[tuple[Any, ...], _IntervalUsageTemplate] = {}
-        usage = [
-            item
-            for idx, interval in enumerate(intervals)
-            for item in _interval_usage_items(
-                interval,
-                self.pricing_loader,
-                idx,
-                self._discount,
-                template_cache=usage_template_cache,
-            )
-        ]
         # Tags come from the interval itself (the tags in force during that
         # interval), never from current world state -- a resource's tags can
         # differ across its own intervals after a modify_tags mutation.
@@ -4866,11 +5075,32 @@ class CUR2Observer(Observer):
         }
         # Marketplace subscriptions take the synthetic interval indices right
         # after the ledger's, so their rows expand, roll up and carry tags
-        # through the same path as resource usage.
-        for offset, subscription in enumerate(self._marketplace):
-            marketplace_idx = len(intervals) + offset
-            tags_by_interval[marketplace_idx] = subscription.tags
-            usage.extend(_marketplace_usage_items(subscription, marketplace_idx, self._discount))
+        # through the same path as resource usage. Commitment allocators and
+        # Marketplace rows still read the materialized records; a plain
+        # on-demand run builds the same frame column-wise without them.
+        usage: list[_IntervalUsage] = []
+        if self.commitment_ledger.is_empty and not self._marketplace:
+            anchored = _anchored_intervals_columnar(intervals, self.pricing_loader, self._discount)
+        else:
+            usage_template_cache: dict[tuple[Any, ...], _IntervalUsageTemplate] = {}
+            usage = [
+                item
+                for idx, interval in enumerate(intervals)
+                for item in _interval_usage_items(
+                    interval,
+                    self.pricing_loader,
+                    idx,
+                    self._discount,
+                    template_cache=usage_template_cache,
+                )
+            ]
+            for offset, subscription in enumerate(self._marketplace):
+                marketplace_idx = len(intervals) + offset
+                tags_by_interval[marketplace_idx] = subscription.tags
+                usage.extend(
+                    _marketplace_usage_items(subscription, marketplace_idx, self._discount)
+                )
+            anchored = _anchored_intervals(usage)
         # Intervals with equal tags share an ID, so a daily rollup can merge
         # them (a stop/start leaves the tags alone) yet split on a tag change.
         tag_set_ids: dict[tuple[tuple[str, str], ...], int] = {}
@@ -4878,7 +5108,7 @@ class CUR2Observer(Observer):
             idx: tag_set_ids.setdefault(tags, len(tag_set_ids))
             for idx, tags in tags_by_interval.items()
         }
-        anchored = _anchored_intervals(usage).with_columns(
+        anchored = anchored.with_columns(
             tag_set=pl.col("interval_idx").replace_strict(tag_set_of, return_dtype=pl.Int64)
         )
         width = _window_width(anchored)

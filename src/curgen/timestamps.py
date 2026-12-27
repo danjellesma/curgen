@@ -8,6 +8,7 @@ Every timestamp CURGen writes is UTC and ends in ``Z``. The only other zone is
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from functools import lru_cache
 
 from pydantic import TypeAdapter
 
@@ -40,7 +41,31 @@ def format_utc(value: datetime) -> str:
         For example ``2024-01-01T00:00:00Z``, with microseconds only when
         ``value`` has them.
     """
+    if value.tzinfo is UTC:
+        return _format_utc_cached(value)
+    return _format_utc_uncached(value)
+
+
+def _format_utc_uncached(value: datetime) -> str:
+    """Format a non-UTC datetime without going through the cache.
+
+    Two aware datetimes that differ only in ``fold`` compare and hash equal, so
+    a cache keyed by the datetime would return the first fold's instant for the
+    second. Only a datetime carrying ``tzinfo is UTC`` is safe to memoize.
+    """
     return as_utc(value).isoformat().replace("+00:00", "Z")
+
+
+@lru_cache(maxsize=8192)
+def _format_utc_cached(value: datetime) -> str:
+    """Memoize :func:`format_utc` for the repeated UTC timestamps of one hour tick.
+
+    Dozens of records share a timestamp under hourly demand variation, so the
+    same UTC instant is formatted many times. The cache is bounded and the
+    function is pure, so a long run cannot grow it and nothing leaks between
+    runs.
+    """
+    return _format_utc_uncached(value)
 
 
 def date_input_to_utc(value: object) -> object:

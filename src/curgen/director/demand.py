@@ -55,13 +55,50 @@ from curgen.demand import (
     storage_daily_growth,
     storage_noise_unit,
 )
-from curgen.models import EKSNodeGroupResource
+from curgen.models import (
+    APIGatewayResource,
+    BedrockResource,
+    CloudWatchLogsResource,
+    DynamoDBResource,
+    EKSNodeGroupResource,
+    ELBResource,
+    KMSKeyResource,
+    LambdaResource,
+    NATGatewayResource,
+    S3BucketResource,
+    SecretsManagerResource,
+    SNSTopicResource,
+    SQSQueueResource,
+)
 from curgen.observers.base import DemandChangeDetail
 
 if TYPE_CHECKING:
     from curgen.models import Resource
 
 from curgen.director.core import DirectorCoreMixin
+
+#: Resource types whose ``is_billable`` reads only state/sub-state enum fields, so a
+#: cached answer is invalidated by every state notification. Types whose billability
+#: also depends on a plain attribute -- ECS service ``running_count``, CloudFront
+#: ``enabled``, data-transfer ``gb_per_hour`` -- are deliberately absent and are
+#: re-checked every pass.
+_STATE_BILLABLE_TYPES: frozenset[type[Resource]] = frozenset(
+    {
+        APIGatewayResource,
+        BedrockResource,
+        CloudWatchLogsResource,
+        DynamoDBResource,
+        EKSNodeGroupResource,
+        ELBResource,
+        KMSKeyResource,
+        LambdaResource,
+        NATGatewayResource,
+        S3BucketResource,
+        SecretsManagerResource,
+        SNSTopicResource,
+        SQSQueueResource,
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -288,10 +325,14 @@ class DemandDirectorMixin(DirectorCoreMixin):
             noise_cache = {}
             self._demand_noise_cache = noise_cache
         resources = self.world.resources
-        if len(noise_cache) >= self._demand_cache_limit:
-            # Drop state and noise entries for resources that have left the world, and size
-            # the next prune threshold from the live world so both maps stay bounded over a
-            # long run with resource churn.
+        billable_cache = self._demand_billable
+        if (
+            len(noise_cache) >= self._demand_cache_limit
+            or len(billable_cache) >= self._demand_cache_limit
+        ):
+            # Drop state, noise and billability entries for resources that have left the
+            # world, and size the next prune threshold from the live world so the maps stay
+            # bounded over a long run with resource churn.
             live_ids = resources.keys()
             for resource_id in list(noise_cache):
                 if resource_id not in live_ids:
@@ -299,6 +340,9 @@ class DemandDirectorMixin(DirectorCoreMixin):
             for resource_id in list(self._demand_state):
                 if resource_id not in live_ids:
                     del self._demand_state[resource_id]
+            for resource_id in list(billable_cache):
+                if resource_id not in live_ids:
+                    del billable_cache[resource_id]
             self._demand_cache_limit = max(_MIN_DEMAND_CACHE_LIMIT, len(resources) * 2)
         resolved_policies: dict[str, DemandPolicy] = {}
         elastic_ticks: dict[str, _ElasticTick] = {}
@@ -342,8 +386,18 @@ class DemandDirectorMixin(DirectorCoreMixin):
                 if not stale:
                     continue
             # Pending and terminated resources produce no records; touching their attributes
-            # would dirty the world state for nothing.
-            if not is_billable(resource=resource):
+            # would dirty the world state for nothing. Billability is cached only for the
+            # state-only types and dropped on every state notification; types that also
+            # read a plain attribute (ECS running_count, CloudFront enabled, transfer
+            # volume) are re-checked each pass.
+            if type(resource) in _STATE_BILLABLE_TYPES:
+                billable = billable_cache.get(resource.id)
+                if billable is None:
+                    billable = is_billable(resource=resource)
+                    billable_cache[resource.id] = billable
+            else:
+                billable = is_billable(resource=resource)
+            if not billable:
                 continue
             changed = False
             factors: dict[str, float] = {}
