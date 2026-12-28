@@ -10,7 +10,12 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from curgen.scenario import CUROutputConfig, OutputConfig, normalize_focus_versions
+from curgen.scenario import (
+    CUROutputConfig,
+    FocusOutputConfig,
+    OutputConfig,
+    normalize_focus_versions,
+)
 
 
 def test_defaults() -> None:
@@ -21,6 +26,7 @@ def test_defaults() -> None:
     assert config.cur.hourly_window_days == 7
     assert config.cur.granularity == "hourly"
     assert config.ground_truth_enabled is True
+    assert config.focus.compression == "zstd"
     assert config.focus_enabled is False
     assert config.focus_versions == ["1.5"]
     assert config.focus_granularity == "hourly"
@@ -29,7 +35,12 @@ def test_defaults() -> None:
 
 @pytest.mark.parametrize(
     "fields",
-    [{"focus_versions": ["1.4"]}, {"focus_granularity": "daily"}, {"split_cost_allocation": True}],
+    [
+        {"focus_versions": ["1.4"]},
+        {"focus_granularity": "daily"},
+        {"focus": {"compression": "snappy"}},
+        {"split_cost_allocation": True},
+    ],
 )
 def test_focus_and_aggregation_are_never_turned_on_by_another_setting(
     fields: dict[str, Any],
@@ -64,7 +75,10 @@ def test_unknown_granularity_and_codec_are_rejected() -> None:
         OutputConfig.model_validate({"cur": {"granularity": "weekly"}})
     with pytest.raises(ValidationError, match="compression"):
         CUROutputConfig.model_validate({"compression": "lzo"})
+    with pytest.raises(ValidationError, match="focus.compression"):
+        OutputConfig.model_validate({"focus": {"compression": "lzo"}})
     assert CUROutputConfig(compression="snappy").compression == "snappy"
+    assert FocusOutputConfig(compression="snappy").compression == "snappy"
 
 
 def test_hourly_window_days_bounds() -> None:

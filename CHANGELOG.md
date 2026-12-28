@@ -12,6 +12,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Exports' `FOCUS_1_2_AWS` table: its `x_` columns, doubles and maps, and unsplit host charges. The
   default stays 1.5, and 1.4 and 1.5 files are unchanged. Values AWS does not document are listed
   as [assumptions](docs/OUTPUT_FORMAT_SPEC.md#focus-12-the-aws-export-table).
+- **`output.focus.compression` selects the FOCUS Parquet codec**
+  ([#43](https://github.com/danjellesma/curgen/issues/43)), with the same choices as
+  `output.cur.compression` and the same default, `zstd`. `manifest.json` records it when the run
+  writes FOCUS.
+
+### Changed
+
+- **Breaking: FOCUS data files name their codec**, as CUR 2.0 files do. A default run now writes
+  `curgen-focus-v1_5.zstd.parquet` instead of `curgen-focus-v1_5.parquet`; its contents are
+  unchanged. Update anything that pins the old name, or read the paths from `focus_files` in
+  `manifest.json`. `curgen query` still reads runs written with the old names.
 
 ## [0.10.0] - 2026-12-27
 

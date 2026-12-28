@@ -1274,9 +1274,8 @@ output:
   the benchmark-chosen default — smallest here, and as fast to scan as `snappy`. `snappy` is for
   consumer tooling that expects AWS's codec or globs `*.snappy.parquet`; it writes faster but is
   several times larger, so it is a compatibility choice rather than a size one — the
-  [measurement](benchmarks.md#snappy-vs-zstd-measured-2026-12-10) has the figures. FOCUS output
-  (any spec version) is unaffected and always writes zstd-7
-  ([#43](https://github.com/danjellesma/curgen/issues/43)).
+  [measurement](benchmarks.md#snappy-vs-zstd-measured-2026-12-10) has the figures. FOCUS files
+  have their own setting, `focus.compression`.
 - **`focus_enabled`** (default `false`) — write FOCUS Parquet under `focus/` as well. `--focus` /
   `--no-focus` override it. FOCUS is rendered from the same ledger as CUR, so turning it on never
   changes a CUR byte.
@@ -1286,6 +1285,10 @@ output:
   charge period up to its UTC day; one-off and longer rows are unchanged. It is independent of
   `cur.aggregation_enabled`: neither setting changes the other's output. `--focus-granularity`
   overrides it and implies `--focus`.
+- **`focus.compression`** (default `zstd`) — the Parquet codec for the FOCUS data files, with the
+  same choices and trade-offs as `cur.compression`. The codec appears in each file's name:
+  `curgen-focus-v1_5.<codec>.parquet`. The two settings are independent, so set both to give a
+  run one codec throughout. It does not turn FOCUS output on.
 - **`split_cost_allocation`** (default `false`) — write CUR 2.0 split cost allocation rows for
   container hosts: one zero-cost `AmazonEKS` row per pod per vCPU and GB hour on an EKS node
   group, and one zero-cost `AmazonECS` row per task per vCPU and GB hour on an EC2 instance whose

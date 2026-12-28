@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.43
+**Version:** 3.44
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.44 | 2026-12-28 | **Output format change.** FOCUS data files name the codec actually written, as CUR 2.0 files do: `curgen-focus-v1_5.<codec>.parquet`, so a default run writes `curgen-focus-v1_5.zstd.parquet` instead of `curgen-focus-v1_5.parquet`. The codec is selected by the new `output.focus.compression`; `zstd` at level 7 remains the default, so file contents are unchanged. `manifest.json` records `output.focus.compression` when the run writes FOCUS. FOCUS manifest names, CUR 2.0 and ground truth are unchanged. |
 | 3.43 | 2026-12-27 | FOCUS output adds spec version 1.2, written as AWS Data Exports' `FOCUS_1_2_AWS` table: 60 columns, including `x_Discounts`, `x_Operation` and `x_ServiceCode`, with double costs and quantities, map-typed `Tags` and `SkuPriceDetails`, and unsplit host charges. Select it with `--focus-version 1.2` / `output.focus_versions`. The default stays 1.5, and the 1.4 and 1.5 files, CUR 2.0 and ground truth are unchanged. See [FOCUS 1.2: the AWS export table](#focus-12-the-aws-export-table). |
 | 3.42 | 2026-12-26 | **Output format change.** FOCUS renders the optional AWS Support plan fee as one `Usage` row per billing period (the CUR Support `Usage` row): `ChargeFrequency="Usage-Based"`, `PricingCategory="Standard"`, quantity `1` `Months`, `ListCost` at the gross plan fee and, when a discount is declared, `BilledCost`, `ContractedCost` and `EffectiveCost` net of it. `SUM(BilledCost)` and `SUM(ListCost)` therefore equal CUR 2.0's `SUM(line_item_unblended_cost)` and `SUM(pricing_public_on_demand_cost)` on support runs. The service identity is `Management and Governance` / `Support`, named after the plan's CUR product name. Runs without a `support:` block are unchanged, as are CUR 2.0 and ground truth. |
 | 3.41 | 2026-12-26 | **Output format change.** FOCUS `ListUnitPrice`, `ListCost` and `PricingCurrencyListUnitPrice` on EC2 Spot rows are the public On-Demand price instead of the Spot rate, so `SUM(ListCost)` equals CUR 2.0's `SUM(pricing_public_on_demand_cost)` on Spot runs. Contracted, billed and effective figures, `SkuPriceId`, CUR 2.0 and ground truth are unchanged. |
@@ -76,9 +77,9 @@ so successive runs accumulate side by side. Every path in this document, and the
 │       └── curgen-cur2-Manifest.json
 ├── focus/                             # only with --focus (§1b)
 │   ├── data/BILLING_PERIOD={YYYY-MM}/
-│   │   ├── curgen-focus-v1_2.parquet   # only when 1.2 is requested
-│   │   ├── curgen-focus-v1_4.parquet   # only when 1.4 is requested
-│   │   └── curgen-focus-v1_5.parquet   # the default; one file per version per month
+│   │   ├── curgen-focus-v1_2.<codec>.parquet   # only when 1.2 is requested
+│   │   ├── curgen-focus-v1_4.<codec>.parquet   # only when 1.4 is requested
+│   │   └── curgen-focus-v1_5.<codec>.parquet   # the default; one file per version per month; codec from output.focus.compression
 │   ├── metadata/BILLING_PERIOD={YYYY-MM}/
 │   │   ├── curgen-focus-Manifest-v1_2.json
 │   │   ├── curgen-focus-Manifest-v1_4.json
@@ -392,7 +393,7 @@ Support rows are outside the [credit, refund and tax](#credit-refund-and-tax-lin
 
 From `src/curgen/parquet_writer.py` (`DEFAULT_COMPRESSION`, `DEFAULT_ZSTD_LEVEL`, `DEFAULT_ROW_GROUP_SIZE`):
 
-- **Compression:** zstd, level 7 by default (benchmark-chosen; the pyarrow/library default is level 3). The codec is configurable via `output.cur.compression`; zstd-7 remains the default, and codecs that do not support a level are written without one
+- **Compression:** zstd, level 7 by default (benchmark-chosen; the pyarrow/library default is level 3). The codec is configurable via `output.cur.compression` for CUR 2.0 and, separately, `output.focus.compression` for [FOCUS](#1b-focus-v12-v14-v15-opt-in-focus); zstd-7 remains the default for both, and codecs that do not support a level are written without one
 - **Row group size:** 262,144 rows
 - **Dictionary encoding:** every string-typed top-level column by default (not a curated subset) — pyarrow falls back to plain encoding per chunk if a dictionary would exceed the page-size limit, so near-unique columns aren't pessimized
 
@@ -554,9 +555,9 @@ CURGen also renders FOCUS through `FocusObserver` (`src/curgen/observers/focus.p
 
 | Version | Columns | In scope | Present-but-null | Data file | Manifest |
 |---|---|---|---|---|---|
-| 1.2 | 60 | 57 | 3 | `curgen-focus-v1_2.parquet` | `curgen-focus-Manifest-v1_2.json` |
-| 1.4 | 65 | 60 | 5 | `curgen-focus-v1_4.parquet` | `curgen-focus-Manifest-v1_4.json` |
-| 1.5 | 69 | 61 | 8 | `curgen-focus-v1_5.parquet` | `curgen-focus-Manifest-v1_5.json` |
+| 1.2 | 60 | 57 | 3 | `curgen-focus-v1_2.<codec>.parquet` | `curgen-focus-Manifest-v1_2.json` |
+| 1.4 | 65 | 60 | 5 | `curgen-focus-v1_4.<codec>.parquet` | `curgen-focus-Manifest-v1_4.json` |
+| 1.5 | 69 | 61 | 8 | `curgen-focus-v1_5.<codec>.parquet` | `curgen-focus-Manifest-v1_5.json` |
 
 v1.5 is v1.4 plus four `Conditional` columns: `AllocatedServiceName`, which CURGen fills when [split cost allocation](#split-cost-allocation-charges) is on, and `CredentialId`, `PrincipalId` and `RequesterDetails`, which it never populates. There is no official changelog for the 1.5 column list yet, so the delta was established by diffing the published v1.4 and v1.5 column lists. v1.2 is the version AWS exports, so CURGen writes AWS's table for it; the rest of this section describes v1.4 and v1.5, and [FOCUS 1.2: the AWS export table](#focus-12-the-aws-export-table) says where v1.2 differs.
 
@@ -752,15 +753,17 @@ FOCUS is partitioned by calendar month in the same shape as CUR 2.0:
 ```
 focus/
 ├── data/BILLING_PERIOD={YYYY-MM}/
-│   ├── curgen-focus-v1_2.parquet      # only when 1.2 is requested
-│   ├── curgen-focus-v1_4.parquet      # only when 1.4 is requested
-│   └── curgen-focus-v1_5.parquet      # only when 1.5 is requested (the default)
+│   ├── curgen-focus-v1_2.<codec>.parquet      # only when 1.2 is requested
+│   ├── curgen-focus-v1_4.<codec>.parquet      # only when 1.4 is requested
+│   └── curgen-focus-v1_5.<codec>.parquet      # only when 1.5 is requested (the default)
 ├── metadata/BILLING_PERIOD={YYYY-MM}/
 │   ├── curgen-focus-Manifest-v1_2.json
 │   ├── curgen-focus-Manifest-v1_4.json
 │   └── curgen-focus-Manifest-v1_5.json
 └── README.md                          # names the version(s) written
 ```
+
+`<codec>` is the run's `output.focus.compression`, `zstd` by default. It is independent of `output.cur.compression`, and the [write settings](#write-settings) are otherwise the same as CUR 2.0's. Files written before spec 3.44 have no codec in their name; `curgen query` reads both.
 
 There is one partition per calendar month that the simulation window `[start, end)` overlaps, even if no usage falls in it, and one data file plus one manifest per requested version inside that partition. A row belongs to the month its `ChargePeriodStart` falls in. Hourly rows start on the hour, so they never cross a month; a daily row is a UTC day or less and never crosses one either. The only rows that span further are the pass-through monthly commitment fees, whose `ChargePeriodEnd` may be the first instant of the next month. `BillingPeriodStart` / `BillingPeriodEnd` are the full calendar month (first of the month 00:00 UTC to the first of the next month), even when the run covers only part of it. `InvoiceId` is `curgen-<seed>-<YYYYMM>`, one invoice per month, and `InvoiceDetailId` is unique within an invoice.
 
@@ -1571,6 +1574,7 @@ Generated by `FluxDirector._generate_manifest()` (`src/curgen/director/core.py`)
 | `output.cur.restated_bill.service_lag_hours` | object | Per-product-code lag overrides in hours, keys sorted; `{}` by default |
 | `output.cur.restated_bill.post_close_days` | integer | Effective days after period close for the final snapshot (default `3`) |
 | `output.focus_enabled` | boolean | Whether the run wrote FOCUS output |
+| `output.focus.compression` | string | Parquet codec used for the FOCUS data files. The `output.focus` object is present **only when** the run wrote FOCUS output |
 | `output.focus_versions` | array | FOCUS spec versions written, in canonical order (oldest first); empty when FOCUS is off, even though the scenario config may still name `["1.5"]` |
 | `output.focus_granularity` | string or null | Effective FOCUS row granularity, `hourly` or `daily`; `null` when FOCUS is off, even though the scenario config still carries its default |
 | `output.split_cost_allocation` | boolean | Whether CUR 2.0 output carried split cost allocation rows (`--split-cost-allocation`); `false` unless the scenario or the flag turned it on |
@@ -1658,6 +1662,7 @@ A valid CURGen output directory must have:
 - [ ] `manifest.json` exists and is valid JSON
 - [ ] `cur2/` has the default layout — `cur2/data/BILLING_PERIOD=YYYY-MM/curgen-cur2-00001.<codec>.parquet` exists and is valid Parquet for every calendar month the run overlaps, where `<codec>` is the run's `output.cur.compression` (default `zstd`), with a matching `cur2/metadata/BILLING_PERIOD=YYYY-MM/curgen-cur2-Manifest.json` (the only CUR output; always present) — or, when the restated bill is enabled, the alternate create-new layout: there is **no** bare data file at the default path above, each execution folder `cur2/data/BILLING_PERIOD=YYYY-MM/<YYYYMMDDTHHMMSSZ>-<execution_id>/` holds its valid `curgen-cur2-00001.<codec>.parquet` with a matching manifest under `cur2/metadata/BILLING_PERIOD=YYYY-MM/<YYYYMMDDTHHMMSSZ>-<execution_id>/curgen-cur2-Manifest.json`, and the latest pointer at the old manifest path `cur2/metadata/BILLING_PERIOD=YYYY-MM/curgen-cur2-Manifest.json` points at the final execution's files
 - [ ] `ground_truth/ground_truth_*.jsonl` exists (always present); `ground_truth/anomalies.json` if the scenario defines `anomalies`, with an `observed` object on every entry whose `status` is `fired`, `not_fired` or `unattributed`, sorted list fields, and UTC `Z` or null timestamps; `ground_truth/tag_truth.json` when the scenario declares `tagging_policy`; `ground_truth/contract_truth.json` when the run has a discount, credits, refunds, tax, support, Marketplace subscriptions or a commitment
+- [ ] when `output.focus_enabled` is `true` in `manifest.json`, `focus/data/BILLING_PERIOD=YYYY-MM/curgen-focus-v<version>.<codec>.parquet` exists and is valid Parquet for every calendar month the run overlaps and every version in `output.focus_versions`, where `<version>` is written with an underscore (`1_5`) and `<codec>` is the run's `output.focus.compression` (default `zstd`), with a matching `focus/metadata/BILLING_PERIOD=YYYY-MM/curgen-focus-Manifest-v<version>.json`
 - [ ] each CUR data file conforms to `schemas/cur2_columns.json` (131 columns, in pinned order)
 
 ---

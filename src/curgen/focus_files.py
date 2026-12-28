@@ -4,11 +4,12 @@ The one place that knows where :class:`~curgen.observers.focus.FocusObserver`
 puts its files under a run directory. FOCUS is partitioned by calendar month,
 exactly like CUR 2.0, and a run may write one file per requested spec version::
 
-    focus/data/BILLING_PERIOD=YYYY-MM/curgen-focus-v1_5.parquet
+    focus/data/BILLING_PERIOD=YYYY-MM/curgen-focus-v1_5.zstd.parquet
     focus/metadata/BILLING_PERIOD=YYYY-MM/curgen-focus-Manifest-v1_5.json
 
 The version in each filename is the FOCUS spec version it was rendered for, so
-output for several versions from the same run can sit side by side. Everything that
+output for several versions from the same run can sit side by side. The token after
+it is the Parquet codec (``output.focus.compression``). Everything that
 reads FOCUS back -- the ``curgen query`` command and the test suite -- goes
 through here, so the on-disk layout can change without hunting down hard-coded
 paths.
@@ -21,11 +22,14 @@ from typing import TYPE_CHECKING
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from curgen.parquet_writer import DEFAULT_COMPRESSION
 from curgen.schemas import LATEST_FOCUS_VERSION, SUPPORTED_FOCUS_VERSIONS, focus_schema
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
+
+    from curgen.parquet_writer import ParquetCompression
 
 #: Name of the FOCUS directory directly under a run directory.
 FOCUS_DIRNAME = "focus"
@@ -36,19 +40,21 @@ def _version_token(version: str) -> str:
     return version.replace(".", "_")
 
 
-def focus_filename(version: str) -> str:
-    """Return the Parquet filename for one FOCUS spec version.
+def focus_filename(version: str, compression: ParquetCompression = DEFAULT_COMPRESSION) -> str:
+    """Return the Parquet filename for one FOCUS spec version and codec.
 
-    This is the single source of truth for FOCUS data filenames: the observer
-    writes to it and everything that reads FOCUS back resolves it through here.
+    This is the single source of truth for the FOCUS data filenames the
+    observer writes. Readers use :func:`focus_parquet_files`, which finds a
+    version's files whatever codec they carry.
 
     Args:
         version: FOCUS spec version, e.g. ``"1.4"`` or ``"1.5"``.
+        compression: The Parquet codec the file is written with.
 
     Returns:
-        A filename such as ``curgen-focus-v1_5.parquet``.
+        A filename such as ``curgen-focus-v1_5.zstd.parquet``.
     """
-    return f"curgen-focus-v{_version_token(version)}.parquet"
+    return f"curgen-focus-v{_version_token(version)}.{compression}.parquet"
 
 
 def manifest_filename(version: str) -> str:
@@ -70,7 +76,8 @@ def focus_parquet_files(run_dir: Path, version: str | None = None) -> list[Path]
     ``run_dir/focus/data/BILLING_PERIOD=YYYY-MM/``. With no ``version`` this
     returns every FOCUS Parquet file the run wrote, whichever versions it
     selected. With a ``version`` it returns only that version's files, without
-    scanning unrelated Parquet.
+    scanning unrelated Parquet. Files are matched whatever their codec, including
+    the codec-less ``curgen-focus-v1_5.parquet`` names that older releases wrote.
 
     Args:
         run_dir: A single run's output directory (the one containing ``focus/``).
@@ -83,7 +90,8 @@ def focus_parquet_files(run_dir: Path, version: str | None = None) -> list[Path]
     focus_dir = run_dir / FOCUS_DIRNAME
     if version is None:
         return sorted(focus_dir.rglob("*.parquet"))
-    return sorted((focus_dir / "data").glob(f"BILLING_PERIOD=*/{focus_filename(version)}"))
+    pattern = f"BILLING_PERIOD=*/curgen-focus-v{_version_token(version)}.*parquet"
+    return sorted((focus_dir / "data").glob(pattern))
 
 
 def focus_versions_present(run_dir: Path) -> list[str]:

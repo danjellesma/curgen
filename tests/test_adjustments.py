@@ -166,7 +166,7 @@ def _query(root: Path, table: str, sql: str, version: str = "1.5") -> list[tuple
         else:
             source = (
                 f"read_parquet('{root}/focus/data/*/curgen-focus-v{version.replace('.', '_')}"
-                ".parquet', hive_partitioning=true)"
+                ".zstd.parquet', hive_partitioning=true)"
             )
         con.execute(f"CREATE VIEW {table} AS SELECT * FROM {source}")
         return con.execute(sql).fetchall()

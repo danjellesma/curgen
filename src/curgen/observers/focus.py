@@ -180,7 +180,13 @@ from curgen.marketplace import (
 )
 from curgen.observers.base import Observer
 from curgen.parallel import ordered_map, resolve_jobs
-from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, ParquetTarget, write_batches_many
+from curgen.parquet_writer import (
+    DEFAULT_ROW_GROUP_SIZE,
+    ParquetTarget,
+    ParquetWriteSettings,
+    settings_for_compression,
+    write_batches_many,
+)
 from curgen.scenario import ACCOUNT_TYPE_STANDALONE, normalize_focus_versions, resolve_accounts
 from curgen.schemas import SUPPORTED_FOCUS_VERSIONS, focus_schema
 from curgen.split_hosts import build_split_context
@@ -1709,6 +1715,7 @@ def _write_period_tables(
     partition: str,
     tables: Iterable[_RenderedTable],
     versions: Sequence[str],
+    settings: ParquetWriteSettings,
     *,
     discount_key: str | None = None,
 ) -> dict[str, tuple[Path, int]]:
@@ -1719,6 +1726,7 @@ def _write_period_tables(
         partition: The billing period partition name (``BILLING_PERIOD=YYYY-MM``).
         tables: Rendered chunks in row order. Consumed exactly once.
         versions: FOCUS spec versions to write.
+        settings: Parquet write settings; the codec also names the files.
         discount_key: The ``x_Discounts`` key of the run's discount, if any.
 
     Returns:
@@ -1726,7 +1734,7 @@ def _write_period_tables(
     """
     targets = {
         version: ParquetTarget(
-            path=focus_dir / "data" / partition / focus_filename(version),
+            path=focus_dir / "data" / partition / focus_filename(version, settings.compression),
             schema=focus_schema(version),
         )
         for version in versions
@@ -1740,7 +1748,7 @@ def _write_period_tables(
         }
         for rendered in tables
     )
-    write_batches_many(projected, targets, mkdir=True)
+    write_batches_many(projected, targets, settings=settings, mkdir=True)
 
     written: dict[str, tuple[Path, int]] = {}
     for version, target in targets.items():
@@ -3495,6 +3503,9 @@ class FocusObserver(Observer):
                 f"supported: {', '.join(_FOCUS_GRANULARITIES)}"
             )
         self.granularity: str = requested_granularity
+        #: Codec and level for this run's FOCUS data files, from
+        #: ``output.focus.compression`` (zstd-7 by default).
+        self._write_settings = settings_for_compression(scenario.output.focus.compression)
         self._seed = scenario.seed
         self._split_cost_allocation = scenario.output.split_cost_allocation
         sim_start = _ensure_utc(scenario.simulation.start_date)
@@ -4272,10 +4283,10 @@ class FocusObserver(Observer):
 
         Routes through :func:`curgen.parquet_writer.write_batches_many` so the
         pinned schemas (including their timestamp types) are written exactly,
-        the benchmarked settings apply, and every version is fed from the same
-        pass over ``tables``. ``tables`` is consumed lazily, so at most one
-        rendered chunk plus one pending row group per version is resident at a
-        time.
+        the write settings built from ``output.focus.compression`` apply, and
+        every version is fed from the same pass over ``tables``. ``tables`` is
+        consumed lazily, so at most one rendered chunk plus one pending row
+        group per version is resident at a time.
 
         Args:
             period: The billing period's ``(start, exclusive end)``.
@@ -4291,6 +4302,7 @@ class FocusObserver(Observer):
             partition,
             tables,
             self.versions,
+            self._write_settings,
             discount_key=self._discount.map_key if self._discount is not None else None,
         )
 
