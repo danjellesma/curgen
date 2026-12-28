@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
+import polars as pl
 import pyarrow.parquet as pq  # type: ignore[import-untyped]
 import pytest
 
@@ -342,6 +343,33 @@ class TestIdentityLineItemId:
             )
         }
         assert {"AmazonEKS", "AmazonECS"} <= split_products
+
+    def test_identity_windows_stay_small_without_changing_parquet(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Prepare keys in small windows even when all the rows fit in one row group."""
+        scenario = _build_scenario(
+            duration_hours=12,
+            baseline=[
+                {"service": "ec2", "count": 2, "instance_type": "m5.large", "state": "running"}
+            ],
+        )
+        original = _run(tmp_path, scenario, name="original")
+        sizes: list[int] = []
+        prepare = cur2_module._prepare_identity_frame
+
+        def record(frame: pl.DataFrame, **kwargs: Any) -> pl.DataFrame:
+            sizes.append(frame.height)
+            return prepare(frame, **kwargs)
+
+        monkeypatch.setattr(cur2_module, "_RENDER_CHUNK_ROWS", 8)
+        monkeypatch.setattr(cur2_module, "_prepare_identity_frame", record)
+        windowed = _run(tmp_path, scenario, name="windowed")
+        assert len(sizes) > 1
+        assert max(sizes) <= 8
+        [expected] = cur2_parquet_files(original)
+        [actual] = cur2_parquet_files(windowed)
+        assert actual.read_bytes() == expected.read_bytes()
 
     def test_ids_identical_for_jobs_1_and_4(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
