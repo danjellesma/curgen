@@ -128,10 +128,16 @@ _DEFAULT_OUTPUT: dict[str, Any] = {
 }
 _AGGREGATED = {"cur": _DEFAULT_OUTPUT["cur"] | {"aggregation_enabled": True}}
 _DAILY = {"cur": _DEFAULT_OUTPUT["cur"] | {"granularity": "daily"}}
-_FOCUS = {"focus_enabled": True, "focus_versions": ["1.5"], "focus_granularity": "hourly"}
+_FOCUS = {
+    "focus": {"compression": "zstd"},
+    "focus_enabled": True,
+    "focus_versions": ["1.5"],
+    "focus_granularity": "hourly",
+}
 _EVERYTHING_ON = {
     "ground_truth_enabled": False,
     "cur": {"aggregation_enabled": True},
+    "focus": {"compression": "snappy"},
     "focus_enabled": True,
     "focus_versions": ["1.4"],
     "focus_granularity": "daily",
@@ -167,6 +173,7 @@ _EVERYTHING_ON = {
             _AGGREGATED
             | {
                 "ground_truth_enabled": False,
+                "focus": {"compression": "snappy"},
                 "focus_enabled": True,
                 "focus_versions": ["1.4"],
                 "focus_granularity": "daily",
@@ -194,7 +201,8 @@ def test_flags_beat_the_scenario_and_are_recorded(
     assert output == _DEFAULT_OUTPUT | expected
     assert files == [f.relative_to(run_dir).as_posix() for f in focus_parquet_files(run_dir)]
     assert sorted(Path(f).name for f in files) == [
-        focus_filename(version) for version in output["focus_versions"]
+        focus_filename(version, output["focus"]["compression"])
+        for version in output["focus_versions"]
     ]
     assert (run_dir / "ground_truth").exists() == output["ground_truth_enabled"]
     assert (run_dir / "focus").exists() == output["focus_enabled"]

@@ -1002,6 +1002,20 @@ class CUROutputConfig(BaseModel):
     restated_bill: RestatedBillConfig = Field(default_factory=RestatedBillConfig)
 
 
+class FocusOutputConfig(BaseModel):
+    """Configuration for the FOCUS data files.
+
+    Attributes:
+        compression: Codec for the FOCUS Parquet files, whose name appears in
+            the data-file name. zstd (level 7) is the benchmark-chosen default.
+            Independent of ``cur.compression``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    compression: ParquetCompression = Field(default="zstd")
+
+
 def normalize_focus_versions(versions: Sequence[str]) -> list[str]:
     """Validate and canonicalise FOCUS spec versions.
 
@@ -1047,6 +1061,8 @@ class OutputConfig(BaseModel):
             vs 7.00s (~27% of runtime) on scenarios/scale/10k_resources.yaml.
             CUR output is unaffected -- it is rendered from the interval
             ledger, not from ground truth.
+        focus: Configuration for the FOCUS data files. Has no effect unless
+            ``focus_enabled`` is true.
         focus_enabled: Whether to also emit FOCUS Parquet under ``focus/``. Off
             by default; ``--focus`` / ``--no-focus`` override it. Rendered from
             the same interval ledger as CUR, so it never changes CUR output.
@@ -1087,6 +1103,7 @@ class OutputConfig(BaseModel):
 
     cur: CUROutputConfig = Field(default_factory=CUROutputConfig)
     ground_truth_enabled: bool = True
+    focus: FocusOutputConfig = Field(default_factory=FocusOutputConfig)
     focus_enabled: bool = False
     focus_versions: list[str] = Field(
         default_factory=lambda: [LATEST_FOCUS_VERSION],

@@ -5,7 +5,7 @@
     "end": "2024-02-01T00:00:00Z"
   },
   "dataFiles": [
-    "data/BILLING_PERIOD=2024-01/curgen-focus-v1_5.parquet"
+    "data/BILLING_PERIOD=2024-01/curgen-focus-v1_5.zstd.parquet"
   ],
   "rowCount": 823,
   "columns": [

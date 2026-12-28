@@ -716,6 +716,8 @@ class DirectorCoreMixin:
             # Omitted at the default so existing manifests stay byte-identical.
             output_block["cur"]["granularity"] = "daily"
         if output_config.focus_enabled:
+            # Omitted when FOCUS is off, so manifests without FOCUS are unchanged.
+            output_block["focus"] = {"compression": output_config.focus.compression}
             # Every observer has finalized by now, so these files are on disk. A
             # direct-API run that enables FOCUS in the scenario without attaching
             # FocusObserver honestly reports no files here.

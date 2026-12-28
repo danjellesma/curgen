@@ -2,7 +2,7 @@
 
 Layout::
 
-    focus/data/BILLING_PERIOD=YYYY-MM/curgen-focus-v1_5.parquet
+    focus/data/BILLING_PERIOD=YYYY-MM/curgen-focus-v1_5.zstd.parquet
     focus/metadata/BILLING_PERIOD=YYYY-MM/curgen-focus-Manifest-v1_5.json
     focus/README.md
 

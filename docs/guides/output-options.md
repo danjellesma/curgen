@@ -190,7 +190,7 @@ including commitment-covered, unused-commitment and hourly recurring rows; a one
 monthly fee stays as it is. Totals are unchanged: sum either file and you get the same costs and
 quantities.
 
-This adds a `focus/` directory with `curgen-focus-v1_5.parquet` (or the file of
+This adds a `focus/` directory with `curgen-focus-v1_5.zstd.parquet` (or the file of
 the version you chose) in each monthly partition, and a `focus` view for `curgen query`:
 
 ```bash
@@ -202,6 +202,9 @@ curgen query <run_dir> \
 The `focus` view points at the highest version present; `focus_v1_2`, `focus_v1_4` and
 `focus_v1_5` pin one explicitly when several files exist.
 
+To write another codec, set `output.focus.compression` in the scenario; the codec in the
+filename follows it. See [`output`](../scenarios.md#output).
+
 The FOCUS columns are in the [schema reference](../reference/schema.md).
 
 Both formats come from the same internal ledger, so their costs agree, and turning FOCUS on never
@@ -210,7 +213,7 @@ changes a CUR byte.
 ### FOCUS limits
 
 - **It is partitioned by month and streams like CUR.** Output is written one calendar month at a
-  time to `focus/data/BILLING_PERIOD=YYYY-MM/curgen-focus-v1_5.parquet` (default), with a
+  time to `focus/data/BILLING_PERIOD=YYYY-MM/curgen-focus-v1_5.zstd.parquet` (default), with a
   per-month manifest under `focus/metadata/`, and `curgen query` exposes each version's
   partitions as a versioned view plus a `focus` view over the highest. The renderer expands a window of hours at a time, so peak memory no longer scales with
   the whole run; [Benchmarks](../benchmarks.md#focus-cost) has a measurement. The remaining cost
