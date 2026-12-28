@@ -41,6 +41,7 @@ class TestWheelShipsBundledData:
             data.COMMITMENTS_PROVENANCE_JSON,
             data.COMMITMENTS_SCHEMA_JSON,
             data.CUR2_COLUMNS_JSON,
+            data.FOCUS_V1_2_COLUMNS_JSON,
             data.FOCUS_V1_4_COLUMNS_JSON,
             data.FOCUS_V1_5_COLUMNS_JSON,
             data.data_root() / "scenarios",

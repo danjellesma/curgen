@@ -15,7 +15,8 @@ one positional argument (the Parquet file) and prints the validator's console
 report to stdout. An optional ``--applicability-criteria <VALUE>`` argument is
 passed through to the validator's own CLI, so callers can ask it to report
 warning-level criteria (for example ``--applicability-criteria ALL``); without
-the flag no such argument is sent.
+the flag no such argument is sent. ``--validate-version <VALUE>`` selects the
+rule set and defaults to 1.4.
 """
 
 from __future__ import annotations
@@ -31,8 +32,6 @@ import focus_validator.main  # type: ignore[import-not-found]
 #: ``--applicability-criteria`` is deliberately absent: it is only appended when
 #: the caller asks for it, so the default invocation stays unchanged.
 VALIDATOR_ARGS = (
-    "--validate-version",
-    "1.4",
     "--data-format",
     "parquet",
     "--focus-dataset",
@@ -44,7 +43,13 @@ VALIDATOR_ARGS = (
 
 APPLICABILITY_CRITERIA_FLAG = "--applicability-criteria"
 
-USAGE = "usage: run_focus_validator.py <focus.parquet> [--applicability-criteria <VALUE>]"
+VALIDATE_VERSION_FLAG = "--validate-version"
+DEFAULT_VALIDATE_VERSION = "1.4"
+
+USAGE = (
+    "usage: run_focus_validator.py <focus.parquet> [--validate-version <VALUE>] "
+    "[--applicability-criteria <VALUE>]"
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -54,6 +59,7 @@ def main(argv: list[str] | None = None) -> int:
         argv: Command-line arguments; defaults to ``sys.argv``. Exactly one
             positional argument is expected, the FOCUS Parquet file to
             validate, optionally preceded or followed by
+            ``--validate-version <VALUE>`` and
             ``--applicability-criteria <VALUE>``.
 
     Returns:
@@ -62,16 +68,16 @@ def main(argv: list[str] | None = None) -> int:
         in the subprocess return code.
     """
     args = sys.argv[1:] if argv is None else argv
-    criteria: str | None = None
+    options = {VALIDATE_VERSION_FLAG: DEFAULT_VALIDATE_VERSION}
     positional: list[str] = []
     index = 0
     while index < len(args):
         argument = args[index]
-        if argument == APPLICABILITY_CRITERIA_FLAG:
+        if argument in (APPLICABILITY_CRITERIA_FLAG, VALIDATE_VERSION_FLAG):
             if index + 1 >= len(args):
                 print(USAGE, file=sys.stderr)
                 return 2
-            criteria = args[index + 1]
+            options[argument] = args[index + 1]
             index += 2
             continue
         positional.append(argument)
@@ -82,8 +88,8 @@ def main(argv: list[str] | None = None) -> int:
 
     data_file = Path(positional[0]).resolve()
     validator_args = list(VALIDATOR_ARGS)
-    if criteria is not None:
-        validator_args += [APPLICABILITY_CRITERIA_FLAG, criteria]
+    for flag, value in options.items():
+        validator_args += [flag, value]
     # ``currency_codes.csv`` is opened relative to the package's grandparent
     # directory, so the validator must see that directory as its CWD.
     os.chdir(Path(focus_validator.__file__).resolve().parent.parent)

@@ -21,6 +21,7 @@ To find a shipped example scenario from Python:
 
 ```python
 from curgen.data import example_scenario
+
 path = example_scenario("teaching", "cost_change_detection.yaml")
 ```
 
@@ -178,6 +179,9 @@ add a priced attribute, route it through there.
    versions), the CLI (`--focus-version` and the `curgen query` views) and packaging.
 6. **Docs that carry counts** — README, `docs/OUTPUT_FORMAT_SPEC.md` §1b and its version-history
    row, `docs/guides/output-options.md`, `docs/GLOSSARY.md`, `docs/limitations.md`, CHANGELOG.
+
+FOCUS 1.2 is the exception to "published spec order": it is pinned from AWS's own `FOCUS_1_2_AWS`
+table, and `curgen/focus_aws.py` converts rendered rows to it.
 
 Pinned files are the source of truth (decision D-B), so the JSON diff is the review artefact. If
 the new version becomes the default, say so in the CHANGELOG and note that default filenames

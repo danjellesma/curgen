@@ -110,7 +110,7 @@ lists templates you can copy and edit into your own scenario.
 | `cur2/` | CUR 2.0 Parquet in the AWS export layout, one file per calendar month |
 | `ground_truth/` | The answer key: every cost change, plus labelled anomalies and the contract terms and invoice totals when the scenario has them |
 | `manifest.json` | Run metadata and diagnostics |
-| `focus/` | FOCUS v1.4 or v1.5 Parquet in monthly partitions (default v1.5) — only with `--focus` |
+| `focus/` | FOCUS v1.2, v1.4 or v1.5 Parquet in monthly partitions (default v1.5) — only with `--focus` |
 
 ## Limitations
 
@@ -123,7 +123,8 @@ source) with optional deterministic daily price variation and scripted interrupt
 Non-EC2 usage follows a weekly and business-hours demand curve by default, in New York time.
 Convertible RI exchanges, capacity reservations and Spot-managed EKS/ECS capacity are not
 modelled. Prices are a dated snapshot, not live. FOCUS output is opt-in and defaults to v1.5
-(69 columns; v1.4 with 65 is still selectable with `--focus-version 1.4`). It leaves null the
+(69 columns; `--focus-version` also selects v1.4 with 65, or v1.2 with the 60 columns of the
+table AWS Data Exports writes). It leaves null the
 columns for features its FOCUS renderer does not model (capacity reservations, contracts,
 corrections); see its
 [known gaps](https://github.com/danjellesma/curgen/blob/main/docs/OUTPUT_FORMAT_SPEC.md#known-gaps).

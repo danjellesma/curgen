@@ -156,6 +156,18 @@ Pin the older version for tooling that has not caught up with `--focus-version`:
 curgen run --preset startup --focus-version 1.4
 ```
 
+To test a tool that reads AWS's own FOCUS export, ask for 1.2. It follows the published schema of
+AWS's `FOCUS_1_2_AWS` table, `x_` columns and data types included, and it leaves host charges
+unsplit even when [split cost allocation](../OUTPUT_FORMAT_SPEC.md#split-cost-allocation-charges)
+is on:
+
+```bash
+curgen run --preset startup --focus-version 1.2
+```
+
+[FOCUS 1.2: the AWS export table](../OUTPUT_FORMAT_SPEC.md#focus-12-the-aws-export-table) lists the
+differences and the values AWS does not document.
+
 The flag is repeatable, and both files come from one ledger expansion, so you can write both:
 
 ```bash
@@ -178,8 +190,8 @@ including commitment-covered, unused-commitment and hourly recurring rows; a one
 monthly fee stays as it is. Totals are unchanged: sum either file and you get the same costs and
 quantities.
 
-This adds a `focus/` directory with `curgen-focus-v1_5.parquet` (or `curgen-focus-v1_4.parquet` for
-the pinned version) in each monthly partition, and a `focus` view for `curgen query`:
+This adds a `focus/` directory with `curgen-focus-v1_5.parquet` (or the file of
+the version you chose) in each monthly partition, and a `focus` view for `curgen query`:
 
 ```bash
 curgen query <run_dir> \
@@ -187,8 +199,8 @@ curgen query <run_dir> \
      FROM focus GROUP BY 1 ORDER BY 2 DESC LIMIT 5"
 ```
 
-The `focus` view points at the highest version present; `focus_v1_4` and `focus_v1_5` pin one
-explicitly when both files exist.
+The `focus` view points at the highest version present; `focus_v1_2`, `focus_v1_4` and
+`focus_v1_5` pin one explicitly when several files exist.
 
 The FOCUS columns are in the [schema reference](../reference/schema.md).
 
@@ -200,7 +212,7 @@ changes a CUR byte.
 - **It is partitioned by month and streams like CUR.** Output is written one calendar month at a
   time to `focus/data/BILLING_PERIOD=YYYY-MM/curgen-focus-v1_5.parquet` (default), with a
   per-month manifest under `focus/metadata/`, and `curgen query` exposes each version's
-  partitions as `focus_v1_4` / `focus_v1_5` plus a `focus` view over the highest. The renderer expands a window of hours at a time, so peak memory no longer scales with
+  partitions as a versioned view plus a `focus` view over the highest. The renderer expands a window of hours at a time, so peak memory no longer scales with
   the whole run; [Benchmarks](../benchmarks.md#focus-cost) has a measurement. The remaining cost
   is CPU and output size, not memory.
 - **Granularity is its own choice.** FOCUS does not follow `--fidelity aggregated`. It is hourly
@@ -225,5 +237,5 @@ changes a CUR byte.
 - **It is off by default.** FOCUS adds CPU time and output size to every run, and most CURGen
   users only need CUR 2.0, so it stays opt-in.
 
-See [the FOCUS section](../OUTPUT_FORMAT_SPEC.md#1b-focus-v14-v15-opt-in-focus) of the output
+See [the FOCUS section](../OUTPUT_FORMAT_SPEC.md#1b-focus-v12-v14-v15-opt-in-focus) of the output
 spec for details.

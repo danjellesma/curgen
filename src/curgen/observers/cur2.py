@@ -204,11 +204,9 @@ from curgen.support import (
 )
 from curgen.usage_tiers import apply_usage_tiers
 from curgen.usage_types import (
-    EC2_OPERATION_BY_OS,
     S3_STORAGE_USAGE,
-    elasticache_operation,
-    rds_operation,
     regional,
+    reservation_operation,
     savings_plan_usage_type,
 )
 from curgen.zones import resolve_availability_zone
@@ -3656,17 +3654,7 @@ def _ri_fee_operation(fee: CommitmentFeeRow, commitment: Commitment | None) -> s
         service = fee.service
         operating_system = "Linux"
         engine = ""
-    if service == "ec2":
-        return EC2_OPERATION_BY_OS.get(operating_system, "RunInstances")
-    if service == "rds":
-        return rds_operation(engine)
-    if service == "elasticache":
-        return elasticache_operation(engine)
-    if service == "opensearch":
-        return "ESDomain"
-    if service == "redshift":
-        return "RunComputeNode:0001"
-    return ""
+    return reservation_operation(service, operating_system, engine)
 
 
 def _ri_normalization_factor(service: str, instance_type: str, *, multi_az: bool) -> Decimal | None:

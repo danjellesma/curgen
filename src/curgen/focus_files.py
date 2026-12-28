@@ -8,7 +8,7 @@ exactly like CUR 2.0, and a run may write one file per requested spec version::
     focus/metadata/BILLING_PERIOD=YYYY-MM/curgen-focus-Manifest-v1_5.json
 
 The version in each filename is the FOCUS spec version it was rendered for, so
-1.4 and 1.5 output from the same run can sit side by side. Everything that
+output for several versions from the same run can sit side by side. Everything that
 reads FOCUS back -- the ``curgen query`` command and the test suite -- goes
 through here, so the on-disk layout can change without hunting down hard-coded
 paths.
@@ -94,7 +94,7 @@ def focus_versions_present(run_dir: Path) -> list[str]:
 
     Returns:
         The supported versions that have at least one data file under
-        ``run_dir/focus``, ordered ``1.4`` before ``1.5``. Empty when the run
+        ``run_dir/focus``, oldest version first. Empty when the run
         wrote no FOCUS output.
     """
     return [

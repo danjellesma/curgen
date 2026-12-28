@@ -724,8 +724,8 @@ def run_query(
 
     Registers every CUR 2.0 Parquet file under ``<run_output_dir>/cur2/`` as one
     DuckDB view named ``cur2``. For each FOCUS version the run wrote, it
-    registers every monthly partition under a versioned view (``focus_v1_4`` /
-    ``focus_v1_5``), and points ``focus`` at the highest version present, so
+    registers every monthly partition under a versioned view (for
+    example ``focus_v1_5``), and points ``focus`` at the highest version present, so
     queries can be written as plain SQL (``SELECT ... FROM cur2 GROUP BY ...``)
     without knowing the underlying file layout. Filenames come from
     :mod:`curgen.focus_files`, the same module the observer writes with.

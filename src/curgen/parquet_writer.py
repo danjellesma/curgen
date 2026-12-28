@@ -388,6 +388,9 @@ def write_batches_many(
                 )
             for name, target in targets.items():
                 table = _coerce_table(batch[name], target.schema)
+                if not table.num_rows:
+                    # A chunk may have rows for only some targets.
+                    continue
                 buffers[name].append(table)
                 buffered_rows[name] += table.num_rows
                 if buffered_rows[name] >= resolved.row_group_size:

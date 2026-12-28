@@ -1,0 +1,539 @@
+[
+  {
+    "column_name": "AvailabilityZone",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Recommended",
+    "group": "Dimension",
+    "description": "A provider-assigned identifier for a physically separated and isolated area within a Region that provides high availability and fault tolerance."
+  },
+  {
+    "column_name": "BilledCost",
+    "type": "double",
+    "nullable": false,
+    "in_scope": true,
+    "level": "Mandatory",
+    "group": "Metric",
+    "description": "A charge serving as the basis for invoicing, inclusive of all reduced rates and discounts while excluding the amortization of upfront charges (one-time or recurring)."
+  },
+  {
+    "column_name": "BillingAccountId",
+    "type": "string",
+    "nullable": false,
+    "in_scope": true,
+    "level": "Mandatory",
+    "group": "Dimension",
+    "description": "The identifier assigned to a billing account by the provider."
+  },
+  {
+    "column_name": "BillingAccountName",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Mandatory",
+    "group": "Dimension",
+    "description": "The display name assigned to a billing account."
+  },
+  {
+    "column_name": "BillingAccountType",
+    "type": "string",
+    "nullable": false,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Dimension",
+    "description": "A provider-assigned name to identify the type of billing account."
+  },
+  {
+    "column_name": "BillingCurrency",
+    "type": "string",
+    "nullable": false,
+    "in_scope": true,
+    "level": "Mandatory",
+    "group": "Dimension",
+    "description": "Represents the currency that a charge was billed in."
+  },
+  {
+    "column_name": "BillingPeriodEnd",
+    "type": "timestamp_milliseconds",
+    "nullable": false,
+    "in_scope": true,
+    "level": "Mandatory",
+    "group": "Dimension",
+    "description": "The exclusive end bound of a billing period."
+  },
+  {
+    "column_name": "BillingPeriodStart",
+    "type": "timestamp_milliseconds",
+    "nullable": false,
+    "in_scope": true,
+    "level": "Mandatory",
+    "group": "Dimension",
+    "description": "The inclusive start bound of a billing period."
+  },
+  {
+    "column_name": "CapacityReservationId",
+    "type": "string",
+    "nullable": true,
+    "in_scope": false,
+    "level": "Conditional",
+    "group": "Dimension",
+    "description": "The identifier assigned to a capacity reservation by the provider."
+  },
+  {
+    "column_name": "CapacityReservationStatus",
+    "type": "string",
+    "nullable": true,
+    "in_scope": false,
+    "level": "Conditional",
+    "group": "Dimension",
+    "description": "Indicates whether the charge represents either the consumption of a capacity reservation or when a capacity reservation is unused."
+  },
+  {
+    "column_name": "ChargeCategory",
+    "type": "string",
+    "nullable": false,
+    "in_scope": true,
+    "level": "Mandatory",
+    "group": "Dimension",
+    "description": "Represents the highest-level classification of a charge based on the nature of how it is billed."
+  },
+  {
+    "column_name": "ChargeClass",
+    "type": "string",
+    "nullable": true,
+    "in_scope": false,
+    "level": "Mandatory",
+    "group": "Dimension",
+    "description": "Indicates whether the row represents a correction to a previously invoiced billing period."
+  },
+  {
+    "column_name": "ChargeDescription",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Mandatory",
+    "group": "Dimension",
+    "description": "Self-contained summary of the charge's purpose and price."
+  },
+  {
+    "column_name": "ChargeFrequency",
+    "type": "string",
+    "nullable": false,
+    "in_scope": true,
+    "level": "Recommended",
+    "group": "Dimension",
+    "description": "Indicates how often a charge will occur."
+  },
+  {
+    "column_name": "ChargePeriodEnd",
+    "type": "timestamp_milliseconds",
+    "nullable": false,
+    "in_scope": true,
+    "level": "Mandatory",
+    "group": "Dimension",
+    "description": "The exclusive end bound of a charge period."
+  },
+  {
+    "column_name": "ChargePeriodStart",
+    "type": "timestamp_milliseconds",
+    "nullable": false,
+    "in_scope": true,
+    "level": "Mandatory",
+    "group": "Dimension",
+    "description": "The inclusive start bound of a charge period."
+  },
+  {
+    "column_name": "CommitmentDiscountCategory",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Dimension",
+    "description": "Indicates whether the commitment discount identified in the CommitmentDiscountId column is based on usage quantity or cost (aka \"spend\")."
+  },
+  {
+    "column_name": "CommitmentDiscountId",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Dimension",
+    "description": "The identifier assigned to a commitment discount by the provider."
+  },
+  {
+    "column_name": "CommitmentDiscountName",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Dimension",
+    "description": "The display name assigned to a commitment discount."
+  },
+  {
+    "column_name": "CommitmentDiscountQuantity",
+    "type": "double",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Metric",
+    "description": "The amount of a commitment discount purchased or accounted for in commitment discount related rows that is denominated in Commitment Discount Units."
+  },
+  {
+    "column_name": "CommitmentDiscountStatus",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Dimension",
+    "description": "Indicates whether the charge corresponds with the consumption of a commitment discount or the unused portion of the committed amount."
+  },
+  {
+    "column_name": "CommitmentDiscountType",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Dimension",
+    "description": "A provider-assigned identifier for the type of commitment discount applied to the row."
+  },
+  {
+    "column_name": "CommitmentDiscountUnit",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Dimension",
+    "description": "The provider-specified measurement unit indicating how a provider measures the Commitment Discount Quantity of a commitment discount."
+  },
+  {
+    "column_name": "ConsumedQuantity",
+    "type": "double",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Metric",
+    "description": "The volume of a metered SKU associated with a resource or service used, based on the Consumed Unit."
+  },
+  {
+    "column_name": "ConsumedUnit",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Dimension",
+    "description": "Provider-specified measurement unit indicating how a provider measures usage of a metered SKU associated with a resource or service."
+  },
+  {
+    "column_name": "ContractedCost",
+    "type": "double",
+    "nullable": false,
+    "in_scope": true,
+    "level": "Mandatory",
+    "group": "Metric",
+    "description": "Cost calculated by multiplying contracted unit price and the corresponding Pricing Quantity."
+  },
+  {
+    "column_name": "ContractedUnitPrice",
+    "type": "double",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Metric",
+    "description": "The agreed-upon unit price for a single Pricing Unit of the associated SKU, inclusive of negotiated discounts, if present, while excluding negotiated commitment discounts or any other discounts."
+  },
+  {
+    "column_name": "EffectiveCost",
+    "type": "double",
+    "nullable": false,
+    "in_scope": true,
+    "level": "Mandatory",
+    "group": "Metric",
+    "description": "The amortized cost of the charge after applying all reduced rates, discounts, and the applicable portion of relevant, prepaid purchases (one-time or recurring) that covered this charge."
+  },
+  {
+    "column_name": "InvoiceId",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Recommended",
+    "group": "Dimension",
+    "description": "The provider-assigned identifier for an invoice encapsulating some or all charges in the corresponding billing period for a given billing account."
+  },
+  {
+    "column_name": "InvoiceIssuerName",
+    "type": "string",
+    "nullable": false,
+    "in_scope": true,
+    "level": "Mandatory",
+    "group": "Dimension",
+    "description": "The name of the entity responsible for invoicing for the resources or services consumed."
+  },
+  {
+    "column_name": "ListCost",
+    "type": "double",
+    "nullable": false,
+    "in_scope": true,
+    "level": "Mandatory",
+    "group": "Metric",
+    "description": "Cost calculated by multiplying List Unit Price and the corresponding Pricing Quantity."
+  },
+  {
+    "column_name": "ListUnitPrice",
+    "type": "double",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Metric",
+    "description": "The suggested provider-published unit price for a single Pricing Unit of the associated SKU, exclusive of any discounts."
+  },
+  {
+    "column_name": "PricingCategory",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Dimension",
+    "description": "Describes the pricing model used for a charge at the time of use or purchase."
+  },
+  {
+    "column_name": "PricingCurrency",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Dimension",
+    "description": "The national or virtual currency denomination that a resource or service was priced in."
+  },
+  {
+    "column_name": "PricingCurrencyContractedUnitPrice",
+    "type": "double",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Metric",
+    "description": "The agreed-upon unit price for a single Pricing Unit of the associated SKU, inclusive of negotiated discounts, if present, while excluding negotiated commitment discounts or any other discounts, and expressed in Pricing Currency."
+  },
+  {
+    "column_name": "PricingCurrencyEffectiveCost",
+    "type": "double",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Metric",
+    "description": "The cost of the charge after applying all reduced rates, discounts, and the applicable portion of relevant, prepaid purchases (one-time or recurring) that covered this charge, as denominated in Pricing Currency."
+  },
+  {
+    "column_name": "PricingCurrencyListUnitPrice",
+    "type": "double",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Metric",
+    "description": "The suggested provider-published unit price for a single Pricing Unit of the associated SKU, exclusive of any discounts and expressed in Pricing Currency."
+  },
+  {
+    "column_name": "PricingQuantity",
+    "type": "double",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Mandatory",
+    "group": "Metric",
+    "description": "The volume of a given SKU associated with a resource or service used or purchased, based on the Pricing Unit."
+  },
+  {
+    "column_name": "PricingUnit",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Mandatory",
+    "group": "Dimension",
+    "description": "Provider-specified measurement unit for determining unit prices, indicating how the provider rates measured usage and purchase quantities after applying pricing rules like block pricing."
+  },
+  {
+    "column_name": "ProviderName",
+    "type": "string",
+    "nullable": false,
+    "in_scope": true,
+    "level": "Mandatory",
+    "group": "Dimension",
+    "description": "The name of the entity that made the resources or services available for purchase."
+  },
+  {
+    "column_name": "PublisherName",
+    "type": "string",
+    "nullable": false,
+    "in_scope": true,
+    "level": "Mandatory",
+    "group": "Dimension",
+    "description": "The name of the entity that produced the resources or services that were purchased."
+  },
+  {
+    "column_name": "RegionId",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Dimension",
+    "description": "Provider-assigned identifier for an isolated geographic area where a resource is provisioned or a service is provided."
+  },
+  {
+    "column_name": "RegionName",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Dimension",
+    "description": "The name of an isolated geographic area where a resource is provisioned or a service is provided."
+  },
+  {
+    "column_name": "ResourceId",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Dimension",
+    "description": "Identifier assigned to a resource by the provider."
+  },
+  {
+    "column_name": "ResourceName",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Dimension",
+    "description": "Display name assigned to a resource."
+  },
+  {
+    "column_name": "ResourceType",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Dimension",
+    "description": "The kind of resource the charge applies to."
+  },
+  {
+    "column_name": "ServiceCategory",
+    "type": "string",
+    "nullable": false,
+    "in_scope": true,
+    "level": "Mandatory",
+    "group": "Dimension",
+    "description": "Highest-level classification of a service based on the core function of the service."
+  },
+  {
+    "column_name": "ServiceName",
+    "type": "string",
+    "nullable": false,
+    "in_scope": true,
+    "level": "Mandatory",
+    "group": "Dimension",
+    "description": "An offering that can be purchased from a provider (e.g., cloud virtual machine, SaaS database, professional services from a systems integrator)."
+  },
+  {
+    "column_name": "ServiceSubcategory",
+    "type": "string",
+    "nullable": false,
+    "in_scope": true,
+    "level": "Recommended",
+    "group": "Dimension",
+    "description": "Secondary classification of the Service Category for a service based on its core function."
+  },
+  {
+    "column_name": "SkuId",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Dimension",
+    "description": "Provider-specified unique identifier that represents a specific SKU (e.g., a quantifiable good or service offering)."
+  },
+  {
+    "column_name": "SkuMeter",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Dimension",
+    "description": "Describes the functionality being metered or measured by a particular SKU in a charge."
+  },
+  {
+    "column_name": "SkuPriceId",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Dimension",
+    "description": "A provider-specified unique identifier that represents a specific SKU Price associated with a resource or service used or purchased."
+  },
+  {
+    "column_name": "SkuPriceDetails",
+    "type": "map <string, string>",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Dimension",
+    "description": "A set of properties of a SKU Price ID which are meaningful and common to all instances of that SKU Price ID."
+  },
+  {
+    "column_name": "SubAccountId",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Dimension",
+    "description": "An ID assigned to a grouping of resources or services, often used to manage access and/or cost."
+  },
+  {
+    "column_name": "SubAccountName",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Dimension",
+    "description": "A name assigned to a grouping of resources or services, often used to manage access and/or cost."
+  },
+  {
+    "column_name": "SubAccountType",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Dimension",
+    "description": "A provider-assigned name to identify the type of sub account."
+  },
+  {
+    "column_name": "Tags",
+    "type": "map <string, string>",
+    "nullable": true,
+    "in_scope": true,
+    "level": "Conditional",
+    "group": "Dimension",
+    "description": "The set of tags assigned to tag sources that account for potential provider-defined or user-defined tag evaluations."
+  },
+  {
+    "column_name": "x_Discounts",
+    "type": "map <string, double>",
+    "nullable": true,
+    "in_scope": true,
+    "group": "AWS",
+    "description": "A map column containing key-value pairs of any specific discounts that apply to this line item."
+  },
+  {
+    "column_name": "x_Operation",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "group": "AWS",
+    "description": "The specific AWS operation covered by this line item. This describes the specific usage of the line item. For example, a value of RunInstances indicates the operation of an Amazon EC2 instance."
+  },
+  {
+    "column_name": "x_ServiceCode",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "group": "AWS",
+    "description": "The code of the product measured. For example, Amazon EC2 is the product code for Amazon Elastic Compute Cloud."
+  }
+]

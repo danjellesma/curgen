@@ -1,6 +1,6 @@
 """Opt-in conformance gate using the upstream ``focus-validator`` package.
 
-The pinned validator supports FOCUS 1.4 only by downloading the rule set from
+The pinned validator bundles the FOCUS 1.2 rule set but downloads the 1.4 one from
 GitHub, and a run takes tens of seconds, so this module stays out of
 ``make test`` and ``make ci`` unless ``CURGEN_RUN_FOCUS_VALIDATOR=1`` is set::
 
@@ -11,8 +11,8 @@ pins DuckDB and Polars below the versions CURGen uses, so it runs through an
 isolated ``uvx`` environment instead. ``scripts/run_focus_validator.py`` is
 the entry point inside that environment.
 
-The only failures the gate tolerates are ``KNOWN_VALIDATOR_QUIRKS`` -- four 1.4
-rules that are validator bugs, not output problems (see the constant below).
+The only failures the gate tolerates are ``KNOWN_VALIDATOR_QUIRKS``: rules of each
+version that are validator bugs, not output problems (see the constants below).
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ VALIDATOR_SPEC = "focus-validator==2.2.1"
 # the published 65-column FOCUS v1.4 Cost and Usage list. The last two are the
 # rule set's inverted SkuPriceId conditions; the current fixture does not trip
 # them, but another could. Every other rule must pass.
-KNOWN_VALIDATOR_QUIRKS: frozenset[str] = frozenset(
+KNOWN_1_4_QUIRKS: frozenset[str] = frozenset(
     {
         "CAU-CostAndUsage-D-021-M",
         "CAU-CostAndUsage-D-038-M",
@@ -57,6 +57,14 @@ KNOWN_VALIDATOR_QUIRKS: frozenset[str] = frozenset(
         "CAU-PricingCurrencyContractedUnitPrice-C-012-C",
     }
 )
+
+# The 1.2 rule set omits the condition of the InvoiceId rule, and takes a charge for
+# a third-party one whenever ProviderName and InvoiceIssuerName are spelled
+# differently, which fails BilledCost-C-005-C and so its parent.
+KNOWN_1_2_QUIRKS: frozenset[str] = frozenset(
+    {"InvoiceId-C-004-C", "BilledCost-C-005-C", "BilledCost-C-000-M"}
+)
+KNOWN_VALIDATOR_QUIRKS = {"1.2": KNOWN_1_2_QUIRKS, "1.4": KNOWN_1_4_QUIRKS}
 
 # The console outputter prefixes result lines with emoji. Match the documented
 # failure format and keep the full hierarchical rule ID (parent and leaf rules
@@ -100,13 +108,19 @@ def _failure_message(summary: str, rule_ids: frozenset[str], output: str) -> str
     return f"{summary}\n{listed}\n\nValidator output (last {OUTPUT_TAIL_LINES} lines):\n{_tail(output)}"
 
 
+@pytest.fixture(scope="module", params=sorted(KNOWN_VALIDATOR_QUIRKS))
+def version(request: pytest.FixtureRequest) -> str:
+    """The FOCUS version to validate: those the pinned validator has rules for."""
+    return str(request.param)
+
+
 @pytest.fixture(scope="module")
-def focus_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
+def focus_path(version: str, tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Run the golden scenario once and return its first FOCUS partition file."""
     output_dir = tmp_path_factory.mktemp("focus-validator")
-    # The upstream validator pins the 1.4 rule set, so validate the 1.4 file
-    # even though the default output version is 1.5.
-    run_dir = run_focus_scenario(FULL_LIFECYCLE_SCENARIO, output_dir, "--focus-version", "1.4")
+    # The upstream validator has no 1.5 rule set, so the default version is not
+    # validated here.
+    run_dir = run_focus_scenario(FULL_LIFECYCLE_SCENARIO, output_dir, "--focus-version", version)
     files = focus_parquet_files(run_dir)
     # The full-lifecycle fixture is one calendar month, so there is exactly one
     # partition; validating it validates the whole FOCUS output.
@@ -115,7 +129,9 @@ def focus_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture(scope="module")
-def validator_run(focus_path: Path, tmp_path_factory: pytest.TempPathFactory) -> ValidatorRun:
+def validator_run(
+    version: str, focus_path: Path, tmp_path_factory: pytest.TempPathFactory
+) -> ValidatorRun:
     """Validate the fixture once in an isolated environment and parse its results.
 
     ``focus-validator==2.2.1`` declares ``numpy<2`` but leaves pyarrow unpinned,
@@ -126,8 +142,8 @@ def validator_run(focus_path: Path, tmp_path_factory: pytest.TempPathFactory) ->
         The failing rule IDs, the number of passing rules and the full output.
 
     Raises:
-        pytest.skip.Exception: When ``uvx`` is missing or the FOCUS 1.4 rule
-            set cannot be downloaded.
+        pytest.skip.Exception: When ``uvx`` is missing or the rule set
+            cannot be downloaded.
     """
     uvx = shutil.which("uvx")
     if uvx is None:
@@ -143,6 +159,8 @@ def validator_run(focus_path: Path, tmp_path_factory: pytest.TempPathFactory) ->
         str(overrides),
         "python",
         str(VALIDATOR_SCRIPT),
+        "--validate-version",
+        version,
         str(focus_path),
     ]
     completed = subprocess.run(
@@ -157,7 +175,7 @@ def validator_run(focus_path: Path, tmp_path_factory: pytest.TempPathFactory) ->
         tail = _tail(output)
         if any(marker in output for marker in DOWNLOAD_FAILURE_MARKERS):
             pytest.skip(
-                "focus-validator could not load the FOCUS 1.4 rule set "
+                f"focus-validator could not load the FOCUS {version} rule set "
                 f"(network unavailable? rc={completed.returncode}). Output tail:\n{tail}"
             )
         pytest.fail(f"focus-validator produced no results (rc={completed.returncode}):\n{tail}")
@@ -167,14 +185,14 @@ def validator_run(focus_path: Path, tmp_path_factory: pytest.TempPathFactory) ->
     return ValidatorRun(failing=failing, passed=passed, output=output)
 
 
-def test_only_known_failures(validator_run: ValidatorRun) -> None:
+def test_only_known_failures(version: str, validator_run: ValidatorRun) -> None:
     """No failing rule may fall outside the known validator quirks."""
     assert validator_run.passed > 0, (
         "focus-validator reported no passing rules, so an empty or failed run could "
         f"masquerade as success.\n\nValidator output (last {OUTPUT_TAIL_LINES} lines):\n"
         f"{_tail(validator_run.output)}"
     )
-    unexpected = validator_run.failing - KNOWN_VALIDATOR_QUIRKS
+    unexpected = validator_run.failing - KNOWN_VALIDATOR_QUIRKS[version]
     assert not unexpected, _failure_message(
         "focus-validator reported failures outside the known validator quirks:",
         unexpected,

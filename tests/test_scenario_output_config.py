@@ -47,7 +47,7 @@ def test_focus_versions_are_deduplicated_and_ordered() -> None:
 
 @pytest.mark.parametrize(
     ("versions", "message"),
-    [(["1.3"], "supported: 1.4, 1.5"), ([], "at least one FOCUS version")],
+    [(["1.3"], "supported: 1.2, 1.4, 1.5"), ([], "at least one FOCUS version")],
 )
 def test_bad_focus_versions_are_rejected(versions: list[str], message: str) -> None:
     with pytest.raises(ValidationError, match=message):

@@ -1,11 +1,10 @@
 """FOCUS renderer observer.
 
 Renders the billing-interval ledger into FOCUS-shaped Parquet for one or more
-supported spec versions (v1.4 and v1.5), using the pinned schemas built from
-``schemas/focus_v1_4_columns.json`` and ``schemas/focus_v1_5_columns.json``.
-Every requested version is projected from the same expanded ledger, so asking
-for more versions adds files, never different numbers. FOCUS
-(FinOps Open Cost and Usage Specification) is a
+supported spec versions (v1.2, v1.4 and v1.5), using the pinned schemas built
+from ``schemas/focus_v1_*_columns.json``. Every requested version is projected
+from the same expanded ledger, so asking for more versions adds files, never
+different numbers. FOCUS (FinOps Open Cost and Usage Specification) is a
 vendor-neutral spec, not a reshuffling of CUR: this renderer must never
 read ``usage_type`` or ``operation`` — those are AWS/CUR vocabulary. It gets
 its per-interval data from :func:`curgen.expansion.get_interval_focus_metadata`,
@@ -63,6 +62,12 @@ module consumes only its vendor-neutral output, the
 :class:`~curgen.commitments.records.AllocatedUsageRow` values the allocator
 returns.
 
+v1.2 is the one version written as AWS's own export table rather than the plain
+specification, and the one exception to the vocabulary rule: its ``x_Operation``
+and ``x_ServiceCode`` columns hold AWS values, which the renderer carries in
+internal columns no other version selects. :mod:`curgen.focus_aws` owns that
+table.
+
 Like :class:`~curgen.observers.cur2.CUR2Observer`, this observer is
 ledger-driven: no per-event work, all rendering happens in :meth:`finalize`
 from the director's closed, billable intervals. Output follows the same
@@ -105,6 +110,7 @@ from curgen.billing_periods import (
 )
 from curgen.commitments.adapter import (
     IntervalLineItem,
+    aws_operation,
     build_interval_line_items,
     build_window_usage_rows,
     resolve_ri_on_demand_rates,
@@ -137,6 +143,14 @@ from curgen.exact_sum import exact_sum
 from curgen.expansion import (
     get_interval_focus_metadata,
     get_interval_line_items,
+)
+from curgen.focus_aws import (
+    AWS_FOCUS_VERSION,
+    CARRIER_FIELDS,
+    DISCOUNT_AMOUNT,
+    OPERATION,
+    SERVICE_CODE,
+    to_aws_table,
 )
 from curgen.focus_files import FOCUS_DIRNAME, focus_filename, manifest_filename
 from curgen.focus_metadata import (
@@ -178,6 +192,7 @@ from curgen.support import (
     resolve_support,
 )
 from curgen.usage_tiers import apply_usage_tiers
+from curgen.usage_types import reservation_operation
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -195,6 +210,8 @@ _FOCUS_README_FILENAME = "README.md"
 #: projected from this one table, so it has to be the version with every column:
 #: ``AllocatedServiceName`` only exists from v1.5.
 _RENDER_BASE_VERSION = SUPPORTED_FOCUS_VERSIONS[-1]
+#: Versions whose ``SkuPriceDetails`` may carry the FOCUS AI model properties.
+_AI_MODEL_VERSIONS = frozenset({"1.5"})
 _DEFAULT_CURRENCY = "USD"
 _DEFAULT_CHARGE_CATEGORY = "Usage"
 _DEFAULT_CHARGE_FREQUENCY = "Usage-Based"
@@ -262,6 +279,7 @@ _MARKETPLACE_SERVICE_CATEGORY = "Other"
 _MARKETPLACE_SERVICE_SUBCATEGORY = "Other (Other)"
 #: AWS Support plan fees are monthly charges billed in `Months`.
 _METER_SUPPORT = "Support"
+_SUPPORT_OPERATION = "Support"
 _SUPPORT_PRICING_UNIT = "Months"
 
 #: Service key a savings plan's own charges are discounted under.
@@ -328,6 +346,8 @@ _ADDITIVE_COLUMNS: frozenset[str] = frozenset(
         "PricingQuantity",
     }
 )
+#: The internal columns that are sums too.
+_ADDITIVE_CARRIERS: frozenset[str] = frozenset({DISCOUNT_AMOUNT})
 
 #: The longest charge period a daily rollup merges. A one-hour row is exactly
 #: what the hourly renderer emits for usage, unused commitment and hourly
@@ -509,6 +529,7 @@ _INTERVAL_USAGE_DTYPE: dict[str, Any] = {
     "pricing_quantity": pl.String,
     "pricing_rate": pl.String,
     "list_pricing_rate": pl.String,
+    "x_operation": pl.String,
     "interval_idx": pl.Int64,
     "is_spot": pl.Boolean,
 }
@@ -568,6 +589,8 @@ class _IntervalUsage:
         list_pricing_rate: Exact decimal string of
             ``list_rate * pricing_block`` when the line item prices in blocks;
             empty when the list pricing rate equals ``list_rate``.
+        x_operation: The AWS operation behind the line item. It only ever reaches
+            the ``x_Operation`` column of the AWS-shaped FOCUS 1.2 table.
         interval_idx: Position of the source interval in the finalize-time
             ``intervals`` list, threaded through the Polars expansion so each
             hourly row can be traced back to the interval's tags (see
@@ -602,6 +625,7 @@ class _IntervalUsage:
     pricing_quantity: str
     pricing_rate: str
     list_pricing_rate: str
+    x_operation: str
     interval_idx: int
     availability_zone_pin: str | None = None
     is_spot: bool = False
@@ -811,8 +835,9 @@ def _interval_usage_items(
     this only ever reads a :class:`~curgen.pricing.LineItem`'s ``meter``,
     ``unit``, ``quantity``, ``rate``, ``pricing_block``, ``focus_properties``
     and vendor-neutral ``product_attributes`` -- never its
-    ``usage_type``/``operation``, which are AWS/CUR vocabulary that must not
-    leak into FOCUS output.
+    ``usage_type``, which is AWS/CUR vocabulary that must not leak into FOCUS
+    output. Its operation is carried separately, for the ``x_Operation`` column
+    of AWS's FOCUS 1.2 table alone.
 
     Args:
         interval: The closed billing interval to resolve.
@@ -876,6 +901,7 @@ def _interval_usage_items(
                 pricing_quantity=pricing_quantity,
                 pricing_rate=pricing_rate,
                 list_pricing_rate=list_pricing_rate,
+                x_operation=aws_operation(item),
                 interval_idx=interval_idx,
                 availability_zone_pin=interval.availability_zone,
                 is_spot=(
@@ -972,6 +998,7 @@ def _apply_discount(values: dict[str, Any], fraction: Decimal) -> None:
         fraction: The discount as a fraction of the public amount, ``0 < f < 1``.
     """
     factor = 1 - fraction
+    gross = values.get("BilledCost")
     for column in _DISCOUNTED_COST_COLUMNS:
         value = values.get(column)
         if value is not None:
@@ -980,6 +1007,8 @@ def _apply_discount(values: dict[str, Any], fraction: Decimal) -> None:
         value = values.get(column)
         if value is not None:
             values[column] = _quantize(value * factor)
+    if gross:
+        values[DISCOUNT_AMOUNT] = values["BilledCost"] - gross
 
 
 def _discounted(
@@ -1008,6 +1037,11 @@ def _discounted(
     if fraction > _ZERO_COST:
         _apply_discount(values, fraction)
     return values
+
+
+def _render_schema() -> pa.Schema:
+    """Return the schema of every rendered table: the base version plus carriers."""
+    return pa.schema([*focus_schema(_RENDER_BASE_VERSION), *CARRIER_FIELDS])
 
 
 def _build_focus_table(
@@ -1056,8 +1090,8 @@ def _build_focus_table(
             none -- in which case the chunk renders exactly as it always has.
 
     Returns:
-        A pyarrow table with exactly the render base version's pinned schema;
-        columns this renderer does not populate are null.
+        A pyarrow table with the schema of :func:`_render_schema`; columns this
+        renderer does not populate are null.
     """
     n = hourly.height
     hourly_costs = hourly["hourly_cost"].to_list()
@@ -1206,6 +1240,8 @@ def _build_focus_table(
             else None
             for idx in interval_idxs
         ],
+        OPERATION: [str(v) or None for v in hourly["x_operation"].to_list()],
+        SERVICE_CODE: [str(v) for v in hourly["product_code"].to_list()],
     }
 
     # A scenario-level discount is reduced pricing inside the charge: the billed,
@@ -1225,8 +1261,11 @@ def _build_focus_table(
             for column, values in discounted.items():
                 values[index] = _quantize(data[column][index] * factor)
         data.update(discounted)
+        data[DISCOUNT_AMOUNT] = [
+            (net - gross) or None for net, gross in zip(data["BilledCost"], costs, strict=True)
+        ]
 
-    schema = focus_schema(_RENDER_BASE_VERSION)
+    schema = _render_schema()
     for field in schema:
         if field.name not in data:
             data[field.name] = pa.nulls(n, type=field.type)
@@ -1360,11 +1399,14 @@ def _strip_ai_model_properties(table: pa.Table) -> pa.Table:
     return table.set_column(index, field, pa.chunked_array(new_chunks, type=column.type))
 
 
-def _project_focus_table(table: pa.Table, version: str) -> pa.Table:
+def _project_focus_table(
+    table: pa.Table, version: str, *, discount_key: str | None = None
+) -> pa.Table:
     """Project a rendered FOCUS table into one spec version's pinned schema.
 
     The table is built with the newest version's columns, so a version projection
-    selects that version's columns in pinned order. FOCUS 1.4 therefore drops the
+    selects that version's columns in pinned order. FOCUS 1.2 is AWS's own table
+    and is converted by :mod:`curgen.focus_aws`. FOCUS 1.4 drops the
     four Conditional columns v1.5 adds, ``AllocatedServiceName`` among them. FOCUS 1.4
     also strips the v1.5 AI model billing properties out of ``SkuPriceDetails``
     because it does not define them.
@@ -1373,13 +1415,16 @@ def _project_focus_table(table: pa.Table, version: str) -> pa.Table:
         table: A table built with the render base version's schema.
         version: FOCUS spec version, one of
             :data:`curgen.schemas.SUPPORTED_FOCUS_VERSIONS`.
+        discount_key: The ``x_Discounts`` key of the run's discount, if any.
 
     Returns:
         A table with exactly ``version``'s pinned schema and the same row count
         and values for the columns both schemas share.
     """
-    if version == "1.4":
+    if version not in _AI_MODEL_VERSIONS:
         table = _strip_ai_model_properties(table)
+    if version == AWS_FOCUS_VERSION:
+        return to_aws_table(table, discount_key=discount_key)
     schema = focus_schema(version)
     if table.schema.names == schema.names:
         return table
@@ -1391,6 +1436,65 @@ def _project_focus_table(table: pa.Table, version: str) -> pa.Table:
         for field in schema
     ]
     return pa.Table.from_arrays(arrays, schema=schema)
+
+
+@dataclass(frozen=True)
+class _RenderedTable:
+    """A rendered table and the FOCUS versions whose files its rows belong in.
+
+    Most tables feed every version. Two cases need a table per kind of version,
+    because AWS's FOCUS 1.2 table differs in its rows and not just its columns:
+    split host charges, which only the later versions can express, and a daily
+    rollup, whose groups must not depend on columns a version does not have.
+    """
+
+    table: pa.Table
+    versions: tuple[str, ...]
+
+    @property
+    def numbered_rows(self) -> int:
+        """Rows that take an ``InvoiceDetailId``, a column FOCUS 1.2 lacks."""
+        return self.table.num_rows if set(self.versions) - {AWS_FOCUS_VERSION} else 0
+
+
+def _rendered_tables(
+    table: pa.Table,
+    versions: tuple[str, ...],
+    *,
+    daily: bool,
+    allocator: FocusSplitAllocator | None = None,
+) -> Iterator[_RenderedTable]:
+    """Roll up and split one window's rows as each requested version needs.
+
+    Args:
+        table: Hourly rows with the schema of :func:`_render_schema`. Day-aligned
+            when ``daily``.
+        versions: The FOCUS versions the run writes.
+        daily: Whether to roll the rows up to one row per UTC day.
+        allocator: The run's split cost allocator, or ``None``.
+
+    Yields:
+        One table for every version when they can share it, else the tables of the
+        specification versions followed by that of AWS's FOCUS 1.2.
+    """
+    if not daily and allocator is None:
+        yield _RenderedTable(table, versions)
+        return
+    spec_versions = tuple(v for v in versions if v != AWS_FOCUS_VERSION)
+    if spec_versions:
+        # Without the carriers, so asking for 1.2 as well cannot change the
+        # groups, order or values of another version's rows.
+        plain = table.select(focus_schema(_RENDER_BASE_VERSION).names)
+        if daily:
+            tables = _roll_up_daily(plain, allocator)
+        else:
+            assert allocator is not None
+            tables = allocator.expand(plain)
+        for part in tables:
+            yield _RenderedTable(part, spec_versions)
+    if AWS_FOCUS_VERSION in versions:
+        for part in _roll_up_daily(table) if daily else (table,):
+            yield _RenderedTable(part, (AWS_FOCUS_VERSION,))
 
 
 def _concat_tables(tables: Iterable[pa.Table]) -> pa.Table | None:
@@ -1430,8 +1534,8 @@ def _roll_up_daily(
     running on them stay in a row of their own, as they do at hourly granularity.
 
     Args:
-        table: One day-aligned window's rows, built with the render base
-            version's pinned schema.
+        table: One day-aligned window's rows, with the render base version's
+            pinned schema, with or without the carrier columns.
         allocator: The run's split cost allocator, or ``None``.
 
     Yields:
@@ -1445,10 +1549,11 @@ def _roll_up_daily(
     schema = table.schema
     frame = pl.from_arrow(table)
     assert isinstance(frame, pl.DataFrame)
+    additive = sorted((_ADDITIVE_COLUMNS | _ADDITIVE_CARRIERS).intersection(schema.names))
     grouped = [
         name
         for name in schema.names
-        if name not in _ADDITIVE_COLUMNS
+        if name not in additive
         and name not in ("ChargePeriodStart", "ChargePeriodEnd", "InvoiceDetailId")
     ]
     rollable = (pl.col("ChargeFrequency") != _FREQUENCY_ONE_TIME) & (
@@ -1485,7 +1590,7 @@ def _roll_up_daily(
             # as ``ConsumedQuantity`` to stay null where hourly rows left it null.
             *(
                 pl.when(pl.col(name).count() > 0).then(pl.col(name).sum()).alias(name)
-                for name in sorted(_ADDITIVE_COLUMNS)
+                for name in additive
             ),
             InvoiceDetailId=pl.col("InvoiceDetailId").min(),
             ChargePeriodStart=pl.col("ChargePeriodStart").min(),
@@ -1551,19 +1656,16 @@ def _with_allocated_hours(
     )
 
 
-def _split_tables(tables: Iterable[pa.Table], allocator: FocusSplitAllocator) -> Iterator[pa.Table]:
-    """Split the host charges of a stream of hourly tables."""
-    for table in tables:
-        yield from allocator.expand(table)
-
-
-def _renumber_invoice_details(tables: Iterable[pa.Table], invoice_id: str) -> Iterator[pa.Table]:
+def _renumber_invoice_details(
+    tables: Iterable[_RenderedTable], invoice_id: str
+) -> Iterator[_RenderedTable]:
     """Renumber ``InvoiceDetailId`` across a period's rolled tables.
 
     A rollup merges and reorders rows, so the IDs the hourly builder assigned
     no longer describe the file. This assigns ``<invoice_id>-00000001`` upward
     in the order the tables are yielded, which is deterministic because every
-    table was built from a total sort order.
+    table was built from a total sort order. Tables for FOCUS 1.2 alone, which has
+    no such column, pass through without using up numbers.
 
     Args:
         tables: The period's rolled tables, in row order.
@@ -1573,8 +1675,9 @@ def _renumber_invoice_details(tables: Iterable[pa.Table], invoice_id: str) -> It
         The same tables with the column replaced.
     """
     offset = 0
-    for table in tables:
-        count = table.num_rows
+    for rendered in tables:
+        table = rendered.table
+        count = rendered.numbered_rows
         if count:
             index = table.schema.get_field_index("InvoiceDetailId")
             field = table.schema.field(index)
@@ -1587,7 +1690,7 @@ def _renumber_invoice_details(tables: Iterable[pa.Table], invoice_id: str) -> It
             )
             table = table.set_column(index, field, detail_ids)
             offset += count
-        yield table
+        yield _RenderedTable(table, rendered.versions)
 
 
 def _iter_hourly_period_windows(
@@ -1602,7 +1705,12 @@ def _iter_hourly_period_windows(
 
 
 def _write_period_tables(
-    focus_dir: Path, partition: str, tables: Iterable[pa.Table], versions: Sequence[str]
+    focus_dir: Path,
+    partition: str,
+    tables: Iterable[_RenderedTable],
+    versions: Sequence[str],
+    *,
+    discount_key: str | None = None,
 ) -> dict[str, tuple[Path, int]]:
     """Write one period's chunks to every requested version, once through ``tables``.
 
@@ -1611,6 +1719,7 @@ def _write_period_tables(
         partition: The billing period partition name (``BILLING_PERIOD=YYYY-MM``).
         tables: Rendered chunks in row order. Consumed exactly once.
         versions: FOCUS spec versions to write.
+        discount_key: The ``x_Discounts`` key of the run's discount, if any.
 
     Returns:
         Version to ``(data path, row count)`` for the files written.
@@ -1623,7 +1732,13 @@ def _write_period_tables(
         for version in versions
     }
     projected = (
-        {version: _project_focus_table(table, version) for version in versions} for table in tables
+        {
+            version: _project_focus_table(rendered.table, version, discount_key=discount_key)
+            if version in rendered.versions
+            else targets[version].schema.empty_table()
+            for version in versions
+        }
+        for rendered in tables
     )
     write_batches_many(projected, targets, mkdir=True)
 
@@ -1723,6 +1838,26 @@ no task ran. The pods and tasks are synthesized, not simulated. The method behin
 `AllocatedMethodId` is documented in CURGen's output format specification.
 """
 
+_FOCUS_AWS_README = """
+## FOCUS 1.2 is AWS's export table
+
+The v1.2 files follow the published schema of `FOCUS_1_2_AWS`, the table AWS Data
+Exports writes, instead of the plain specification:
+
+- Three AWS columns are added. `x_ServiceCode` and `x_Operation` hold the product
+  code and operation CUR 2.0 reports, and `x_Discounts` holds what a negotiated
+  discount took off the charge, as a negative amount.
+- Costs, prices and quantities are doubles. `Tags`, `SkuPriceDetails` and
+  `x_Discounts` are maps.
+- `ProviderName` and `PublisherName` take the place of `ServiceProviderName` and
+  `HostProviderName`. `ProviderName` is always `AWS`; on an AWS Marketplace charge
+  `PublisherName` is the seller.
+- Container host charges are never split, whatever the scenario asks for.
+
+AWS does not document every value it writes. CURGen's output format specification
+lists the ones that are assumptions.
+"""
+
 #: What the caveats above say is out of scope, corrected for a run that splits host
 #: charges. Applied after the adjustment rewrites, which shorten the same list.
 _SPLIT_CAVEAT_REWRITES: tuple[tuple[str, str], ...] = (
@@ -1774,7 +1909,7 @@ def write_focus_thinness_readme(
     container host charges. A run that declares an AWS Support plan gets a
     section describing its monthly fee row. The caveat names every
     spec version written, so a reader knows what the neighbouring Parquet files
-    contain.
+    contain, and explains how FOCUS 1.2 differs when it is one of them.
 
     Args:
         output_dir: The FOCUS output directory (``<run>/focus``).
@@ -1794,7 +1929,8 @@ def write_focus_thinness_readme(
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / _FOCUS_README_FILENAME
-    versions_text = " and ".join(f"v{version}" for version in versions)
+    names = [f"v{version}" for version in versions]
+    versions_text = " and ".join([", ".join(names[:-1]), names[-1]] if names[1:] else names)
     if has_discount:
         template = _FOCUS_COMMITMENT_DISCOUNT_README if has_commitments else _FOCUS_DISCOUNT_README
     else:
@@ -1817,6 +1953,8 @@ def write_focus_thinness_readme(
         for stale, current in _SPLIT_CAVEAT_REWRITES:
             text = text.replace(stale, current)
         text += _FOCUS_SPLIT_README
+    if AWS_FOCUS_VERSION in versions:
+        text += _FOCUS_AWS_README
     path.write_text(text, encoding="utf-8")
     return path
 
@@ -2007,6 +2145,18 @@ def _usage_discount_service(row: AllocatedUsageRow, context: _CommitmentRenderCo
         return row.service
     commitment = context.commitments_by_id[row.commitment_id or ""]
     return _commitment_discount_service(commitment)
+
+
+def _reservation_operation(commitment: ReservedInstanceCommitment) -> str | None:
+    """Return the AWS operation of the usage a reservation covers, if known."""
+    return (
+        reservation_operation(
+            commitment.service,
+            commitment.operating_system or "Linux",
+            commitment.engine or "",
+        )
+        or None
+    )
 
 
 def _commitment_type(commitment: Commitment) -> str:
@@ -2229,6 +2379,8 @@ def _usage_row_values(
             accounts=accounts,
         ),
         **sku,
+        SERVICE_CODE: row.product_code,
+        OPERATION: aws_operation(row) or None,
         "ChargeCategory": _CHARGE_CATEGORY_USAGE,
         "ChargeDescription": charge_description(
             service_name=service.name,
@@ -2314,6 +2466,8 @@ def _unused_ri_row_values(
             accounts=accounts,
         ),
         **_sku_columns(identity, region=region, unit=_UNIT_NORMALIZED, rate=_ZERO_COST),
+        SERVICE_CODE: product_code_for_service(commitment.service),
+        OPERATION: _reservation_operation(commitment),
         "ChargeCategory": _CHARGE_CATEGORY_USAGE,
         "ChargeDescription": charge_description(
             service_name=service.name,
@@ -2384,6 +2538,7 @@ def _unused_sp_row_values(
             accounts=accounts,
         ),
         **_sku_columns(identity, region=region, unit=_UNIT_SPEND, rate=_ZERO_COST),
+        SERVICE_CODE: fee.product_code,
         "ChargeCategory": _CHARGE_CATEGORY_USAGE,
         "ChargeDescription": charge_description(
             service_name=service.name,
@@ -2423,6 +2578,7 @@ def _purchase_row_values(
     charge_frequency: str,
     quantity: Decimal,
     accounts: Mapping[str, ResolvedAccount],
+    x_operation: str | None = None,
 ) -> dict[str, Any]:
     """Render one commitment cash fee as a FOCUS "Purchase" row.
 
@@ -2440,6 +2596,8 @@ def _purchase_row_values(
         quantity: ``PricingQuantity``/``CommitmentDiscountQuantity``: the
             commitment quantity paid for (or per charge period, when recurring).
         accounts: Resolved scenario accounts.
+        x_operation: The covered usage's AWS operation, for a reservation's
+            monthly fee. AWS leaves it blank on every other commitment fee.
 
     Returns:
         The row's FOCUS column values.
@@ -2465,6 +2623,8 @@ def _purchase_row_values(
             accounts=accounts,
         ),
         **_sku_columns(identity, region=region, unit=unit, rate=_ZERO_COST),
+        SERVICE_CODE: fee.product_code,
+        OPERATION: x_operation,
         "ChargeCategory": _CHARGE_CATEGORY_PURCHASE,
         "ChargeDescription": charge_description(
             service_name=service.name,
@@ -2633,6 +2793,7 @@ def _monthly_ri_purchase_rows(
     *,
     context: _CommitmentRenderContext,
     accounts: Mapping[str, ResolvedAccount],
+    observed_operations: Mapping[str, str],
 ) -> list[dict[str, Any]]:
     """Render a billing period's monthly reservation fees as ``Purchase``/``Recurring`` rows.
 
@@ -2641,6 +2802,16 @@ def _monthly_ri_purchase_rows(
     emits and the smallest representation. Only reservations with cash due are
     emitted; an All Upfront reservation's ``RIFee`` carries no recurring fee, and
     its cash already left on the one-time ``Fee`` row.
+
+    Args:
+        fee_rows: The period's ``RIFee`` rows.
+        context: Per-run commitment rendering state.
+        accounts: Resolved scenario accounts.
+        observed_operations: Commitment ARN to the AWS operation of the usage it
+            covered this period, which CUR 2.0 puts on the fee row too.
+
+    Returns:
+        The FOCUS column dicts, one per fee with cash due.
     """
     rows: list[dict[str, Any]] = []
     for fee in fee_rows:
@@ -2656,6 +2827,8 @@ def _monthly_ri_purchase_rows(
                     charge_frequency=_FREQUENCY_RECURRING,
                     quantity=fee.ri_total_reserved_normalized_units or _ZERO_COST,
                     accounts=accounts,
+                    x_operation=observed_operations.get(fee.commitment_arn)
+                    or _reservation_operation(commitment),
                 ),
                 context.discount,
                 service=_commitment_discount_service(commitment),
@@ -2714,6 +2887,8 @@ def _marketplace_row_values(
         **_sku_columns(identity, region=subscription.region, unit=unit, rate=amount),
         "HostProviderName": None,
         "ServiceProviderName": subscription.seller,
+        SERVICE_CODE: subscription.product_code,
+        OPERATION: aws_operation(subscription) or None,
         "ChargeCategory": _CHARGE_CATEGORY_USAGE if hourly else _CHARGE_CATEGORY_PURCHASE,
         "ChargeDescription": charge_description(
             service_name=service.name,
@@ -2788,6 +2963,7 @@ def _adjustment_row_values(
             tags=None,
             accounts=accounts,
         ),
+        SERVICE_CODE: record.product_code,
         "ChargeCategory": _ADJUSTMENT_CHARGE_CATEGORY[record.category],
         "ChargeDescription": record.description,
         "ChargeFrequency": _FREQUENCY_ONE_TIME,
@@ -2863,6 +3039,8 @@ def _support_row_values(
             accounts=accounts,
         ),
         **_sku_columns(identity, region=None, unit=unit, rate=amount),
+        SERVICE_CODE: policy.product_code,
+        OPERATION: _SUPPORT_OPERATION,
         "ChargeCategory": _DEFAULT_CHARGE_CATEGORY,
         "ChargeDescription": policy.line_item_description,
         "ChargeFrequency": _FREQUENCY_USAGE_BASED,
@@ -3201,9 +3379,9 @@ def _build_commitment_focus_table(
             ``InvoiceDetailId`` keeps counting across blocks.
 
     Returns:
-        A pyarrow table with exactly the render base version's pinned schema.
+        A pyarrow table with the schema of :func:`_render_schema`.
     """
-    schema = focus_schema(_RENDER_BASE_VERSION)
+    schema = _render_schema()
     n = len(rows)
     period_start = _ensure_utc(billing_period[0])
     period_end = _ensure_utc(billing_period[1])
@@ -3479,7 +3657,7 @@ class FocusObserver(Observer):
         if self.commitment_ledger.is_empty:
             for period in self._billing_periods:
                 if self.granularity == "daily":
-                    tables: Iterable[pa.Table] = self._daily_usage_tables(
+                    tables: Iterable[_RenderedTable] = self._daily_usage_tables(
                         period,
                         anchored,
                         width,
@@ -3502,7 +3680,7 @@ class FocusObserver(Observer):
                         windows = self._accumulating_windows(
                             windows, accumulator, period, support_costs=support_costs
                         )
-                    tables = _iter_focus_tables(
+                    rendered = _iter_focus_tables(
                         rechunk(windows, _RENDER_CHUNK_ROWS),
                         tags_by_interval=tags_by_interval,
                         accounts=self._accounts,
@@ -3513,8 +3691,7 @@ class FocusObserver(Observer):
                         discount=self._discount,
                         jobs=self._jobs,
                     )
-                    if allocator is not None:
-                        tables = _split_tables(tables, allocator)
+                    tables = self._hourly_usage_tables(rendered, allocator)
                 self._write_period(
                     period,
                     self._period_tables(
@@ -3588,10 +3765,11 @@ class FocusObserver(Observer):
             anchored: Those intervals' line items that bill at least one hour.
 
         Returns:
-            The allocator, or ``None`` when ``output.split_cost_allocation`` is off
-            or the run has no container host.
+            The allocator, or ``None`` when ``output.split_cost_allocation`` is off,
+            the run has no container host, or only FOCUS 1.2 is written, which has
+            no columns to express a split.
         """
-        if not self._split_cost_allocation:
+        if not self._split_cost_allocation or self.versions == (AWS_FOCUS_VERSION,):
             return None
         billed = set(anchored["interval_idx"].to_list())
         context = build_split_context(
@@ -3615,12 +3793,12 @@ class FocusObserver(Observer):
     def _period_tables(
         self,
         period: tuple[datetime, datetime],
-        tables: Iterable[pa.Table],
+        tables: Iterable[_RenderedTable],
         *,
         accumulator: BaseCostAccumulator | None = None,
         support_costs: BaseCostAccumulator | None = None,
         renumber: bool = False,
-    ) -> Iterator[pa.Table]:
+    ) -> Iterator[_RenderedTable]:
         """Finish a period's table stream for the configured granularity.
 
         The hourly renderer already assigns ``InvoiceDetailId`` as it builds
@@ -3652,7 +3830,7 @@ class FocusObserver(Observer):
             tables,
             daily=self.granularity == "daily",
         )
-        stream: Iterable[pa.Table] = with_marketplace
+        stream: Iterable[_RenderedTable] = with_marketplace
         if accumulator is not None or support_costs is not None:
             stream = self._with_period_tail(period, with_marketplace, accumulator, support_costs)
         if self.granularity != "daily" and not renumber:
@@ -3677,10 +3855,10 @@ class FocusObserver(Observer):
     def _with_period_tail(
         self,
         period: tuple[datetime, datetime],
-        tables: Iterable[pa.Table],
+        tables: Iterable[_RenderedTable],
         accumulator: BaseCostAccumulator | None,
         support_costs: BaseCostAccumulator | None,
-    ) -> Iterator[pa.Table]:
+    ) -> Iterator[_RenderedTable]:
         """Yield a period's tables, then its adjustments and Support fee row.
 
         The period's Marketplace charges are folded into both accumulators here
@@ -3736,7 +3914,7 @@ class FocusObserver(Observer):
                     )
         written = 0
         for table in tables:
-            written += table.num_rows
+            written += table.numbered_rows
             yield table
         period_records: Sequence[AdjustmentRecord] = []
         if accumulator is not None:
@@ -3765,7 +3943,7 @@ class FocusObserver(Observer):
                     row_offset=written,
                 )
                 written += adjustment_table.num_rows
-                yield adjustment_table
+                yield _RenderedTable(adjustment_table, self.versions)
         if support_costs is not None:
             assert self._support is not None
             credit_total = (
@@ -3787,12 +3965,22 @@ class FocusObserver(Observer):
                 usage_start=start,
                 usage_end=end,
             )
-            yield _build_commitment_focus_table(
-                [support_row],
-                billing_period=period,
-                invoice_id=self.invoice_id(period[0]),
-                row_offset=written,
+            yield _RenderedTable(
+                _build_commitment_focus_table(
+                    [support_row],
+                    billing_period=period,
+                    invoice_id=self.invoice_id(period[0]),
+                    row_offset=written,
+                ),
+                self.versions,
             )
+
+    def _hourly_usage_tables(
+        self, tables: Iterable[pa.Table], allocator: FocusSplitAllocator | None
+    ) -> Iterator[_RenderedTable]:
+        """Pass hourly usage tables on, split for the versions that show splits."""
+        for table in tables:
+            yield from _rendered_tables(table, self.versions, daily=False, allocator=allocator)
 
     def _daily_usage_tables(
         self,
@@ -3805,7 +3993,7 @@ class FocusObserver(Observer):
         accumulator: BaseCostAccumulator | None = None,
         support_costs: BaseCostAccumulator | None = None,
         allocator: FocusSplitAllocator | None = None,
-    ) -> Iterator[pa.Table]:
+    ) -> Iterator[_RenderedTable]:
         """Render one period's on-demand usage as one rolled-up table per day window.
 
         Each day-aligned window is expanded, rendered and then rolled up before
@@ -3856,15 +4044,15 @@ class FocusObserver(Observer):
                 )
             )
             if chunk is not None:
-                yield from _roll_up_daily(chunk, allocator)
+                yield from _rendered_tables(chunk, self.versions, daily=True, allocator=allocator)
 
     def _with_marketplace_rows(
         self,
         period: tuple[datetime, datetime],
-        tables: Iterable[pa.Table],
+        tables: Iterable[_RenderedTable],
         *,
         daily: bool = False,
-    ) -> Iterator[pa.Table]:
+    ) -> Iterator[_RenderedTable]:
         """Yield a period's tables, then its AWS Marketplace rows as more tables.
 
         Marketplace charges never pass through commitment allocation, so they
@@ -3884,7 +4072,7 @@ class FocusObserver(Observer):
         """
         row_offset = 0
         for table in tables:
-            row_offset += table.num_rows
+            row_offset += table.numbered_rows
             yield table
         if not self._marketplace:
             return
@@ -3904,13 +4092,15 @@ class FocusObserver(Observer):
                     for charge in marketplace_charges(self._marketplace, window_start, window_end)
                 ]
                 if rows:
-                    yield from _roll_up_daily(
+                    yield from _rendered_tables(
                         _build_commitment_focus_table(
                             rows,
                             billing_period=period,
                             invoice_id=self.invoice_id(period[0]),
                             row_offset=0,
-                        )
+                        ),
+                        self.versions,
+                        daily=True,
                     )
             return
         rows = [
@@ -3923,11 +4113,14 @@ class FocusObserver(Observer):
             for charge in marketplace_charges(self._marketplace, start, end)
         ]
         if rows:
-            yield _build_commitment_focus_table(
-                rows,
-                billing_period=period,
-                invoice_id=self.invoice_id(period[0]),
-                row_offset=row_offset,
+            yield _RenderedTable(
+                _build_commitment_focus_table(
+                    rows,
+                    billing_period=period,
+                    invoice_id=self.invoice_id(period[0]),
+                    row_offset=row_offset,
+                ),
+                self.versions,
             )
 
     def _build_commitment_context(
@@ -3965,7 +4158,7 @@ class FocusObserver(Observer):
         accumulator: BaseCostAccumulator | None = None,
         support_costs: BaseCostAccumulator | None = None,
         allocator: FocusSplitAllocator | None = None,
-    ) -> Iterator[pa.Table]:
+    ) -> Iterator[_RenderedTable]:
         """Allocate one billing period's hours and yield its FOCUS tables.
 
         Steps the period in consecutive windows and runs the same
@@ -4003,6 +4196,7 @@ class FocusObserver(Observer):
         ri_accumulator = PeriodRIAccumulator(period_start=start, period_end=end)
         invoice_id = self.invoice_id(period[0])
         row_offset = 0
+        observed_operations: dict[str, str] = {}
         windows: Iterator[tuple[datetime, datetime]] = (
             iter_day_aligned_windows(start, end, width)
             if daily
@@ -4029,6 +4223,11 @@ class FocusObserver(Observer):
                 _record_allocation_costs(
                     result, accumulator, period, context, support_costs=support_costs
                 )
+            for allocated in result.allocated_rows:
+                if allocated.line_item_type == "DiscountedUsage" and allocated.commitment_arn:
+                    operation_name = aws_operation(allocated)
+                    if operation_name:
+                        observed_operations.setdefault(allocated.commitment_arn, operation_name)
             rows = _window_rows(
                 result,
                 context=context,
@@ -4044,26 +4243,31 @@ class FocusObserver(Observer):
                     row_offset=row_offset,
                 )
                 row_offset += table.num_rows
-                if daily:
-                    yield from _roll_up_daily(table, allocator)
-                elif allocator is not None:
-                    yield from allocator.expand(table)
-                else:
-                    yield table
+                yield from _rendered_tables(table, self.versions, daily=daily, allocator=allocator)
 
         fees = ri_accumulator.finalize()
         if accumulator is not None or support_costs is not None:
             _record_fee_rows(fees, accumulator, context, support_costs=support_costs)
-        monthly_rows = _monthly_ri_purchase_rows(fees, context=context, accounts=self._accounts)
+        monthly_rows = _monthly_ri_purchase_rows(
+            fees,
+            context=context,
+            accounts=self._accounts,
+            observed_operations=observed_operations,
+        )
         if monthly_rows:
-            yield _build_commitment_focus_table(
-                monthly_rows,
-                billing_period=period,
-                invoice_id=invoice_id,
-                row_offset=row_offset,
+            yield _RenderedTable(
+                _build_commitment_focus_table(
+                    monthly_rows,
+                    billing_period=period,
+                    invoice_id=invoice_id,
+                    row_offset=row_offset,
+                ),
+                self.versions,
             )
 
-    def _write_period(self, period: tuple[datetime, datetime], tables: Iterable[pa.Table]) -> None:
+    def _write_period(
+        self, period: tuple[datetime, datetime], tables: Iterable[_RenderedTable]
+    ) -> None:
         """Write one billing period's data files and manifests, one per version.
 
         Routes through :func:`curgen.parquet_writer.write_batches_many` so the
@@ -4075,14 +4279,20 @@ class FocusObserver(Observer):
 
         Args:
             period: The billing period's ``(start, exclusive end)``.
-            tables: Tables with the render base version's FOCUS schema, in row
+            tables: Rendered tables and the versions each belongs to, in row
                 order. May be empty, in which case schema-only files and
                 zero-row manifests are written for every version, exactly as
                 CUR 2.0 does.
         """
         focus_dir = self.output_dir / _FOCUS_OUTPUT_DIRNAME
         partition = billing_period_partition(period[0])
-        written = _write_period_tables(focus_dir, partition, tables, self.versions)
+        written = _write_period_tables(
+            focus_dir,
+            partition,
+            tables,
+            self.versions,
+            discount_key=self._discount.map_key if self._discount is not None else None,
+        )
 
         for version in self.versions:
             data_path, row_count = written[version]

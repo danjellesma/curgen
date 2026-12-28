@@ -20,6 +20,7 @@ import pytest
 
 from curgen.schemas import (
     CUR2_COLUMNS_JSON,
+    FOCUS_V1_2_COLUMNS_JSON,
     FOCUS_V1_4_COLUMNS_JSON,
     FOCUS_V1_5_COLUMNS_JSON,
     UnknownColumnTypeError,
@@ -34,6 +35,7 @@ from curgen.schemas import (
 )
 
 FOCUS_SCHEMA_CASES = (
+    pytest.param(lambda: focus_schema("1.2"), FOCUS_V1_2_COLUMNS_JSON, id="focus-1.2"),
     pytest.param(lambda: focus_schema("1.4"), FOCUS_V1_4_COLUMNS_JSON, id="focus-1.4"),
     pytest.param(lambda: focus_schema("1.5"), FOCUS_V1_5_COLUMNS_JSON, id="focus-1.5"),
 )
@@ -48,6 +50,9 @@ EXPECTED_TYPES: dict[str, pa.DataType] = {
     "Decimal": pa.decimal128(20, 10),
     "JSON": pa.string(),
     "Date/Time": pa.timestamp("us", tz="UTC"),
+    "timestamp_milliseconds": pa.timestamp("ms", tz="UTC"),
+    "map <string, string>": pa.map_(pa.string(), pa.string()),
+    "map <string, double>": pa.map_(pa.string(), pa.float64()),
 }
 
 
@@ -77,6 +82,7 @@ def test_in_scope_columns_match_pinned_json() -> None:
     """In-scope helpers and the generic path-based API agree with the JSON."""
     for in_scope_fn, json_path in (
         (cur2_in_scope_columns, CUR2_COLUMNS_JSON),
+        (lambda: focus_in_scope_columns("1.2"), FOCUS_V1_2_COLUMNS_JSON),
         (lambda: focus_in_scope_columns("1.4"), FOCUS_V1_4_COLUMNS_JSON),
         (lambda: focus_in_scope_columns("1.5"), FOCUS_V1_5_COLUMNS_JSON),
     ):
@@ -90,6 +96,7 @@ def test_in_scope_columns_match_pinned_json() -> None:
     ("json_path", "column_index"),
     [
         pytest.param(CUR2_COLUMNS_JSON, 0, id="cur2"),
+        pytest.param(FOCUS_V1_2_COLUMNS_JSON, 0, id="focus-1.2"),
         pytest.param(FOCUS_V1_4_COLUMNS_JSON, 0, id="focus-1.4"),
         pytest.param(FOCUS_V1_5_COLUMNS_JSON, 0, id="focus-1.5"),
     ],
@@ -155,11 +162,47 @@ def test_focus_v1_5_is_v1_4_plus_four_conditional_columns() -> None:
     assert len(focus_schema("1.5")) == len(focus_schema("1.4")) + 4
 
 
+def test_focus_v1_2_is_the_aws_export_table() -> None:
+    """1.2 has AWS's three columns and types, and none of the columns added later."""
+    aws = focus_schema("1.2")
+    newer = set(focus_schema("1.4").names)
+    assert len(aws) == 60
+    assert set(aws.names) - newer == {
+        "ProviderName",
+        "PublisherName",
+        "x_Discounts",
+        "x_Operation",
+        "x_ServiceCode",
+    }
+    assert newer - set(aws.names) == {
+        "AllocatedMethodDetails",
+        "AllocatedMethodId",
+        "AllocatedResourceId",
+        "AllocatedResourceName",
+        "AllocatedTags",
+        "CommitmentProgramEligibilityDetails",
+        "ContractApplied",
+        "HostProviderName",
+        "InvoiceDetailId",
+        "ServiceProviderName",
+    }
+    assert not any(pa.types.is_decimal(field.type) for field in aws)
+
+
+def test_focus_v1_2_levels_cover_every_specification_column() -> None:
+    """AWS's own columns have no requirement level; every other column has one."""
+    assert set(focus_schema("1.2").names) - set(focus_levels("1.2")) == {
+        "x_Discounts",
+        "x_Operation",
+        "x_ServiceCode",
+    }
+
+
 def test_focus_schema_rejects_unknown_version() -> None:
     """An unknown FOCUS version fails loudly and names the supported versions."""
-    with pytest.raises(ValueError, match="supported versions: 1.4, 1.5"):
+    with pytest.raises(ValueError, match="supported versions: 1.2, 1.4, 1.5"):
         focus_schema("9.9")
-    with pytest.raises(ValueError, match="supported versions: 1.4, 1.5"):
+    with pytest.raises(ValueError, match="supported versions: 1.2, 1.4, 1.5"):
         focus_in_scope_columns("9.9")
 
 

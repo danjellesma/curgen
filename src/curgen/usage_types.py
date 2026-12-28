@@ -272,6 +272,30 @@ def elasticache_operation(engine: str) -> str:
     }.get(engine, "CreateCacheCluster")
 
 
+def reservation_operation(service: str, operating_system: str, engine: str) -> str:
+    """Return the CUR operation of the usage a Reserved Instance covers.
+
+    Args:
+        service: The reservation's CURGen service code.
+        operating_system: The EC2 operating system; ignored for other services.
+        engine: The database or cache engine; ignored for other services.
+
+    Returns:
+        The covered usage's operation, or ``""`` for an unknown service.
+    """
+    if service == "ec2":
+        return EC2_OPERATION_BY_OS.get(operating_system, "RunInstances")
+    if service == "rds":
+        return rds_operation(engine)
+    if service == "elasticache":
+        return elasticache_operation(engine)
+    if service == "opensearch":
+        return "ESDomain"
+    if service == "redshift":
+        return "RunComputeNode:0001"
+    return ""
+
+
 def ebs_operation(volume_type: str) -> str:
     """Return the CUR operation code for an EBS volume row.
 

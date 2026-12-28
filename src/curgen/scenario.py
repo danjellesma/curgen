@@ -1006,7 +1006,7 @@ def normalize_focus_versions(versions: Sequence[str]) -> list[str]:
     """Validate and canonicalise FOCUS spec versions.
 
     Duplicates are removed and the result is returned in canonical order
-    (``"1.4"`` before ``"1.5"``), so a caller can assign the result straight to
+    (oldest first), so a caller can assign the result straight to
     :attr:`OutputConfig.focus_versions` without repeating the rules. Pydantic
     runs the same rules on construction; this helper exists for the CLI, whose
     attribute assignments bypass validation.
@@ -1051,7 +1051,7 @@ class OutputConfig(BaseModel):
             by default; ``--focus`` / ``--no-focus`` override it. Rendered from
             the same interval ledger as CUR, so it never changes CUR output.
         focus_versions: FOCUS spec versions to write, deduplicated and in
-            canonical order (``"1.4"`` before ``"1.5"``). Defaults to
+            canonical order (oldest first). Defaults to
             ``["1.5"]`` (the latest supported version); name more than one to
             emit several files from a single run. Has no effect unless
             ``focus_enabled`` is true. ``--focus-version`` on ``curgen run``
