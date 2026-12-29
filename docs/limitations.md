@@ -27,13 +27,9 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   list price, but still marks Fargate Spot as `Standard`.
   **Not modelled:** random interruptions, AWS's partial-hour billing for interruptions, Spot Fleet,
   and Spot capacity for EKS node groups or ECS.
-- **Some Spot column values are CURGen's best reading.** AWS documents no Spot value for
-  `pricing_term` or `pricing_purchase_option`, so CURGen leaves them as `On-Demand` and null. Find
-  Spot by `line_item_usage_type LIKE '%SpotUsage%'`, as AWS's own
-  [CUR queries](https://catalog.workshops.aws/cur-query-library/en-US/queries/cost-optimization)
-  and [Cloud Intelligence Dashboards](https://github.com/aws-solutions-library-samples/cloud-intelligence-dashboards-framework/blob/main/cid/builtin/core/data/queries/kpi/kpi_instance_all_view.sql)
-  do. The operation's [`:SVnnn` suffix](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/billing-info-fields.html)
-  is numbered from the Availability Zone letter, which is approximate.
+- **The Spot zone suffix is approximate.** The operation's
+  [`:SVnnn` suffix](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/billing-info-fields.html)
+  is numbered from the Availability Zone letter, which AWS does not guarantee.
 - **AWS's Cloud Intelligence Dashboards queries are tested, in DuckDB rather than Athena.** A test
   runs 14 of AWS's dashboard views on CURGen output and fails on blank columns or wrong totals. It
   does not deploy a dashboard. The EBS snapshot view stays empty because CURGen generates no
@@ -158,9 +154,8 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   The `product` map, `product_product_family`, `product_location` and `product_instance_family`
   follow the AWS price list where it publishes a value; unknown products, usage kinds and
   instance families get fewer map keys or blank columns rather than guessed values.
-- **Some resource IDs are unverified against real CUR data.** S3 resource IDs are bare bucket
-  names, as in AWS's data. DynamoDB table IDs and load balancer IDs are CURGen's own spellings
-  and have not been checked against a real CUR export.
+- **S3 resource IDs are bare bucket names**, as in AWS's data, while DynamoDB tables and load
+  balancers are identified by their ARN.
 - **Inter-region traffic is billed only when a scenario declares it, and only as EC2 transfer.**
   [`traffic.inter_region`](scenarios.md#inter-region-data-transfer) flows bill under `AmazonEC2`
   between zonal resources. Transfer that AWS bills under another product, such as S3 replication or

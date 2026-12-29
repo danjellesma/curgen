@@ -83,6 +83,7 @@ def test_ec2_linux_instance_row() -> None:
         "current_generation": "Yes",
         "instance_type_family": "m5",
         "license_model": "No License required",
+        "marketoption": "OnDemand",
         "memory": "8 GiB",
         "operating_system": "Linux",
         "physical_processor": "Intel Xeon Platinum 8175",

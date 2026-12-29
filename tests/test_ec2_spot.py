@@ -13,6 +13,7 @@ boundary, and that an on-demand scenario stays unchanged.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import textwrap
@@ -184,6 +185,13 @@ def _gt_records(output_dir: Path) -> list[dict[str, Any]]:
         for line in path.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
+
+
+def _unit_costs(rows: list[dict[str, Any]]) -> set[str]:
+    """Return each row's cost per hour; Spot rows carry a cost but no rate."""
+    return {
+        f"{row['line_item_unblended_cost'] / row['line_item_usage_amount']:.10f}" for row in rows
+    }
 
 
 def _spot_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -613,7 +621,7 @@ class TestDailyVariation:
         output = _run(tmp_path, scenario)
         rows = _spot_rows(_cur_rows(output))
         assert len(rows) == 48
-        assert {row["line_item_unblended_rate"] for row in rows} == {"0.0336000000"}
+        assert _unit_costs(rows) == {"0.0336000000"}
         assert not [r for r in _gt_records(output) if r.get("cause") == "spot_price"]
 
 
@@ -837,9 +845,12 @@ class TestCurFocusGroundTruthAgreement:
         for row in spot_cur:
             day = row["line_item_usage_start_date"].replace(tzinfo=UTC).date()
             expected_rate = expected_rates_by_day[day]
-            assert float(row["line_item_unblended_rate"]) == pytest.approx(
-                float(expected_rate), abs=1e-12
-            )
+            for rate_column in (
+                "line_item_unblended_rate",
+                "line_item_blended_rate",
+                "line_item_net_unblended_rate",
+            ):
+                assert row[rate_column] is None
             assert float(row["line_item_unblended_cost"]) == pytest.approx(
                 float(expected_rate), abs=1e-12
             )
@@ -848,13 +859,18 @@ class TestCurFocusGroundTruthAgreement:
             assert row["line_item_usage_type"] == "SpotUsage:m5.large"
             assert re.fullmatch(r"RunInstances:SV\d{3}", str(row["line_item_operation"]))
             assert row["line_item_line_item_type"] == "Usage"
-            assert row["pricing_term"] == "On-Demand"
+            assert row["pricing_term"] == "Spot"
             assert row["pricing_purchase_option"] is None
-            product_keys = {key for key, _ in (row["product"] or [])}
+            product = dict(row["product"] or [])
+            product_keys = set(product)
             assert "operating_system" in product_keys
             assert "instance_type_family" in product_keys
             assert "product_name" in product_keys
-            assert "marketoption" not in product_keys
+            assert product["marketoption"] == "Spot"
+            on_demand_key = "AmazonEC2|BoxUsage:m5.large|RunInstances"
+            assert product["equivalentondemandsku"] == (
+                hashlib.sha1(f"sku|{on_demand_key}".encode()).hexdigest()[:16].upper()
+            )
             assert "purchaseOption" not in product_keys
             description = str(row["line_item_line_item_description"])
             assert description.startswith("$")
@@ -1248,10 +1264,10 @@ class TestAggregationAndJobs:
         config = base.spot
         assert config is not None
         day_one_rate = _spot_price(config, 42, REGION, "m5.large", date(2024, 1, 1))
-        assert float(daily[0]["line_item_unblended_rate"]) == pytest.approx(
-            float(day_one_rate), abs=1e-12
-        )
-        assert {r["line_item_unblended_rate"] for r in hourly} == {
+        assert daily[0]["line_item_unblended_rate"] is None
+        assert daily[0]["pricing_term"] == "Spot"
+        assert _unit_costs(daily) == {f"{day_one_rate:.10f}"}
+        assert _unit_costs(hourly) == {
             f"{_spot_price(config, 42, REGION, 'm5.large', date(2024, 1, 2)):.10f}"
         }
 
@@ -1283,10 +1299,10 @@ class TestMonthBoundary:
             r for r in rows if r["line_item_usage_start_date"].replace(tzinfo=UTC).month == 2
         ]
         assert len(january) == 24 and len(february) == 24
-        assert {r["line_item_unblended_rate"] for r in january} == {
+        assert _unit_costs(january) == {
             f"{_spot_price(config, 42, REGION, 'm5.large', date(2024, 1, 31)):.10f}"
         }
-        assert {r["line_item_unblended_rate"] for r in february} == {
+        assert _unit_costs(february) == {
             f"{_spot_price(config, 42, REGION, 'm5.large', date(2024, 2, 1)):.10f}"
         }
         records = _gt_records(output)
@@ -1326,7 +1342,8 @@ class TestOnDemandUnchanged:
         assert {r["line_item_usage_type"] for r in rows} == {"BoxUsage:m5.large"}
         assert {r["line_item_operation"] for r in rows} == {"RunInstances"}
         for row in rows:
-            product_keys = {key for key, _ in (row["product"] or [])}
+            product = dict(row["product"] or [])
+            product_keys = set(product)
             assert "region" in product_keys
             assert "product_name" in product_keys
             assert "spot" not in product_keys

@@ -331,7 +331,7 @@ class TestCUR2:
             "SELECT count(*), bool_and(savings_plan_savings_plan_a_r_n IS NULL), "
             "bool_and(reservation_reservation_a_r_n IS NULL), "
             "bool_and(pricing_public_on_demand_cost = line_item_unblended_cost), "
-            "bool_and(pricing_term = 'On-Demand') "
+            "bool_and(pricing_term = 'OnDemand') "
             "FROM cur WHERE bill_billing_entity = 'AWS Marketplace'",
         )
         assert rows == [(74, True, True, True, True)]

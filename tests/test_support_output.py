@@ -220,7 +220,7 @@ def test_developer_plan_bills_its_minimum(tmp_path: Path) -> None:
     assert row["pricing_unit"] == "Dollar"
     assert row["product_pricing_unit"] == "Dollar"
     assert row["product_product_family"] == "Support"
-    assert row["pricing_term"] == "On-Demand"
+    assert row["pricing_term"] == "OnDemand"
     # The charge period is the simulated window; the bill stays the whole month.
     assert row["line_item_usage_start_date"] == JAN
     assert row["line_item_usage_end_date"] == datetime(2024, 1, 31, tzinfo=UTC)

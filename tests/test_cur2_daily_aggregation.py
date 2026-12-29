@@ -150,7 +150,7 @@ def _irregular_interval_frame(hours: int = 24 * 10, resources: int = 6) -> pl.Da
                     lb_type="",
                     interval_idx=resource,
                     line_item_type="Usage",
-                    pricing_term="On-Demand",
+                    pricing_term="OnDemand",
                     public_on_demand_cost=quantity * 0.0042,
                     public_on_demand_rate=0.0042,
                 )

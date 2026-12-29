@@ -59,3 +59,4 @@ def test_arn_names_the_type(lb_type: str, path: str, tmp_path: Path) -> None:
     assert name.startswith("edge-")
     prefix = f"arn:aws:elasticloadbalancing:{REGION}:{ACCOUNT}:loadbalancer/{path}/{name}/"
     assert load_balancer.load_balancer_arn.startswith(prefix)
+    assert load_balancer.aws_id == load_balancer.load_balancer_arn

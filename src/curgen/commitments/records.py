@@ -15,6 +15,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 
+#: CUR 2.0 ``pricing_term`` values. Savings Plan rows have no term of their own:
+#: covered usage and its negation are ``OnDemand``, the plan's fees ``Reserved``.
+PRICING_TERM_ON_DEMAND = "OnDemand"
+PRICING_TERM_RESERVED = "Reserved"
+PRICING_TERM_SPOT = "Spot"
+
 
 @dataclass(frozen=True)
 class HourlyUsageRow:
@@ -233,7 +239,7 @@ def uncovered_to_allocated(row: HourlyUsageRow) -> AllocatedUsageRow:
         interval_idx=row.interval_idx,
         usage_component=row.usage_component,
         line_item_type="Usage",
-        pricing_term="On-Demand",
+        pricing_term=PRICING_TERM_ON_DEMAND,
         quantity=row.quantity,
         unblended_rate=row.od_rate,
         unblended_cost=od_cost,

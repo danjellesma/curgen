@@ -138,7 +138,7 @@ def make_usage(
     public_on_demand_cost: float | None = None,
     public_on_demand_rate: float | None = None,
     line_item_type: str = "Usage",
-    pricing_term: str = "On-Demand",
+    pricing_term: str = "OnDemand",
     start: datetime = T0,
     end: datetime = T0 + timedelta(hours=2),
 ) -> _IntervalUsage:
@@ -589,7 +589,7 @@ class TestPerRowLineItemTypes:
                     interval_idx=1,
                     resource_id="i-usage",
                     line_item_type="Usage",
-                    pricing_term="On-Demand",
+                    pricing_term="OnDemand",
                     end=T0 + timedelta(hours=1),
                 ),
             ]
@@ -599,7 +599,7 @@ class TestPerRowLineItemTypes:
 
         # Sorted by (usage_start, resource_id): the committed row comes first.
         assert pylist(table, "line_item_line_item_type") == ["DiscountedUsage", "Usage"]
-        assert pylist(table, "pricing_term") == ["Reserved", "On-Demand"]
+        assert pylist(table, "pricing_term") == ["Reserved", "OnDemand"]
         for column in (
             "line_item_unblended_cost",
             "line_item_net_unblended_cost",
@@ -721,7 +721,7 @@ class TestDailyRowsPerLineItemType:
 
         on_demand = rows["Usage"]
         committed = rows["DiscountedUsage"]
-        assert on_demand["pricing_term"] == "On-Demand"
+        assert on_demand["pricing_term"] == "OnDemand"
         assert committed["pricing_term"] == "Reserved"
         assert on_demand["quantity"] == pytest.approx(3.0)
         assert on_demand["hourly_cost"] == pytest.approx(0.3)

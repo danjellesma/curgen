@@ -183,6 +183,7 @@ _ATTRIBUTE_KEYS: Final[frozenset[str]] = frozenset(
         "group_description",
         "instance_type_family",
         "license_model",
+        "marketoption",
         "memory",
         "network_performance",
         "operating_system",
@@ -1871,6 +1872,7 @@ def _apply_ec2_instance(
         _put(attributes, "capacitystatus", "AllocatedCapacityReservation")
     elif base.startswith(("BoxUsage", "SpotUsage", "DedicatedUsage", "HostBoxUsage")):
         _put(attributes, "capacitystatus", "Used")
+        _put(attributes, "marketoption", "Spot" if base.startswith("SpotUsage") else "OnDemand")
 
     record = _EC2_FAMILIES.get(family)
     if record is None:
