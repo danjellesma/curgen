@@ -19,6 +19,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking: CUR 2.0 adjustment, Support, Marketplace-fee and invoice conventions changed.** Costs,
+  totals, row counts, non-adjustment FOCUS rows and ground truth are unchanged; queries on these
+  columns may need updating.
+  - Tax and refund rows span the whole calendar billing period. Credits and refunds bill usage
+    amount `0` and `pricing_term` `OnDemand`; tax rows leave rates, pricing strings and flat
+    product columns blank, keep only `product_name` in the `product` map, and describe themselves
+    as `Tax for product code <line_item_product_code>`. Credits and refunds leave rate identifiers
+    blank and no adjustment row carries a resource ID (a scenario's refund `resource_id` is still
+    validated and kept in FOCUS and ground truth).
+  - The AWS Support `Usage` row spans the whole calendar month ending at `23:59:59` on its last
+    day, with `line_item_operation` and `product_operation` blank; its discount row shares the
+    interval.
+  - Marketplace monthly `Fee` rows are `Purchase` rows with usage amount `0`, unit `Months`, blank
+    rates and rate code, `pricing_public_on_demand_cost` `0`, blank region/location/servicecode/
+    usagetype/family product columns (the `product` map keeps `product_name`), and an interval
+    from the charge to the next calendar month start. Hourly Marketplace usage is unchanged.
+  - Invoices are per billing period, bill type, billing entity and seller: refunds, Marketplace
+    usage, Marketplace fees and Marketplace tax each get their own stable 10-digit invoice ID in
+    CUR 2.0 and FOCUS, while the plain monthly AWS bill keeps its ID and `InvoiceDetailId` stays
+    unique.
+  - `split_line_item_net_split_cost` and `split_line_item_net_unused_cost` are null unless the
+    scenario declares a `discount`, like every other `*_net_*` column.
 - **Breaking: CUR 2.0 column conventions, identifiers, timestamps and manifests changed.** Costs,
   row counts, FOCUS output (apart from its invoice ID) and ground truth are unchanged; saved
   queries, schema assertions, timestamp parsing and manifest readers may need updating.

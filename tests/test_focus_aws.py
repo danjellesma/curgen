@@ -117,7 +117,10 @@ def test_aws_columns_reconcile_with_cur(run_dir: Path) -> None:
         if kind in DISCOUNT_TYPES:
             cur_discount += cost
         elif not kind.startswith("SavingsPlan"):
-            cur_costs[product, operation or None] += cost
+            # CUR leaves the Support row's operation blank; FOCUS keeps its
+            # x_Operation value, so normalize that one product family.
+            normalized = operation or ("Support" if str(product).startswith("AWSSupport") else None)
+            cur_costs[product, normalized] += cost
 
     focus_costs: dict[tuple[str, str | None], float] = defaultdict(float)
     focus_discount = 0.0

@@ -60,21 +60,51 @@ def calendar_billing_periods(start: datetime, end: datetime) -> list[tuple[datet
         month = following
 
 
-def invoice_id_for(seed: int, period_start: datetime) -> str:
-    """Deterministic invoice ID for one billing period: AWS invoices monthly.
+#: Default invoice identity for the plain monthly AWS bill.
+_DEFAULT_BILL_TYPE = "Anniversary"
+_DEFAULT_BILLING_ENTITY = "AWS"
 
-    Shared by the CUR 2.0 and FOCUS renderers so the same month carries the
-    same invoice in both.
+
+def invoice_id_for(
+    seed: int,
+    period_start: datetime,
+    bill_type: str | None = None,
+    billing_entity: str | None = None,
+    seller: str | None = None,
+) -> str:
+    """Deterministic invoice ID for one billing period and invoice identity.
+
+    AWS issues a separate invoice per billing period, bill type, billing entity
+    and seller: the plain monthly AWS bill (``Anniversary``, ``AWS``, no seller)
+    keeps the ID it always had, and every other combination gets its own stable
+    10-digit ID. Shared by the CUR 2.0 and FOCUS renderers so matching rows
+    carry the same invoice in both.
 
     Args:
         seed: The scenario seed.
         period_start: Start of the billing period (first of the month).
+        bill_type: ``bill_bill_type`` of the invoice, or ``None`` for the
+            default ``Anniversary``.
+        billing_entity: ``bill_billing_entity`` of the invoice, or ``None`` for
+            the default ``AWS``.
+        seller: Marketplace seller of record for a Marketplace invoice, or
+            ``None`` for an AWS invoice.
 
     Returns:
-        A stable 10-digit number with no leading zero, derived from the seed
-        and the billing period's month.
+        A stable 10-digit number with no leading zero, derived from the seed,
+        the billing period's month and the invoice identity.
     """
-    digest = hashlib.sha256(f"invoice|{seed}|{period_start:%Y-%m}".encode()).hexdigest()
+    bill_type = bill_type or _DEFAULT_BILL_TYPE
+    billing_entity = billing_entity or _DEFAULT_BILLING_ENTITY
+    seller = seller or None
+    key = f"invoice|{seed}|{period_start:%Y-%m}"
+    if (bill_type, billing_entity, seller) != (
+        _DEFAULT_BILL_TYPE,
+        _DEFAULT_BILLING_ENTITY,
+        None,
+    ):
+        key = f"{key}|{bill_type}|{billing_entity}|{seller or ''}"
+    digest = hashlib.sha256(key.encode()).hexdigest()
     return str(1_000_000_000 + int(digest, 16) % 9_000_000_000)
 
 

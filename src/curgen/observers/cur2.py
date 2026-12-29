@@ -233,6 +233,7 @@ _CUR2_OUTPUT_DIRNAME = CUR2_DIRNAME
 _EXPORT_NAME = "curgen-cur2"
 _MANIFEST_FILENAME = f"{_EXPORT_NAME}-Manifest.json"
 _DEFAULT_BILL_TYPE = "Anniversary"
+_PURCHASE_BILL_TYPE = "Purchase"
 _DEFAULT_BILLING_ENTITY = "AWS"
 #: AWS's invoicing entity on every CUR 2.0 row, AWS and Marketplace alike.
 _DEFAULT_INVOICING_ENTITY = "Amazon Web Services, Inc."
@@ -252,8 +253,10 @@ _ADJUSTMENT_LINE_ITEM_TYPE: dict[AdjustmentCategory, str] = {
 #: are never credit-eligible, unlike usage and recurring-fee rows.
 _UPFRONT_FEE_LINE_ITEM_TYPES = frozenset({"Fee", "SavingsPlanUpfrontFee"})
 
-#: CUR 2.0's net column families: null unless the scenario declares a discount.
-_NET_COLUMN_PREFIXES = ("line_item_net_", "reservation_net_", "savings_plan_net_")
+#: Every CUR 2.0 net column (``line_item_net_*``, ``reservation_net_*``,
+#: ``savings_plan_net_*`` and ``split_line_item_net_*``) is null unless the
+#: scenario declares a discount.
+_NET_COLUMN_MARKER = "_net_"
 
 #: AWS's offer term code for OnDemand pricing.
 _ON_DEMAND_OFFER_TERM_CODE = "JRTCKXETXF"
@@ -2088,6 +2091,22 @@ def _identity_base_key_expression(
         .then(_column_string_expr(frame, "_identity_description"))
         .otherwise(pl.lit("", dtype=pl.String))
     )
+    if "_identity_qualifier" in frame.columns:
+        # Adjustment rows can share a description (every tax row names only
+        # the product code), so they carry an extra discriminator, such as
+        # the tax type, in the identity key. Other rows leave it empty and
+        # their key is unchanged.
+        qualifier = _column_string_expr(frame, "_identity_qualifier")
+        description = (
+            pl.when(qualifier == "")
+            .then(description)
+            .otherwise(
+                pl.concat_str(
+                    [description, pl.lit(_IDENTITY_FIELD_SEPARATOR), qualifier],
+                    separator="",
+                )
+            )
+        )
     return pl.concat_str(
         [
             _column_string_expr(frame, "line_item_type"),
@@ -2768,6 +2787,56 @@ def _finish_cur2_table(table: pa.Table) -> pa.Table:
     return pa.Table.from_arrays(finished, schema=schema)
 
 
+def _next_month_start_expr(start: pl.Expr) -> pl.Expr:
+    """Return an expression for the first instant of the month after ``start``."""
+    return (start.dt.truncate("1mo") + pl.duration(days=32)).dt.truncate("1mo")
+
+
+def _apply_marketplace_fee_conventions(
+    frame: pl.DataFrame,
+    marketplace_products: Mapping[str, tuple[str, str]] | None,
+) -> pl.DataFrame:
+    """Apply the CUR 2.0 shape of AWS Marketplace monthly ``Fee`` rows.
+
+    A monthly Marketplace subscription bills one ``Fee`` row whose charge period
+    runs from the charge start to the start of the next calendar month. It bills
+    no usage and no public on-demand amount, uses ``Months`` as its unit, and
+    carries no region: the row is an account-level purchase for the listing, not
+    usage in a region. Hourly Marketplace ``Usage`` rows are untouched.
+
+    Args:
+        frame: A block of hourly or daily rows.
+        marketplace_products: Marketplace product code -> ``(seller, name)``.
+
+    Returns:
+        The frame with the monthly Fee rows rewritten in place.
+    """
+    if frame.height == 0 or not marketplace_products:
+        return frame
+    codes = sorted(marketplace_products)
+    is_fee = ((pl.col("line_item_type") == "Fee") & pl.col("product_code").is_in(codes)).fill_null(
+        False
+    )
+    if not bool(frame.select(is_fee.any()).to_series().item()):
+        return frame
+    return frame.with_columns(
+        usage_end=pl.when(is_fee)
+        .then(_next_month_start_expr(pl.col("usage_start")))
+        .otherwise(pl.col("usage_end")),
+        quantity=pl.when(is_fee).then(pl.lit(0.0, dtype=pl.Float64)).otherwise(pl.col("quantity")),
+        region=pl.when(is_fee).then(pl.lit("", dtype=pl.String)).otherwise(pl.col("region")),
+        public_on_demand_cost=pl.when(is_fee)
+        .then(pl.lit(0.0, dtype=pl.Float64))
+        .otherwise(pl.col("public_on_demand_cost")),
+        public_on_demand_rate=pl.when(is_fee)
+        .then(pl.lit(0.0, dtype=pl.Float64))
+        .otherwise(pl.col("public_on_demand_rate")),
+        pricing_term=pl.when(is_fee)
+        .then(pl.lit(_DEFAULT_PRICING_TERM, dtype=pl.String))
+        .otherwise(pl.col("pricing_term")),
+    )
+
+
 def _build_cur2_table(
     hourly: pl.DataFrame,
     *,
@@ -2779,6 +2848,7 @@ def _build_cur2_table(
     invoice_id: str,
     marketplace_products: Mapping[str, tuple[str, str]] | None = None,
     discount: DiscountPolicy | None = None,
+    seed: int | None = None,
 ) -> pa.Table:
     """Assemble a slice of hourly rows into a pyarrow table with the pinned schema.
 
@@ -2803,7 +2873,7 @@ def _build_cur2_table(
         payer_account_ids: Effective payer account ID keyed by member
             account ID (see :func:`curgen.scenario.resolve_payer_account_ids`).
         billing_period: The (start, end) of the billing period (sim window).
-        invoice_id: Deterministic invoice ID for this run.
+        invoice_id: Deterministic invoice ID for the plain monthly AWS bill.
         marketplace_products: Marketplace product code -> ``(seller, product
             name)``. Rows with one of these codes bill under the AWS
             Marketplace entity with the seller as legal entity. Empty or
@@ -2815,6 +2885,8 @@ def _build_cur2_table(
             ``EdpDiscount`` / ``PrivateRateDiscount`` rows (already appended to
             the frame by :func:`_with_discount_rows`) render as negative
             charges with no net amount, usage or rates.
+        seed: Scenario seed, used to derive per-seller Marketplace invoice IDs.
+            ``None`` leaves every row on ``invoice_id``.
 
     Returns:
         A pyarrow table with exactly the pinned CUR 2.0 schema; columns this
@@ -2825,6 +2897,61 @@ def _build_cur2_table(
         _ensure_utc(billing_period[0]),
         _ensure_utc(billing_period[1]),
     )
+    hourly = _apply_marketplace_fee_conventions(hourly, marketplace_products)
+    marketplace_codes = sorted(marketplace_products) if marketplace_products else []
+    monthly_fee_mask: pa.Array[Any] | None = None
+    bill_type_series: pl.Series | None = None
+    if marketplace_products:
+        is_monthly_fee = (
+            (pl.col("line_item_type") == "Fee") & pl.col("product_code").is_in(marketplace_codes)
+        ).fill_null(False)
+        fee_mask_series = hourly.select(is_monthly_fee).to_series()
+        if bool(fee_mask_series.any()):
+            monthly_fee_mask = fee_mask_series.to_arrow()
+        bill_type_series = hourly.select(
+            pl.when(is_monthly_fee)
+            .then(pl.lit(_PURCHASE_BILL_TYPE))
+            .otherwise(pl.lit(_DEFAULT_BILL_TYPE))
+            .alias("_bill_type")
+        )["_bill_type"]
+    bill_invoice_ids: pa.Array[Any] | None = None
+    if marketplace_products and bill_type_series is not None and seed is not None:
+        sellers = {code: seller for code, (seller, _) in marketplace_products.items()}
+        pairs = (
+            pl.DataFrame(
+                {
+                    "product_code": hourly["product_code"].cast(pl.String),
+                    "bill_type": bill_type_series,
+                }
+            )
+            .select("product_code", "bill_type")
+            .unique()
+        )
+        invoice_map: dict[str, str] = {}
+        for code, bill_type in pairs.iter_rows():
+            seller = sellers.get(str(code))
+            if seller is None:
+                continue
+            invoice_map[f"{code}\x1f{bill_type}"] = invoice_id_for(
+                seed,
+                period_start,
+                bill_type=str(bill_type),
+                billing_entity=MARKETPLACE_BILLING_ENTITY,
+                seller=seller,
+            )
+        invoice_keys = (
+            pl.DataFrame(
+                {
+                    "product_code": hourly["product_code"].cast(pl.String).fill_null(""),
+                    "bill_type": bill_type_series,
+                }
+            )
+            .select(pl.concat_str(["product_code", "bill_type"], separator="\x1f").alias("key"))[
+                "key"
+            ]
+            .replace_strict(invoice_map, default=invoice_id, return_dtype=pl.String)
+        )
+        bill_invoice_ids = invoice_keys.to_arrow().cast(pa.string())
     if "_identity_key" not in hourly.columns:
         # Direct callers (tests) bypass _iter_cur2_tables; compute the same
         # internal identity and zone columns with a fresh per-table state.
@@ -2923,6 +3050,17 @@ def _build_cur2_table(
         pricing_terms = pc.if_else(
             is_discount_row, pa.scalar(None, type=pa.string()), pricing_terms
         )
+    if monthly_fee_mask is not None:
+        # A Marketplace monthly Fee row is a flat monthly purchase, not a
+        # metered rate: AWS leaves its rate columns blank and prices it under
+        # the OnDemand term with no list rate.
+        null_string = pa.scalar(None, type=pa.string())
+        rendered_rates = pc.if_else(monthly_fee_mask, null_string, rendered_rates)
+        net_rates = pc.if_else(monthly_fee_mask, null_string, net_rates)
+        public_on_demand_rates = pc.if_else(monthly_fee_mask, null_string, public_on_demand_rates)
+        pricing_terms = pc.if_else(
+            monthly_fee_mask, pa.scalar(_DEFAULT_PRICING_TERM, type=pa.string()), pricing_terms
+        )
     hourly = _with_derived_product_columns(hourly, rates, pricing_terms=pricing_terms)
     schema = cur2_schema()
 
@@ -2961,6 +3099,7 @@ def _build_cur2_table(
     account_ids = hourly["account_id"].to_arrow().cast(pa.string())
     product_codes = hourly["product_code"].to_arrow().cast(pa.string())
     usage_types = hourly["usage_type"].to_arrow().cast(pa.string())
+    product_usagetype_col = usage_types
     region_codes = hourly["region"].to_arrow().cast(pa.string())
     starts = hourly["usage_start"].to_arrow()
     ends = hourly["usage_end"].to_arrow()
@@ -2970,6 +3109,12 @@ def _build_cur2_table(
     pricing_unit_col = hourly["pricing_unit"].to_arrow().cast(pa.string())
     operation_col = hourly["operation"].to_arrow().cast(pa.string())
     line_item_types = hourly["line_item_type"].to_arrow().cast(pa.string())
+    bill_types_col = _constant("bill_bill_type", _DEFAULT_BILL_TYPE)
+    if bill_type_series is not None:
+        bill_types_col = bill_type_series.to_arrow().cast(pa.string())
+    bill_invoice_col = _constant("bill_invoice_id", invoice_id)
+    if bill_invoice_ids is not None:
+        bill_invoice_col = bill_invoice_ids
 
     derived = hourly.select(
         identity_time_interval=_identity_interval_expression(),
@@ -3012,6 +3157,41 @@ def _build_cur2_table(
         null_string = pa.scalar(None, type=pa.string())
         pricing_rate_code_col = pc.if_else(is_discount_row, null_string, pricing_rate_code_col)
         pricing_rate_id_col = pc.if_else(is_discount_row, null_string, pricing_rate_id_col)
+    if monthly_fee_mask is not None:
+        null_string = pa.scalar(None, type=pa.string())
+        region_codes = pc.if_else(monthly_fee_mask, null_string, region_codes)
+        product_usagetype_col = pc.if_else(monthly_fee_mask, null_string, product_usagetype_col)
+        public_on_demand_cost_array = pc.if_else(
+            monthly_fee_mask, pa.scalar(0.0, type=pa.float64()), public_on_demand_cost_array
+        )
+        quantity_array = pc.if_else(
+            monthly_fee_mask, pa.scalar(0.0, type=pa.float64()), quantity_array
+        )
+        pricing_unit_col = pc.if_else(
+            monthly_fee_mask, pa.scalar("Months", type=pa.string()), pricing_unit_col
+        )
+        product_instance_family_col = pc.if_else(
+            monthly_fee_mask, null_string, product_instance_family_col
+        )
+        product_location_col = pc.if_else(monthly_fee_mask, null_string, product_location_col)
+        product_location_type_col = pc.if_else(
+            monthly_fee_mask, null_string, product_location_type_col
+        )
+        product_product_family_col = pc.if_else(
+            monthly_fee_mask, null_string, product_product_family_col
+        )
+        product_servicecode_col = pc.if_else(monthly_fee_mask, null_string, product_servicecode_col)
+        pricing_rate_code_col = pc.if_else(monthly_fee_mask, null_string, pricing_rate_code_col)
+    support_rows = hourly.select(
+        _support=pl.col("product_code")
+        .cast(pl.String)
+        .fill_null("")
+        .str.starts_with(SUPPORT_PRODUCT_CODE_PREFIX)
+    )["_support"].to_arrow()
+    if bool(pc.any(support_rows).as_py()):
+        null_string = pa.scalar(None, type=pa.string())
+        operation_col = pc.if_else(support_rows, null_string, operation_col)
+        product_operation_col = pc.if_else(support_rows, null_string, product_operation_col)
     if "_split_tags" in hourly.columns:
         # Split cost rows carry their own tag list (the parent host's customer
         # tags merged with the pod's or task's), which no per-interval tag array
@@ -3034,11 +3214,11 @@ def _build_cur2_table(
         tags_col = _resource_tags_column(hourly, all_tags_per_interval)
 
     data: dict[str, Any] = {
-        "bill_bill_type": _constant("bill_bill_type", _DEFAULT_BILL_TYPE),
+        "bill_bill_type": bill_types_col,
         "bill_billing_entity": billing_entities,
         "bill_billing_period_end_date": _constant("bill_billing_period_end_date", period_end),
         "bill_billing_period_start_date": _constant("bill_billing_period_start_date", period_start),
-        "bill_invoice_id": _constant("bill_invoice_id", invoice_id),
+        "bill_invoice_id": bill_invoice_col,
         "bill_invoicing_entity": _constant("bill_invoicing_entity", _DEFAULT_INVOICING_ENTITY),
         "bill_payer_account_id": payer_account_ids_col,
         "bill_payer_account_name": payer_account_names_col,
@@ -3081,16 +3261,17 @@ def _build_cur2_table(
         "product_region_code": region_codes,
         "product_servicecode": product_servicecode_col,
         "product_sku": product_sku_col,
-        "product_usagetype": usage_types,
+        "product_usagetype": product_usagetype_col,
         "resource_tags": resource_tags_col,
         "tags": tags_col,
     }
     if discount is not None and is_discount_row is not None:
         data.update(_discount_columns(hourly, discount, is_discount_row))
     if discount is None:
-        # No declared discount: every ``*_net_*`` column is null on every row.
+        # No declared discount: every ``*_net_*`` column is null on every row,
+        # split cost allocation's net pair included.
         for name in schema.names:
-            if name.startswith(_NET_COLUMN_PREFIXES):
+            if _NET_COLUMN_MARKER in name:
                 data[name] = pa.nulls(n, type=schema.field(name).type)
     for name in schema.names:
         if name in data:
@@ -3126,6 +3307,7 @@ def _iter_cur2_tables(
     tag_arrays: tuple[pa.Array[Any], pa.Array[Any]] | None = None,
     jobs: int = 1,
     identity_state: _IdentityState | None = None,
+    seed: int | None = None,
 ) -> Iterator[pa.Table]:
     """Lazily build one pyarrow table per chunk of hourly rows.
 
@@ -3168,6 +3350,8 @@ def _iter_cur2_tables(
             thread.
         identity_state: The billing period's occurrence state, or ``None`` to
             create one for this call.
+        seed: Scenario seed for per-seller Marketplace invoice IDs, or
+            ``None`` to leave every row on ``invoice_id``.
 
     Yields:
         One pyarrow table per chunk, in row order. Yields nothing when there
@@ -3198,6 +3382,7 @@ def _iter_cur2_tables(
             invoice_id=invoice_id,
             marketplace_products=marketplace_products,
             discount=discount,
+            seed=seed,
         )
 
     yield from ordered_map(render, _rechunk(prepared_windows(), chunk_size), jobs)
@@ -3379,29 +3564,36 @@ def _build_adjustment_table(
     marketplace_products: Mapping[str, tuple[str, str]] | None = None,
     identity_state: _IdentityState | None = None,
     discount: DiscountPolicy | None = None,
+    seed: int | None = None,
 ) -> pa.Table:
     """Assemble credit, refund and tax records into a CUR 2.0 table.
 
     These rows bypass the interval ledger entirely: each is one synthetic line
-    item whose charge period is the billing period (credits and tax) or one hour
-    on the refund's date. Every cost column holds the signed amount, the public
-    on-demand cost is zero (nothing was consumed at list price), and the row
-    type, tax type and bill type carry the adjustment identity.
+    item. Credits keep the part of the calendar month the run covers, while
+    refunds and tax span the whole calendar billing period, start to exclusive
+    end, even when the run covers only part of it. Every cost column holds the
+    signed amount, the public on-demand cost is zero (nothing was consumed at
+    list price), and the row type, tax type and bill type carry the adjustment
+    identity. A credit or refund is priced under OnDemand at a negative rate;
+    a tax row carries no rate, no pricing strings and no product columns beyond
+    its product name.
 
     Args:
         records: The period's adjustment records, in order.
         account_names: Account display names keyed by account ID.
         payer_account_ids: Effective payer account ID keyed by member account ID.
         billing_period: The period's ``(start, exclusive end)``.
-        invoice_id: The period's deterministic invoice ID.
+        invoice_id: The period's deterministic invoice ID for the plain AWS bill.
         marketplace_products: Marketplace product code -> ``(seller, product
             name)``, so a tax row on a listing keeps that listing's identity.
         identity_state: The billing period's occurrence state, shared with the
             period's usage and support rows, or ``None`` to create one.
         discount: The scenario's resolved discount, or ``None``. Adjustment
             rows are never discounted themselves; the flag keeps today's
-            ``line_item_net_*`` values when a discount is declared and leaves
-            them null when none is.
+            ``line_item_net_unblended_cost`` values when a discount is declared
+            and leaves them null when none is.
+        seed: Scenario seed for per-invoice adjustment IDs, or ``None`` to keep
+            every row on ``invoice_id``.
 
     Returns:
         A pyarrow table with exactly the pinned CUR 2.0 schema.
@@ -3421,9 +3613,52 @@ def _build_adjustment_table(
 
     state = identity_state if identity_state is not None else _IdentityState()
     adjustment_types = [_ADJUSTMENT_LINE_ITEM_TYPE[record.category] for record in records]
+    is_tax = [record.category is AdjustmentCategory.TAX for record in records]
+    blank_rates = [
+        record.category in (AdjustmentCategory.TAX, AdjustmentCategory.REFUND) for record in records
+    ]
+    cur_usage_starts = [
+        period_start
+        if record.category in (AdjustmentCategory.TAX, AdjustmentCategory.REFUND)
+        else _ensure_utc(record.usage_start)
+        for record in records
+    ]
+    cur_usage_ends = [
+        period_end
+        if record.category in (AdjustmentCategory.TAX, AdjustmentCategory.REFUND)
+        else _ensure_utc(record.usage_end)
+        for record in records
+    ]
+    descriptions = [
+        f"Tax for product code {record.product_code}"
+        if record.category is AdjustmentCategory.TAX
+        else record.description
+        for record in records
+    ]
+    invoice_ids: list[str]
+    if seed is None:
+        invoice_ids = [invoice_id] * n
+    else:
+        invoice_ids = []
+        for record in records:
+            if record.category is AdjustmentCategory.REFUND:
+                invoice_ids.append(invoice_id_for(seed, period_start, bill_type="Refund"))
+            elif record.billing_entity == MARKETPLACE_BILLING_ENTITY:
+                seller = sellers.get(record.product_code)
+                invoice_ids.append(
+                    invoice_id_for(
+                        seed,
+                        period_start,
+                        bill_type=_DEFAULT_BILL_TYPE,
+                        billing_entity=MARKETPLACE_BILLING_ENTITY,
+                        seller=seller,
+                    )
+                )
+            else:
+                invoice_ids.append(invoice_id_for(seed, period_start))
     identity_frame = pl.DataFrame(
         {
-            "resource_id": [record.resource_id or "" for record in records],
+            "resource_id": [""] * n,
             "account_id": [record.account_id for record in records],
             "region": [""] * n,
             "product_code": [record.product_code for record in records],
@@ -3431,10 +3666,11 @@ def _build_adjustment_table(
             "usage_type": [""] * n,
             "operation": [""] * n,
             "rate": amounts,
-            "usage_start": _values("usage_start"),
-            "usage_end": _values("usage_end"),
-            "line_item_line_item_description": [record.description for record in records],
+            "usage_start": cur_usage_starts,
+            "usage_end": cur_usage_ends,
+            "line_item_line_item_description": descriptions,
             "_identity_billing_entity": [record.billing_entity for record in records],
+            "_identity_qualifier": [record.tax_type or "" for record in records],
         },
         schema={
             "resource_id": pl.String,
@@ -3449,6 +3685,7 @@ def _build_adjustment_table(
             "usage_end": pl.Datetime("us", "UTC"),
             "line_item_line_item_description": pl.String,
             "_identity_billing_entity": pl.String,
+            "_identity_qualifier": pl.String,
         },
     )
     prepared_identity = _prepare_identity_frame(
@@ -3466,6 +3703,47 @@ def _build_adjustment_table(
         schema={"product_code": pl.String, "product_name": pl.String},
     )
     product_derived = _with_product_attributes(product_frame)
+    if any(is_tax):
+        keys = [list(row) for row in product_derived["__product_attr_keys"].to_list()]
+        values = [list(row) for row in product_derived["__product_attr_values"].to_list()]
+        for index, record in enumerate(records):
+            if record.category is AdjustmentCategory.TAX:
+                name_entry = [
+                    (key, value)
+                    for key, value in zip(keys[index], values[index], strict=False)
+                    if key == "product_name"
+                ]
+                keys[index] = [key for key, _ in name_entry]
+                values[index] = [value for _, value in name_entry]
+        product_derived = product_derived.with_columns(
+            __product_attr_keys=pl.Series("__product_attr_keys", keys, dtype=pl.List(pl.String)),
+            __product_attr_values=pl.Series(
+                "__product_attr_values", values, dtype=pl.List(pl.String)
+            ),
+        )
+
+    def _product_column(name: str) -> pa.Array[Any]:
+        if not any(is_tax):
+            return cast("pa.Array[Any]", product_derived[name].to_arrow().cast(pa.string()))
+        return pa.array(
+            [
+                None if tax else value
+                for tax, value in zip(is_tax, product_derived[name].to_list(), strict=True)
+            ],
+            type=pa.string(),
+        )
+
+    blank_rate_mask = pa.array(blank_rates, type=pa.bool_())
+    null_string = pa.scalar(None, type=pa.string())
+    rendered_rates = pc.if_else(blank_rate_mask, null_string, rate_strings)
+    keep_net_rate = pa.array(
+        [
+            discount is not None and record.category is AdjustmentCategory.CREDIT
+            for record in records
+        ],
+        type=pa.bool_(),
+    )
+    net_rates = pc.if_else(keep_net_rate, rate_strings, pa.nulls(n, type=pa.string()))
 
     data: dict[str, Any] = {
         "bill_bill_type": [
@@ -3475,7 +3753,7 @@ def _build_adjustment_table(
         "bill_billing_entity": _values("billing_entity"),
         "bill_billing_period_end_date": [period_end] * n,
         "bill_billing_period_start_date": [period_start] * n,
-        "bill_invoice_id": [invoice_id] * n,
+        "bill_invoice_id": invoice_ids,
         "bill_invoicing_entity": [_DEFAULT_INVOICING_ENTITY] * n,
         "bill_payer_account_id": [payer_account_ids.get(record.account_id) for record in records],
         "bill_payer_account_name": [
@@ -3483,51 +3761,42 @@ def _build_adjustment_table(
         ],
         "identity_line_item_id": identity_ids,
         "identity_time_interval": [
-            f"{record.usage_start.strftime(_ISO_FORMAT)}/{record.usage_end.strftime(_ISO_FORMAT)}"
-            for record in records
+            f"{start.strftime(_ISO_FORMAT)}/{end.strftime(_ISO_FORMAT)}"
+            for start, end in zip(cur_usage_starts, cur_usage_ends, strict=True)
         ],
         "line_item_blended_cost": amounts,
-        "line_item_blended_rate": rate_strings,
+        "line_item_blended_rate": rendered_rates,
         "line_item_currency_code": [_DEFAULT_CURRENCY] * n,
         "line_item_legal_entity": [
             sellers.get(record.product_code, _DEFAULT_LEGAL_ENTITY) for record in records
         ],
-        "line_item_line_item_description": [record.description for record in records],
+        "line_item_line_item_description": descriptions,
         "line_item_line_item_type": adjustment_types,
         "line_item_net_unblended_cost": (
             amounts if discount is not None else pa.nulls(n, type=pa.float64())
         ),
-        "line_item_net_unblended_rate": (
-            rate_strings if discount is not None else pa.nulls(n, type=pa.string())
-        ),
+        "line_item_net_unblended_rate": net_rates,
         "line_item_product_code": _values("product_code"),
-        "line_item_resource_id": _values("resource_id"),
+        "line_item_resource_id": [None] * n,
         "line_item_tax_type": _values("tax_type"),
         "line_item_unblended_cost": amounts,
-        "line_item_unblended_rate": rate_strings,
+        "line_item_unblended_rate": rendered_rates,
         "line_item_usage_account_id": _values("account_id"),
         "line_item_usage_account_name": [
             account_names.get(record.account_id) for record in records
         ],
-        "line_item_usage_amount": [1.0] * n,
-        "line_item_usage_end_date": _values("usage_end"),
-        "line_item_usage_start_date": _values("usage_start"),
-        "pricing_currency": [_DEFAULT_CURRENCY] * n,
+        "line_item_usage_amount": [1.0 if tax else 0.0 for tax in is_tax],
+        "line_item_usage_end_date": cur_usage_ends,
+        "line_item_usage_start_date": cur_usage_starts,
+        "pricing_currency": [None if tax else _DEFAULT_CURRENCY for tax in is_tax],
         "pricing_public_on_demand_cost": [0.0] * n,
-        "pricing_public_on_demand_rate": _formatted_rate_column(
-            pa.array([0.0] * n, type=pa.float64())
-        ),
-        "product_instance_family": product_derived["product_instance_family"]
-        .to_arrow()
-        .cast(pa.string()),
-        "product_location": product_derived["product_location"].to_arrow().cast(pa.string()),
-        "product_location_type": product_derived["product_location_type"]
-        .to_arrow()
-        .cast(pa.string()),
-        "product_product_family": product_derived["product_product_family"]
-        .to_arrow()
-        .cast(pa.string()),
-        "product_servicecode": product_derived["product_servicecode"].to_arrow().cast(pa.string()),
+        "pricing_public_on_demand_rate": pa.nulls(n, type=pa.string()),
+        "pricing_term": [None if tax else _DEFAULT_PRICING_TERM for tax in is_tax],
+        "product_instance_family": _product_column("product_instance_family"),
+        "product_location": _product_column("product_location"),
+        "product_location_type": _product_column("product_location_type"),
+        "product_product_family": _product_column("product_product_family"),
+        "product_servicecode": _product_column("product_servicecode"),
         "product": _product_map_column(product_derived),
     }
     for field in schema:
@@ -5495,6 +5764,11 @@ class CUR2Observer(Observer):
             blocks = self._period_rows(
                 anchored, period, width, commitment_context=commitment_context
             )
+            if self._marketplace_products:
+                blocks = (
+                    _apply_marketplace_fee_conventions(block, self._marketplace_products)
+                    for block in blocks
+                )
             if self._discount is not None:
                 # One discount line item interleaved after each charge it
                 # discounts, before chunking, so window and row-group sizing
@@ -5524,6 +5798,7 @@ class CUR2Observer(Observer):
                 tag_arrays=tag_arrays,
                 jobs=chunk_jobs,
                 identity_state=identity_state,
+                seed=self._seed,
             )
             # Populated by _with_period_tail while the writer streams the
             # period; stays None when no tail wrapper runs (no tail rows).
@@ -5682,6 +5957,7 @@ class CUR2Observer(Observer):
                         marketplace_products=self._marketplace_products,
                         identity_state=state,
                         discount=self._discount,
+                        seed=self._seed,
                     )
                     tail_tables.append(adjustment_table)
             if support_costs is not None:
@@ -5707,8 +5983,8 @@ class CUR2Observer(Observer):
                         payer_account_ids=self._payer_account_ids,
                         billing_period=period,
                         invoice_id=self.invoice_id(period[0]),
-                        usage_start=max(period[0], self._sim_start),
-                        usage_end=min(period[1], self._sim_end),
+                        usage_start=_ensure_utc(period[0]),
+                        usage_end=_ensure_utc(period[1]) - timedelta(seconds=1),
                         identity_state=state,
                     )
                 )

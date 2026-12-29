@@ -41,8 +41,8 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   as its own negative line item; FOCUS reflects it as reduced pricing inside the charge, so
   `BilledCost`, `ContractedCost` and `EffectiveCost` are net of the rate while `ListCost` stays the
   public price. Both renderers' totals agree; per-row `BilledCost` vs `line_item_unblended_cost` does
-  not. Without a declared `discount`, every `line_item_net_*`, `reservation_net_*` and
-  `savings_plan_net_*` column is null. Credits, refunds and tax declared alongside a discount apply to the after-discount charge,
+  not. Without a declared `discount`, every `line_item_net_*`, `reservation_net_*`,
+  `savings_plan_net_*` and `split_line_item_net_*` column is null. Credits, refunds and tax declared alongside a discount apply to the after-discount charge,
   and so does split cost allocation: a split host hour's `net_` figures are net of the rate while its
   gross figures are not.
   Ground truth's hourly checkpoints stay at the public rate, as they do before credits and tax;
@@ -87,7 +87,10 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   seller as legal entity and never covered by a commitment. Each one is a single fixed fee:
   usage-metered dimensions, annual or multi-year contracts, proration, private offers, free trials
   and Marketplace AMI software charges tied to an EC2 instance are not modelled. Their default usage
-  types and product codes are CURGen's own spellings. See
+  types and product codes are CURGen's own spellings. CUR 2.0 bills a monthly `Fee` row as a
+  `Purchase` spanning the charge start to the next calendar month start, with blank rates and
+  product detail and its own per-seller invoice; hourly usage keeps its hourly row and
+  per-seller Marketplace invoice. See
   [AWS Marketplace line items](OUTPUT_FORMAT_SPEC.md#aws-marketplace-line-items).
 - **Credits, refunds and tax are declared, not generated.** A scenario lists them under
   `credits:`, `refunds:` and `tax:`, and they render as `Credit`, `Refund` and `Tax` line items
@@ -98,15 +101,19 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   a net base per account, product code and billing entity. With a
   [`discount`](scenarios.md#discount) declared, that eligible amount and that tax base are the
   charge after the discount, though a discount on an upfront fee never lowers the credit-eligible
-  amount. See [Credits, refunds and tax](OUTPUT_FORMAT_SPEC.md#credit-refund-and-tax-line-items).
+  amount. In CUR 2.0, tax and refund rows span the whole calendar billing period, credit and refund
+  rows bill usage amount `0`, tax rows carry no rates or flat product detail, and no adjustment row
+  carries a resource ID. See [Credits, refunds and tax](OUTPUT_FORMAT_SPEC.md#credit-refund-and-tax-line-items).
 - **Amazon Bedrock prompt caching uses one cache price per model.** Each model, tier and region carries at most one cache-read and one cache-write rate in the snapshot, so a separate 1-hour cache price is not modelled; cache writes use the snapshot's cache-write rate. Cache tokens with no published price for that model, tier and region are not billed: the row is omitted and the run reports a pricing fallback (which `--strict` rejects) instead of dropping them silently. `hourly_input_tokens` means tokens neither read from nor written to the prompt cache (AWS's `inputTokens`), so uncached input, cache reads and cache writes never count the same token twice.
 - **AWS Support fees are opt-in and monthly.** A scenario can declare a `support:` plan (see
   [Scenarios](scenarios.md#support)); CUR 2.0 then gains one plan-fee `Usage` row per billing
   period. The fee is the greater of the plan minimum or the tiered percentage of the period's gross
   AWS charges, is not prorated for a partial month, excludes Marketplace unless
-  `include_marketplace` opts in, and is outside the credit/refund/tax bases. FOCUS renders it as
-  one `Usage` row per billing period (gross in `ListCost`, net of a discount in `BilledCost`), and
-  hourly ground-truth checkpoints exclude it; the `support_charge` record is the answer key.
+  `include_marketplace` opts in, and is outside the credit/refund/tax bases. The CUR 2.0 row
+  spans the whole calendar month ending 23:59:59 on its last day with blank operation columns.
+  FOCUS renders it as one `Usage` row per billing period (gross in `ListCost`, net of a discount
+  in `BilledCost`), and hourly ground-truth checkpoints exclude it; the `support_charge` record
+  is the answer key.
 - **`line_item_line_item_type` is `Usage` for on-demand and Spot usage, plus the commitment and
   adjustment line-item types.** That covers `Fee`, `RIFee`, `DiscountedUsage`, the
   `SavingsPlan*` rows, and `Credit`, `Refund` and `Tax` when declared.

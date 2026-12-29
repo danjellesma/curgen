@@ -23,12 +23,14 @@ from curgen.billing_interval import IntervalLedger
 from curgen.billing_periods import invoice_id_for
 from curgen.cur2_files import cur2_parquet_files, read_cur2_table
 from curgen.director import FluxDirector
+from curgen.focus_files import read_focus_table
 from curgen.models import EC2Resource, ResourceState
 from curgen.observers.cur2 import (
     CUR2Observer,
     _finish_cur2_table,
     _with_derived_product_columns,
 )
+from curgen.observers.focus import FocusObserver
 from curgen.pricing import PricingLoader
 from curgen.restated_bill import (
     CUR2_BUCKET_URI,
@@ -60,6 +62,7 @@ NET_PREFIXES = ("line_item_net_", "reservation_net_", "savings_plan_net_")
 BILLING_ADJUSTMENTS = (
     Path(__file__).parent.parent / "scenarios" / "teaching" / "billing_adjustments.yaml"
 )
+MARKETPLACE_SCENARIO = Path(__file__).parent.parent / "scenarios" / "teaching" / "marketplace.yaml"
 
 NEVER_NULL = {
     "bill_bill_type",
@@ -139,7 +142,12 @@ def _scenario(
 
 
 def _run(
-    tmp_path: Path, *, seed: int = 42, tags: dict[str, str] | None = None, **extra: Any
+    tmp_path: Path,
+    *,
+    seed: int = 42,
+    tags: dict[str, str] | None = None,
+    focus_versions: list[str] | None = None,
+    **extra: Any,
 ) -> Path:
     scenario = _scenario(seed, **extra)
     world = WorldState(seed=1)
@@ -157,7 +165,17 @@ def _run(
     world.add_resource(resource)
     ledger.record_change(resource, T0)
     ledger.close_all(T0 + timedelta(hours=2))
-    CUR2Observer(tmp_path, world, PricingLoader(), ledger, scenario).finalize()
+    pricing_loader = PricingLoader()
+    CUR2Observer(tmp_path, world, pricing_loader, ledger, scenario).finalize()
+    if focus_versions is not None:
+        FocusObserver(
+            tmp_path,
+            world,
+            pricing_loader,
+            ledger,
+            scenario,
+            versions=focus_versions,
+        ).finalize()
     return tmp_path
 
 
@@ -179,6 +197,47 @@ def mixed_run(tmp_path_factory: pytest.TempPathFactory) -> Path:
             director.pricing_loader,
             director.interval_ledger,
             scenario,
+        )
+    )
+    director.add_observer(
+        FocusObserver(
+            output,
+            director.world,
+            director.pricing_loader,
+            director.interval_ledger,
+            scenario,
+            versions=["1.5"],
+        )
+    )
+    director.run()
+    return output
+
+
+@pytest.fixture(scope="module")
+def marketplace_contract_run(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The Marketplace teaching listing in CUR 2.0 and FOCUS, with both sellers."""
+    output = tmp_path_factory.mktemp("marketplace_contract")
+    scenario = load_scenario(str(MARKETPLACE_SCENARIO))
+    director = FluxDirector(scenario=scenario, output_dir=output)
+    director.add_observer(
+        CUR2Observer(
+            output,
+            director.world,
+            director.pricing_loader,
+            director.interval_ledger,
+            scenario,
+            commitment_ledger=director.commitment_ledger,
+        )
+    )
+    director.add_observer(
+        FocusObserver(
+            output,
+            director.world,
+            director.pricing_loader,
+            director.interval_ledger,
+            scenario,
+            commitment_ledger=director.commitment_ledger,
+            versions=["1.5"],
         )
     )
     director.run()
@@ -415,6 +474,445 @@ def test_mixed_row_builders_keep_the_column_conventions(mixed_run: Path) -> None
     for name in cur2_schema().names:
         if name.startswith(NET_PREFIXES):
             assert table.column(name).null_count == table.num_rows, name
+
+
+def test_tax_rows_span_the_calendar_period_and_blank_pricing_and_product(
+    mixed_run: Path,
+) -> None:
+    """Tax rows cover the whole calendar month and carry no rate or product detail."""
+    rows = [
+        row
+        for row in read_cur2_table(mixed_run).to_pylist()
+        if row["line_item_line_item_type"] == "Tax"
+    ]
+    assert rows
+    schema = cur2_schema()
+    flat_product_columns = [field.name for field in schema if field.name.startswith("product_")]
+    assert "product_servicecode" in flat_product_columns
+    for row in rows:
+        period_start = row["bill_billing_period_start_date"]
+        period_end = row["bill_billing_period_end_date"]
+        assert row["line_item_usage_start_date"] == period_start
+        assert row["line_item_usage_end_date"] == period_end
+        assert row["line_item_usage_amount"] == 1.0
+        assert row["line_item_availability_zone"] is None
+        for name in (
+            "line_item_unblended_rate",
+            "line_item_blended_rate",
+            "line_item_net_unblended_rate",
+        ):
+            assert row[name] is None, name
+        for field in schema:
+            if field.name.startswith("pricing_") and pa.types.is_string(field.type):
+                assert row[field.name] is None, field.name
+        for name in flat_product_columns:
+            assert row[name] is None, name
+        assert [key for key, _ in row["product"]] == ["product_name"]
+        assert row["product"][0][1]
+        assert row["line_item_line_item_description"] == (
+            f"Tax for product code {row['line_item_product_code']}"
+        )
+
+
+def test_multiple_tax_entries_keep_separate_rows_and_identities(tmp_path: Path) -> None:
+    """Several tax entries on one key each get a row, told apart by tax type."""
+    output = _run(
+        tmp_path,
+        tax=[
+            {"tax_type": "StateTax", "rate": "0.05"},
+            {"tax_type": "CountyTax", "rate": "0.025"},
+        ],
+    )
+    rows = [
+        row
+        for row in read_cur2_table(output).to_pylist()
+        if row["line_item_line_item_type"] == "Tax"
+    ]
+    assert len(rows) == 2
+    assert {(row["line_item_tax_type"], row["line_item_product_code"]) for row in rows} == {
+        ("StateTax", "AmazonEC2"),
+        ("CountyTax", "AmazonEC2"),
+    }
+    assert len({row["identity_line_item_id"] for row in rows}) == 2
+    assert len({row["identity_time_interval"] for row in rows}) == 1
+
+
+def test_credit_rows_have_zero_usage_and_keep_the_negative_text_rate(
+    mixed_run: Path,
+) -> None:
+    """Credits keep their clipped interval and negative rate text, with blank identifiers."""
+    rows = [
+        row
+        for row in read_cur2_table(mixed_run).to_pylist()
+        if row["line_item_line_item_type"] == "Credit"
+    ]
+    assert rows
+    for row in rows:
+        assert row["line_item_usage_amount"] == 0.0
+        amount = row["line_item_unblended_cost"]
+        assert row["line_item_unblended_rate"] == f"{amount:.10f}"
+        assert row["line_item_blended_rate"] == row["line_item_unblended_rate"]
+        assert row["line_item_resource_id"] is None
+        assert row["pricing_rate_code"] is None
+        assert row["pricing_rate_id"] is None
+        assert row["pricing_public_on_demand_rate"] is None
+        assert row["pricing_term"] == "OnDemand"
+    assert {
+        (row["line_item_usage_start_date"], row["line_item_usage_end_date"]) for row in rows
+    } == {
+        (datetime(2024, 1, 30, 6), datetime(2024, 2, 1)),
+        (datetime(2024, 2, 1), datetime(2024, 2, 3, 6)),
+    }
+
+
+def test_refund_rows_span_the_calendar_period_and_blank_their_rates(
+    mixed_run: Path,
+) -> None:
+    """A refund bills no rate and covers the whole calendar month it falls in."""
+    rows = [
+        row
+        for row in read_cur2_table(mixed_run).to_pylist()
+        if row["line_item_line_item_type"] == "Refund"
+    ]
+    (row,) = rows
+    assert (row["line_item_usage_start_date"], row["line_item_usage_end_date"]) == (
+        datetime(2024, 1, 1),
+        datetime(2024, 2, 1),
+    )
+    assert row["line_item_usage_amount"] == 0.0
+    for name in (
+        "line_item_unblended_rate",
+        "line_item_blended_rate",
+        "line_item_net_unblended_rate",
+    ):
+        assert row[name] is None, name
+    assert row["line_item_resource_id"] is None
+    assert row["pricing_rate_code"] is None
+    assert row["pricing_public_on_demand_rate"] is None
+    assert row["pricing_term"] == "OnDemand"
+    assert row["bill_bill_type"] == "Refund"
+
+
+def test_refund_resource_stays_in_focus_but_not_on_the_cur_row(tmp_path: Path) -> None:
+    """The declared refund resource is validated and kept for FOCUS, not written to CUR."""
+    output = _run(
+        tmp_path,
+        focus_versions=["1.5"],
+        refunds=[
+            {
+                "name": "resource-refund",
+                "amount": "0.40",
+                "date": "2024-01-01",
+                "account_id": ACCOUNT,
+                "product_code": "AmazonEC2",
+                "resource_id": "i-conv",
+            }
+        ],
+    )
+    cur = [
+        row
+        for row in read_cur2_table(output).to_pylist()
+        if row["line_item_line_item_type"] == "Refund"
+    ]
+    (refund,) = cur
+    assert refund["line_item_resource_id"] is None
+    focus = [
+        row for row in read_focus_table(output).to_pylist() if row["ChargeCategory"] == "Adjustment"
+    ]
+    (focus_refund,) = focus
+    assert focus_refund["ResourceId"] == "i-conv"
+
+
+def test_support_row_spans_the_calendar_month_and_blanks_operation(tmp_path: Path) -> None:
+    """Support bills the whole calendar month and leaves both operation columns blank."""
+    output = _run(tmp_path, support={"plan": "developer"})
+    rows = [
+        row
+        for row in read_cur2_table(output).to_pylist()
+        if str(row["line_item_product_code"]).startswith("AWSSupport")
+    ]
+    (row,) = rows
+    assert row["line_item_usage_start_date"] == datetime(2024, 1, 1)
+    assert row["line_item_usage_end_date"] == datetime(2024, 1, 31, 23, 59, 59)
+    assert row["line_item_operation"] is None
+    assert row["product_operation"] is None
+    assert row["line_item_unblended_cost"] == 29.0
+
+
+def test_marketplace_monthly_fee_follows_purchase_conventions(
+    marketplace_contract_run: Path,
+) -> None:
+    """Monthly Marketplace fees are flat purchases; hourly usage rows are unchanged."""
+    rows = [
+        row
+        for row in read_cur2_table(marketplace_contract_run).to_pylist()
+        if row["bill_billing_entity"] == "AWS Marketplace"
+    ]
+    fees = [
+        row
+        for row in rows
+        if row["line_item_line_item_type"] == "Fee"
+        and row["line_item_usage_type"] == "MP:MonthlySubscription"
+    ]
+    usages = [row for row in rows if row["line_item_line_item_type"] == "Usage"]
+    assert len(fees) == 2
+    assert usages
+    assert [
+        (row["line_item_usage_start_date"], row["line_item_usage_end_date"]) for row in fees
+    ] == [
+        (datetime(2024, 1, 30, 12), datetime(2024, 2, 1)),
+        (datetime(2024, 2, 1), datetime(2024, 3, 1)),
+    ]
+    for row in fees:
+        assert row["line_item_unblended_cost"] == 1200.0
+        assert row["bill_bill_type"] == "Purchase"
+        assert row["line_item_usage_amount"] == 0.0
+        assert row["pricing_unit"] == "Months"
+        assert row["pricing_term"] == "OnDemand"
+        for name in (
+            "line_item_unblended_rate",
+            "line_item_blended_rate",
+            "line_item_net_unblended_rate",
+            "pricing_public_on_demand_rate",
+        ):
+            assert row[name] is None, name
+        assert row["pricing_public_on_demand_cost"] == 0.0
+        assert row["pricing_rate_code"] is None
+        for name in (
+            "product_region_code",
+            "product_location",
+            "product_location_type",
+            "product_servicecode",
+            "product_usagetype",
+            "product_product_family",
+            "product_instance_family",
+        ):
+            assert row[name] is None, name
+        assert [key for key, _ in row["product"]] == ["product_name"]
+    for row in usages:
+        assert row["bill_bill_type"] == "Anniversary"
+        assert row["pricing_unit"] == "Hrs"
+        assert row["line_item_usage_amount"] == 1.0
+        assert row["line_item_unblended_rate"] is not None
+        assert row["pricing_term"] == "OnDemand"
+        assert row["product_servicecode"] == row["line_item_product_code"]
+        assert row["product_region_code"] == REGION
+        assert set(dict(row["product"])) == {"product_name", "region"}
+
+
+def test_invoice_id_combinations_are_distinct_and_stable() -> None:
+    """An invoice is identified by period, bill type, billing entity and seller."""
+    plain = invoice_id_for(42, JAN)
+    assert invoice_id_for(42, JAN, "Anniversary", "AWS", None) == plain
+    variants = {
+        plain,
+        invoice_id_for(42, JAN, bill_type="Refund"),
+        invoice_id_for(42, JAN, billing_entity="AWS Marketplace", seller="Seller A"),
+        invoice_id_for(42, JAN, billing_entity="AWS Marketplace", seller="Seller B"),
+        invoice_id_for(
+            42, JAN, bill_type="Purchase", billing_entity="AWS Marketplace", seller="Seller A"
+        ),
+    }
+    assert len(variants) == 5
+    for value in variants:
+        assert INVOICE_ID_PATTERN.fullmatch(value)
+    assert invoice_id_for(42, JAN, bill_type="Refund") == invoice_id_for(
+        42, JAN, "Refund", "AWS", None
+    )
+    assert invoice_id_for(42, JAN, bill_type="Refund") != invoice_id_for(
+        42, FEB, bill_type="Refund"
+    )
+
+
+def test_cur_and_focus_use_the_same_per_invoice_ids(mixed_run: Path) -> None:
+    """Refund, Marketplace and Marketplace tax invoices match across CUR and FOCUS."""
+    cur = read_cur2_table(mixed_run).to_pylist()
+    for row in cur:
+        period_start = (
+            datetime(2024, 1, 1)
+            if row["bill_billing_period_start_date"] == datetime(2024, 1, 1)
+            else datetime(2024, 2, 1)
+        )
+        entity = row["bill_billing_entity"]
+        seller = row["line_item_legal_entity"] if entity == "AWS Marketplace" else None
+        assert row["bill_invoice_id"] == invoice_id_for(
+            42,
+            period_start,
+            bill_type=row["bill_bill_type"],
+            billing_entity=entity,
+            seller=seller,
+        )
+    focus = read_focus_table(mixed_run).to_pylist()
+    for row in focus:
+        if row["ChargeCategory"] not in {"Credit", "Adjustment", "Tax"}:
+            continue
+        period_start = (
+            datetime(2024, 1, 1)
+            if row["BillingPeriodStart"].replace(tzinfo=None) == datetime(2024, 1, 1)
+            else datetime(2024, 2, 1)
+        )
+        seller = row["ServiceProviderName"] if row["ServiceProviderName"] != "AWS" else None
+        assert row["InvoiceId"] == invoice_id_for(
+            42,
+            period_start,
+            bill_type="Refund" if row["ChargeCategory"] == "Adjustment" else "Anniversary",
+            billing_entity="AWS Marketplace" if seller else "AWS",
+            seller=seller,
+        )
+    details = [row["InvoiceDetailId"] for row in focus]
+    assert len(details) == len(set(details))
+
+
+def test_marketplace_invoice_ids_match_between_cur_and_focus(
+    marketplace_contract_run: Path,
+) -> None:
+    """Marketplace usage, monthly fees and their FOCUS rows share their invoice IDs."""
+    cur = read_cur2_table(marketplace_contract_run).to_pylist()
+    for row in cur:
+        if row["bill_billing_entity"] != "AWS Marketplace":
+            continue
+        period_start = (
+            datetime(2024, 1, 1)
+            if row["bill_billing_period_start_date"] == datetime(2024, 1, 1)
+            else datetime(2024, 2, 1)
+        )
+        assert row["bill_invoice_id"] == invoice_id_for(
+            42,
+            period_start,
+            bill_type=row["bill_bill_type"],
+            billing_entity="AWS Marketplace",
+            seller=row["line_item_legal_entity"],
+        )
+    cur_marketplace_invoices = {
+        row["bill_invoice_id"] for row in cur if row["bill_billing_entity"] == "AWS Marketplace"
+    }
+    focus = read_focus_table(marketplace_contract_run).to_pylist()
+    focus_marketplace = [row for row in focus if row["ServiceProviderName"] != "AWS"]
+    assert focus_marketplace
+    for row in focus_marketplace:
+        period_start = (
+            datetime(2024, 1, 1)
+            if row["BillingPeriodStart"].replace(tzinfo=None) == datetime(2024, 1, 1)
+            else datetime(2024, 2, 1)
+        )
+        bill_type = "Purchase" if row["ChargeCategory"] == "Purchase" else "Anniversary"
+        assert row["InvoiceId"] == invoice_id_for(
+            42,
+            period_start,
+            bill_type=bill_type,
+            billing_entity="AWS Marketplace",
+            seller=row["ServiceProviderName"],
+        )
+        assert row["InvoiceId"] in cur_marketplace_invoices
+    details = [row["InvoiceDetailId"] for row in focus]
+    assert len(details) == len(set(details))
+
+
+def _split_scenario(*, discount: dict[str, Any] | None = None) -> ScenarioConfig:
+    data: dict[str, Any] = {
+        "scenario_name": "Split conventions",
+        "version": "1.0",
+        "company": "Split Co",
+        "seed": 7,
+        "simulation": {
+            "start_date": "2026-01-05T00:00:00",
+            "duration_hours": 2,
+            "accounts": [{"id": ACCOUNT, "name": "split", "regions": [REGION]}],
+        },
+        "output": {"split_cost_allocation": True},
+        "baseline": {
+            "resources": [
+                {
+                    "service": "ec2",
+                    "account_id": ACCOUNT,
+                    "count": 1,
+                    "instance_type": "m5.xlarge",
+                    "age_days": 30,
+                    "tags": {"team": "platform", "ecs-cluster": "conv"},
+                }
+            ]
+        },
+        "scripted_events": [
+            {
+                "hour": 0,
+                "action": "create_ecs_clusters",
+                "account_id": ACCOUNT,
+                "count": 1,
+                "cluster_name": "conv",
+                "tags": {"team": "platform"},
+            },
+            {
+                "hour": 0,
+                "action": "create_ecs_services",
+                "account_id": ACCOUNT,
+                "count": 1,
+                "cluster_name": "conv",
+                "service_name": "web",
+                "launch_type": "EC2",
+                "desired_size": 2,
+                "cpu": "256",
+                "memory": "512",
+                "tags": {"team": "platform"},
+            },
+        ],
+    }
+    if discount is not None:
+        data["discount"] = discount
+    return ScenarioConfig.model_validate(data)
+
+
+def test_split_net_columns_are_null_without_a_discount_and_filled_with_one(
+    tmp_path: Path,
+) -> None:
+    """Both split net columns follow the general net-column rule."""
+    plain_out = tmp_path / "plain"
+    plain_out.mkdir()
+    plain_scenario = _split_scenario()
+    plain_director = FluxDirector(scenario=plain_scenario, output_dir=plain_out)
+    plain_director.add_observer(
+        CUR2Observer(
+            plain_out,
+            plain_director.world,
+            plain_director.pricing_loader,
+            plain_director.interval_ledger,
+            plain_scenario,
+        )
+    )
+    plain_director.run()
+    plain = read_cur2_table(plain_out)
+    split_parents = plain.column("split_line_item_parent_resource_id").to_pylist()
+    assert any(split_parents)
+    for name in (
+        "split_line_item_net_split_cost",
+        "split_line_item_net_unused_cost",
+    ):
+        assert plain.column(name).null_count == plain.num_rows, name
+    discounted_out = tmp_path / "discounted"
+    discounted_out.mkdir()
+    discounted_scenario = _split_scenario(discount={"type": "edp", "percent": 10})
+    discounted_director = FluxDirector(scenario=discounted_scenario, output_dir=discounted_out)
+    discounted_director.add_observer(
+        CUR2Observer(
+            discounted_out,
+            discounted_director.world,
+            discounted_director.pricing_loader,
+            discounted_director.interval_ledger,
+            discounted_scenario,
+        )
+    )
+    discounted_director.run()
+    discounted = read_cur2_table(discounted_out)
+    discounted_parents = discounted.column("split_line_item_parent_resource_id").to_pylist()
+    for name in (
+        "split_line_item_net_split_cost",
+        "split_line_item_net_unused_cost",
+    ):
+        values = discounted.column(name).to_pylist()
+        assert any(
+            value is not None
+            for value, parent in zip(values, discounted_parents, strict=True)
+            if parent
+        ), name
 
 
 def test_manifest_contract_and_determinism(tmp_path: Path) -> None:

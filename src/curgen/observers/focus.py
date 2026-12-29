@@ -1675,7 +1675,8 @@ def _renumber_invoice_details(
 
     Args:
         tables: The period's rolled tables, in row order.
-        invoice_id: The period's deterministic invoice ID.
+        invoice_id: The period's deterministic ID for the plain monthly AWS
+            bill, used if a table lacks its own ``InvoiceId`` column.
 
     Yields:
         The same tables with the column replaced.
@@ -1687,10 +1688,17 @@ def _renumber_invoice_details(
         if count:
             index = table.schema.get_field_index("InvoiceDetailId")
             field = table.schema.field(index)
+            invoice_ids = (
+                table.column("InvoiceId").to_pylist()
+                if "InvoiceId" in table.column_names
+                else [invoice_id] * count
+            )
             detail_ids = pa.array(
                 [
-                    f"{invoice_id}-{ordinal:08d}"
-                    for ordinal in range(offset + 1, offset + count + 1)
+                    f"{row_invoice}-{ordinal:08d}"
+                    for row_invoice, ordinal in zip(
+                        invoice_ids, range(offset + 1, offset + count + 1), strict=True
+                    )
                 ],
                 type=field.type,
             )
@@ -2846,7 +2854,7 @@ def _monthly_ri_purchase_rows(
 
 
 def _marketplace_row_values(
-    charge: MarketplaceCharge, *, accounts: Mapping[str, ResolvedAccount]
+    charge: MarketplaceCharge, *, accounts: Mapping[str, ResolvedAccount], invoice_id: str
 ) -> dict[str, Any]:
     """Render one AWS Marketplace charge as a FOCUS row.
 
@@ -2859,6 +2867,7 @@ def _marketplace_row_values(
     Args:
         charge: One hour of an hourly subscription, or one monthly fee.
         accounts: Resolved scenario accounts.
+        invoice_id: The Marketplace invoice ID for this subscription and charge.
 
     Returns:
         The row's FOCUS column values.
@@ -2906,6 +2915,7 @@ def _marketplace_row_values(
         "ChargeFrequency": _FREQUENCY_USAGE_BASED if hourly else _FREQUENCY_RECURRING,
         "ChargePeriodStart": charge.start,
         "ChargePeriodEnd": charge.end,
+        "InvoiceId": invoice_id,
         "PricingCategory": _DEFAULT_PRICING_CATEGORY,
         "PricingUnit": unit,
         "PricingQuantity": quantity,
@@ -2930,6 +2940,7 @@ def _adjustment_row_values(
     *,
     accounts: Mapping[str, ResolvedAccount],
     marketplace: Mapping[str, tuple[str, str]],
+    invoice_id: str,
 ) -> dict[str, Any]:
     """Render one adjustment record as FOCUS columns.
 
@@ -2944,6 +2955,7 @@ def _adjustment_row_values(
         accounts: Resolved scenario accounts.
         marketplace: Marketplace product code -> ``(seller, product name)``, so
             a Marketplace row keeps the listing's identity.
+        invoice_id: The invoice this row bills under.
 
     Returns:
         The row's FOCUS column values.
@@ -2977,6 +2989,7 @@ def _adjustment_row_values(
         "ChargeFrequency": _FREQUENCY_ONE_TIME,
         "ChargePeriodStart": record.usage_start,
         "ChargePeriodEnd": record.usage_end,
+        "InvoiceId": invoice_id,
         "BilledCost": amount,
         "EffectiveCost": amount,
         "ListCost": amount,
@@ -3379,10 +3392,15 @@ def _build_commitment_focus_table(
 ) -> pa.Table:
     """Tabulate FOCUS column dicts into one table with the full pinned schema.
 
+    A row may carry its own ``InvoiceId`` (a refund, Marketplace or Marketplace
+    tax row bills under its own invoice); otherwise it takes ``invoice_id``,
+    the plain monthly AWS invoice. ``InvoiceDetailId`` is unique across the
+    period's file and uses the row's own invoice ID.
+
     Args:
         rows: Rendered FOCUS column dicts for this block.
         billing_period: The calendar month's ``(start, exclusive end)``.
-        invoice_id: Deterministic invoice ID for this billing period.
+        invoice_id: Deterministic invoice ID for the plain monthly AWS bill.
         row_offset: Rows already emitted earlier in this period's file, so
             ``InvoiceDetailId`` keeps counting across blocks.
 
@@ -3401,9 +3419,13 @@ def _build_commitment_focus_table(
         )
     data["BillingPeriodStart"] = [period_start] * n
     data["BillingPeriodEnd"] = [period_end] * n
-    data["InvoiceId"] = [invoice_id] * n
+    invoice_ids = [row.get("InvoiceId") or invoice_id for row in rows]
+    data["InvoiceId"] = invoice_ids
     data["InvoiceDetailId"] = [
-        f"{invoice_id}-{ordinal:08d}" for ordinal in range(row_offset + 1, row_offset + n + 1)
+        f"{row_invoice}-{ordinal:08d}"
+        for row_invoice, ordinal in zip(
+            invoice_ids, range(row_offset + 1, row_offset + n + 1), strict=True
+        )
     ]
     return pa.Table.from_pydict(data, schema=schema)
 
@@ -3543,15 +3565,46 @@ class FocusObserver(Observer):
         self._support: SupportPolicy | None = resolve_support(scenario)
 
     def invoice_id(self, period_start: datetime) -> str:
-        """Deterministic invoice ID for one billing period, the same one CUR 2.0 uses.
+        """Deterministic invoice ID for the plain monthly AWS bill.
 
         Args:
             period_start: Start of the billing period (first of the month).
 
         Returns:
-            ``curgen-<seed>-<YYYYMM>``.
+            The period's stable 10-digit invoice ID.
         """
         return invoice_id_for(self._seed, period_start)
+
+    def _marketplace_invoice_id(
+        self, period_start: datetime, subscription: MarketplaceSubscription
+    ) -> str:
+        """Invoice ID for a Marketplace charge, matching CUR 2.0's row.
+
+        Monthly fees bill under the ``Purchase`` invoice for the seller; hourly
+        usage bills under the default ``Anniversary`` Marketplace invoice.
+        """
+        return invoice_id_for(
+            self._seed,
+            period_start,
+            bill_type="Purchase" if subscription.pricing is MarketplacePricing.MONTHLY else None,
+            billing_entity=MARKETPLACE_BILLING_ENTITY,
+            seller=subscription.seller,
+        )
+
+    def _adjustment_invoice_id(self, period_start: datetime, record: AdjustmentRecord) -> str:
+        """Invoice ID for an adjustment row, matching CUR 2.0's row."""
+        if record.category is AdjustmentCategory.REFUND:
+            return invoice_id_for(self._seed, period_start, bill_type="Refund")
+        if record.billing_entity == MARKETPLACE_BILLING_ENTITY:
+            listing = self._marketplace_products.get(record.product_code)
+            seller = listing[0] if listing is not None else None
+            return invoice_id_for(
+                self._seed,
+                period_start,
+                billing_entity=MARKETPLACE_BILLING_ENTITY,
+                seller=seller,
+            )
+        return self.invoice_id(period_start)
 
     def on_state_change(
         self,
@@ -3944,6 +3997,7 @@ class FocusObserver(Observer):
                         record,
                         accounts=self._accounts,
                         marketplace=self._marketplace_products,
+                        invoice_id=self._adjustment_invoice_id(period[0], record),
                     )
                     for record in period_records
                 ]
@@ -4095,7 +4149,11 @@ class FocusObserver(Observer):
             ):
                 rows = [
                     _discounted(
-                        _marketplace_row_values(charge, accounts=self._accounts),
+                        _marketplace_row_values(
+                            charge,
+                            accounts=self._accounts,
+                            invoice_id=self._marketplace_invoice_id(period[0], charge.subscription),
+                        ),
                         self._discount,
                         service=MARKETPLACE_SERVICE,
                         marketplace=True,
@@ -4116,7 +4174,11 @@ class FocusObserver(Observer):
             return
         rows = [
             _discounted(
-                _marketplace_row_values(charge, accounts=self._accounts),
+                _marketplace_row_values(
+                    charge,
+                    accounts=self._accounts,
+                    invoice_id=self._marketplace_invoice_id(period[0], charge.subscription),
+                ),
                 self._discount,
                 service=MARKETPLACE_SERVICE,
                 marketplace=True,

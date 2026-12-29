@@ -438,7 +438,10 @@ class TestRestatedRun:
                 assert _read(data / folder / DATA_FILE).to_pylist() == expected
                 partial += 0 < len(expected) < len(bill)
             assert _read(data / folders[-1] / DATA_FILE).to_pylist() == bill
-            assert {row["bill_invoice_id"] for row in bill} == {invoice_id_for(SEED, start)}
+            expected_invoices = {invoice_id_for(SEED, start)}
+            if any(row["line_item_line_item_type"] == "Refund" for row in bill):
+                expected_invoices.add(invoice_id_for(SEED, start, bill_type="Refund"))
+            assert {row["bill_invoice_id"] for row in bill} == expected_invoices
         assert partial, "no execution held only part of the bill"
 
     def test_manifests_describe_their_execution_and_the_latest_is_the_final_one(

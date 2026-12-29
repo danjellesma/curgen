@@ -732,7 +732,9 @@ Set exactly one of `hourly_fee` and `monthly_fee`:
 - **`hourly_fee`** bills one `Usage` line item for every hour from `start_hour` (default 0) up to
   `end_hour`.
 - **`monthly_fee`** bills a `Fee` line item when the subscription starts and another at 00:00 UTC
-  on the first of every later month it is active. Fees are not prorated.
+  on the first of every later month it is active. Fees are not prorated. In CUR 2.0 each fee is a
+  `Purchase` row spanning the charge start to the next calendar month start, with its own
+  per-seller invoice.
 
 `product_code` defaults to a stable code derived from the seller and product name, and
 `usage_type` to a CURGen spelling; set either to match what your tooling expects. A product code
@@ -787,9 +789,11 @@ refunds:
     resource_id: "i-0123..."       # optional; must be a resource this account billed
 ```
 
-A refund becomes one `Refund` line item, one hour long on its date, and it lowers that key's tax
-base. `resource_id` is checked against the run: naming a resource that account never billed under
-that product code fails the run with an error rather than inventing a row.
+A refund becomes one `Refund` line item, one hour long on its date in FOCUS and ground truth and
+spanning the whole calendar billing period in CUR 2.0, and it lowers that key's tax base.
+`resource_id` is checked against the run: naming a resource that account never billed under that
+product code fails the run with an error rather than inventing a row. It is still recorded in FOCUS
+and ground truth, while CUR 2.0 leaves the row's resource ID blank.
 
 ## `tax`
 
@@ -810,7 +814,9 @@ Each tax entry taxes the same base independently, so two entries do not compound
 base is zero or negative gets no `Tax` row. Marketplace charges are a separate base from AWS's own:
 they are taxed only by an entry naming the Marketplace entity, and AWS credits and refunds never
 reduce it. A declared [`discount`](#discount) is already applied: tax is charged on the
-after-discount charge, after credits and refunds, in CUR 2.0, FOCUS and ground truth alike.
+after-discount charge, after credits and refunds, in CUR 2.0, FOCUS and ground truth alike. In CUR
+2.0 a `Tax` row spans the whole calendar billing period and describes itself as `Tax for product
+code <code>`.
 
 How the rows appear in CUR 2.0, FOCUS and ground truth is in the
 [Output Format Spec](OUTPUT_FORMAT_SPEC.md#credit-refund-and-tax-line-items).
@@ -1161,7 +1167,8 @@ discounted amount (without a declared discount the net columns are null) — but
 from the undiscounted base, so the discount never moves the fee into a lower band. Support charges are outside the credit, refund and tax bases. FOCUS
 renders one `Usage` row per billing period carrying the same fee.
 
-The column-by-column row shape is in
+In CUR 2.0 the row spans the whole calendar billing period, ending `23:59:59` on its last day,
+with its operation columns blank. The column-by-column row shape is in
 [AWS Support line items](OUTPUT_FORMAT_SPEC.md#aws-support-line-items).
 `teaching/support_plans.yaml` is the worked example: an Enterprise plan across a payer family, with
 a 5% EDP that nets the support line but not the fee base.

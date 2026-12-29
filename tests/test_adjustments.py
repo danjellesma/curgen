@@ -804,8 +804,12 @@ class TestCUR2:
         assert ("Credit", "prod-ec2-credit") in rows
         assert ("Credit", "staging-credit") in rows
         assert ("Refund", "goodwill-refund") in rows
-        assert ("Tax", "USSalesTax on AWS charges") in rows
-        assert ("Tax", "VAT on AWS Marketplace charges") in rows
+        assert ("Tax", "Tax for product code AmazonEC2") in rows
+        tax_descriptions = [description for kind, description in rows if kind == "Tax"]
+        assert any(
+            description.startswith("Tax for product code ") for description in tax_descriptions
+        )
+        assert not any(" on AWS" in description for description in tax_descriptions)
 
     def test_charge_periods(self, shipped_run: Path) -> None:
         # Formatting in SQL keeps timestamps out of Python: older duckdb
@@ -816,17 +820,29 @@ class TestCUR2:
             "strftime(line_item_usage_end_date, '%Y-%m-%dT%H:%M:%S') FROM cur "
             "WHERE line_item_line_item_type = 'Refund'",
         )
-        assert refund == [("2024-01-31T00:00:00", "2024-01-31T01:00:00")]
+        # Refunds span the whole calendar billing period.
+        assert refund == [("2024-01-01T00:00:00", "2024-02-01T00:00:00")]
         credit = _cur(
             shipped_run,
             "SELECT DISTINCT strftime(line_item_usage_start_date, '%Y-%m-%dT%H:%M:%S'), "
             "strftime(line_item_usage_end_date, '%Y-%m-%dT%H:%M:%S') FROM cur "
             "WHERE line_item_line_item_type = 'Credit' ORDER BY 1",
         )
-        # Credits and tax span the billing period clipped to the run.
+        # Credits stay clipped to the run.
         assert credit == [
             ("2024-01-30T06:00:00", "2024-02-01T00:00:00"),
             ("2024-02-01T00:00:00", "2024-02-03T06:00:00"),
+        ]
+        tax = _cur(
+            shipped_run,
+            "SELECT DISTINCT strftime(line_item_usage_start_date, '%Y-%m-%dT%H:%M:%S'), "
+            "strftime(line_item_usage_end_date, '%Y-%m-%dT%H:%M:%S') FROM cur "
+            "WHERE line_item_line_item_type = 'Tax' ORDER BY 1",
+        )
+        # Tax also spans the whole calendar billing period.
+        assert tax == [
+            ("2024-01-01T00:00:00", "2024-02-01T00:00:00"),
+            ("2024-02-01T00:00:00", "2024-03-01T00:00:00"),
         ]
 
     def test_identity_pairs_stay_unique_per_billing_period(self, shipped_run: Path) -> None:
@@ -854,11 +870,11 @@ class TestCUR2:
         rows = _cur(
             shipped_run,
             "SELECT DISTINCT line_item_legal_entity, bill_billing_entity, "
-            "product['product_name'], product_servicecode = line_item_product_code "
+            "product['product_name'], product_servicecode, product_location "
             "FROM cur WHERE line_item_tax_type = 'VAT'",
         )
         assert rows == [
-            ("Acme Monitoring, Inc.", "AWS Marketplace", "Acme Observability Pro", True)
+            ("Acme Monitoring, Inc.", "AWS Marketplace", "Acme Observability Pro", None, None)
         ]
 
 

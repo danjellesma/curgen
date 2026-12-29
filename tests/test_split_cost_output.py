@@ -245,6 +245,26 @@ class TestSplitRowsReconcile:
     def test_split_plus_unused_equals_host_cost(
         self, split_run: Path, split_column: str, unused_column: str, host_column: str
     ) -> None:
+        if "_net_" in split_column:
+            # Without a declared discount the net split pair is null, like every
+            # other net column; TestCommitmentCoveredHosts proves the discounted
+            # case reconciles against the host's net effective cost.
+            table = read_cur2_table(
+                split_run,
+                columns=["split_line_item_parent_resource_id", split_column, unused_column],
+            )
+            parents = _strings(table, "split_line_item_parent_resource_id")
+            assert any(parents)
+            for value, unused_value, parent in zip(
+                _floats(table, split_column),
+                _floats(table, unused_column),
+                parents,
+                strict=True,
+            ):
+                if parent:
+                    assert value is None
+                    assert unused_value is None
+            return
         columns = list(
             dict.fromkeys(
                 (
