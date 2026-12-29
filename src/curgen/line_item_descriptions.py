@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from curgen.focus_metadata import REGION_DISPLAY_NAMES
-from curgen.usage_types import REGION_PREFIX
+from curgen.usage_types import REGION_PREFIX, RESERVATION_USAGE, UNUSED_RESERVATION_USAGE
 
 #: Short region-code prefixes AWS puts on usage types outside us-east-1, e.g.
 #: ``USW2-`` or ``EU-``. CloudFront's edge-geography prefixes (``US-``, ``EU-``)
@@ -382,6 +382,17 @@ def _ec2_box_usage(row: _Row) -> str | None:
     return (
         f"{format_rate(row.rate)} per On Demand {_ec2_os(row.operation)} {row.suffix} Instance Hour"
     )
+
+
+def _ec2_capacity_reservation(row: _Row) -> str | None:
+    """Capacity reservation hours: all of them at $0, and the unused ones at full rate."""
+    if row.base.startswith(RESERVATION_USAGE):
+        kind = "Reservation"
+    elif row.base.startswith(UNUSED_RESERVATION_USAGE):
+        kind = "Unused Reservation"
+    else:
+        return None
+    return f"{format_rate(row.rate)} per {kind} {_ec2_os(row.operation)} {row.suffix} Instance Hour"
 
 
 def _ec2_box_usage_bare(row: _Row) -> str | None:
@@ -740,6 +751,7 @@ _RULES: Final[dict[str, tuple[_Rule, ...]]] = {
         _ec2_ebs_throughput,
         _ec2_ebs_snapshot,
         _ec2_nat_gateway,
+        _ec2_capacity_reservation,
         _ec2_data_transfer_regional,
         _ec2_data_transfer_inter_region,
     ),

@@ -225,15 +225,17 @@ class Observer(ABC):
         commitment: Commitment,
         timestamp: datetime,
     ) -> None:
-        """Handle a commitment lifecycle event ('commitment_purchase' or 'commitment_expiration').
+        """Handle a commitment being purchased, exchanged or ended.
 
         Called by the FluxDirector when a Reserved Instance or Savings Plan is
-        purchased or expires. The default is a no-op: observers that do not
+        purchased or expires, and once per exchange with the reservation it
+        returned. The default is a no-op: observers that do not
         model commitments need not implement it, so existing subclasses --
         including third-party and test ones -- keep working unchanged.
 
         Args:
-            event_type: ``"commitment_purchase"`` or ``"commitment_expiration"``.
+            event_type: ``"commitment_purchase"``, ``"commitment_exchange"`` or
+                ``"commitment_expiration"``.
             commitment: The commitment that changed.
             timestamp: The simulation time when the event occurred.
         """
@@ -246,5 +248,25 @@ class Observer(ABC):
         Called at the end of the simulation to ensure all buffered data
         is written to disk. Implementations should close any open files
         and perform final cleanup.
+        """
+        ...
+
+    def on_capacity_reservation_change(  # noqa: B027 - optional hook, no-op by default
+        self,
+        resource: Resource,
+        timestamp: datetime,
+        trigger: Resource,
+    ) -> None:
+        """Handle a change in reserved EC2 capacity caused by another resource.
+
+        Called after ``trigger``'s own notification: a reservation when an instance
+        starts or stops filling it, and an instance that was moved in or out of a
+        reservation by someone else's change. The resource's state is unchanged. CUR 2.0
+        and FOCUS render from the interval ledger, which is already split.
+
+        Args:
+            resource: The reservation or instance that changed.
+            timestamp: The simulation time of the change.
+            trigger: The instance or reservation whose change caused it.
         """
         ...

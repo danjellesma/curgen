@@ -35,6 +35,8 @@ from curgen.commitments.models import (
     RIOfferingClass,
     RIScope,
     SavingsPlanOfferingType,
+    default_payment_option,
+    reserved_capacity_error,
 )
 from curgen.commitments.normalization import parse_instance_family_and_size
 from curgen.cost_categories import CostCategoryConfig, resolve_cost_categories
@@ -93,6 +95,10 @@ VALID_ACTIONS: frozenset[str] = frozenset(
         "start_instances",
         "modify_tags",
         "modify_instance_type",
+        # EC2 On-Demand Capacity Reservation actions
+        "create_capacity_reservations",
+        "modify_capacity_reservations",
+        "cancel_capacity_reservations",
         # EBS actions
         "create_volumes",
         "delete_volumes",
@@ -188,6 +194,7 @@ VALID_ACTIONS: frozenset[str] = frozenset(
         # Commitment actions
         "purchase_reserved_instance",
         "purchase_savings_plan",
+        "exchange_reservation",
         "expire_commitment",
     }
 )
@@ -234,6 +241,29 @@ def _validate_ec2_tenancy(v: str | None) -> str | None:
             f"Invalid tenancy {v!r}. Must be one of: {', '.join(sorted(EC2_TENANCIES))}"
         )
     return v
+
+
+def _validate_capacity_reservation(
+    instance_type: str | None, availability_zone: str | None, tenancy: str | None, context: str
+) -> None:
+    """Reject a capacity reservation that names no type or zone, or a tenancy not modelled."""
+    missing = [
+        name
+        for name, value in (
+            ("instance_type", instance_type),
+            ("availability_zone", availability_zone),
+        )
+        if not value
+    ]
+    if missing:
+        raise ValueError(
+            f"{context} requires {' and '.join(repr(name) for name in missing)}: a capacity "
+            "reservation holds one instance type in one Availability Zone"
+        )
+    if tenancy not in (None, "Shared"):
+        raise ValueError(
+            f"{context}: only Shared tenancy capacity reservations are modelled, got {tenancy!r}"
+        )
 
 
 def _validate_selector_field(v: str | None) -> str | None:
@@ -347,7 +377,10 @@ class ScriptedEvent(BaseModel):
     )
     engine_version: str | None = Field(default=None, description="OpenSearch engine version")
     instance_count: int | None = Field(
-        default=None, ge=1, description="Number of data node instances"
+        default=None,
+        ge=1,
+        description="Number of OpenSearch data node instances, or of instances an EC2 "
+        "capacity reservation holds",
     )
     ebs_volume_size: int | None = Field(
         default=None, ge=10, description="EBS volume size in GB per node"
@@ -567,6 +600,11 @@ class ScriptedEvent(BaseModel):
         default=None, gt=0, description="Rate override as an absolute hourly rate"
     )
     commitment_id: str | None = Field(default=None, description="Commitment to expire")
+    source_commitments: list[str] | None = Field(
+        default=None,
+        min_length=1,
+        description="Names or IDs of the convertible reservations an exchange gives up",
+    )
     name: str | None = Field(default=None, description="Commitment name")
 
     @model_validator(mode="after")
@@ -625,6 +663,36 @@ class ScriptedEvent(BaseModel):
         )
         return self
 
+    @model_validator(mode="after")
+    def validate_reserved_instance(self) -> ScriptedEvent:
+        """Reject a reservation that AWS does not sell.
+
+        A commitment event that leaves out what it needs is not an error here: the
+        director skips it and reports an event warning.
+        """
+        if self.action == "purchase_reserved_instance" and self.instance_type is not None:
+            service = self.service or "ec2"
+            problem = reserved_capacity_error(
+                service=service,
+                instance_type=self.instance_type,
+                count=self.count or 1,
+                offering_class=self.offering_class or RIOfferingClass.STANDARD,
+                payment_option=self.payment_option or default_payment_option(service),
+                zonal=self.scope is RIScope.AVAILABILITY_ZONE,
+            )
+            if problem is not None:
+                raise ValueError(problem)
+        return self
+
+    @model_validator(mode="after")
+    def validate_capacity_reservation(self) -> ScriptedEvent:
+        """Require what AWS needs to create an On-Demand Capacity Reservation."""
+        if self.action == "create_capacity_reservations":
+            _validate_capacity_reservation(
+                self.instance_type, self.availability_zone, self.tenancy, self.action
+            )
+        return self
+
 
 def _validate_action(v: str) -> str:
     """Reject an action name that is not in ``VALID_ACTIONS``."""
@@ -633,22 +701,6 @@ def _validate_action(v: str) -> str:
             f"Invalid action '{v}'. Must be one of: {', '.join(sorted(VALID_ACTIONS))}"
         )
     return v
-
-    @model_validator(mode="after")
-    def validate_commitment_params(self) -> ScriptedEvent:
-        """Require the parameters each commitment action needs at dispatch time.
-
-        The director would otherwise have to invent them (a default Savings Plan
-        spend, an RI instance type, or a target to expire), so a missing
-        parameter is a scenario error rather than a silent default.
-        """
-        if self.action == "purchase_savings_plan" and self.hourly_commitment is None:
-            raise ValueError("purchase_savings_plan requires 'hourly_commitment'")
-        if self.action == "purchase_reserved_instance" and self.instance_type is None:
-            raise ValueError("purchase_reserved_instance requires 'instance_type'")
-        if self.action == "expire_commitment" and self.commitment_id is None and self.name is None:
-            raise ValueError("expire_commitment requires 'commitment_id' or 'name'")
-        return self
 
 
 def _validate_account_id_format(v: str) -> str:
@@ -1962,6 +2014,10 @@ class BaselineResource(BaseModel):
         default="on_demand",
         description="EC2 purchase option: on_demand (default) or spot",
     )
+    # Capacity-reservation-specific
+    instance_count: int | None = Field(
+        default=None, ge=1, description="Number of instances an EC2 capacity reservation holds"
+    )
     # EBS-specific
     volume_type: str | None = Field(default=None, description="EBS volume type")
     size_gb: int | None = Field(default=None, ge=1, description="Volume/storage size in GB")
@@ -2044,6 +2100,7 @@ class BaselineResource(BaseModel):
         # accepted as baseline-able.
         valid_services = {
             "ec2",
+            "capacity_reservation",
             "ebs",
             "elb",
             "lambda",
@@ -2118,6 +2175,18 @@ class BaselineResource(BaseModel):
             )
         elif self.purchase_option == "spot":
             raise ValueError("purchase_option: spot is only valid for ec2 baseline resources")
+        return self
+
+    @model_validator(mode="after")
+    def validate_capacity_reservation(self) -> BaselineResource:
+        """Require what AWS needs to create an On-Demand Capacity Reservation."""
+        if self.service == "capacity_reservation":
+            _validate_capacity_reservation(
+                self.instance_type,
+                self.availability_zone,
+                self.tenancy,
+                "baseline service capacity_reservation",
+            )
         return self
 
     @model_validator(mode="after")
@@ -2203,15 +2272,18 @@ class ReservedInstanceConfig(BaseModel):
         region: The region the commitment applies to.
         scope: Regional or single Availability Zone.
         availability_zone: Required for, and only valid with, zonal scope.
-        instance_type: The exact instance type or database class.
+        instance_type: The exact instance type or database class. DynamoDB
+            reserved capacity uses ``dynamodb.read`` or ``dynamodb.write``.
         operating_system: EC2 operating system; must be unset for other services.
         tenancy: EC2 tenancy; must be unset for other services.
         engine: Database or cache engine, where applicable.
         deployment_option: RDS ``Single-AZ`` or ``Multi-AZ``.
         offering_class: Standard or convertible.
         term: The lease length.
-        payment_option: The payment schedule.
-        count: Number of reservations held.
+        payment_option: The payment schedule. Defaults to No Upfront, or to
+            Heavy Utilization for DynamoDB, which is sold no other way.
+        count: Number of reservations held. For DynamoDB, the number of
+            capacity units, in multiples of 100.
         start_hour: Simulation hour the commitment starts. ``None`` means it
             predates the simulation; a negative hour also predates the start.
         duration_hours: Explicit length in hours. Defaults to the term's hours.
@@ -2278,8 +2350,8 @@ class ReservedInstanceConfig(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def fill_ec2_platform_defaults(cls, data: Any) -> Any:
-        """Fill the EC2 platform defaults AWS implies, mirroring the commitment model."""
+    def fill_service_defaults(cls, data: Any) -> Any:
+        """Fill the defaults AWS implies per service, mirroring the commitment model."""
         if not isinstance(data, dict):
             return data
         values = dict(data)
@@ -2288,6 +2360,8 @@ class ReservedInstanceConfig(BaseModel):
                 values["operating_system"] = "Linux"
             if values.get("tenancy") is None:
                 values["tenancy"] = "Shared"
+        elif values.get("payment_option") is None:
+            values["payment_option"] = default_payment_option(str(values["service"]))
         return values
 
     @model_validator(mode="after")
@@ -2304,6 +2378,16 @@ class ReservedInstanceConfig(BaseModel):
                 raise ValueError("tenancy is required for ec2 commitments")
         elif self.operating_system is not None or self.tenancy is not None:
             raise ValueError("operating_system and tenancy are only valid for ec2 commitments")
+        problem = reserved_capacity_error(
+            service=self.service,
+            instance_type=self.instance_type,
+            count=self.count,
+            offering_class=self.offering_class,
+            payment_option=self.payment_option,
+            zonal=self.scope is RIScope.AVAILABILITY_ZONE,
+        )
+        if problem is not None:
+            raise ValueError(problem)
         if self.discount_rate is not None and self.effective_rate is not None:
             raise ValueError("discount_rate and effective_rate are mutually exclusive")
         return self

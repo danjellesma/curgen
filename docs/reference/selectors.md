@@ -2,7 +2,7 @@
 
 # Selector Keys
 
-Every non-tag selector key understood by `_matches_selector` — **80 in total**. A selector is a comma-separated list of `key=value` pairs; a resource must match every pair to be selected.
+Every non-tag selector key understood by `_matches_selector` — **81 in total**. A selector is a comma-separated list of `key=value` pairs; a resource must match every pair to be selected.
 
 ```
 selector: "instance_type=t3.micro,state=running"
@@ -23,6 +23,7 @@ Tag selectors use a separate `tag:<key>=<value>` form and are **not** in this vo
 | `bedrock_state` | Bedrock |
 | `billing_mode` | Dynamo DB |
 | `bucket_name` | S3Bucket |
+| `capacity_reservation_id` | Capacity Reservation |
 | `cloudfront_state` | Cloud Front Distribution |
 | `cluster_identifier` | Redshift |
 | `cluster_name` | ECS Cluster, EKS Cluster, EKS Node Group |
@@ -42,7 +43,7 @@ Tag selectors use a separate `tag:<key>=<value>` form and are **not** in this vo
 | `fifo_queue` | SQS Queue |
 | `fifo_topic` | SNS Topic |
 | `function_name` | Lambda |
-| `instance_type` | EC2, Open Search |
+| `instance_type` | Capacity Reservation, EC2, Open Search |
 | `key_id` | KMS Key |
 | `key_spec` | KMS Key |
 | `key_usage` | KMS Key |
@@ -62,7 +63,7 @@ Tag selectors use a separate `tag:<key>=<value>` form and are **not** in this vo
 | `node_type` | Elasti Cache, Redshift |
 | `nodegroup_name` | EKS Node Group |
 | `opensearch_state` | Open Search |
-| `operating_system` | EC2 |
+| `operating_system` | Capacity Reservation, EC2 |
 | `origin_domain` | Cloud Front Distribution |
 | `price_class` | Cloud Front Distribution |
 | `provider` | Bedrock |
@@ -70,7 +71,7 @@ Tag selectors use a separate `tag:<key>=<value>` form and are **not** in this vo
 | `queue_name` | SQS Queue |
 | `rds_state` | RDS |
 | `redshift_state` | Redshift |
-| `resource_type` | , API Gateway, Bedrock, Cloud Front Distribution, Cloud Watch Logs, Dynamo DB, EBS, EC2, ECS Cluster, ECS Service, ECS Task, EKS Cluster, EKS Node Group, ELB, Elasti Cache, KMS Key, Lambda, NAT Gateway, Open Search, RDS, Redshift, S3Bucket, SNS Topic, SQS Queue, Secrets Manager |
+| `resource_type` | , API Gateway, Bedrock, Capacity Reservation, Cloud Front Distribution, Cloud Watch Logs, Dynamo DB, EBS, EC2, ECS Cluster, ECS Service, ECS Task, EKS Cluster, EKS Node Group, ELB, Elasti Cache, KMS Key, Lambda, NAT Gateway, Open Search, RDS, Redshift, S3Bucket, SNS Topic, SQS Queue, Secrets Manager |
 | `retention_days` | Cloud Watch Logs |
 | `rotation_enabled` | Secrets Manager |
 | `runtime` | Lambda |
@@ -81,14 +82,14 @@ Tag selectors use a separate `tag:<key>=<value>` form and are **not** in this vo
 | `service_name` | ECS Service |
 | `sns_state` | SNS Topic |
 | `sqs_state` | SQS Queue |
-| `state` | , API Gateway, Bedrock, Cloud Front Distribution, Cloud Watch Logs, Dynamo DB, EBS, EC2, ECS Cluster, ECS Service, ECS Task, EKS Cluster, EKS Node Group, ELB, Elasti Cache, KMS Key, Lambda, NAT Gateway, Open Search, RDS, Redshift, S3Bucket, SNS Topic, SQS Queue, Secrets Manager |
+| `state` | , API Gateway, Bedrock, Capacity Reservation, Cloud Front Distribution, Cloud Watch Logs, Dynamo DB, EBS, EC2, ECS Cluster, ECS Service, ECS Task, EKS Cluster, EKS Node Group, ELB, Elasti Cache, KMS Key, Lambda, NAT Gateway, Open Search, RDS, Redshift, S3Bucket, SNS Topic, SQS Queue, Secrets Manager |
 | `storage_class` | S3Bucket |
 | `storage_type` | RDS |
 | `subnet_id` | NAT Gateway |
 | `table_class` | Dynamo DB |
 | `table_name` | Dynamo DB |
 | `task_definition` | ECS Service |
-| `tenancy` | EC2 |
+| `tenancy` | Capacity Reservation, EC2 |
 | `tier` | Bedrock |
 | `topic_name` | SNS Topic |
 | `versioning_enabled` | S3Bucket |

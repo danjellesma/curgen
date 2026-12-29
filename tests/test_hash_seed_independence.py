@@ -58,6 +58,13 @@ def _digests(run_dir: Path) -> dict[str, str]:
             {"DiscountedUsage", "SavingsPlanCoveredUsage", "SavingsPlanNegation"},
             id="commitments",
         ),
+        # Instances are matched to reservations, and reservations to pools.
+        pytest.param(
+            "teaching/capacity_reservations.yaml",
+            [],
+            {"DiscountedUsage", "Usage"},
+            id="capacity-reservations",
+        ),
         # Cost category labels and Bedrock callers are looked up by value.
         pytest.param(
             "teaching/cost_categories.yaml", [], {"Usage", "Credit", "Tax"}, id="cost-categories"

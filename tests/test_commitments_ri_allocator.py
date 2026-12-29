@@ -981,7 +981,11 @@ def _reserved_instances(draw: Any, max_ris: int = 2) -> list[ReservedInstanceCom
             "instance_type": draw(st.sampled_from(_INSTANCE_TYPES)),
             "owner_account_id": draw(st.sampled_from(_ACCOUNTS)),
             "count": draw(st.integers(min_value=1, max_value=3)),
-            "payment_option": draw(st.sampled_from(list(PaymentOption))),
+            "payment_option": draw(
+                st.sampled_from(
+                    [p for p in PaymentOption if p is not PaymentOption.HEAVY_UTILIZATION]
+                )
+            ),
             "effective_rate": draw(st.sampled_from((Decimal("0.05"), Decimal("0.1")))),
         }
         if draw(st.booleans()):

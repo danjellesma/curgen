@@ -84,6 +84,8 @@ class PeriodMetrics:
     savings_plan_covered_on_demand_cost: Decimal = _ZERO
     ri_reserved_normalized_unit_hours: Decimal = _ZERO
     ri_used_normalized_unit_hours: Decimal = _ZERO
+    dynamodb_reserved_capacity_unit_hours: Decimal = _ZERO
+    dynamodb_used_capacity_unit_hours: Decimal = _ZERO
     ri_covered_on_demand_cost: Decimal = _ZERO
 
 
@@ -153,6 +155,12 @@ class ContractTruthTracker:
                 metrics.savings_plan_used += used
         metrics.savings_plan_covered_on_demand_cost += summary.sp_covered_od_cost
         for tally in allocation.ri_tallies:
+            if tally.capacity_units:
+                metrics.dynamodb_reserved_capacity_unit_hours += tally.reserved_units
+                metrics.dynamodb_used_capacity_unit_hours += (
+                    tally.reserved_units - tally.unused_units
+                )
+                continue
             metrics.ri_reserved_normalized_unit_hours += tally.reserved_normalized_units
             metrics.ri_used_normalized_unit_hours += tally.used_normalized_units
         metrics.ri_covered_on_demand_cost += summary.ri_covered_od_cost
@@ -356,6 +364,11 @@ def _serialize_commitment(
         scope: str | None = commitment.scope.value
         count: int | None = commitment.count
         hourly_commitment: float | None = None
+        exchanged_from = (
+            None if commitment.exchange is None else list(commitment.exchange.source_commitment_ids)
+        )
+        exchanged_for = commitment.exchanged_for
+        true_up = None if commitment.exchange is None else float(commitment.exchange.true_up)
     elif isinstance(commitment, SavingsPlanCommitment):
         split = get_sp_commitment_split(commitment)
         upfront_amount = split.total_upfront
@@ -374,6 +387,9 @@ def _serialize_commitment(
         scope = None
         count = None
         hourly_commitment = float(commitment.hourly_commitment)
+        exchanged_from = None
+        exchanged_for = None
+        true_up = None
     else:  # pragma: no cover - the Commitment union has only two members
         raise TypeError(f"Unsupported commitment type: {type(commitment)!r}")
 
@@ -405,6 +421,9 @@ def _serialize_commitment(
         "hourly_commitment": hourly_commitment,
         "upfront_amount": float(upfront_amount),
         "recurring_hourly_amount": float(recurring_hourly_amount),
+        "exchanged_from": exchanged_from,
+        "exchanged_for": exchanged_for,
+        "true_up": true_up,
         "discount_rate": (
             None if commitment.discount_rate is None else float(commitment.discount_rate)
         ),
@@ -531,6 +550,16 @@ def build_contract_truth_document(
                         metrics.ri_reserved_normalized_unit_hours,
                     ),
                     "covered_on_demand_cost": float(metrics.ri_covered_on_demand_cost),
+                    "dynamodb_reserved_capacity_unit_hours": float(
+                        metrics.dynamodb_reserved_capacity_unit_hours
+                    ),
+                    "dynamodb_used_capacity_unit_hours": float(
+                        metrics.dynamodb_used_capacity_unit_hours
+                    ),
+                    "dynamodb_utilization_pct": _percentage(
+                        metrics.dynamodb_used_capacity_unit_hours,
+                        metrics.dynamodb_reserved_capacity_unit_hours,
+                    ),
                     "coverage_pct": _percentage(metrics.ri_covered_on_demand_cost, eligible),
                 },
                 "eligible_on_demand_cost": float(eligible),

@@ -8,6 +8,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **EC2 On-Demand Capacity Reservations**
+  ([#19](https://github.com/danjellesma/curgen/issues/19)). Scenarios
+  [declare or script them](docs/scenarios.md#capacity-reservations). Matching instances fill them,
+  and the rest bills as unused capacity in CUR 2.0, FOCUS and ground truth, where regional Reserved
+  Instances and Savings Plans can cover it.
+- **Convertible Reserved Instance exchanges**
+  ([#19](https://github.com/danjellesma/curgen/issues/19)). The
+  [`exchange_reservation`](docs/scenarios.md#exchanging-convertible-reserved-instances) action
+  works out the new count by remaining value and charges the true-up. Ground truth records each
+  exchange with both sides' value.
+- **DynamoDB reserved capacity** ([#19](https://github.com/danjellesma/curgen/issues/19)). A
+  `reserved_instance` with [`service: dynamodb`](docs/scenarios.md#dynamodb-reserved-capacity)
+  covers provisioned Standard tables at AWS's published rates.
+- Three teaching scenarios: `capacity_reservations`, `convertible_exchange` and
+  `dynamodb_reserved_capacity`.
 - **Cost categories, Bedrock callers and internet transfer endpoints in CUR 2.0**
   ([#26](https://github.com/danjellesma/curgen/issues/26)). Costs and FOCUS
   are unchanged, and existing scenarios keep the same rows.
@@ -132,6 +147,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `--fidelity full`. Output is unchanged. The 10K memory test now runs hourly throughout, because
   the scenario's three hourly days were too few rows for it to notice a render that had stopped
   streaming; its ceiling is 2.75 GiB.
+
+### Fixed
+
+- **Ground truth prices a Reserved Instance bought mid-run from its first hour.** One with a
+  `discount_rate` and nothing to cover was recorded at no cost, while CUR 2.0 and FOCUS billed it.
 
 ## [0.10.0] - 2026-12-27
 

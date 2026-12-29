@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.51
+**Version:** 3.52
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.52 | 2026-12-29 | EC2 On-Demand Capacity Reservations, convertible Reserved Instance exchanges and DynamoDB reserved capacity are simulated. CUR 2.0 populates `capacity_reservation_capacity_reservation_arn`, `_status` and `_type` and adds `Reservation:<type>` and `UnusedBox:<type>` usage; FOCUS populates `CapacityReservationId` and `CapacityReservationStatus`. DynamoDB reserved capacity bills as `HeavyUsage:dynamodb.read` / `HeavyUsage:dynamodb.write` with `pricing_purchase_option` `Heavy Utilization`. Ground truth adds the `commitment_exchange` record type, the `capacity_reservation` cause and resource type, and `capacity_reservation_arn` on EC2 records; `contract_truth.json` adds `exchanged_from`, `exchanged_for` and `true_up` to each commitment and three `dynamodb_*` fields to each period's `reserved_instances`. A run that declares none of them writes the same CUR 2.0, FOCUS and JSONL rows as before. |
 | 3.51 | 2026-12-29 | CUR 2.0 fills columns that were blank. Internet data transfer rows (S3 `DataTransfer-Out-Bytes` and CloudFront `<geography>-DataTransfer-Out-Bytes`, with their discount rows) carry `product_from_location`, `product_from_location_type`, `product_to_location` and `product_to_location_type`, and S3's also carry `product_from_region_code`. A scenario's [`cost_categories`](scenarios.md#cost_categories) fill `cost_category` and add `costCategory/<name>` entries to `tags` on every line item. A Bedrock endpoint's `iam_principal` fills `line_item_iam_principal` and appears on its ground truth `state_change` records. `cost_category` and `line_item_iam_principal` are now `in_scope`. Without the two new scenario inputs, both stay as they were: an empty map and null. Costs, FOCUS and every other column are unchanged. See [Cost categories](#cost-categories) and [Bedrock callers](#bedrock-callers). |
 | 3.50 | 2026-12-29 | **Output format change.** The CUR 2.0 `SavingsPlanUpfrontFee` description uses the wording on AWS's Savings Plans page and ends with an eight-digit plan ID: `USD $43.80 one-time fee for 1 year All Upfront Compute Savings Plans ID: 70352035`, or `... for 3-year Partial Upfront us-east-2 T3 Instance Type EC2 Savings Plans ID: 12355516` for an EC2 Instance plan. No other column, cost, row count or file changes. See [Savings Plan fee shape](#commitment-line-items). |
 | 3.49 | 2026-12-29 | **Output format change.** FOCUS fee, tax and adjustment rows have the same region and charge period as their CUR 2.0 rows. A Savings Plan's recurring fee and unused commitment have `RegionId` `global` and `RegionName` `Any`, for Compute and EC2 Instance plans alike. A monthly Marketplace fee has no region, and its `SkuPriceId` no longer depends on one. Tax, refund and AWS Support rows span the whole calendar billing period, a monthly Marketplace fee runs from the charge to the start of the next month, and an upfront reservation fee covers its whole term. `ChargeDescription` leaves the region out when a charge has none, instead of saying `Unknown Region`. Costs, row counts, CUR 2.0 and ground truth are unchanged. |
@@ -190,13 +191,29 @@ The schema is **pinned as committed data** in `schemas/cur2_columns.json` and bu
 - Every other string column writes a blank as null, never `""`.
 - Every map column (`cost_category`, `product`, `resource_tags`, `tags`, `discount`) is never null: a row with nothing to say carries an empty map.
 
-Which columns CURGen populates, and how many, is generated from that pinned file into the [schema reference](reference/schema.md): it lists every column with its type, nullability, scope and description, so a scope change shows up there rather than in a hand-maintained table here. In outline: cost, rate, usage, resource, pricing, commitment, discount and tag columns are populated; the columns still out of scope are never populated and stay typed nulls, for the reasons given in [Limitations](limitations.md#out-of-scope-columns). `cost_category` and `line_item_iam_principal` carry values only when a scenario declares [cost categories](#cost-categories) or a [Bedrock caller](#bedrock-callers). The six `product_from_*` / `product_to_*` columns carry values only on data transfer rows: [internet transfer](#data-transfer-endpoints) from S3 and CloudFront, and scenario-declared [inter-AZ](scenarios.md#inter-az-data-transfer) and [inter-region](scenarios.md#inter-region-data-transfer) flows. The eleven `split_line_item_*` columns are in scope but carry values only on the opt-in split cost rows, so a default run leaves them null (see [Split cost allocation](#split-cost-allocation-opt-in)).
+Which columns CURGen populates, and how many, is generated from that pinned file into the [schema reference](reference/schema.md): it lists every column with its type, nullability, scope and description, so a scope change shows up there rather than in a hand-maintained table here. In outline: cost, rate, usage, resource, pricing, commitment, capacity reservation, discount and tag columns are populated; the columns still out of scope are never populated and stay typed nulls, for the reasons given in [Limitations](limitations.md#out-of-scope-columns). The `capacity_reservation_*` columns carry values only on [capacity reservation rows](#ec2-capacity-reservations). `cost_category` and `line_item_iam_principal` carry values only when a scenario declares [cost categories](#cost-categories) or a [Bedrock caller](#bedrock-callers). The six `product_from_*` / `product_to_*` columns carry values only on data transfer rows: [internet transfer](#data-transfer-endpoints) from S3 and CloudFront, and scenario-declared [inter-AZ](scenarios.md#inter-az-data-transfer) and [inter-region](scenarios.md#inter-region-data-transfer) flows. The eleven `split_line_item_*` columns are in scope but carry values only on the opt-in split cost rows, so a default run leaves them null (see [Split cost allocation](#split-cost-allocation-opt-in)).
 
 ### EC2 Spot usage
 
 Spot instances use `line_item_usage_type` `SpotUsage:<instance-type>` (with the usual region prefix outside us-east-1) and `line_item_line_item_type` `Usage`. The operation carries AWS's documented `:SVnnn` suffix after the platform code, for example `RunInstances:0010:SV006`; the number is approximate, derived from the Availability Zone letter (`a` = 1). `line_item_unblended_cost` is at the Spot rate, and `line_item_unblended_rate`, `line_item_blended_rate` and `line_item_net_unblended_rate` are null; `pricing_public_on_demand_cost` and `pricing_public_on_demand_rate` stay at the on-demand rate for the same type, OS and tenancy. The description follows AWS's Spot wording (`$0.034 per Spot Linux m5.large Instance Hour`). A daily Spot price change closes one interval at each UTC midnight and opens the next, so CUR rows carry one rate per day and a daily rollup splits on that rate.
 
 `pricing_term` is `Spot` and `pricing_purchase_option` is null. The `product` map carries `marketoption` = `Spot` and `equivalentondemandsku`, the `product_sku` an On-Demand row of the same type, region and platform has. Rate × quantity therefore does not apply to a Spot row: divide `line_item_unblended_cost` by `line_item_usage_amount` for the hourly price. AWS's published CUR queries find Spot by `line_item_usage_type` (`%SpotUsage%`) and compute savings from `pricing_public_on_demand_cost`, which both still work. Spot rows are never covered by a Reserved Instance or Savings Plan.
+
+### EC2 capacity reservations
+
+An On-Demand Capacity Reservation adds two rows an hour, both with its ARN as the resource ID, and marks the usage of every instance that fills it:
+
+| `line_item_usage_type` | `capacity_reservation_capacity_reservation_status` | Resource | Quantity | Cost |
+|---|---|---|---|---|
+| `Reservation:<type>` | `Reserved` | The reservation | Instances reserved | `0` |
+| `UnusedBox:<type>` | `Unused` | The reservation | Reserved and not used; no row when that is zero | On-Demand rate |
+| `BoxUsage:<type>` | `Used` | The instance | `1` | On-Demand rate, or covered by a commitment |
+
+- **Identity.** All three carry `capacity_reservation_capacity_reservation_arn` (`arn:aws:ec2:<region>:<account>:capacity-reservation/cr-…`) and `capacity_reservation_capacity_reservation_type` `ODCR`. The three columns are null on every other row.
+- **`Used` + `Unused` = `Reserved`** in every hour, so summing usage amounts over all three counts the capacity twice. Filter on the status first.
+- **Product.** `product_sku` differs per usage type. The `product` map's `capacitystatus` is `AllocatedCapacityReservation` on `Reservation`, `UnusedCapacityReservation` on `UnusedBox` and `Used` on `BoxUsage`. Descriptions follow AWS's, for example `$0.096 per Unused Reservation Linux m5.large Instance Hour`.
+- **Commitments.** A regional Reserved Instance or a Savings Plan covers `UnusedBox` hours once running instances are served; the covered row keeps its usage type and status. A zonal Reserved Instance does not cover them.
+- **Entering or leaving.** An instance has separate rows for the hours inside and outside a reservation, in a daily rollup too.
 
 ### Monthly volume tiers
 
@@ -250,6 +267,24 @@ The `Fee` row for an upfront reservation payment is a purchase, not an hour of u
 - `line_item_usage_amount` is the number of reservations, `reservation_units_per_reservation` the hours in the term (8760 for one year) and `reservation_total_reserved_units` the product of the two.
 - `line_item_unblended_rate`, `line_item_blended_rate`, `line_item_net_unblended_rate`, `pricing_term`, `pricing_unit`, `pricing_rate_code`, `pricing_rate_id`, `pricing_public_on_demand_rate`, `product_servicecode`, `product_usagetype` and `product_product_family` are blank.
 - A declared [`discount`](#discounts)'s line item for the fee has the same interval, bill type, invoice and blank columns.
+
+#### Convertible exchange
+
+An exchange replaces one or more convertible reservations with a new one, with its own ID, ARN and subscription ID:
+
+- **True-up.** When the new reservation carries more upfront value than was left on the old ones, the difference is an upfront `Fee` row at the exchange. `line_item_unblended_cost` is the true-up, while `reservation_upfront_value` is the new reservation's whole prorated upfront value. The interval and `reservation_units_per_reservation` cover the hours left in the term, not a full term. No true-up, no `Fee` row.
+- **`RIFee`.** In the billing period of the exchange the old reservation's row stops at the exchange and the new one's starts there. `reservation_upfront_value` on the new one is the prorated upfront value, amortized over the hours left at the same hourly amount a full-term purchase has.
+- **Times.** The old reservation's `reservation_end_time` is one second before the exchange, from the period of the exchange on; earlier periods show the end that was bought. The new one starts at the exchange and ends when the old one would have, or the last of them after a merge.
+
+In FOCUS the true-up is the `Purchase` row with `ChargeFrequency` `One-Time`. Its charge period and `CommitmentDiscountQuantity` cover the hours left.
+
+#### DynamoDB reserved capacity
+
+Reserved capacity bills with the same line item types as a Reserved Instance:
+
+- Covered `ReadCapacityUnit-Hrs` and `WriteCapacityUnit-Hrs` hours are `DiscountedUsage`. A table whose capacity is partly covered has a `DiscountedUsage` and a `Usage` row in the same hour.
+- `RIFee` and `Fee` have usage type `HeavyUsage:dynamodb.read` or `HeavyUsage:dynamodb.write` and purchase option `Heavy Utilization` (`Partial Upfront` in `ap-southeast-6`). `reservation_number_of_reservations` is the capacity units reserved.
+- Capacity units have no size, so the normalization factor is `0.0` and the normalized reservation columns are blank. In FOCUS, `CommitmentDiscountUnit` is the capacity unit instead of `Normalized Units`.
 
 #### Savings Plan negation
 
@@ -528,7 +563,8 @@ EBS is not an AWS product code. AWS bills EBS storage, provisioned IOPS and prov
 ### Usage Type Examples (`line_item_usage_type`)
 - EC2: `BoxUsage:m5.large` / `SpotUsage:m5.large`; the operation is the platform code
   (`RunInstances`, `RunInstances:0002` Windows, `RunInstances:0010` RHEL, `RunInstances:000g`
-  SUSE), with an approximate `:SVnnn` suffix on Spot
+  SUSE), with an approximate `:SVnnn` suffix on Spot. A capacity reservation adds
+  `Reservation:m5.large` and `UnusedBox:m5.large`
 - EBS: `EBS:VolumeUsage.gp3` / `EBS:VolumeP-IOPS.gp3` / `EBS:VolumeP-Throughput.gp3`
   (io1 is `piops`; gp2, st1 and sc1 bill neither IOPS nor throughput, so no such rows); the
   operation is `CreateVolume-Gp2`, `-Gp3`, `-Io1`, `-Io2`, `-St1` or `-Sc1`, and bare
@@ -650,9 +686,9 @@ CURGen also renders FOCUS through `FocusObserver` (`src/curgen/observers/focus.p
 
 | Version | Columns | In scope | Present-but-null | Data file | Manifest |
 |---|---|---|---|---|---|
-| 1.2 | 60 | 57 | 3 | `curgen-focus-v1_2.<codec>.parquet` | `curgen-focus-Manifest-v1_2.json` |
-| 1.4 | 65 | 60 | 5 | `curgen-focus-v1_4.<codec>.parquet` | `curgen-focus-Manifest-v1_4.json` |
-| 1.5 | 69 | 61 | 8 | `curgen-focus-v1_5.<codec>.parquet` | `curgen-focus-Manifest-v1_5.json` |
+| 1.2 | 60 | 59 | 1 | `curgen-focus-v1_2.<codec>.parquet` | `curgen-focus-Manifest-v1_2.json` |
+| 1.4 | 65 | 62 | 3 | `curgen-focus-v1_4.<codec>.parquet` | `curgen-focus-Manifest-v1_4.json` |
+| 1.5 | 69 | 63 | 6 | `curgen-focus-v1_5.<codec>.parquet` | `curgen-focus-Manifest-v1_5.json` |
 
 v1.5 is v1.4 plus four `Conditional` columns: `AllocatedServiceName`, which CURGen fills when [split cost allocation](#split-cost-allocation-charges) is on, and `CredentialId`, `PrincipalId` and `RequesterDetails`, which it never populates. There is no official changelog for the 1.5 column list yet, so the delta was established by diffing the published v1.4 and v1.5 column lists. v1.2 is the version AWS exports, so CURGen writes AWS's table for it; the rest of this section describes v1.4 and v1.5, and [FOCUS 1.2: the AWS export table](#focus-12-the-aws-export-table) says where v1.2 differs.
 
@@ -671,6 +707,10 @@ One difference from CUR remains:
 ### Spot pricing
 
 EC2 Spot usage rows carry `PricingCategory="Dynamic"`. `ListUnitPrice` and `ListCost` are at the public On-Demand price, the same figures CUR 2.0 reports in `pricing_public_on_demand_rate` and `pricing_public_on_demand_cost`. `ContractedUnitPrice`, `ContractedCost`, `BilledCost` and `EffectiveCost` are at the Spot rate. The `PricingCurrency*` twins match. `SkuPriceId` follows the Spot rate. Spot rows are never covered by a commitment, so their seven `CommitmentDiscount*` columns stay null. A declared discount still nets the billed, contracted and effective figures and leaves the list price alone.
+
+### Capacity reservations
+
+`CapacityReservationId` is the reservation's ARN and `CapacityReservationStatus` is `Used` on an instance that fills it or `Unused` on the capacity nobody uses, whose `ResourceId` is the reservation. Both are null elsewhere. FOCUS has no value for a whole reservation, so CUR 2.0's zero-cost `Reserved` row has no FOCUS row. A commitment that covers either row sets the `CommitmentDiscount*` columns as usual: a row can be `Unused` capacity and `Used` commitment at once.
 
 ### AI token rows
 
@@ -709,7 +749,7 @@ A commitment-aware run renders up to four row shapes from the same ledger CUR us
 | Unused commitment | `ChargeCategory="Usage"`, `PricingCategory="Committed"`, `CommitmentDiscountStatus="Unused"` | `BilledCost=0`, `ListCost=0`; `EffectiveCost` is the amortized unused fee |
 | Purchase | `ChargeCategory="Purchase"`, `ChargeFrequency="One-Time"` or `"Recurring"` | Carries the cash fee; `EffectiveCost=0` |
 
-`CommitmentDiscountCategory` is `Usage` for a Reserved Instance and `Spend` for a Savings Plan, so the covered and unused rows stay distinguishable. `CommitmentDiscountUnit` is `Normalized Units` or `USD`. `CommitmentDiscountType` is `Reserved Instance`, `Compute Savings Plan` or `EC2 Instance Savings Plan`.
+`CommitmentDiscountCategory` is `Usage` for a Reserved Instance and `Spend` for a Savings Plan, so the covered and unused rows stay distinguishable. `CommitmentDiscountUnit` is `Normalized Units`, `USD`, or the read or write capacity unit for DynamoDB reserved capacity. `CommitmentDiscountType` is `Reserved Instance`, `Compute Savings Plan` or `EC2 Instance Savings Plan`.
 
 **Region.** A Savings Plan's recurring fee and its unused commitment belong to no region: `RegionId` is `global` and `RegionName` is `Any`, for Compute and EC2 Instance plans alike, matching the `product` map of CUR 2.0's `SavingsPlanRecurringFee`. An EC2 Instance plan's own region still appears in `ChargeDescription`. A one-time Savings Plan fee has the plan's region, or none for a Compute plan, and reservation rows have the reservation's region.
 
@@ -833,7 +873,6 @@ FOCUS output is complete for what CURGen simulates. Everything below follows fro
 |---|---|
 | `ChargeClass` | CURGen emits no corrections to a closed billing period. FOCUS requires `ChargeClass` to be null on every row that is not a correction, so this column is conformant, not missing. |
 | `CredentialId`, `PrincipalId`, `RequesterDetails` (1.5 only) | CURGen does not model request credentials, IAM principals or request-context properties. |
-| `CapacityReservationId`, `CapacityReservationStatus` | Capacity reservations are not modelled. |
 | `ContractApplied` | CURGen applies a scenario-level discount rate rather than modelling contract commitments, so there is no contract for a charge to reference (see [Discounts](#discounts)). |
 | `CommitmentProgramEligibilityDetails` | Not populated. CURGen does not publish which commitment programs each usage row is eligible for, even though the Reserved Instances and Savings Plans it does model are applied correctly. |
 
@@ -903,7 +942,7 @@ ground_truth/ground_truth_{YYYY-MM-DD}.jsonl
 
 ### Record Types
 
-Every record except the commitment lifecycle records (`commitment_purchase`, `commitment_expiration`), `marketplace_charge`, `billing_adjustment` and `extended_support` (see below) shares this envelope: `timestamp` (ISO 8601 UTC with `Z`), `event_type`, `resource_id`,
+Every record except the commitment lifecycle records (`commitment_purchase`, `commitment_exchange`, `commitment_expiration`), `marketplace_charge`, `billing_adjustment` and `extended_support` (see below) shares this envelope: `timestamp` (ISO 8601 UTC with `Z`), `event_type`, `resource_id`,
 `resource_type`, `cost_delta`, `cause`. `resource_type` is **the AWS service type** — `"ec2"`,
 `"ebs"`, `"lambda"`, `"elb"`, `"rds"`, `"s3"` — *not* a per-resource model name. There is no
 `"ec2_instance"`; match on `"ec2"`.
@@ -917,6 +956,7 @@ Every record except the commitment lifecycle records (`commitment_purchase`, `co
 | `automatic_restart` | The RDS seven-day automatic restart of a stopped instance. |
 | `demand` | Demand-driven re-pricing, written as a `state_change` with the state repeated (see Demand Change Event below). |
 | `spot_price` | Daily EC2 Spot re-pricing, written as a `state_change` with the state repeated (see Spot Price Change Event below). |
+| `capacity_reservation` | An EC2 capacity reservation gained or lost an instance, written as a `state_change` with the state repeated (see Capacity Reservation Event below). |
 
 A delayed transition inherits the `cause` that started it. That covers the delayed `PENDING` → `ACTIVE` completion of an RDS `automatic_restart`, a KMS key deletion scheduled by a scripted `delete_kms_keys` event, and the delayed completion of scripted create, stop, delete or update transitions: the first is `automatic_restart`, and the rest are `scripted_event`; delayed transitions of a `stochastic_event` are `stochastic_event`.
 
@@ -995,6 +1035,15 @@ baseline to its new value; its own `state_change` keeps `cause: "scripted_event"
 `state_change` whose state is repeated on both sides and whose `cause` is `"spot_price"`, with the
 new hourly cost delta. It is a normal `state_change` record, never counts as an anomaly effect,
 and carries the Spot keys below.
+
+**Capacity Reservation Event:** a reservation has `resource_type` `capacity_reservation` and its
+ARN as `resource_id`. Creating, resizing and cancelling it are ordinary `state_change` records.
+When an instance fills it or leaves it, every other resource whose bill changed gets a
+`state_change` with its state repeated and `cause: "capacity_reservation"`: launching an instance
+into free capacity writes the instance's own record with its full cost, and one for the reservation
+with the same amount negative. Reservation records carry `instance_type`, `instance_count` and
+`used_count`; an instance in a reservation carries `capacity_reservation_arn`. An anomaly owns the
+records its events caused, so launching into reserved capacity has a `cost_delta_per_hour` of zero.
 
 **Usage Tier Event:** when the month's combined usage of a meter reaches another
 [volume tier](#monthly-volume-tiers), or a new month starts the count again, every resource using
@@ -1134,8 +1183,8 @@ practice.
 }
 ```
 
-`commitment_purchase` and `commitment_expiration` describe the commitment ledger, so they carry no
-`resource_id`, `resource_type` or `cost_delta`. Both share these fields:
+`commitment_purchase`, `commitment_exchange` and `commitment_expiration` describe the commitment
+ledger, so they carry no `resource_id`, `resource_type` or `cost_delta`. All share these fields:
 
 | Field | Meaning |
 |---|---|
@@ -1144,7 +1193,7 @@ practice.
 | `commitment_name` | Scenario-level name the commitment was declared under |
 | `owner_account_id` | Account the commitment belongs to |
 | `term` | Committed term, for example `1yr` or `3yr` |
-| `payment_option` | `All Upfront`, `Partial Upfront` or `No Upfront` |
+| `payment_option` | `All Upfront`, `Partial Upfront` or `No Upfront`, or `Heavy Utilization` for DynamoDB reserved capacity |
 | `start_time` / `end_time` | ISO 8601 UTC term bounds with `Z` |
 | `cause` | Always `scripted_event` for a commitment lifecycle record |
 
@@ -1154,6 +1203,11 @@ Reserved Instance records add `service`, `region`, `instance_type`, `count`, `sc
 `EC2InstanceSavingsPlans`), `hourly_commitment` (a decimal string), `region` and
 `instance_type_family`. Expirations are deduplicated: a commitment expired by script and again by
 the term-end scan reports one `commitment_expiration` record, not two.
+
+A `commitment_exchange` record describes the reservation the exchange returned and adds
+`source_commitment_ids`, the reservations it replaced; `source_value` and `target_value`, the
+upfront and hourly value left on each side in USD; and `true_up`, the one-time charge (`0.0` when
+there is none). The replaced reservations write no `commitment_expiration`.
 
 **Marketplace Events:** a scenario with `marketplace_subscriptions` adds three things.
 
@@ -1413,6 +1467,9 @@ The file is a factual record, deterministic for the same scenario and seed. Time
       "hourly_commitment": 0.05,
       "upfront_amount": 0.0,
       "recurring_hourly_amount": 0.05,
+      "exchanged_from": null,
+      "exchanged_for": null,
+      "true_up": null,
       "discount_rate": 0.28,
       "effective_rate": null
     }
@@ -1447,6 +1504,9 @@ The file is a factual record, deterministic for the same scenario and seed. Time
         "used_normalized_unit_hours": 0.0,
         "utilization_pct": null,
         "covered_on_demand_cost": 0.0,
+        "dynamodb_reserved_capacity_unit_hours": 0.0,
+        "dynamodb_used_capacity_unit_hours": 0.0,
+        "dynamodb_utilization_pct": null,
         "coverage_pct": 0.0
       },
       "eligible_on_demand_cost": 8.770630136986302
@@ -1466,7 +1526,7 @@ The file is a factual record, deterministic for the same scenario and seed. Time
 | `support` | The resolved support policy, or `null`: `plan`, `billing_account`, `include_marketplace`, `include_credits`, sorted `scope_accounts`, and the plan `schedule` (`minimum_fee`, `aggregated`, `product_code`, `product_name` and every tier's `lower`, `upper`, `rate`) |
 | `billing_periods` | One entry per CUR billing period, in calendar order |
 
-A commitment entry shares one key set for both kinds, with `null` where a key does not apply. `kind` is `savings_plan` or `reserved_instance`. `purchased_during_run` is `true` for a commitment that is not a baseline commitment. `service`, `region`, `availability_zone`, `instance_type`, `instance_type_family`, `operating_system`, `tenancy`, `engine`, `deployment_option`, `scope`, `count` and `hourly_commitment` are the kind's scope attributes; `offering_type` is set on Savings Plans and `offering_class` on Reserved Instances. `upfront_amount` and `recurring_hourly_amount` are the gross values the commitment pricing resolves, matching the CUR fee rows before any discount: the whole-term upfront fee (multiplied by `count` for a reservation) and the hourly recurring fee. `discount_rate` and `effective_rate` echo the scenario's declared overrides, or `null`.
+A commitment entry shares one key set for both kinds, with `null` where a key does not apply. `kind` is `savings_plan` or `reserved_instance`. `purchased_during_run` is `true` for a commitment that is not a baseline commitment. `service`, `region`, `availability_zone`, `instance_type`, `instance_type_family`, `operating_system`, `tenancy`, `engine`, `deployment_option`, `scope`, `count` and `hourly_commitment` are the kind's scope attributes; `offering_type` is set on Savings Plans and `offering_class` on Reserved Instances. `upfront_amount` and `recurring_hourly_amount` are the gross values the commitment pricing resolves, matching the CUR fee rows before any discount: the whole-term upfront fee (multiplied by `count` for a reservation) and the hourly recurring fee. For a reservation that came out of an exchange, `upfront_amount` is prorated to the hours left, `exchanged_from` lists the commitment IDs it replaced and `true_up` is what the exchange charged; `exchanged_for` on a replaced reservation is the ID of the new one. All three are `null` otherwise. `discount_rate` and `effective_rate` echo the scenario's declared overrides, or `null`.
 
 Each entry in `billing_periods`:
 
@@ -1477,7 +1537,7 @@ Each entry in `billing_periods`:
 | `billed_by_line_item_type` | Sum of `line_item_unblended_cost` per `line_item_line_item_type` over the final CUR 2.0 rows of the period, keys sorted; `null` when the run wrote no CUR 2.0 files |
 | `billed_invoice` | Sum of `line_item_unblended_cost` over all line types in the final CUR 2.0 rows; the invoice total; `null` when the run wrote no CUR 2.0 files |
 | `savings_plans` | `commitment_usd` (Σ hourly commitments over the period), `used_usd` (commitment spent), `utilization_pct` (`used_usd / commitment_usd × 100`), `covered_on_demand_cost` (public On-Demand cost the plans covered), `coverage_pct` (`covered_on_demand_cost / eligible_on_demand_cost × 100`) |
-| `reserved_instances` | `reserved_normalized_unit_hours`, `used_normalized_unit_hours`, `utilization_pct` (`used / reserved × 100`), `covered_on_demand_cost`, `coverage_pct` (`covered_on_demand_cost / eligible_on_demand_cost × 100`) |
+| `reserved_instances` | `reserved_normalized_unit_hours`, `used_normalized_unit_hours`, `utilization_pct` (`used / reserved × 100`), `covered_on_demand_cost`, `coverage_pct` (`covered_on_demand_cost / eligible_on_demand_cost × 100`). DynamoDB reserved capacity is counted in capacity units, so it has its own `dynamodb_reserved_capacity_unit_hours`, `dynamodb_used_capacity_unit_hours` and `dynamodb_utilization_pct` and is left out of the first three |
 | `eligible_on_demand_cost` | The coverage denominator: the commitment engine's `total_on_demand_cost` summed over the period, excluding Marketplace |
 
 Every percentage is a ratio of the period's sums, never a mean of hourly percentages, and is `null` when its denominator is zero. From the final CUR 2.0 files, a period's invoice totals include every line-item type — usage, commitment fees, Marketplace, discounts and the `Credit`, `Refund` and `Tax` adjustments and support fee — and for a restated bill they read the latest pointer's final execution. `billed_by_line_item_type` keys are the period's line-item types; `billed_invoice` is their sum. Those two sums are rounded to seven decimal places so hourly and daily CUR layouts produce the same document.
@@ -1571,7 +1631,7 @@ Each field of `observed`:
 | `services` | array of strings | Sorted CURGen short service names of the attributed resources; `[]` when none |
 | `account_ids` | array of strings | Sorted account IDs of the attributed resources; `[]` when none |
 
-**Status semantics.** `fired` means at least one attributed resource state change changed the hourly list cost by a non-zero amount; the timing, cost and attribution fields are then populated. `not_fired` means the anomaly's events were scheduled but produced no attributed non-zero cost change (for example a selector matched nothing or the action was refused); `first_change_at`, `cost_delta_per_hour` and `ended_at` are `null`, the attribution lists name any resources its events touched, and the event counters explain what happened. `unattributed` means the anomaly has no events, or only commitment-ledger actions (`purchase_reserved_instance`, `purchase_savings_plan`, `expire_commitment`), so no resource-level state change can be attributed to it; a commitment expiry still changes the bill, so `curgen score` treats `unattributed` anomalies as eligible and matches an optional finding service against `expected_detection.affected_service`.
+**Status semantics.** `fired` means at least one attributed resource state change changed the hourly list cost by a non-zero amount; the timing, cost and attribution fields are then populated. `not_fired` means the anomaly's events were scheduled but produced no attributed non-zero cost change (for example a selector matched nothing or the action was refused); `first_change_at`, `cost_delta_per_hour` and `ended_at` are `null`, the attribution lists name any resources its events touched, and the event counters explain what happened. `unattributed` means the anomaly has no events, or only commitment-ledger actions (`purchase_reserved_instance`, `purchase_savings_plan`, `exchange_reservation`, `expire_commitment`), so no resource-level state change can be attributed to it; a commitment expiry still changes the bill, so `curgen score` treats `unattributed` anomalies as eligible and matches an optional finding service against `expected_detection.affected_service`.
 
 **Product codes and services.** `product_codes` holds CUR 2.0 `line_item_product_code` values and `services` holds CURGen short names. Both are kept because they are not interchangeable: a NAT Gateway bills under `AmazonEC2` while its short service name is `nat_gateway`, and EBS also bills under `AmazonEC2`. `curgen score` accepts either spelling case-insensitively. All list fields are sorted ascending. Observed timestamps are ISO 8601 UTC with a trailing `Z`, or `null`. `cost_delta_per_hour` is a list-price sum, not a net or billed amount.
 
@@ -1582,6 +1642,7 @@ the priced attributes**, so a consumer can tell *what* changed without cross-ref
 
 | Service | Extra fields |
 |---------|--------------|
+| EC2 capacity reservation | `instance_type`, `instance_count`, `used_count` |
 | ELB | `lb_type`, `scheme` |
 | EBS | `volume_type`, `size_gb` |
 | Lambda | `function_name`, `runtime`, `memory_mb` |

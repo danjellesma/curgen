@@ -107,6 +107,18 @@
       "non_null_rows": 693
     },
     {
+      "column": "capacity_reservation_capacity_reservation_arn",
+      "non_null_rows": 0
+    },
+    {
+      "column": "capacity_reservation_capacity_reservation_status",
+      "non_null_rows": 0
+    },
+    {
+      "column": "capacity_reservation_capacity_reservation_type",
+      "non_null_rows": 0
+    },
+    {
       "column": "cost_category",
       "non_null_rows": 693
     },

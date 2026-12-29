@@ -84,7 +84,7 @@ We have not tested this end to end against Athena, so treat it as a starting poi
   `dataFiles` entry is the path under the run's `cur2/` directory; the period itself is the folder
   name, not a manifest key.
 - **Everything is on-demand unless a scenario says otherwise.** Reserved Instances, Savings Plans,
-  Marketplace subscriptions, a negotiated discount, credits, refunds and tax only appear when a
+  capacity reservations, Marketplace subscriptions, a negotiated discount, credits, refunds and tax only appear when a
   scenario declares them, so a default run exercises none of those code paths.
 - **A charge keeps its `identity_line_item_id` across hours.** The ID identifies the charge, not
   the row, and a second identical charge in the same interval gets its own ID. Join or deduplicate

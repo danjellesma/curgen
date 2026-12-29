@@ -258,7 +258,7 @@ The matching entry in `ground_truth/anomalies.json` from that run was:
 - **`anomalies.json` includes every declared anomaly; check `observed.status`.** `fired` entries
   changed the bill and carry attribution; `not_fired` entries produced no attributed cost change
   and `curgen score` lists them without counting them as missed; `unattributed` entries have no
-  resource-level attribution (commitment purchases/expiry or no events). Use `observed` and
+  resource-level attribution (commitment purchases, exchanges and expiry, or no events). Use `observed` and
   `curgen score` rather than assuming every entry fired.
 - **`expected_detection.cost_delta_per_hour` is what the scenario author declared.** The measured
   value is `observed.cost_delta_per_hour` (the list-price sum); the JSONL records are what actually

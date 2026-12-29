@@ -628,7 +628,7 @@ class TestRowValues:
         ("row", "fragment"),
         [
             pytest.param(
-                _ri_row(option="Heavy Utilization"), "outside the contract enum", id="enum"
+                _ri_row(option="Medium Utilization"), "outside the contract enum", id="enum"
             ),
             pytest.param(_ri_row(region="us-east-1a"), "not matching", id="region"),
             pytest.param(

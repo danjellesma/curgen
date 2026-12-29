@@ -78,7 +78,8 @@ class HourCommitmentSummary:
         sp_covered_od_cost: On-demand cost the Savings Plans covered.
         uncovered_od_cost: On-demand cost billed at the public rate.
         ri_utilization_pct: Used normalized units as a percentage of reserved
-            normalized units, or None when no RI was active.
+            normalized units, or None when no instance reservation was active.
+            DynamoDB reserved capacity has no normalized units and is left out.
         sp_utilization_pct: Commitment spent as a percentage of the hourly
             commitment, or None when no Savings Plan was active.
         ri_coverage_pct: Share of on-demand cost the RIs covered, or None when
@@ -181,7 +182,7 @@ def _percentage(numerator: Decimal, denominator: Decimal) -> Decimal:
 def _to_utc(value: datetime) -> datetime:
     """Return ``value`` as an aware UTC datetime.
 
-    Mirrors :func:`curgen.commitments.models._to_utc`: naive timestamps are
+    Mirrors :func:`curgen.commitments.models.to_utc`: naive timestamps are
     treated as UTC and aware timestamps are converted.
 
     Args:
@@ -270,11 +271,12 @@ def _build_summary(
     )
 
     ri_utilization: Decimal | None = None
-    if ri_tallies:
-        reserved = _add(tally.reserved_normalized_units for tally in ri_tallies)
+    instance_tallies = [tally for tally in ri_tallies if not tally.capacity_units]
+    if instance_tallies:
+        reserved = _add(tally.reserved_normalized_units for tally in instance_tallies)
         if reserved != _ZERO:
             ri_utilization = _percentage(
-                _add(tally.used_normalized_units for tally in ri_tallies), reserved
+                _add(tally.used_normalized_units for tally in instance_tallies), reserved
             )
 
     sp_utilization: Decimal | None = None

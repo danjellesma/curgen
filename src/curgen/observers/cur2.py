@@ -18,7 +18,7 @@ the event timestamp, and rendering splits it into hourly rows over
 Column population policy: the pinned schema carries all 131 CUR 2.0 data
 dictionary columns; only in-scope columns for which this simulator has data
 are populated, and every out-of-scope column (``discount_bundled_discount``,
-``capacity_reservation_*``, ...) is left null.
+``line_item_user_identifier``, ...) is left null.
 ``line_item_line_item_type``, ``pricing_term`` and the public on-demand
 cost/rate columns are carried per row (instead of being constant for the whole
 export), so commitment line items (``DiscountedUsage``,
@@ -122,6 +122,7 @@ from curgen.adjustments import (
 from curgen.billing_interval import (
     BillingInterval,
     IntervalLedger,
+    capacity_reservation_arn,
     filter_customer_tags,
     iam_principal,
 )
@@ -138,6 +139,7 @@ from curgen.commitments.adapter import (
 )
 from curgen.commitments.engine import allocate_window
 from curgen.commitments.models import (
+    DYNAMODB_CAPACITY_UNITS,
     CommitmentLedger,
     CommitmentTerm,
     ReservedInstanceCommitment,
@@ -193,6 +195,7 @@ from curgen.restated_bill import (
 )
 from curgen.scenario import resolve_payer_account_ids
 from curgen.schemas import cur2_schema
+from curgen.service_names import pricing_service_for_resource_type
 from curgen.split_cost import (
     Host,
     SplitRow,
@@ -222,7 +225,9 @@ from curgen.support import (
 from curgen.tagging import normalized_key_name
 from curgen.usage_tiers import apply_usage_tiers
 from curgen.usage_types import (
+    RESERVATION_USAGE,
     S3_STORAGE_USAGE,
+    UNUSED_RESERVATION_USAGE,
     regional,
     reservation_operation,
     savings_plan_usage_type,
@@ -417,8 +422,9 @@ class _IntervalUsage(NamedTuple):
             declares none). Applied to every ``*_net_*`` column and to the
             ``EdpDiscount`` / ``PrivateRateDiscount`` line item the renderer
             emits alongside the charge; never rendered as a column itself.
-        service: Normalized service code (``interval.resource_type``, e.g.
-            ``ec2``, ``ecs_service``), used only by commitment allocation.
+        service: The service whose commitments apply (``interval.resource_type``, e.g.
+            ``ec2``, ``ecs_service``, or ``ec2`` for a capacity reservation), used only
+            by commitment allocation.
         is_spot: Whether this line item is Spot usage. Spot is never eligible
             for Reserved Instances or Savings Plans; ECS Fargate Spot bills the
             same usage type as on-demand Fargate, so the flag is the only
@@ -569,7 +575,7 @@ def _interval_template(
     # EC2 billing keys carry the platform at slots 4 and 5 (WP-16). Every other
     # service's key is shorter, so its rows keep the neutral defaults; the
     # allocator only consults these for AmazonEC2 box usage.
-    is_ec2 = interval.resource_type == "ec2"
+    is_ec2 = pricing_service_for_resource_type(interval.resource_type) == "ec2"
     operating_system = str(interval.key[4]) if is_ec2 and len(interval.key) > 4 else "Linux"
     tenancy = str(interval.key[5]) if is_ec2 and len(interval.key) > 5 else "Shared"
     is_data_transfer = interval.resource_type == "data_transfer"
@@ -587,7 +593,11 @@ def _interval_template(
         to_zone = price_list_location(to_region)
         location_type = _INTER_REGION_LOCATION_TYPE
     discount_rate = (
-        0.0 if discount is None else discount.rate_for(interval.resource_type, marketplace=False)
+        0.0
+        if discount is None
+        else discount.rate_for(
+            pricing_service_for_resource_type(interval.resource_type), marketplace=False
+        )
     )
     _, multi_az = ri_scope_attributes(interval)
     return (
@@ -695,7 +705,7 @@ def _interval_usage_items(
     resource_id = interval.resource_id
     account_id = interval.account_id
     region = interval.region
-    service = interval.resource_type
+    service = pricing_service_for_resource_type(interval.resource_type)
     availability_zone_pin = interval.availability_zone
     new_usage = tuple.__new__
     usage_cls = _IntervalUsage
@@ -1282,6 +1292,10 @@ def _product_map_column(hourly: pl.DataFrame) -> pa.Array[Any]:
         ),
     )
 
+
+#: ``(user_ tags, resourceTags/ tags, capacity reservation ARNs or None)``, each indexed
+#: by ``interval_idx + 1``. See :func:`_cur2_tag_arrays`.
+type _IntervalArrays = tuple[pa.Array[Any], pa.Array[Any], pa.Array[Any] | None]
 
 #: Slot 0 of a :func:`_tags_per_interval_array` result backs the
 #: ``interval_idx == -1`` sentinel, so real interval ``i`` lives at ``i + 1``.
@@ -2339,7 +2353,7 @@ def _with_usage_normalization(hourly: pl.DataFrame) -> pl.DataFrame:
         multi_az = usage_type.str.contains("Multi-AZ", literal=True)
     ec2_box_usage = (
         (product_code == "AmazonEC2")
-        & usage_type.str.contains("BoxUsage", literal=True)
+        & usage_type.str.contains(f"BoxUsage|{UNUSED_RESERVATION_USAGE}")
         & ~spot_usage
     )
     rds_instance_hour = (product_code == "AmazonRDS") & (pricing_unit == "Hrs") & ~spot_usage
@@ -2852,6 +2866,7 @@ def _build_cur2_table(
     *,
     tags_per_interval: pa.Array[Any],
     all_tags_per_interval: pa.Array[Any],
+    reservations_per_interval: pa.Array[Any] | None = None,
     account_names: Mapping[str, str],
     payer_account_ids: Mapping[str, str],
     billing_period: tuple[datetime, datetime],
@@ -2881,6 +2896,9 @@ def _build_cur2_table(
             chunk's ``interval_idx`` values into ``resource_tags``.
         all_tags_per_interval: The same tags with the ``resourceTags/`` prefix
             that CUR 2.0's combined ``tags`` column requires.
+        reservations_per_interval: Capacity reservation ARNs indexed like the tag
+            arrays (see :func:`_reservations_per_interval_array`), or ``None`` for a run
+            without reservations.
         account_names: Account display names keyed by account ID.
         payer_account_ids: Effective payer account ID keyed by member
             account ID (see :func:`curgen.scenario.resolve_payer_account_ids`).
@@ -3343,6 +3361,8 @@ def _build_cur2_table(
         "resource_tags": resource_tags_col,
         "tags": tags_col,
     }
+    if reservations_per_interval is not None:
+        data.update(_capacity_reservation_columns(hourly, reservations_per_interval))
     if iam_principals is not None:
         data["line_item_iam_principal"] = pc.take(
             iam_principals, pc.add(hourly["interval_idx"].to_arrow(), _TAG_SENTINEL_OFFSET)
@@ -3388,7 +3408,7 @@ def _iter_cur2_tables(
     chunk_size: int = _RENDER_CHUNK_ROWS,
     marketplace_products: Mapping[str, tuple[str, str]] | None = None,
     discount: DiscountPolicy | None = None,
-    tag_arrays: tuple[pa.Array[Any], pa.Array[Any]] | None = None,
+    tag_arrays: _IntervalArrays | None = None,
     jobs: int = 1,
     identity_state: _IdentityState | None = None,
     seed: int | None = None,
@@ -3429,9 +3449,9 @@ def _iter_cur2_tables(
             name)``; see :func:`_build_cur2_table`.
         discount: The scenario's resolved discount; see
             :func:`_build_cur2_table`.
-        tag_arrays: ``(user_ tags, resourceTags/ tags)`` already built from
-            ``tags_by_interval`` by :func:`_cur2_tag_arrays`, or ``None`` to
-            build them here.
+        tag_arrays: ``(user_ tags, resourceTags/ tags, reservation ARNs)`` already
+            built by :func:`_cur2_tag_arrays`, or ``None`` to build them from
+            ``tags_by_interval`` here.
         jobs: Worker threads rendering chunks; ``1`` renders on the calling
             thread.
         identity_state: The billing period's occurrence state, or ``None`` to
@@ -3445,7 +3465,7 @@ def _iter_cur2_tables(
         One pyarrow table per chunk, in row order. Yields nothing when there
         are no windows.
     """
-    tags_per_interval, all_tags_per_interval = (
+    tags_per_interval, all_tags_per_interval, reservations_per_interval = (
         tag_arrays if tag_arrays is not None else _cur2_tag_arrays(tags_by_interval)
     )
     state = identity_state if identity_state is not None else _IdentityState()
@@ -3464,6 +3484,7 @@ def _iter_cur2_tables(
             chunk,
             tags_per_interval=tags_per_interval,
             all_tags_per_interval=all_tags_per_interval,
+            reservations_per_interval=reservations_per_interval,
             account_names=account_names,
             payer_account_ids=payer_account_ids,
             billing_period=billing_period,
@@ -3480,21 +3501,89 @@ def _iter_cur2_tables(
 
 def _cur2_tag_arrays(
     tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
-) -> tuple[pa.Array[Any], pa.Array[Any]]:
-    """Both dense per-interval tag arrays CUR 2.0 gathers from.
+    reservations: Mapping[int, str] | None = None,
+) -> _IntervalArrays:
+    """The dense per-interval arrays CUR 2.0 gathers from.
 
     Args:
         tags_by_interval: Filtered, sorted customer tags keyed by
             ``interval_idx``.
+        reservations: Capacity reservation ARN keyed by ``interval_idx``, for the
+            intervals that have one.
 
     Returns:
-        ``(user_-prefixed, resourceTags/-prefixed)`` arrays from
-        :func:`_tags_per_interval_array`.
+        ``(user_-prefixed, resourceTags/-prefixed)`` tag arrays from
+        :func:`_tags_per_interval_array`, then the reservation ARNs, or ``None`` when
+        no interval has one.
     """
     return (
         _tags_per_interval_array(tags_by_interval, prefix="user_"),
         _tags_per_interval_array(tags_by_interval, prefix="resourceTags/"),
+        _reservations_per_interval_array(reservations, max(tags_by_interval, default=-1) + 1)
+        if reservations
+        else None,
     )
+
+
+def _reservations_per_interval_array(
+    reservations: Mapping[int, str], intervals: int
+) -> pa.Array[Any]:
+    """Build an array of capacity reservation ARNs indexed by ``interval_idx + 1``.
+
+    Slot 0 belongs to the ``-1`` sentinel, as in :func:`_tags_per_interval_array`.
+
+    Args:
+        reservations: ARN keyed by ``interval_idx``.
+        intervals: Number of interval slots, synthetic ones included.
+    """
+    dense: list[str | None] = [None] * (intervals + _TAG_SENTINEL_OFFSET)
+    for idx, arn in reservations.items():
+        dense[idx + _TAG_SENTINEL_OFFSET] = arn
+    return pa.array(dense, type=pa.string())
+
+
+def _capacity_reservation_columns(
+    hourly: pl.DataFrame, reservations_per_interval: pa.Array[Any]
+) -> dict[str, pa.Array[Any]]:
+    """Fill the three ``capacity_reservation_*`` columns.
+
+    A reservation's own rows are ``Reserved`` (everything it holds) and ``Unused`` (what
+    no instance fills); a row for an instance running in it is ``Used``. Every other row,
+    including the Savings Plan negation and discount rows paired with these, is null.
+
+    Args:
+        hourly: The rows chunk.
+        reservations_per_interval: From :func:`_reservations_per_interval_array`.
+    """
+    indices = pc.add(hourly["interval_idx"].to_arrow(), _TAG_SENTINEL_OFFSET)
+    usage_type = pl.col("usage_type").cast(pl.String)
+    columns = (
+        hourly.select("usage_type", "line_item_type")
+        .with_columns(arn=pl.Series(pc.take(reservations_per_interval, indices)))
+        .with_columns(
+            arn=pl.when(
+                pl.col("line_item_type")
+                .cast(pl.String)
+                .is_in(["Usage", "DiscountedUsage", "SavingsPlanCoveredUsage"])
+            ).then(pl.col("arn"))
+        )
+        .select(
+            capacity_reservation_capacity_reservation_arn=pl.col("arn"),
+            capacity_reservation_capacity_reservation_status=pl.when(
+                pl.col("arn").is_not_null()
+            ).then(
+                pl.when(usage_type.str.contains(UNUSED_RESERVATION_USAGE, literal=True))
+                .then(pl.lit("Unused"))
+                .when(usage_type.str.contains(RESERVATION_USAGE, literal=True))
+                .then(pl.lit("Reserved"))
+                .otherwise(pl.lit("Used"))
+            ),
+            capacity_reservation_capacity_reservation_type=pl.when(
+                pl.col("arn").is_not_null()
+            ).then(pl.lit("ODCR")),
+        )
+    )
+    return {name: columns[name].to_arrow().cast(pa.string()) for name in columns.columns}
 
 
 def _iam_principals_array(intervals: Sequence[BillingInterval], size: int) -> pa.Array[Any] | None:
@@ -4119,6 +4208,33 @@ def _commitment_term_window(start: datetime, lease_contract_length: str) -> tupl
     return _format_commitment_timestamp(start), _format_commitment_timestamp(end)
 
 
+def _lease_hours(fee: CommitmentFeeRow, commitment: Commitment | None) -> int:
+    """Return the hours the reservation behind a fee row was bought for."""
+    if isinstance(commitment, ReservedInstanceCommitment):
+        return commitment.lease_hours
+    return CommitmentTerm(fee.lease_contract_length).hours
+
+
+def _reservation_window(fee: CommitmentFeeRow, commitment: Commitment | None) -> tuple[str, str]:
+    """Return a reservation's rendered ``(start_time, end_time)`` for one fee row.
+
+    The end is the term's, except that a reservation given up in an exchange
+    ends at the exchange. Only the bill for the period of the exchange can know
+    that: ``RIFee`` rows for earlier periods, and the upfront ``Fee``, keep the
+    end the reservation was bought with.
+    """
+    start = fee.commitment_start_time
+    end = start + timedelta(hours=_lease_hours(fee, commitment))
+    if (
+        isinstance(commitment, ReservedInstanceCommitment)
+        and commitment.exchanged_for is not None
+        and fee.line_item_type == "RIFee"
+        and fee.usage_end >= commitment.end_time
+    ):
+        end = commitment.end_time
+    return _format_commitment_timestamp(start), _format_commitment_timestamp(end - _ONE_SECOND)
+
+
 def _savings_plan_region(offering_type: str | None, region: str | None) -> str | None:
     """Return ``savings_plan_region``: ``Any`` for a Compute plan, else the plan's region."""
     if offering_type == SavingsPlanOfferingType.COMPUTE.value:
@@ -4202,11 +4318,19 @@ def _allocated_row_dict(
             )
         else:
             subject = _ri_subject(row.service, None, None, row.product_code)
-        values["line_item_line_item_description"] = (
-            f"{subject}, {row.instance_type or row.usage_type} reserved instance applied"
-        )
-        values["line_item_normalization_factor"] = _optional_float(row.normalization_factor)
-        values["line_item_normalized_usage_amount"] = _optional_float(row.normalized_usage_amount)
+        if row.service == "dynamodb":
+            # Capacity units have no size, so nothing is normalized.
+            values["line_item_line_item_description"] = (
+                f"{_dynamodb_reserved_capacity(row.pricing_unit)} used this month"
+            )
+        else:
+            values["line_item_line_item_description"] = (
+                f"{subject}, {row.instance_type or row.usage_type} reserved instance applied"
+            )
+            values["line_item_normalization_factor"] = _optional_float(row.normalization_factor)
+            values["line_item_normalized_usage_amount"] = _optional_float(
+                row.normalized_usage_amount
+            )
         values.update(
             pricing_lease_contract_length=row.lease_contract_length,
             pricing_offering_class=row.offering_class,
@@ -4337,6 +4461,12 @@ def _ri_subject(
     return engine or product_code
 
 
+def _dynamodb_reserved_capacity(pricing_unit: str) -> str:
+    """Return the product wording for DynamoDB reserved read or write capacity."""
+    direction = "Read" if pricing_unit.startswith("Read") else "Write"
+    return f"Amazon DynamoDB, Reserved {direction} Capacity"
+
+
 def _ri_fee_description(
     fee: CommitmentFeeRow,
     rate: float,
@@ -4364,6 +4494,9 @@ def _ri_fee_description(
         instance_type = fee.instance_type
         operating_system = None
         engine = None
+    if service == "dynamodb":
+        reserved = _dynamodb_reserved_capacity(DYNAMODB_CAPACITY_UNITS[instance_type])
+        return f"USD {rate_text} hourly fee per {reserved} unit"
     subject = _ri_subject(service, operating_system, engine, fee.product_code)
     return f"USD {rate_text} hourly fee per {subject}, {instance_type} instance"
 
@@ -4393,7 +4526,11 @@ def _fee_row_dict(
     if is_ri_fee:
         usage_type = f"HeavyUsage:{fee.instance_type}"
         # AWS writes no unit on an upfront reservation Fee row.
-        pricing_unit = "Hrs" if fee.line_item_type == "RIFee" else ""
+        pricing_unit = (
+            DYNAMODB_CAPACITY_UNITS.get(fee.instance_type, "Hrs")
+            if fee.line_item_type == "RIFee"
+            else ""
+        )
     else:
         usage_type = savings_plan_usage_type(
             fee.offering_type or "",
@@ -4440,7 +4577,7 @@ def _fee_row_dict(
         usage_end = fee.usage_end - _ONE_SECOND
     elif fee.line_item_type == "Fee":
         # The upfront payment buys the whole term.
-        usage_end = _term_end(fee.commitment_start_time, fee.lease_contract_length)
+        usage_end = fee.commitment_start_time + timedelta(hours=_lease_hours(fee, commitment))
     elif fee.line_item_type == "SavingsPlanRecurringFee":
         # A recurring fee belongs to no region: AWS writes a blank region code,
         # the location "Any" and the product map region "global".
@@ -4459,7 +4596,8 @@ def _fee_row_dict(
         "rate": rate,
         "pricing_unit": pricing_unit,
         "hourly_cost": float(fee.unblended_cost),
-        "instance_type": fee.instance_type,
+        # Capacity units are not an instance type.
+        "instance_type": "" if fee.service == "dynamodb" else fee.instance_type,
         "volume_type": "",
         "memory_size": "",
         "billing_mode": engine_value,
@@ -4502,13 +4640,16 @@ def _fee_row_dict(
                 values["line_item_normalization_factor"] = float(factor)
                 values["line_item_normalized_usage_amount"] = float(factor * Decimal(str(quantity)))
         else:
-            values["line_item_line_item_description"] = (
-                f"Upfront fee for Reserved Instance {fee.instance_type}"
+            reserved = (
+                _dynamodb_reserved_capacity(DYNAMODB_CAPACITY_UNITS[fee.instance_type])
+                if fee.service == "dynamodb"
+                else f"Reserved Instance {fee.instance_type}"
             )
+            values["line_item_line_item_description"] = f"Upfront fee for {reserved}"
         values["reservation_reservation_a_r_n"] = fee.commitment_arn
         values["reservation_subscription_id"] = fee.subscription_id
-        values["reservation_start_time"], values["reservation_end_time"] = _commitment_term_window(
-            fee.commitment_start_time, fee.lease_contract_length
+        values["reservation_start_time"], values["reservation_end_time"] = _reservation_window(
+            fee, commitment
         )
         values["reservation_availability_zone"] = fee.availability_zone
         values["reservation_number_of_reservations"] = _optional_str(fee.ri_number_of_reservations)
@@ -4519,7 +4660,7 @@ def _fee_row_dict(
             "reservation_net_upfront_value",
         )
         if fee.line_item_type == "Fee":
-            hours = CommitmentTerm(fee.lease_contract_length).hours
+            hours = _lease_hours(fee, commitment)
             values["reservation_units_per_reservation"] = str(hours)
             values["reservation_total_reserved_units"] = str(
                 hours * (fee.ri_number_of_reservations or 1)
@@ -4535,17 +4676,18 @@ def _fee_row_dict(
             values["reservation_units_per_reservation"] = _optional_str(
                 fee.ri_units_per_reservation
             )
-            values["reservation_normalized_units_per_reservation"] = _optional_str(
-                fee.ri_normalized_units_per_reservation
-            )
             values["reservation_total_reserved_units"] = _optional_str(fee.ri_total_reserved_units)
-            values["reservation_total_reserved_normalized_units"] = _optional_str(
-                fee.ri_total_reserved_normalized_units
-            )
             values["reservation_unused_quantity"] = _optional_float(fee.ri_unused_quantity)
-            values["reservation_unused_normalized_unit_quantity"] = _optional_float(
-                fee.ri_unused_normalized_unit_quantity
-            )
+            if fee.service != "dynamodb":
+                values["reservation_normalized_units_per_reservation"] = _optional_str(
+                    fee.ri_normalized_units_per_reservation
+                )
+                values["reservation_total_reserved_normalized_units"] = _optional_str(
+                    fee.ri_total_reserved_normalized_units
+                )
+                values["reservation_unused_normalized_unit_quantity"] = _optional_float(
+                    fee.ri_unused_normalized_unit_quantity
+                )
             _with_nets(
                 values,
                 "reservation_unused_recurring_fee",
@@ -5898,13 +6040,22 @@ class CUR2Observer(Observer):
                     _marketplace_usage_items(subscription, marketplace_idx, self._discount)
                 )
             anchored = _anchored_intervals(usage)
-        # Intervals with equal tags share an ID, so a daily rollup can merge
-        # them (a stop/start leaves the tags alone) yet split on a tag change.
-        # A Bedrock endpoint's caller is attribution too, so it splits the same way.
-        tag_set_ids: dict[tuple[tuple[tuple[str, str], ...], str | None], int] = {}
+        reservations = {
+            idx: reservation
+            for idx, interval in enumerate(intervals)
+            if (reservation := capacity_reservation_arn(interval)) is not None
+        }
+        # Intervals with equal tags, capacity reservation and Bedrock caller share an
+        # ID, so a daily rollup can merge them (a stop/start leaves all three alone)
+        # yet split on a change of any.
+        tag_set_ids: dict[tuple[tuple[tuple[str, str], ...], str | None, str | None], int] = {}
         tag_set_of = {
             idx: tag_set_ids.setdefault(
-                (tags, iam_principal(intervals[idx]) if idx < len(intervals) else None),
+                (
+                    tags,
+                    reservations.get(idx),
+                    iam_principal(intervals[idx]) if idx < len(intervals) else None,
+                ),
                 len(tag_set_ids),
             )
             for idx, tags in tags_by_interval.items()
@@ -5968,7 +6119,7 @@ class CUR2Observer(Observer):
         # Every interval's tags, rendered once for the whole run: the arrays
         # cover every interval, so rebuilding them per period cost
         # O(periods x intervals) and dominated long runs.
-        tag_arrays = _cur2_tag_arrays(tags_by_interval)
+        tag_arrays = _cur2_tag_arrays(tags_by_interval, reservations)
         iam_principals = _iam_principals_array(intervals, max(tags_by_interval, default=-1) + 1)
 
         # Split the worker budget between months and the chunk pool inside each
@@ -6039,7 +6190,7 @@ class CUR2Observer(Observer):
         width: timedelta,
         commitment_context: _CommitmentRenderContext | None,
         tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
-        tag_arrays: tuple[pa.Array[Any], pa.Array[Any]],
+        tag_arrays: _IntervalArrays,
         iam_principals: pa.Array[Any] | None,
         accumulator: BaseCostAccumulator | None,
         support_costs: BaseCostAccumulator | None,

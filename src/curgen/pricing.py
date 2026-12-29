@@ -20,6 +20,8 @@ from curgen import usage_types
 from curgen.ai_models import model_identity
 from curgen.data import PRICING_JSON
 from curgen.usage_types import (
+    RESERVATION_USAGE,
+    UNUSED_RESERVATION_USAGE,
     always_short,
     ebs_iops,
     ebs_operation,
@@ -169,6 +171,7 @@ _FOCUS_METER_RULES: tuple[tuple[str, str], ...] = (
     ("esinstance", "Compute Usage"),
     ("spotusage", "Compute Usage"),
     ("boxusage", "Compute Usage"),
+    ("unusedbox", "Compute Usage"),
     ("instanceusage", "Compute Usage"),
     ("multi-azusage", "Compute Usage"),
     ("nodeusage", "Compute Usage"),
@@ -721,6 +724,50 @@ class PricingLoader:
         return list(
             self._price_ec2_cache(service, region, instance_type, operating_system, tenancy)
         )
+
+    def price_capacity_reservation(
+        self,
+        region: str,
+        instance_type: str,
+        instance_count: int,
+        used_count: int,
+        operating_system: str = "Linux",
+    ) -> list[LineItem]:
+        """Get structured line items for an EC2 On-Demand Capacity Reservation.
+
+        AWS reports the whole reservation at no charge and bills the part no instance
+        fills at the instance's On-Demand rate. The part in use is billed on the
+        instances themselves.
+
+        Args:
+            region: The AWS region.
+            instance_type: The reserved instance type.
+            instance_count: How many instances the reservation holds.
+            used_count: How many of them running instances fill.
+            operating_system: The reserved platform.
+
+        Returns:
+            The ``Reservation`` item, then the ``UnusedBox`` item (quantity zero when the
+            reservation is full).
+        """
+        box = self.price_ec2(
+            region=region, instance_type=instance_type, operating_system=operating_system
+        )[0]
+        return [
+            replace(
+                box,
+                usage_type=regional(f"{RESERVATION_USAGE}{instance_type}", region),
+                quantity=Decimal(instance_count),
+                rate=Decimal("0"),
+                product_attributes={**box.product_attributes, "capacity_status": "Reserved"},
+            ),
+            replace(
+                box,
+                usage_type=regional(f"{UNUSED_RESERVATION_USAGE}{instance_type}", region),
+                quantity=Decimal(instance_count - used_count),
+                product_attributes={**box.product_attributes, "capacity_status": "Unused"},
+            ),
+        ]
 
     def _price_ec2_spot_uncached(
         self,

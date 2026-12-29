@@ -66,7 +66,7 @@ _NAME_FIELD_BY_TYPE: dict[str, str] = {
 }
 
 #: Resource types whose display name is the ``Name`` tag rather than a field.
-_NAME_TAG_TYPES: frozenset[str] = frozenset({"ec2", "ebs"})
+_NAME_TAG_TYPES: frozenset[str] = frozenset({"ec2", "capacity_reservation", "ebs"})
 
 #: Resource type -> the ARN service segment that can yield a name fallback.
 #:
@@ -100,7 +100,7 @@ def resource_display_name(
 
     * Explicit model fields are preferred (for example DynamoDB's
       ``table_name`` or Lambda's ``function_name``).
-    * EC2 instances and EBS volumes use the ``Name`` tag. The ``tags``
+    * EC2 instances, capacity reservations and EBS volumes use the ``Name`` tag. The ``tags``
       argument is authoritative when it carries a non-empty ``Name``; the
       resource's own tags are used as a fallback.
     * When ``resource`` is ``None``, a well-understood ARN may yield the

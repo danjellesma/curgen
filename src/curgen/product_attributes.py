@@ -34,6 +34,7 @@ from curgen.focus_metadata import (
     SAVINGS_PLAN_GLOBAL_LOCATION,
     SAVINGS_PLAN_GLOBAL_REGION,
 )
+from curgen.usage_types import RESERVATION_USAGE, UNUSED_RESERVATION_USAGE
 
 
 class TransferEndpoints(NamedTuple):
@@ -1931,11 +1932,19 @@ def _apply_ec2_instance(
         _put(attributes, "tenancy", "Dedicated")
     elif base.startswith("HostBoxUsage"):
         _put(attributes, "tenancy", "Host")
-    elif base.startswith(("BoxUsage", "SpotUsage")):
+    elif base.startswith(("BoxUsage", "SpotUsage", RESERVATION_USAGE, UNUSED_RESERVATION_USAGE)):
         _put(attributes, "tenancy", "Shared")
 
     if base.startswith("DedicatedRes"):
         _put(attributes, "capacitystatus", "AllocatedCapacityReservation")
+    elif base.startswith((RESERVATION_USAGE, UNUSED_RESERVATION_USAGE)):
+        unused = base.startswith(UNUSED_RESERVATION_USAGE)
+        _put(
+            attributes,
+            "capacitystatus",
+            "UnusedCapacityReservation" if unused else "AllocatedCapacityReservation",
+        )
+        _put(attributes, "marketoption", "OnDemand")
     elif base.startswith(("BoxUsage", "SpotUsage", "DedicatedUsage", "HostBoxUsage")):
         _put(attributes, "capacitystatus", "Used")
         _put(attributes, "marketoption", "Spot" if base.startswith("SpotUsage") else "OnDemand")
@@ -2392,6 +2401,11 @@ def _apply_dynamodb(
             "DynamoDB PayPerRequest Replicated Write Request Units",
         ),
     }
+    # A reserved capacity fee is priced under the meter it reserves.
+    core = {
+        "HeavyUsage:dynamodb.read": "ReadCapacityUnit-Hrs",
+        "HeavyUsage:dynamodb.write": "WriteCapacityUnit-Hrs",
+    }.get(core, core)
     spec = rows.get(core)
     if spec is not None:
         family, group, description = spec

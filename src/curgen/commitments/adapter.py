@@ -36,10 +36,15 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from curgen.commitments.models import ReservedInstanceCommitment
+from curgen.commitments.models import DYNAMODB_CAPACITY_UNITS, ReservedInstanceCommitment
 from curgen.commitments.records import HourlyUsageRow
 from curgen.expansion import get_interval_cur_metadata, get_interval_line_items
-from curgen.usage_types import RDS_INSTANCE_USAGE_PREFIXES
+from curgen.service_names import pricing_service_for_resource_type
+from curgen.usage_types import (
+    RDS_INSTANCE_USAGE_PREFIXES,
+    RESERVATION_USAGE,
+    UNUSED_RESERVATION_USAGE,
+)
 from curgen.zones import resolve_availability_zone
 
 if TYPE_CHECKING:
@@ -77,7 +82,7 @@ ZONAL_PRODUCT_CODES: frozenset[str] = frozenset(
 #: CUR usage-type prefixes each RI service encodes its instance type in.
 #: Most services have one spelling; RDS has a single-AZ and a Multi-AZ prefix.
 _RI_USAGE_TYPE_PREFIXES: dict[str, tuple[str, ...]] = {
-    "ec2": ("BoxUsage:",),
+    "ec2": ("BoxUsage:", UNUSED_RESERVATION_USAGE, RESERVATION_USAGE),
     "rds": RDS_INSTANCE_USAGE_PREFIXES,
     "elasticache": ("NodeUsage:",),
     "opensearch": ("ESInstance:",),
@@ -92,15 +97,17 @@ def ri_scope_attributes(interval: BillingInterval) -> tuple[str, bool]:
 
     RDS keys carry the engine at slot 4 and the Multi-AZ flag at slot 9;
     ElastiCache keys carry the cache engine at slot 4 and are never Multi-AZ.
-    Every other service has neither, so it gets neutral defaults. Short or
-    synthetic keys fall back to the defaults too.
+    DynamoDB reports a Standard-IA table's class as its engine, because
+    reserved capacity covers only Standard tables. Every other service has
+    neither, so it gets neutral defaults. Short or synthetic keys fall back to
+    the defaults too.
 
     Args:
         interval: The billing interval to inspect.
 
     Returns:
-        ``(engine, multi_az)``, with ``engine`` empty for non-RDS/ElastiCache
-        services and ``multi_az`` false unless the key says otherwise.
+        ``(engine, multi_az)``, with ``engine`` empty for other services
+        and ``multi_az`` false unless the key says otherwise.
     """
     key = interval.key
     if interval.resource_type == "rds":
@@ -109,6 +116,9 @@ def ri_scope_attributes(interval: BillingInterval) -> tuple[str, bool]:
         return engine, multi_az
     if interval.resource_type == "elasticache":
         return (str(key[4]) if len(key) > 4 else ""), False
+    if interval.resource_type == "dynamodb":
+        # Slot 7 is present only for a table outside the Standard table class.
+        return (str(key[7]) if len(key) > 7 else ""), False
     return "", False
 
 
@@ -289,13 +299,12 @@ def _row_from_meta(
     region = interval.region
     # EC2 billing keys carry the platform at slots 4 and 5 (WP-16); shorter keys
     # belong to other services and keep the neutral defaults.
-    is_ec2 = interval.resource_type == "ec2"
+    service = pricing_service_for_resource_type(interval.resource_type)
+    is_ec2 = service == "ec2"
     operating_system = str(interval.key[4]) if is_ec2 and len(interval.key) > 4 else "Linux"
     tenancy = str(interval.key[5]) if is_ec2 and len(interval.key) > 5 else "Shared"
     engine, multi_az = ri_scope_attributes(interval)
-    instance_type = instance_type_from_usage_type(
-        interval.resource_type, item.usage_type, meta.instance_type
-    )
+    instance_type = instance_type_from_usage_type(service, item.usage_type, meta.instance_type)
     return HourlyUsageRow(
         usage_start=usage_start,
         usage_end=usage_end,
@@ -307,7 +316,7 @@ def _row_from_meta(
             if meta.product_code in ZONAL_PRODUCT_CODES and region
             else None
         ),
-        service=interval.resource_type,
+        service=service,
         product_code=meta.product_code,
         usage_type=item.usage_type,
         operation=item.operation,
@@ -471,13 +480,13 @@ def resolve_ri_on_demand_rates(
     for commitment in ledger.commitments:
         if not isinstance(commitment, ReservedInstanceCommitment):
             continue
-        rate = _ri_on_demand_rate_for(commitment, pricing_loader)
+        rate = ri_on_demand_rate(commitment, pricing_loader)
         if rate is not None:
             rates[commitment.commitment_id] = rate
     return rates
 
 
-def _ri_on_demand_rate_for(
+def ri_on_demand_rate(
     commitment: ReservedInstanceCommitment,
     pricing_loader: PricingLoader,
 ) -> Decimal | None:
@@ -540,4 +549,13 @@ def _ri_on_demand_rate_for(
             region=commitment.region,
         )
         return items[0].rate if items else None
+    if commitment.service == "dynamodb":
+        unit = DYNAMODB_CAPACITY_UNITS[commitment.instance_type]
+        items = pricing_loader.price_dynamodb(
+            billing_mode="PROVISIONED",
+            read_capacity_units=1,
+            write_capacity_units=1,
+            region=commitment.region,
+        )
+        return next((item.rate for item in items if item.unit == unit), None)
     return None

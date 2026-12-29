@@ -72,6 +72,9 @@ COMMITMENT_KEYS = {
     "hourly_commitment",
     "upfront_amount",
     "recurring_hourly_amount",
+    "exchanged_from",
+    "exchanged_for",
+    "true_up",
     "discount_rate",
     "effective_rate",
 }

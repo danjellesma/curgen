@@ -1,4 +1,4 @@
-"""FluxDirector mixin: commitment purchase and expiry methods.
+"""FluxDirector mixin: commitment purchase, exchange and expiry methods.
 
 Split out of the former monolithic director.py.
 CommitmentDirectorMixin is mixed into curgen.director.core.FluxDirector alongside
@@ -17,9 +17,16 @@ while purchasing (or removing) a commitment never shifts the resource stream.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+from curgen.commitments.adapter import ri_on_demand_rate
+from curgen.commitments.exchange import (
+    ExchangeTarget,
+    ReservationExchangeError,
+    quote_exchange,
+)
 from curgen.commitments.models import (
     CommitmentTerm,
     PaymentOption,
@@ -30,18 +37,21 @@ from curgen.commitments.models import (
     SavingsPlanOfferingType,
     build_ri_arn,
     build_sp_arn,
+    default_payment_option,
     generate_ri_id,
     generate_sp_id,
     generate_subscription_id,
 )
+from curgen.commitments.pricing import CommitmentPricingProvider, CommitmentRates
 from curgen.director.core import DirectorCoreMixin
 from curgen.scenario import ReservedInstanceConfig, SavingsPlanConfig
+from curgen.zones import validate_availability_zone
 
 logger = logging.getLogger(__name__)
 
 
 class CommitmentDirectorMixin(DirectorCoreMixin):
-    """Purchase and expire Reserved Instances and Savings Plans."""
+    """Purchase, exchange and expire Reserved Instances and Savings Plans."""
 
     def purchase_reserved_instance(
         self,
@@ -60,7 +70,7 @@ class CommitmentDirectorMixin(DirectorCoreMixin):
         deployment_option: str | None = None,
         offering_class: RIOfferingClass = RIOfferingClass.STANDARD,
         term: CommitmentTerm = CommitmentTerm.ONE_YEAR,
-        payment_option: PaymentOption = PaymentOption.NO_UPFRONT,
+        payment_option: PaymentOption | None = None,
         start_time: datetime | None = None,
         duration_hours: int | None = None,
         sharing_enabled: bool = True,
@@ -74,8 +84,9 @@ class CommitmentDirectorMixin(DirectorCoreMixin):
         Args:
             service: The covered AWS service.
             region: The region the reservation applies to.
-            instance_type: The exact instance type or database class.
-            count: Number of reservations held.
+            instance_type: The exact instance type or database class, or
+                ``dynamodb.read``/``dynamodb.write`` for reserved capacity.
+            count: Number of reservations held; capacity units for DynamoDB.
             owner_account_id: Owning account; defaults to the first declared account.
             name: Optional human-readable name.
             scope: Regional or single Availability Zone.
@@ -86,7 +97,7 @@ class CommitmentDirectorMixin(DirectorCoreMixin):
             deployment_option: RDS ``Single-AZ`` or ``Multi-AZ``.
             offering_class: Standard or convertible.
             term: The lease length.
-            payment_option: The payment schedule.
+            payment_option: The payment schedule; defaults to the service's own.
             start_time: When the reservation starts; defaults to the current
                 simulation time.
             duration_hours: Explicit length in hours; defaults to the term.
@@ -124,7 +135,7 @@ class CommitmentDirectorMixin(DirectorCoreMixin):
             deployment_option=deployment_option,
             offering_class=offering_class,
             term=term,
-            payment_option=payment_option,
+            payment_option=payment_option or default_payment_option(service),
             count=count,
             start_time=start,
             end_time=end,
@@ -210,6 +221,79 @@ class CommitmentDirectorMixin(DirectorCoreMixin):
         if not is_baseline:
             self._notify_commitment_event("commitment_purchase", commitment, start)
         return commitment
+
+    def exchange_reservation(
+        self,
+        source_identifiers: Sequence[str],
+        target: ExchangeTarget,
+        *,
+        name: str | None = None,
+        tags: dict[str, str] | None = None,
+    ) -> ReservedInstanceCommitment:
+        """Exchange convertible Reserved Instances for another configuration.
+
+        The reservations given up end now. The new one starts now, keeps the
+        latest end date, and holds the smallest count worth at least as much.
+
+        Args:
+            source_identifiers: Names or IDs of the reservations to give up.
+            target: The configuration to exchange them for.
+            name: Optional name for the new reservation.
+            tags: Customer tags attached to the new reservation.
+
+        Returns:
+            The new reservation.
+
+        Raises:
+            ReservationExchangeError: If AWS would refuse the exchange, or no
+                price is published for either side of it.
+        """
+        now = self._get_simulation_time()
+        sources: list[ReservedInstanceCommitment] = []
+        for identifier in source_identifiers:
+            source = self.commitment_ledger.find(identifier, at=now)
+            if source is None:
+                raise ReservationExchangeError(f"no commitment is named {identifier!r}")
+            if not isinstance(source, ReservedInstanceCommitment):
+                raise ReservationExchangeError(f"{identifier!r} is a Savings Plan")
+            sources.append(source)
+        region = sources[0].region if sources else ""
+        if target.availability_zone is not None:
+            try:
+                validate_availability_zone(target.availability_zone, region)
+            except ValueError as exc:
+                raise ReservationExchangeError(str(exc)) from exc
+
+        pricing = CommitmentPricingProvider()
+
+        def rates_for(ri: ReservedInstanceCommitment) -> CommitmentRates | None:
+            # Only a discount_rate override is priced from the On-Demand rate.
+            od_rate = (
+                None if ri.discount_rate is None else ri_on_demand_rate(ri, self.pricing_loader)
+            )
+            if ri.discount_rate is not None and od_rate is None:
+                return None
+            fallbacks = pricing.fallback_count
+            rates = pricing.get_ri_rates(ri, od_rate=od_rate or Decimal(0))
+            return None if pricing.fallback_count > fallbacks else rates
+
+        rng = self.world.commitment_random
+        commitment_id = generate_ri_id(rng)
+        account_id = sources[0].owner_account_id if sources else ""
+        replacement = quote_exchange(
+            sources,
+            target,
+            commitment_id=commitment_id,
+            arn=build_ri_arn("ec2", region, account_id, commitment_id),
+            subscription_id=generate_subscription_id(rng),
+            name=name,
+            tags=tags or {},
+            timestamp=now,
+            rates_for=rates_for,
+        )
+        self.commitment_ledger.exchange(replacement)
+        self._notify_commitment_event("commitment_exchange", replacement, now)
+        return replacement
 
     def expire_commitment(self, identifier: str, timestamp: datetime) -> bool:
         """End a commitment early, by commitment id or by name.

@@ -35,8 +35,8 @@ place that knows which usage a service's reservation can cover, and it now
 dispatches per service: EC2 (zonal and regional, with Linux/Shared size
 flexibility), RDS (engine-scoped, size-flexible for MySQL/PostgreSQL/MariaDB,
 exact class and deployment option for Oracle and SQL Server), ElastiCache
-(size-flexible within a node family and engine), and exact-node-type matching
-for OpenSearch and Redshift.
+(size-flexible within a node family and engine), exact-node-type matching
+for OpenSearch and Redshift, and provisioned capacity units for DynamoDB.
 """
 
 from __future__ import annotations
@@ -47,6 +47,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from curgen.commitments.models import (
+    DYNAMODB_CAPACITY_UNITS,
     CommitmentFamily,
     PaymentOption,
     ReservedInstanceCommitment,
@@ -66,7 +67,7 @@ from curgen.commitments.records import (
     HourlyUsageRow,
     RIHourTally,
 )
-from curgen.usage_types import RDS_INSTANCE_USAGE_PREFIXES
+from curgen.usage_types import RDS_INSTANCE_USAGE_PREFIXES, UNUSED_RESERVATION_USAGE
 
 __all__ = [
     "PeriodRIAccumulator",
@@ -85,6 +86,7 @@ _PRODUCT_CODES: dict[str, str] = {
     "elasticache": "AmazonElastiCache",
     "opensearch": "AmazonES",
     "redshift": "AmazonRedshift",
+    "dynamodb": "AmazonDynamoDB",
 }
 
 #: The CUR usage-type prefix every EC2 instance hour carries, EKS nodes included.
@@ -245,6 +247,8 @@ def ri_covers_row(
         return _rds_ri_covers_row(ri, row)
     if ri.service == "elasticache":
         return _elasticache_ri_covers_row(ri, row)
+    if ri.service == "dynamodb":
+        return _dynamodb_ri_covers_row(ri, row)
     return _exact_type_ri_covers_row(ri, row, _RI_USAGE_PREFIXES[ri.service])
 
 
@@ -265,7 +269,11 @@ def _ec2_ri_covers_row(
     """
     if row.product_code != "AmazonEC2":
         return False
-    if _EC2_BOX_USAGE_PREFIX not in row.usage_type:
+    # A regional RI also covers capacity reserved and not used. A zonal one does not: it
+    # already reserves capacity of its own.
+    if _EC2_BOX_USAGE_PREFIX not in row.usage_type and (
+        UNUSED_RESERVATION_USAGE not in row.usage_type or ri.scope is RIScope.AVAILABILITY_ZONE
+    ):
         return False
     if row.is_spot or row.quantity <= _ZERO:
         return False
@@ -381,6 +389,27 @@ def _elasticache_ri_covers_row(ri: ReservedInstanceCommitment, row: HourlyUsageR
     return _family_and_size_resolve(ri, row)
 
 
+def _dynamodb_ri_covers_row(ri: ReservedInstanceCommitment, row: HourlyUsageRow) -> bool:
+    """Apply the DynamoDB reserved capacity matching rules to one usage row.
+
+    Reserved capacity covers provisioned read or write capacity units of
+    Standard tables. On-demand requests bill in another unit, and a Standard-IA
+    table reports its class as the row's engine; neither is covered.
+
+    Args:
+        ri: The DynamoDB reserved capacity being allocated.
+        row: The hourly usage row to test.
+
+    Returns:
+        True when the reserved capacity may cover the row.
+    """
+    return (
+        row.product_code == "AmazonDynamoDB"
+        and row.pricing_unit == DYNAMODB_CAPACITY_UNITS[ri.instance_type]
+        and not row.engine
+    )
+
+
 def _exact_type_ri_covers_row(
     ri: ReservedInstanceCommitment,
     row: HourlyUsageRow,
@@ -443,8 +472,10 @@ def _candidate_key(
     ri: ReservedInstanceCommitment,
     row: HourlyUsageRow,
     payer_account_ids: Mapping[str, str],
-) -> tuple[int, str, str, str, str, int]:
+) -> tuple[int, bool, str, str, str, str, int]:
     """Return the deterministic candidate order key for one usage row.
+
+    Within an account tier, running usage comes before unused reserved capacity.
 
     Args:
         ri: The Reserved Instance that would cover the row.
@@ -452,11 +483,12 @@ def _candidate_key(
         payer_account_ids: Map from account id to payer account id.
 
     Returns:
-        ``(account tier, account_id, resource_id, usage_type, operation,
-        interval_idx)``.
+        ``(account tier, unused capacity, account_id, resource_id, usage_type,
+        operation, interval_idx)``.
     """
     return (
         _account_tier(ri, row.account_id, payer_account_ids),
+        UNUSED_RESERVATION_USAGE in row.usage_type,
         row.account_id,
         row.resource_id,
         row.usage_type,
@@ -628,14 +660,17 @@ def _upfront_fee_row(
     hour_start: datetime,
     hour_end: datetime,
     upfront_value: Decimal,
+    charge: Decimal,
 ) -> CommitmentFeeRow:
-    """Build the one-time ``Fee`` row for an upfront RI purchase.
+    """Build the one-time ``Fee`` row for an upfront RI purchase or exchange.
 
     Args:
         ri: The Reserved Instance that was purchased.
         hour_start: Start of the purchase hour.
         hour_end: End of the purchase hour.
-        upfront_value: Total upfront cash for every reservation purchased.
+        upfront_value: Total upfront fee for every reservation held.
+        charge: The part of ``upfront_value`` due now: all of it for a purchase,
+            the true-up for an exchange.
 
     Returns:
         The frozen ``Fee`` row.
@@ -650,7 +685,7 @@ def _upfront_fee_row(
         product_code=_product_code(ri.service),
         line_item_type="Fee",
         pricing_term=PRICING_TERM_RESERVED,
-        unblended_cost=upfront_value,
+        unblended_cost=charge,
         commitment_id=ri.commitment_id,
         commitment_arn=ri.arn,
         commitment_family=CommitmentFamily.RESERVED_INSTANCE.value,
@@ -823,21 +858,26 @@ def allocate_ris_for_hour(
                     unused_recurring_fee=total_recurring - used_recurring,
                     unused_amortized_upfront_fee=total_amortized_upfront - used_amortized_upfront,
                     total_upfront_per_unit=rates.total_upfront,
+                    capacity_units=ri.service == "dynamodb",
                 ),
             )
         )
 
+        upfront_value = reserved_units * rates.total_upfront
+        charge = upfront_value if ri.exchange is None else ri.exchange.true_up
         if (
             not ri.is_baseline
             and ri.payment_option is not PaymentOption.NO_UPFRONT
             and hour_start <= ri.start_time < hour_end
+            and (ri.exchange is None or charge > _ZERO)
         ):
             upfront_fee_rows.append(
                 _upfront_fee_row(
                     ri,
                     hour_start=hour_start,
                     hour_end=hour_end,
-                    upfront_value=reserved_units * rates.total_upfront,
+                    upfront_value=upfront_value,
+                    charge=charge,
                 )
             )
 

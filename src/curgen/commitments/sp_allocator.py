@@ -14,13 +14,14 @@ AWS's own accounting rules, reproduced here:
 * **Scope.** An EC2 Instance plan covers EC2-hour usage (``AmazonEC2``
   ``BoxUsage:*``, which includes EKS node groups) in its own region and
   instance family. A Compute plan covers EC2-hours, ECS Fargate and AWS Lambda
-  in any region and any family.
+  in any region and any family. Capacity an On-Demand Capacity Reservation
+  holds unused is EC2-hour usage too (``AmazonEC2`` ``UnusedBox:*``).
 * **Account sharing.** The owning account is served first (tier 0); linked
   accounts sharing the same payer account are served next (tier 1) when the
   plan's ``sharing_enabled`` flag is set.
-* **Candidate order.** Descending savings percentage, tie-broken
-  deterministically by ``(account_id, resource_id, usage_type, operation,
-  interval_idx)``.
+* **Candidate order.** Running usage before unused reserved capacity, then
+  descending savings percentage, tie-broken deterministically by
+  ``(account_id, resource_id, usage_type, operation, interval_idx)``.
 * **Line items.** Each covered slice emits a ``SavingsPlanCoveredUsage`` row
   carrying the *public on-demand* cost and a paired ``SavingsPlanNegation`` row
   cancelling it, exactly as AWS CUR 2.0 does. One ``SavingsPlanRecurringFee``
@@ -61,6 +62,7 @@ from curgen.commitments.records import (
     CommitmentFeeRow,
     HourlyUsageRow,
 )
+from curgen.usage_types import UNUSED_RESERVATION_USAGE
 
 _ZERO = Decimal("0")
 
@@ -152,9 +154,12 @@ def classify_sp_usage_component(row: HourlyUsageRow) -> tuple[str, str] | None:
     if row.quantity <= _ZERO or row.od_rate <= _ZERO:
         return None
 
-    if row.product_code == _EC2_PRODUCT_CODE and _EC2_BOX_USAGE_MARKER in row.usage_type:
+    if row.product_code == _EC2_PRODUCT_CODE and (
+        _EC2_BOX_USAGE_MARKER in row.usage_type or UNUSED_RESERVATION_USAGE in row.usage_type
+    ):
         # EKS node groups bill as AmazonEC2 BoxUsage:<type>, so they land here
-        # and qualify for both EC2 Instance and Compute Savings Plans.
+        # and qualify for both EC2 Instance and Compute Savings Plans. So does
+        # capacity a reservation holds and nothing uses.
         return ("ec2", "instance")
 
     if row.product_code == _ECS_PRODUCT_CODE:
@@ -285,7 +290,8 @@ def _eligible_candidates(
 
     Returns:
         Candidates that offer a positive discount, sorted by account tier, then
-        descending savings percentage, then deterministic identity fields.
+        running usage before unused reserved capacity, then descending savings
+        percentage, then deterministic identity fields.
     """
     candidates: list[_Candidate] = []
     for index, row in enumerate(remaining):
@@ -323,6 +329,7 @@ def _eligible_candidates(
     candidates.sort(
         key=lambda candidate: (
             candidate.account_tier,
+            UNUSED_RESERVATION_USAGE in candidate.row.usage_type,
             -candidate.rates.discount_pct,
             candidate.row.account_id,
             candidate.row.resource_id,

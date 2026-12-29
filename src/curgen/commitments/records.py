@@ -199,6 +199,9 @@ class RIHourTally:
 
     Fed into the billing-period ``PeriodRIAccumulator`` (for monthly CUR 2.0
     ``RIFee`` rows), FOCUS hourly ``Unused`` rows, and Ground Truth checkpoints.
+
+    ``capacity_units`` marks DynamoDB reserved capacity. Its "normalized" units
+    are read or write capacity units, which cannot be added to instance units.
     """
 
     usage_start: datetime
@@ -218,6 +221,7 @@ class RIHourTally:
     unused_recurring_fee: Decimal
     unused_amortized_upfront_fee: Decimal
     total_upfront_per_unit: Decimal = Decimal("0")
+    capacity_units: bool = False
 
 
 def uncovered_to_allocated(row: HourlyUsageRow) -> AllocatedUsageRow:

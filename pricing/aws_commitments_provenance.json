@@ -1,11 +1,12 @@
 {
   "last_updated": "2026-12-11",
   "parquet_file": "aws_commitments.parquet",
-  "parquet_sha256": "ce9d60689128fc8b16277e97bd2da007cf89ef7f37df1f747e36d5cd07843226",
+  "parquet_sha256": "aed276e2e83544647405c12825aaaf74a456215d3d8e2226e789d9de5a939e40",
   "provenance": {
-    "curation_notes": "EC2 Reserved Instances cover Linux and Windows, Shared tenancy, standard and convertible offerings, 1yr and 3yr terms and All, Partial and No Upfront, with effective_rate amortized as recurring_hourly_rate + upfront_fee / 8760 or 26280; Savings Plan effective_rate is the published discounted rate verbatim; ECS is AmazonECS Fargate Linux x86 and ARM vCPU and GB with Windows and ephemeral storage excluded; Lambda duration and request meters cover x86 and ARM with the Request-ARM unit corrected to Requests and provisioned concurrency excluded; RDS covers five engines under the on-demand license-model filter for Single-AZ and Multi-AZ; ElastiCache covers Redis (Valkey excluded) and Memcached with legacy utilization terms excluded; OpenSearch *.search nodes and Redshift nodes follow the same exclusion.",
+    "curation_notes": "EC2 Reserved Instances cover Linux and Windows, Shared tenancy, standard and convertible offerings, 1yr and 3yr terms and All, Partial and No Upfront, with effective_rate amortized as recurring_hourly_rate + upfront_fee / 8760 or 26280; Savings Plan effective_rate is the published discounted rate verbatim; ECS is AmazonECS Fargate Linux x86 and ARM vCPU and GB with Windows and ephemeral storage excluded; Lambda duration and request meters cover x86 and ARM with the Request-ARM unit corrected to Requests and provisioned concurrency excluded; RDS covers five engines under the on-demand license-model filter for Single-AZ and Multi-AZ; ElastiCache covers Redis (Valkey excluded) and Memcached with legacy utilization terms excluded; OpenSearch *.search nodes and Redshift nodes follow the same exclusion. DynamoDB reserved capacity is the AmazonDynamoDB Reserved terms on the provisioned ReadCapacityUnit-Hrs and WriteCapacityUnit-Hrs meters, per capacity unit, as instance types dynamodb.read and dynamodb.write; AWS sells the 3yr term in fewer regions than the 1yr term, and names the payment option Heavy Utilization everywhere except ap-southeast-6, which has Partial Upfront.",
     "currency": "USD",
     "exported_slices": [
+      "dynamodb.reserved_instance",
       "ec2.reserved_instance",
       "ec2.savings_plan",
       "ecs.savings_plan",
@@ -15,9 +16,10 @@
       "rds.reserved_instance",
       "redshift.reserved_instance"
     ],
-    "generator_version": "0.1.0",
+    "generator_version": "0.2.0",
     "offers": {
       "AWSComputeSavingsPlan": "2026-12-11",
+      "AmazonDynamoDB": "2026-12-10",
       "AmazonEC2": "2026-12-11",
       "AmazonES": "2026-12-10",
       "AmazonElastiCache": "2026-12-10",
@@ -39,8 +41,15 @@
     "region_policy": "36 standard AWS regions including GovCloud; Local Zones, Wavelength Zones and Outposts excluded",
     "source": "AWS Price List API (public Reserved Instance and Savings Plans offer files)"
   },
-  "row_count": 978584,
+  "row_count": 978682,
   "summary": {
+    "dynamodb.reserved_instance.standard": {
+      "distinct_instance_types": 2,
+      "max_effective_rate": 0.0004498493,
+      "min_effective_rate": 2.96986e-05,
+      "regions": 36,
+      "rows": 98
+    },
     "ec2.reserved_instance.convertible": {
       "distinct_instance_types": 743,
       "max_effective_rate": 374.45271,
@@ -112,5 +121,5 @@
       "rows": 1582
     }
   },
-  "version": "1.0.0"
+  "version": "1.1.0"
 }

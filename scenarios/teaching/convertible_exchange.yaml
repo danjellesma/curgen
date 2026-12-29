@@ -1,0 +1,112 @@
+# Convertible Reserved Instance Exchange Teaching Scenario
+#
+# Purpose: show what happens to the bill when a convertible Reserved Instance
+# is exchanged after the workload it covered moved to another instance type.
+#
+# What this scenario teaches:
+#   1. A Reserved Instance does not follow a workload. When the m5.large fleet
+#      is replaced by c5.xlarge, the m5 reservation goes unused and the new
+#      instances bill On-Demand until somebody exchanges it.
+#   2. An exchange is by value. What is left of the old reservation, which is
+#      its unamortized upfront fee plus the hourly fees still due, buys the
+#      smallest number of new reservations worth at least as much.
+#   3. When the new reservations carry more upfront value than was left, the
+#      difference is a true-up: one `Fee` row in the hour of the exchange. It is
+#      not the full upfront price, which `reservation_upfront_value` shows.
+#   4. The old reservation's `RIFee` stops at the exchange. The new one starts
+#      there and keeps the old end date, so the exchange never extends the term.
+#   5. Several reservations can be merged into one. The result takes the longest
+#      term and the latest end date.
+#
+# Pricing: every reservation is priced from the published convertible rates.
+#
+# List prices for us-east-1, per reservation:
+#   m5.large  = $0.096/hr On-Demand; convertible 1yr Partial Upfront $294 + $0.034/hr
+#   c5.xlarge = $0.170/hr On-Demand; convertible 1yr Partial Upfront $514 + $0.059/hr
+#
+# Expected behavior:
+#   Hours  0-23: 4 x m5.large, all covered.
+#   Hour  24:    the fleet becomes 2 x c5.xlarge. The reservation is unused and
+#                the new instances bill $0.340/hr On-Demand.
+#   Hour  48:    the reservation, bought 30 days before the run, has 7,992 of
+#                its 8,760 hours left. Its value is 4 x ($294 x 7992/8760 +
+#                $0.034 x 7992) = $2,159.81. One c5.xlarge on the same terms is
+#                worth $940.46, so the exchange returns 3, and $333.91 of
+#                upfront value is charged as the true-up.
+#   Hour  72:    a second reservation, for one m5.large, is merged with the
+#                three c5.xlarge into All Upfront reservations. What is left of
+#                both is worth $4,061.83; one 3yr c5.xlarge reservation to the
+#                end of 2026 is worth $1,898.02, so the merge returns 3 again
+#                and charges $4,291.48.
+
+scenario_name: "Convertible Exchange"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-30T00:00:00"
+  duration_hours: 120  # 5 days, across a month boundary
+  accounts:
+    - id: "200000000000"
+      name: "Prod"
+      regions:
+        - "us-east-1"
+
+baseline:
+  resources:
+    - service: ec2
+      count: 4
+      instance_type: m5.large
+      tags:
+        Workload: "api"
+
+commitments:
+  - type: reserved_instance
+    name: "ri-api"
+    region: "us-east-1"
+    instance_type: "m5.large"
+    count: 4
+    offering_class: "convertible"
+    payment_option: "Partial Upfront"
+    term: "1yr"
+    owner_account_id: "200000000000"
+
+  - type: reserved_instance
+    name: "ri-spare"
+    region: "us-east-1"
+    instance_type: "m5.large"
+    count: 1
+    offering_class: "convertible"
+    payment_option: "No Upfront"
+    term: "3yr"
+    owner_account_id: "200000000000"
+
+scripted_events:
+  # The fleet moves to a compute-optimized family.
+  - hour: 24
+    action: terminate_instances
+    count: 4
+    selector: "tag:Workload=api"
+
+  - hour: 24
+    action: launch_instances
+    count: 2
+    instance_type: c5.xlarge
+    tags:
+      Workload: "api"
+
+  # One day later the reservation follows it.
+  - hour: 48
+    action: exchange_reservation
+    source_commitments: ["ri-api"]
+    instance_type: c5.xlarge
+    name: "ri-api-c5"
+
+  # Merge both reservations. Everything not named here stays as it is on the
+  # first one.
+  - hour: 72
+    action: exchange_reservation
+    source_commitments: ["ri-api-c5", "ri-spare"]
+    payment_option: "All Upfront"
+    name: "ri-merged"

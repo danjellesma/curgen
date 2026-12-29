@@ -234,8 +234,7 @@ class TestEmittedSchemaConformance:
         assert not [name for name in out_of_scope if pa.types.is_map(schema.field(name).type)]
         for name in out_of_scope:
             assert table.column(name).null_count == table.num_rows, name
-        for prefix in ("discount", "capacity_reservation_"):
-            assert any(name.startswith(prefix) for name in out_of_scope), prefix
+        assert any(name.startswith("discount") for name in out_of_scope)
         assert {"product_instancesku", "product_pricing_unit"} <= set(out_of_scope)
 
     def test_derived_product_columns_are_populated(self, tmp_path: Path) -> None:

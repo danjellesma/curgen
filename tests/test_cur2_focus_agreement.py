@@ -36,6 +36,8 @@ SCENARIOS: dict[str, set[str]] = {
     "billing_adjustments": {"Credit", "Refund", "Tax"},
     "commitment_anomalies": {"SavingsPlanRecurringFee"},
     "consolidated_commitments": {"SavingsPlanRecurringFee"},
+    "convertible_exchange": {"Fee", "RIFee"},
+    "dynamodb_reserved_capacity": {"Fee", "RIFee"},
     "edp_discount": {"SavingsPlanRecurringFee"},
     "marketplace": {"SavingsPlanRecurringFee", "Marketplace fee"},
     "reserved_instances": {"Fee", "RIFee"},

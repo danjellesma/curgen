@@ -68,7 +68,8 @@
         "opensearch",
         "redshift",
         "ecs",
-        "lambda"
+        "lambda",
+        "dynamodb"
       ],
       "description": "CURGen service code the rate applies to."
     },
@@ -108,15 +109,16 @@
       "enum": [
         "All Upfront",
         "Partial Upfront",
-        "No Upfront"
+        "No Upfront",
+        "Heavy Utilization"
       ],
-      "description": "AWS payment option. Savings Plan rows carry the payment option of the rate card they were published under."
+      "description": "AWS payment option, as the price list spells it. Heavy Utilization is an upfront fee plus an hourly fee and appears only on DynamoDB reserved capacity. Savings Plan rows carry the payment option of the rate card they were published under."
     },
     {
       "name": "instance_type",
       "type": "string",
       "nullable": true,
-      "description": "Exact instance, node or database class, for example m5.large or db.r5.xlarge. NULL for container and function services."
+      "description": "Exact instance, node or database class, for example m5.large or db.r5.xlarge, or dynamodb.read / dynamodb.write for DynamoDB reserved capacity. NULL for container and function services."
     },
     {
       "name": "instance_family",
@@ -161,7 +163,8 @@
         "lambda_duration",
         "lambda_duration_arm",
         "lambda_request",
-        "lambda_request_arm"
+        "lambda_request_arm",
+        "capacity_unit"
       ],
       "description": "Billed component this rate covers."
     },
@@ -174,7 +177,9 @@
         "vCPU-Hours",
         "GB-Hours",
         "GB-Seconds",
-        "Requests"
+        "Requests",
+        "ReadCapacityUnit-Hrs",
+        "WriteCapacityUnit-Hrs"
       ],
       "description": "Normalized billing unit, matching a CUR line item's pricing_unit."
     },
@@ -182,7 +187,7 @@
       "name": "upfront_fee",
       "type": "double",
       "nullable": true,
-      "description": "Total upfront USD for the whole term. Reserved Instances only: 0.0 for No Upfront, strictly positive for Partial and All Upfront. NULL for Savings Plans."
+      "description": "Total upfront USD for the whole term. Reserved Instances only: 0.0 for No Upfront, strictly positive for every other payment option. NULL for Savings Plans."
     },
     {
       "name": "recurring_hourly_rate",
@@ -275,7 +280,7 @@
           "uniqueItems": true,
           "items": {
             "type": "string",
-            "pattern": "^(ec2|rds|elasticache|opensearch|redshift|ecs|lambda)\\.(reserved_instance|savings_plan)$"
+            "pattern": "^(ec2|rds|elasticache|opensearch|redshift|ecs|lambda|dynamodb)\\.(reserved_instance|savings_plan)$"
           },
           "description": "Every service and commitment family present in the table, as '<service>.<commitment_family>'."
         },
@@ -303,7 +308,7 @@
       "type": "object",
       "minProperties": 1,
       "propertyNames": {
-        "pattern": "^(ec2|rds|elasticache|opensearch|redshift|ecs|lambda)\\.(reserved_instance|savings_plan)\\.(standard|convertible|ComputeSavingsPlans|EC2InstanceSavingsPlans)$"
+        "pattern": "^(ec2|rds|elasticache|opensearch|redshift|ecs|lambda|dynamodb)\\.(reserved_instance|savings_plan)\\.(standard|convertible|ComputeSavingsPlans|EC2InstanceSavingsPlans)$"
       },
       "additionalProperties": {
         "type": "object",

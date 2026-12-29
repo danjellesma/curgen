@@ -24,12 +24,14 @@ from curgen.models import (
     APIGatewayState,
     BedrockResource,
     BedrockState,
+    CapacityReservationResource,
     CloudFrontDistributionResource,
     CloudFrontState,
     CloudWatchLogsResource,
     CloudWatchLogsState,
     DataTransferResource,
     DynamoDBResource,
+    DynamoDBTableClass,
     EBSResource,
     EBSState,
     EBSVolumeType,
@@ -124,6 +126,21 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
                 "spot",
                 str(resource.spot_price_multiplier),
             )
+        ec2_key = (
+            resource.state,
+            resource.account_id,
+            resource.region,
+            resource.instance_type,
+            resource.operating_system,
+            resource.tenancy,
+        )
+        # The reservation an instance runs in does not change its price, but its rows
+        # name it, so entering or leaving one splits the interval.
+        if resource.capacity_reservation_arn is not None:
+            return (*ec2_key, resource.capacity_reservation_arn)
+        return ec2_key
+
+    if isinstance(resource, CapacityReservationResource):
         return (
             resource.state,
             resource.account_id,
@@ -131,6 +148,8 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             resource.instance_type,
             resource.operating_system,
             resource.tenancy,
+            resource.instance_count,
+            resource.used_count,
         )
 
     if isinstance(resource, EBSResource):
@@ -169,7 +188,7 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             if hasattr(resource.billing_mode, "value")
             else str(resource.billing_mode)
         )
-        return (
+        dynamodb_key = (
             resource.state,
             resource.account_id,
             resource.region,
@@ -178,6 +197,11 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             resource.write_capacity_units,
             resource.storage_gb,
         )
+        # Reserved capacity covers Standard tables only, so any other class is
+        # part of the key. Standard tables keep the seven-slot key.
+        if resource.table_class is not DynamoDBTableClass.STANDARD:
+            return (*dynamodb_key, resource.table_class.value)
+        return dynamodb_key
 
     if isinstance(resource, RDSResource):
         return (
@@ -544,6 +568,18 @@ def _is_rds_key(key: tuple[Any, ...]) -> bool:
     )
 
 
+def capacity_reservation_arn(interval: BillingInterval) -> str | None:
+    """Return the capacity reservation an interval belongs to, or ``None``.
+
+    That is the reservation an EC2 instance ran in, or the reservation itself.
+    """
+    if interval.resource_type == "capacity_reservation":
+        return interval.resource_id
+    if interval.resource_type == "ec2" and len(interval.key) == 7:
+        return str(interval.key[6])
+    return None
+
+
 def is_billable(
     resource: Resource | None = None,
     key: tuple[Any, ...] | None = None,
@@ -899,7 +935,7 @@ def is_billable(
         # No recognized sub-state Enum at key[1]: this key belongs to either
         # a service with no sub-state gate at all -- EC2 (len 6, since
         # operating_system and tenancy were added), ELB (len 5, since
-        # lcu_hours was added), DynamoDB (len 7), or the
+        # lcu_hours was added), DynamoDB (len 7 or 8), or the
         # generic fallback (len 3), all already fully answered by the
         # top-level state check above -- or to EBS / S3, whose
         # resource-based billability additionally requires ebs_state /

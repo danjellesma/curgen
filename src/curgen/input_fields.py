@@ -51,6 +51,11 @@ ACTION_FIELDS: dict[str, frozenset[str]] = {
     "start_instances": frozenset(["count", "selector"]),
     "modify_tags": frozenset(["count", "selector", "tags"]),
     "modify_instance_type": frozenset(["count", "new_instance_type", "selector"]),
+    "create_capacity_reservations": frozenset(
+        ["count", "instance_count", "instance_type", "operating_system", "tags", "tenancy"]
+    ),
+    "modify_capacity_reservations": frozenset(["count", "instance_count", "selector"]),
+    "cancel_capacity_reservations": frozenset(["count", "selector"]),
     "create_load_balancers": frozenset(["count", "lb_type", "lcu_hours", "scheme", "tags"]),
     "delete_load_balancers": frozenset(["count", "selector"]),
     "update_load_balancers": frozenset(["count", "lcu_hours", "selector"]),
@@ -363,6 +368,20 @@ ACTION_FIELDS: dict[str, frozenset[str]] = {
             "term",
         ]
     ),
+    "exchange_reservation": frozenset(
+        [
+            "discount_rate",
+            "effective_rate",
+            "instance_type",
+            "name",
+            "operating_system",
+            "payment_option",
+            "scope",
+            "source_commitments",
+            "tags",
+            "tenancy",
+        ]
+    ),
     "expire_commitment": frozenset(["commitment_id", "name"]),
 }
 
@@ -372,6 +391,7 @@ ACTION_FIELDS: dict[str, frozenset[str]] = {
 #: ``modify_instance_type`` reports its own missing field.
 NO_DEFAULT_UPDATE_ACTIONS: frozenset[str] = frozenset(
     {
+        "modify_capacity_reservations",
         "modify_elasticache_clusters",
         "modify_tags",
         "modify_volumes",
@@ -394,6 +414,9 @@ NO_DEFAULT_UPDATE_ACTIONS: frozenset[str] = frozenset(
 #: Fields each baseline service reads, other than the common fields above.
 BASELINE_SERVICE_FIELDS: dict[str, frozenset[str]] = {
     "ec2": frozenset(["instance_type", "operating_system", "purchase_option", "state", "tenancy"]),
+    "capacity_reservation": frozenset(
+        ["instance_count", "instance_type", "operating_system", "tenancy"]
+    ),
     "ebs": frozenset(["iops", "size_gb", "throughput", "volume_type"]),
     "elb": frozenset(["lb_type", "lcu_hours", "scheme"]),
     "lambda": frozenset(
