@@ -114,19 +114,18 @@ lists templates you can copy and edit into your own scenario.
 
 ## Limitations
 
-EC2, RDS, ElastiCache, OpenSearch and Redshift Reserved Instances and Compute/EC2-Instance Savings Plans
-are modelled, as are hourly and monthly AWS Marketplace subscriptions, scenario-level EDP/private
+EC2, RDS, ElastiCache, OpenSearch and Redshift Reserved Instances, DynamoDB reserved capacity and
+Compute/EC2-Instance Savings Plans are modelled, as are convertible RI exchanges, EC2 On-Demand
+Capacity Reservations, hourly and monthly AWS Marketplace subscriptions, scenario-level EDP/private
 discounts, credits, refunds and tax, AWS Support plan fees, RDS and EKS extended support, inter-AZ
 and inter-region data transfer and opt-in split cost allocation for EKS and ECS. These are declared per scenario,
 not generated. EC2 Spot is also declared by the scenario (CURGen has no published Spot price
 source) with optional deterministic daily price variation and scripted interruptions.
 Non-EC2 usage follows a weekly and business-hours demand curve by default, in New York time.
-Convertible RI exchanges, capacity reservations and Spot-managed EKS/ECS capacity are not
-modelled. Prices are a dated snapshot, not live. FOCUS output is opt-in and defaults to v1.5
+Spot-managed EKS/ECS capacity is not modelled. Prices are a dated snapshot, not live. FOCUS output is opt-in and defaults to v1.5
 (69 columns; `--focus-version` also selects v1.4 with 65, or v1.2 with the 60 columns of the
 table AWS Data Exports writes). It leaves null the
-columns for features its FOCUS renderer does not model (capacity reservations, contracts,
-corrections); see its
+columns for features its FOCUS renderer does not model (contracts, corrections); see its
 [known gaps](https://github.com/danjellesma/curgen/blob/main/docs/OUTPUT_FORMAT_SPEC.md#known-gaps).
 See [Limitations](https://github.com/danjellesma/curgen/blob/main/docs/limitations.md)
 for the full list and the 21 services covered.

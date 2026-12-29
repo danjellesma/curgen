@@ -15,10 +15,30 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
 
 - **Reserved Instances and Savings Plans are modelled across compute, database and analytics.**
   EC2, RDS (including Multi-AZ 2x normalization), ElastiCache (Redis and Memcached), OpenSearch
-  and Redshift RIs plus Compute and EC2 Instance Savings Plans appear in CUR 2.0, FOCUS (1.4 and
-  1.5) and ground truth, including cross-account sharing, expiry, EC2 OS and
-  tenancy matching, and daily aggregation. **Not modelled:** convertible RI exchanges, capacity
-  reservations and DynamoDB reserved capacity.
+  and Redshift RIs, DynamoDB reserved capacity, and Compute and EC2 Instance Savings Plans appear
+  in CUR 2.0, FOCUS and ground truth, including cross-account sharing, expiry, EC2 OS and
+  tenancy matching, and daily aggregation.
+- **Convertible RI exchanges follow AWS's value rule.** An
+  [exchange](scenarios.md#exchanging-convertible-reserved-instances) returns the smallest count
+  worth at least as much as what is given up, charges a true-up when the upfront value rises, and
+  keeps the end date. Remaining value is counted in whole hours and is priced at the rates the
+  bundled snapshot has now, not those of the day the old reservation was bought. AWS does not
+  publish how an exchange appears in CUR 2.0: that the true-up is an upfront `Fee` row, that the
+  old reservation ends in the period of the exchange, and that `reservation_modification_status`
+  stays `Original` are CURGen's reading. **Not modelled:** splitting a reservation to exchange
+  part of it, changing the term except by a merge, and modifying a Standard or Convertible RI
+  without an exchange.
+- **EC2 capacity reservations are open On-Demand Capacity Reservations.** AWS does not document
+  every matching rule, so CURGen picks: the earliest reservation fills first, the instance launched
+  first takes a free place, and reducing a reservation below the capacity in use releases the
+  instances launched last. When a commitment can cover both, running instances are served before
+  unused capacity. A reservation is active, and billed, from the hour it is created. **Not
+  modelled:** targeted reservations, reservations shared between accounts, future-dated
+  reservations and their minimum commitment, end dates, Capacity Blocks, Dedicated tenancy, and
+  the capacity EKS node groups and ECS hosts would use.
+- **DynamoDB reserved capacity covers Standard tables only.** It is bought in blocks of 100 read or
+  write capacity units for a region and shared across the payer family. On-demand tables,
+  Standard-Infrequent Access tables, storage and global table replication are never covered.
 - **EC2 Spot prices are declared by the scenario, not real AWS prices.** The bundled price snapshot
   has no Spot prices, so a scenario using Spot must state its discount in a
   [`spot`](scenarios.md#spot) block; there is no default. Spot spend is never covered by a
@@ -33,8 +53,8 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
 - **AWS's Cloud Intelligence Dashboards queries are tested, in DuckDB rather than Athena.** A test
   runs 14 of AWS's dashboard views on CURGen output and fails on blank columns or wrong totals. It
   does not deploy a dashboard. The EBS snapshot view stays empty because CURGen generates no
-  snapshots. Columns for SageMaker, S3 requests and retrievals, Arm Lambda functions, magnetic EBS
-  volumes and DynamoDB reserved capacity stay blank or zero for the same kind of reason.
+  snapshots. Columns for SageMaker, S3 requests and retrievals, Arm Lambda functions and magnetic
+  EBS volumes stay blank or zero for the same kind of reason.
 - **EDP and private-pricing discounts are a scenario-level rate.** A scenario may declare a
   default percentage off every service's public rate, per-service overrides, and whether it reaches
   AWS Marketplace spend. CUR 2.0 keeps the gross in `line_item_unblended_cost` and adds the discount
@@ -74,7 +94,8 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
 - **Commitment dates on CUR rows show the full term.** A commitment ended early (by
   `expire_commitment` or `duration_hours`) stops covering usage at that point, but
   `reservation_end_time` / `savings_plan_end_time` and the upfront `Fee` row's interval still run to
-  the start plus the term.
+  the start plus the term. A convertible reservation given up in an exchange is the exception: from
+  the period of the exchange on, it ends there.
 - **Restated bill delivery is a deterministic calendar replay.** With
   `output.cur.restated_bill` (or `--restated-bill`) CUR 2.0 writes dated executions of each billing
   period in the create-new delivery layout, but it is not driven by real AWS delivery events: the
@@ -135,7 +156,7 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   instead (`US-DataTransfer-Out-Bytes`, `EU-Requests-Tier2-HTTPS`). Each distribution bills all
   its traffic to the one geography its region maps to; a mix of viewer geographies is not modelled.
 - **Some columns are out of scope, not merely null.** The remaining always-null columns are
-  `discount_bundled_discount`, the `capacity_reservation_*` columns,
+  `discount_bundled_discount`,
   `line_item_user_identifier`, `line_item_iam_principal`, `product_comment`, the `product_fee_*`
   family, `product_instancesku` and `product_pricing_unit`; `cost_category` is out of scope too
   and carries an empty map. `schemas/cur2_columns.json` marks those columns `in_scope: false`;

@@ -149,6 +149,23 @@ Each offer must be the version the artifact's `provenance.offers` is dated to. A
 delivery without these keys is refused, because their prices would disappear. Run the script on it
 first, with `--artifact` and the matching offer versions.
 
+### DynamoDB reserved capacity
+
+The exporter does not carry DynamoDB reserved capacity prices yet, so
+`scripts/build_dynamodb_reserved_capacity.py` builds them from the regional AmazonDynamoDB offers.
+It writes a handoff with every other commitment rate carried over, which the normal import checks:
+
+```bash
+uv run python scripts/build_dynamodb_reserved_capacity.py OFFER_DIR HANDOFF_DIR
+make import-commitments-pricing SRC=HANDOFF_DIR
+```
+
+`OFFER_DIR` holds one `<region>.json` per region the artifact prices DynamoDB in, all of the version
+`aws_pricing.json` is dated to. Rates are per capacity unit. AWS names the payment option
+`Heavy Utilization` in every region except `ap-southeast-6`, where it is `Partial Upfront`, and the
+file keeps the published name. A new exporter delivery without these rates is refused, because they
+would disappear. Import it with `--allow-removed`, then run the script again.
+
 ## Where each file came from
 
 [`pricing.lock.json`](pricing.lock.json) is written by the import scripts and nothing else. For

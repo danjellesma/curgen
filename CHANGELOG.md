@@ -8,6 +8,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **EC2 On-Demand Capacity Reservations**
+  ([#19](https://github.com/danjellesma/curgen/issues/19)). Scenarios
+  [declare or script them](docs/scenarios.md#capacity-reservations). Matching instances fill them,
+  and the rest bills as unused capacity in CUR 2.0, FOCUS and ground truth, where regional Reserved
+  Instances and Savings Plans can cover it.
+- **Convertible Reserved Instance exchanges**
+  ([#19](https://github.com/danjellesma/curgen/issues/19)). The
+  [`exchange_reservation`](docs/scenarios.md#exchanging-convertible-reserved-instances) action
+  works out the new count by remaining value and charges the true-up. Ground truth records each
+  exchange with both sides' value.
+- **DynamoDB reserved capacity** ([#19](https://github.com/danjellesma/curgen/issues/19)). A
+  `reserved_instance` with [`service: dynamodb`](docs/scenarios.md#dynamodb-reserved-capacity)
+  covers provisioned Standard tables at AWS's published rates.
+- Three teaching scenarios: `capacity_reservations`, `convertible_exchange` and
+  `dynamodb_reserved_capacity`.
 - **FOCUS 1.2, as AWS exports it.** `--focus-version 1.2` writes the published schema of AWS Data
   Exports' `FOCUS_1_2_AWS` table: its `x_` columns, doubles and maps, and unsplit host charges. The
   default stays 1.5, and 1.4 and 1.5 files are unchanged. Values AWS does not document are listed
@@ -95,6 +110,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `curgen-focus-v1_5.zstd.parquet` instead of `curgen-focus-v1_5.parquet`; its contents are
   unchanged. Update anything that pins the old name, or read the paths from `focus_files` in
   `manifest.json`. `curgen query` still reads runs written with the old names.
+
+### Fixed
+
+- **Ground truth prices a Reserved Instance bought mid-run from its first hour.** One with a
+  `discount_rate` and nothing to cover was recorded at no cost, while CUR 2.0 and FOCUS billed it.
 
 ## [0.10.0] - 2026-12-27
 

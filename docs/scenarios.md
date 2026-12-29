@@ -221,6 +221,49 @@ The zone has to exist in the region the event resolves to; a zone from another r
 error naming the event and hour. Pinning changes no resource IDs or random draws, so it moves
 billing only. Baseline resource groups take the same key (see [baseline](#baseline)).
 
+### Capacity reservations
+
+An EC2 On-Demand Capacity Reservation holds capacity for one instance type and platform in one
+zone, and bills whatever part of it no instance uses. Declare one in the baseline or create it with
+an event; both need `instance_type` and `availability_zone`:
+
+```yaml
+baseline:
+  resources:
+    - service: capacity_reservation
+      instance_type: m5.large
+      instance_count: 4             # how many instances it holds; default 1
+      availability_zone: us-east-1a
+      tags: {team: web}
+
+scripted_events:
+  - hour: 24
+    action: create_capacity_reservations
+    instance_type: c5.xlarge
+    instance_count: 2
+    operating_system: Windows       # default Linux
+    availability_zone: us-east-1b
+
+  - hour: 48
+    action: modify_capacity_reservations
+    selector: "tag:team=web"
+    instance_count: 2
+
+  - hour: 72
+    action: cancel_capacity_reservations
+    selector: "tag:team=web"
+```
+
+`count` is the number of separate reservations, not their size. Any running On-Demand instance in
+the same account with the same type, platform and zone fills the reservation without being told to,
+including one that was already running, and gives the place back when it stops. Pin the instances'
+zone, or they may start somewhere else. Cancelling a reservation leaves its instances running at
+the On-Demand rate. Select one by `capacity_reservation_id`, `instance_type`, `operating_system` or
+tag.
+
+Rows and columns are in the [Output Format Spec](OUTPUT_FORMAT_SPEC.md#ec2-capacity-reservations);
+the matching rules AWS leaves open are in [Limitations](limitations.md#cost-model).
+
 ### Inter-AZ data transfer
 
 Zones only matter for cost once traffic crosses between them. A scenario declares those flows
@@ -384,7 +427,8 @@ tenancy).
 
 `ec2`, `ebs`, `elb`, `lambda`, `dynamodb`, `rds`, `elasticache`, `s3`. The other thirteen are
 rejected with a message pointing you at `scripted_events`. Every service is fully usable via
-scripted events; only the baseline path is restricted.
+scripted events; only the baseline path is restricted. `service: capacity_reservation` is accepted
+too, for EC2 [capacity reservations](#capacity-reservations).
 
 ### Three things that will surprise you
 
@@ -612,7 +656,7 @@ score` uses it.
 1. **Check `observed.status`, not just presence in `anomalies.json`.** Every declared anomaly is
    still listed, but `observed.status` says whether it `fired`, was `not_fired` (its events ran
    but produced no attributed cost change), or is `unattributed` (no resource-level attribution,
-   such as a commitment purchase or expiry, or no events). `curgen score` lists `not_fired`
+   such as a commitment purchase, exchange or expiry, or no events). `curgen score` lists `not_fired`
    entries separately and never counts them as missed. A run still makes a no-op loud: a selector
    that matches nothing is a `zero_match_events` entry, and a matched resource the action refuses
    (wrong type, wrong state, a `PAY_PER_REQUEST` table for `update_table_capacity`) is a
@@ -691,13 +735,59 @@ commitment-pricing fallback, which `--strict` rejects.
 
 A commitment listed here is a baseline commitment: an absent `start_hour` means it predates the
 simulation, and a negative hour also starts it before hour 0. To buy one mid-run, script
-`purchase_reserved_instance` or `purchase_savings_plan`; to end one early, use `expire_commitment`
-or set `duration_hours`. The actions are in
+`purchase_reserved_instance` or `purchase_savings_plan`; to swap a convertible one, use
+[`exchange_reservation`](#exchanging-convertible-reserved-instances); to end one early, use
+`expire_commitment` or set `duration_hours`. The actions are in
 [reference/actions.md](reference/actions.md#commitments).
 
 `sharing_enabled` (default `true`) decides whether a commitment can cover other accounts under the
 same payer. The owner is served first, then linked members; see
 [Consolidated billing](#consolidated-billing-payer-accounts) for the hierarchy.
+
+### DynamoDB reserved capacity
+
+A `reserved_instance` with `service: dynamodb` reserves provisioned capacity instead of instances:
+
+```yaml
+commitments:
+  - type: reserved_instance
+    service: dynamodb
+    region: us-east-1
+    instance_type: dynamodb.read    # or dynamodb.write
+    count: 200                      # capacity units, in blocks of 100
+    term: 1yr
+```
+
+It covers every provisioned Standard table in the region, across the payer family. It is always
+`standard` and regional, and always has an upfront and an hourly fee. The price list calls that
+payment option `Heavy Utilization`, which is the default; in `ap-southeast-6` set
+`payment_option: Partial Upfront`. The three-year term is sold in fewer regions than the one-year
+one.
+
+### Exchanging convertible Reserved Instances
+
+`exchange_reservation` gives up one or more convertible EC2 reservations for another configuration:
+
+```yaml
+scripted_events:
+  - hour: 48
+    action: exchange_reservation
+    source_commitments: ["ri-api"]  # names or commitment IDs
+    instance_type: c5.xlarge
+    name: "ri-api-c5"
+```
+
+Set what should change: `instance_type`, `operating_system`, `tenancy`, `scope`,
+`availability_zone` or `payment_option`. Anything left out stays as it is on the first source.
+There is no `count`: the exchange returns the smallest number worth at least as much as what is
+given up, and charges a true-up if the new upfront value is higher. The new reservation keeps the
+end date. Naming several sources merges them, with the longest term and the latest end date.
+
+As on AWS, the sources must be convertible, active, in one region and account and have at least 24
+hours left, and a reservation paid for upfront cannot become No Upfront. The new configuration is
+priced at the published convertible rate unless the event sets `discount_rate` or
+`effective_rate`. An exchange that breaks a rule, or has no published price, changes nothing and is
+recorded in `diagnostics.event_warnings`.
 
 ---
 
@@ -1393,6 +1483,9 @@ not examples.
 | `teaching/inter_region_traffic.yaml` | Three flows between regions at three different pair rates, charged to the sending side only |
 | `teaching/volume_tiers.yaml` | API Gateway, CloudFront and S3 usage passing monthly volume tiers across two accounts and a month boundary, plus an AWS managed KMS key |
 | `teaching/reserved_instances.yaml` | Regional and zonal EC2 RIs, an upfront `Fee`, monthly `RIFee`, and expiry |
+| `teaching/convertible_exchange.yaml` | A convertible RI exchanged after its workload changed instance type, with a true-up, then merged with a second one |
+| `teaching/capacity_reservations.yaml` | A capacity reservation partly used, full, idle, resized and cancelled, with a regional RI covering unused capacity |
+| `teaching/dynamodb_reserved_capacity.yaml` | Reserved read and write capacity shared across a payer family, with a mid-run purchase and unused units |
 | `teaching/savings_plans.yaml` | EC2 Instance and Compute SPs, covered/negation pairs, a finite hourly commitment |
 | `teaching/consolidated_commitments.yaml` | RI and SP sharing across a payer hierarchy |
 | `teaching/marketplace.yaml` | Hourly and monthly AWS Marketplace subscriptions that a Savings Plan never covers, across a month boundary |

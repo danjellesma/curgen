@@ -132,7 +132,24 @@ A reservation of EC2 capacity at a discounted rate for a 1- or 3-year term, paid
 Upfront. A **regional** RI is size-flexible within an instance family; a **zonal** RI covers only
 the exact instance type in one Availability Zone. Covered usage renders as `DiscountedUsage`; the
 one-time purchase fee is `Fee` (a `Purchase` on its own invoice, spanning the term), and `RIFee`
-carries the monthly amortized and unused amounts.
+carries the monthly amortized and unused amounts. A **Standard** RI is fixed for its term; a
+**Convertible** RI can be exchanged.
+
+### Convertible RI exchange
+Swapping one or more convertible RIs for a different configuration of equal or higher value. Value is
+what is left: the unamortized upfront fee plus the hourly fees still due. The new RI keeps the old end
+date, and its count is rounded up to cover the value given up. If it carries more upfront value, the
+difference is a one-time **true-up**.
+
+### DynamoDB reserved capacity
+Read or write capacity units reserved for a region in blocks of 100, for an upfront fee plus an hourly
+fee. It bills like a Reserved Instance but is measured in capacity units, so it has no normalization
+factor.
+
+### Capacity reservation (ODCR)
+An EC2 On-Demand Capacity Reservation holds capacity for an instance type in one Availability Zone. It
+is not a discount: capacity in use bills as the instance's own `BoxUsage`, and capacity nobody uses
+bills as `UnusedBox` at the same On-Demand rate. Regional RIs and Savings Plans can cover both.
 
 ### Savings Plan (SP)
 A commitment to spend a fixed hourly amount on eligible compute for a term, in exchange for a
