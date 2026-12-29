@@ -758,7 +758,9 @@ def _interval_usage_items(
 #: hourly frame it reads; a quarter of a row group keeps that transient small
 #: (measured on ``scale/10k_resources``: peak RSS 1.21 GB rendering whole
 #: 262,144-row groups vs 0.72 GB at 65,536). It divides the row-group size, so
-#: the writer still emits full row groups (see :func:`_rechunk`).
+#: the writer still emits full row groups (see :func:`_rechunk`). Expansion
+#: windows aim for the same size, so the identity keys prepared for a window
+#: cover about one chunk of rows, not a row group.
 _RENDER_CHUNK_ROWS = DEFAULT_ROW_GROUP_SIZE // 4
 
 #: Longest window the split cost pass renders at once, when the flag is on.
