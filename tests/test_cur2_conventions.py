@@ -321,6 +321,29 @@ def test_finish_step_applies_nullability_string_and_map_conventions() -> None:
             assert column.to_pylist() == [None, None]
 
 
+def test_finish_step_does_not_copy_columns_that_need_no_change() -> None:
+    """A copy of every column would hold each rendered chunk in memory twice."""
+    schema = cur2_schema()
+    values = {"string": "x", "double": 1.0, "timestamp[us]": T0}
+    data = {
+        field.name: pa.array(
+            [[("k", values[str(field.type.item_type)])]]
+            if pa.types.is_map(field.type)
+            else [values[str(field.type)]],
+            type=field.type,
+        )
+        for field in schema
+    }
+    table = pa.Table.from_pydict(data, schema=schema)
+    finished = _finish_cur2_table(table)
+
+    def addresses(source: pa.Table, name: str) -> list[int | None]:
+        return [b.address if b else None for b in source.column(name).chunk(0).buffers()]
+
+    copied = [name for name in schema.names if addresses(finished, name) != addresses(table, name)]
+    assert not copied
+
+
 def test_emitted_table_follows_schema_conventions(basic_run: Path) -> None:
     table = read_cur2_table(basic_run)
     schema = cur2_schema()

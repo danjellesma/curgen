@@ -2775,10 +2775,14 @@ def _finish_cur2_table(table: pa.Table) -> pa.Table:
     """
     schema = cur2_schema()
     finished: list[pa.Array[Any]] = []
+    blanks: dict[pa.DataType, pa.Array[Any]] = {}
     for field in schema:
         column = table.column(field.name)
-        array: pa.Array[Any] = (
-            column.combine_chunks() if isinstance(column, pa.ChunkedArray) else column
+        # ``combine_chunks`` copies even a lone chunk, which would hold the whole
+        # table in memory twice.
+        array = cast(
+            "pa.Array[Any]",
+            column.chunk(0) if column.num_chunks == 1 else column.combine_chunks(),
         )
         if pa.types.is_map(field.type):
             if array.null_count:
@@ -2795,7 +2799,13 @@ def _finish_cur2_table(table: pa.Table) -> pa.Table:
                         f"non-nullable CUR 2.0 column {field.name!r} has nulls and "
                         f"no fill value for type {field.type}"
                     )
-                array = cast("pa.Array[Any]", array.fill_null(fill.as_py()))
+                if array.null_count < len(array):
+                    array = cast("pa.Array[Any]", array.fill_null(fill.as_py()))
+                else:
+                    # Columns that are blank on every row share one array.
+                    if field.type not in blanks:
+                        blanks[field.type] = pa.array([fill.as_py()] * len(array), type=field.type)
+                    array = blanks[field.type]
         elif pa.types.is_string(field.type) and _contains_empty_string(array):
             array = cast(
                 "pa.Array[Any]",
@@ -3351,12 +3361,14 @@ def _build_cur2_table(
     }
     if discount is not None and is_discount_row is not None:
         data.update(_discount_columns(hourly, discount, is_discount_row))
+    # Arrow arrays are immutable, so every all-null column of a type shares one.
+    all_null = cache(lambda data_type: pa.nulls(n, type=data_type))
     if discount is None:
         # No declared discount: every ``*_net_*`` column is null on every row,
         # split cost allocation's net pair included.
         for name in schema.names:
             if _NET_COLUMN_MARKER in name:
-                data[name] = pa.nulls(n, type=schema.field(name).type)
+                data[name] = all_null(schema.field(name).type)
     for name in schema.names:
         if name in data:
             continue
@@ -3369,7 +3381,7 @@ def _build_cur2_table(
                 column = column.cast(pa.string())
             data[name] = column
         else:
-            data[name] = pa.nulls(n, type=field.type)
+            data[name] = all_null(field.type)
     return _finish_cur2_table(pa.Table.from_pydict(data, schema=schema))
 
 
