@@ -139,7 +139,13 @@ from curgen.commitments.models import (
 )
 from curgen.commitments.normalization import normalization_factor, rds_multi_az_multiplier
 from curgen.commitments.pricing import CommitmentPricingProvider
-from curgen.commitments.records import AllocatedUsageRow, CommitmentFeeRow, HourlyUsageRow
+from curgen.commitments.records import (
+    PRICING_TERM_ON_DEMAND,
+    PRICING_TERM_SPOT,
+    AllocatedUsageRow,
+    CommitmentFeeRow,
+    HourlyUsageRow,
+)
 from curgen.commitments.ri_allocator import PeriodRIAccumulator
 from curgen.commitments.sp_allocator import SAVINGS_PLAN_FEE_SERVICE
 from curgen.cur2_files import CUR2_DIRNAME
@@ -230,7 +236,7 @@ _DEFAULT_BILLING_ENTITY = "AWS"
 _DEFAULT_INVOICING_ENTITY = "AWS"
 _DEFAULT_CURRENCY = "USD"
 _DEFAULT_LINE_ITEM_TYPE = "Usage"
-_DEFAULT_PRICING_TERM = "On-Demand"
+_DEFAULT_PRICING_TERM = PRICING_TERM_ON_DEMAND
 _DEFAULT_LEGAL_ENTITY = "Amazon Web Services, Inc."
 
 #: ``line_item_line_item_type`` an adjustment row carries, by category.
@@ -366,7 +372,7 @@ class _IntervalUsage(NamedTuple):
         line_item_type: CUR 2.0 ``line_item_line_item_type`` (e.g. ``Usage``,
             ``DiscountedUsage``). ``hourly_cost`` is the *unblended* cost for
             this type; it is distinct from ``public_on_demand_cost``.
-        pricing_term: CUR 2.0 ``pricing_term`` (e.g. ``On-Demand``,
+        pricing_term: CUR 2.0 ``pricing_term`` (e.g. ``OnDemand``,
             ``Reserved``).
         public_on_demand_cost: What this hour would have cost at public
             on-demand rates. Equals ``hourly_cost`` for on-demand usage and
@@ -1478,6 +1484,29 @@ def _formatted_rate_column(value_array: pa.Array[Any]) -> pa.Array[Any]:
     return pc.take(formatted, dictionary.indices)
 
 
+def _hashed_id(value: str, *, salt: str, length: int) -> str:
+    """Return the opaque ID of one ``|``-joined key (see :func:`_hashed_id_column`)."""
+    return hashlib.sha1(f"{salt}|{value}".encode()).hexdigest()[:length].upper()
+
+
+def _equivalent_on_demand_sku(product_code: str, usage_type: str, operation: str) -> str:
+    """Return the ``product_sku`` of the On-Demand usage a Spot row replaces.
+
+    Args:
+        product_code: The Spot row's product code.
+        usage_type: The Spot row's usage type, e.g. ``USW2-SpotUsage:m5.large``.
+        operation: The Spot row's operation, e.g. ``RunInstances:SV001``.
+
+    Returns:
+        The SKU an On-Demand row of the same type, region and platform carries.
+    """
+    on_demand_usage = usage_type.replace("SpotUsage", "BoxUsage", 1)
+    on_demand_operation = re.sub(r":SV\d+$", "", operation)
+    return _hashed_id(
+        f"{product_code}|{on_demand_usage}|{on_demand_operation}", salt="sku", length=16
+    )
+
+
 def _hashed_id_column(
     frame: pl.DataFrame,
     columns: tuple[str, ...],
@@ -1508,9 +1537,7 @@ def _hashed_id_column(
     )["__key"]
     encoded = cast("pa.DictionaryArray[Any, Any]", pc.dictionary_encode(key.to_arrow()))
     ids = [
-        None
-        if value is None
-        else hashlib.sha1(f"{salt}|{value}".encode()).hexdigest()[:length].upper()
+        None if value is None else _hashed_id(value, salt=salt, length=length)
         for value in encoded.dictionary.to_pylist()
     ]
     mapped = pa.array(ids, type=pa.string())
@@ -1807,6 +1834,13 @@ def _with_product_attributes(frame: pl.DataFrame) -> pl.DataFrame:
     for row in combos.iter_rows(named=True):
         values = [row[temp] for temp in _PRODUCT_INPUT_KEY_NAMES]
         result = _resolve_product_attributes(values)
+        attributes = result.attributes
+        if ("marketoption", "Spot") in attributes:
+            inputs = dict(zip(_PRODUCT_INPUT_FIELDS, values, strict=True))
+            equivalent_sku = _equivalent_on_demand_sku(
+                inputs["product_code"], inputs["usage_type"], inputs["operation"]
+            )
+            attributes = tuple(sorted((*attributes, ("equivalentondemandsku", equivalent_sku))))
         record: dict[str, Any] = {temp: row[temp] for temp in _PRODUCT_INPUT_KEY_NAMES}
         record.update(
             {
@@ -1815,8 +1849,8 @@ def _with_product_attributes(frame: pl.DataFrame) -> pl.DataFrame:
                 "product_location": result.location,
                 "product_location_type": result.location_type,
                 "product_instance_family": result.instance_family,
-                "__product_attr_keys": [key for key, _ in result.attributes],
-                "__product_attr_values": [value for _, value in result.attributes],
+                "__product_attr_keys": [key for key, _ in attributes],
+                "__product_attr_values": [value for _, value in attributes],
             }
         )
         records.append(record)
@@ -2707,6 +2741,21 @@ def _build_cur2_table(
                 marketplace_names, default="", return_dtype=pl.String
             )
         )
+    # A Spot row has no rate, only a cost: AWS leaves its unblended, blended and
+    # net rates blank and prices it under the ``Spot`` term. The On-Demand rate
+    # stays in ``pricing_public_on_demand_rate``. ``rates`` keeps the Spot rate,
+    # because the rate identifiers and the description are derived from it.
+    is_spot_row = hourly.select(
+        is_spot=(
+            pl.col("usage_type").str.contains("SpotUsage", literal=True)
+            & (pl.col("line_item_type") == _DEFAULT_LINE_ITEM_TYPE)
+        ).fill_null(False)
+    )["is_spot"].to_arrow()
+    has_spot = bool(pc.any(is_spot_row).as_py())
+    if has_spot:
+        no_rate = pa.scalar(None, type=pa.string())
+        rendered_rates = pc.if_else(is_spot_row, no_rate, rendered_rates)
+        net_rates = pc.if_else(is_spot_row, no_rate, net_rates)
     hourly = _with_usage_normalization(hourly)
     hourly = _with_derived_product_columns(hourly, rates)
     schema = cur2_schema()
@@ -2756,6 +2805,10 @@ def _build_cur2_table(
     operation_col = hourly["operation"].to_arrow().cast(pa.string())
     line_item_types = hourly["line_item_type"].to_arrow().cast(pa.string())
     pricing_terms = hourly["pricing_term"].to_arrow().cast(pa.string())
+    if has_spot:
+        pricing_terms = pc.if_else(
+            is_spot_row, pa.scalar(PRICING_TERM_SPOT, type=pa.string()), pricing_terms
+        )
     if is_discount_row is not None:
         # AWS leaves a discount line item's rate identifiers and pricing term
         # empty: it is not a priced SKU, it is an adjustment to one. The SKU and

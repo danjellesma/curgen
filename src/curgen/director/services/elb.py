@@ -29,16 +29,6 @@ logger = logging.getLogger(__name__)
 
 
 class ELBDirectorMixin(DirectorCoreMixin):
-    def _generate_load_balancer_id(self) -> str:
-        """Generate a unique load balancer resource ID.
-
-        Uses the seeded random generator to ensure deterministic IDs.
-
-        Returns:
-            A unique ID in the format elb-{17 hex chars}.
-        """
-        return f"elb-{self.world.random.randbytes(9).hex()[:17]}"
-
     def _generate_load_balancer_name(self, base_name: str | None = None) -> str:
         """Generate a unique load balancer name.
 
@@ -120,11 +110,13 @@ class ELBDirectorMixin(DirectorCoreMixin):
             lcu_hours: Initial LCU-hours consumed per hour for usage-based billing.
 
         Returns:
-            The resource ID of the newly created load balancer.
+            The resource ID of the newly created load balancer, which is its ARN.
         """
-        resource_id = self._generate_load_balancer_id()
+        # Unused draw: it keeps every later random value of a seeded run in place.
+        self.world.random.randbytes(9)
         lb_name = self._generate_load_balancer_name(name)
         lb_arn = self._generate_load_balancer_arn(lb_name, lb_type, account_id, region)
+        resource_id = lb_arn
         dns_name = self._generate_dns_name(lb_name, lb_type, region)
         current_time = self._get_simulation_time()
 

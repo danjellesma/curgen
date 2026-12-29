@@ -60,6 +60,7 @@ from curgen.commitments.normalization import (
 )
 from curgen.commitments.pricing import CommitmentPricingProvider, CommitmentRates
 from curgen.commitments.records import (
+    PRICING_TERM_RESERVED,
     AllocatedUsageRow,
     CommitmentFeeRow,
     HourlyUsageRow,
@@ -594,7 +595,7 @@ def _discounted_usage_row(
         interval_idx=row.interval_idx,
         usage_component=row.usage_component,
         line_item_type="DiscountedUsage",
-        pricing_term="Reserved",
+        pricing_term=PRICING_TERM_RESERVED,
         quantity=quantity,
         unblended_rate=_ZERO,
         unblended_cost=_ZERO,
@@ -648,7 +649,7 @@ def _upfront_fee_row(
         service=ri.service,
         product_code=_product_code(ri.service),
         line_item_type="Fee",
-        pricing_term="Reserved",
+        pricing_term=PRICING_TERM_RESERVED,
         unblended_cost=upfront_value,
         commitment_id=ri.commitment_id,
         commitment_arn=ri.arn,
@@ -971,7 +972,7 @@ class PeriodRIAccumulator:
                     service=ri.service,
                     product_code=_product_code(ri.service),
                     line_item_type="RIFee",
-                    pricing_term="Reserved",
+                    pricing_term=PRICING_TERM_RESERVED,
                     unblended_cost=sum(
                         (tally.total_recurring_fee for tally in tallies), start=_ZERO
                     ),

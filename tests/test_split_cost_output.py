@@ -206,7 +206,7 @@ class TestSplitRowsExist:
             if not parent:
                 continue
             assert kind == "Usage"
-            assert term == "On-Demand"
+            assert term == "OnDemand"
             assert description is not None and description.startswith("$0.00 per ")
             assert "split" in description
 

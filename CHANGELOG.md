@@ -19,6 +19,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking: CUR 2.0 pricing terms, Spot rows and two resource ID formats changed**
+  ([#160](https://github.com/danjellesma/curgen/issues/160)). Demand variation is seeded by the
+  resource ID, so load balancer capacity units and DynamoDB usage shift slightly in runs that use
+  it. Other usage costs are unchanged.
+  - `pricing_term` is `OnDemand`, `Reserved` or `Spot`, never `On-Demand` or `SavingsPlan`. Savings
+    Plan covered usage and negation are `OnDemand`; the plan's fees are `Reserved`.
+  - EC2 Spot rows have a null unblended, blended and net rate. Divide cost by usage amount for the
+    hourly price. The `product` map gains `marketoption`, and `equivalentondemandsku` on Spot rows.
+  - DynamoDB tables and load balancers are identified by ARN, in CUR 2.0, FOCUS and ground truth.
 - **Breaking: FOCUS data files name their codec**, as CUR 2.0 files do. A default run now writes
   `curgen-focus-v1_5.zstd.parquet` instead of `curgen-focus-v1_5.parquet`; its contents are
   unchanged. Update anything that pins the old name, or read the paths from `focus_files` in
