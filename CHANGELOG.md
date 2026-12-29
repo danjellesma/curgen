@@ -91,6 +91,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - EC2 Spot rows have a null unblended, blended and net rate. Divide cost by usage amount for the
     hourly price. The `product` map gains `marketoption`, and `equivalentondemandsku` on Spot rows.
   - DynamoDB tables and load balancers are identified by ARN, in CUR 2.0, FOCUS and ground truth.
+- **Breaking: the CUR 2.0 `SavingsPlanUpfrontFee` description uses AWS's wording**
+  ([#170](https://github.com/danjellesma/curgen/issues/170)). It now says `Savings Plans` and ends
+  with an eight-digit plan ID, such as `USD $43.80 one-time fee for 1 year All Upfront Compute
+  Savings Plans ID: 70352035`. An EC2 Instance plan reads `... for 3-year Partial Upfront us-east-2
+  T3 Instance Type EC2 Savings Plans ID: 12355516`. Update queries that match the old text. Costs
+  and every other column are unchanged.
 - **Breaking: FOCUS data files name their codec**, as CUR 2.0 files do. A default run now writes
   `curgen-focus-v1_5.zstd.parquet` instead of `curgen-focus-v1_5.parquet`; its contents are
   unchanged. Update anything that pins the old name, or read the paths from `focus_files` in
