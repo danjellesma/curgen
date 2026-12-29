@@ -527,7 +527,11 @@ class TestSavingsPlanEndToEnd:
         assert rate == pytest.approx(cost)
         assert rate * usage_amount == pytest.approx(cost)
         assert cost == pytest.approx(43.80)
-        assert desc == "USD $43.80 one-time fee for 1 year Partial Upfront Compute Savings Plan"
+        assert re.fullmatch(
+            r"USD \$43\.80 one-time fee for 1 year Partial Upfront Compute Savings Plans "
+            r"ID: [1-9]\d{7}",
+            desc,
+        )
         assert arn.startswith("arn:aws:savingsplans:")
         assert recurring
         for row in recurring:
@@ -638,9 +642,13 @@ class TestSavingsPlanEndToEnd:
         if is_ec2_plan:
             usage_type = f"USE2-EC2SP:t3.{term}{compact}"
             phrase = f"{term_label} {payment_option} t3 EC2 Instance Savings Plan in {region}"
+            upfront_plan = (
+                f"{term[0]}-year {payment_option} {region} T3 Instance Type EC2 Savings Plans"
+            )
         else:
             usage_type = f"ComputeSP:{term}{compact}"
             phrase = f"{term_label} {payment_option} Compute Savings Plan"
+            upfront_plan = f"{term_label} {payment_option} Compute Savings Plans"
 
         rows = _rows(
             out,
@@ -692,9 +700,59 @@ class TestSavingsPlanEndToEnd:
         assert cost == pytest.approx(expected_upfront)
         assert rate == pytest.approx(cost)
         assert rate * qty == pytest.approx(cost, rel=1e-9, abs=1e-9)
-        assert desc == f"USD ${expected_upfront:.2f} one-time fee for {phrase}"
+        expected_desc = f"USD ${expected_upfront:.2f} one-time fee for {upfront_plan} ID: "
+        assert re.fullmatch(re.escape(expected_desc) + r"[1-9]\d{7}", desc)
         assert net == pytest.approx(cost * 0.90)
         assert discount == pytest.approx(-cost * 0.10)
+
+    def test_all_upfront_recurring_fee_is_one_hour_at_a_zero_rate(self, tmp_path: Path) -> None:
+        """AWS still writes the hourly row when the whole plan was paid upfront."""
+        out = _run(
+            tmp_path,
+            _scenario(
+                duration_hours=3,
+                commitments=[_sp(hourly_commitment="0.30", payment_option="All Upfront")],
+                events=[_launch(count=1)],
+            ),
+        )
+
+        assert _rows(
+            out,
+            """
+            SELECT line_item_line_item_description, line_item_usage_amount, pricing_unit,
+                   line_item_unblended_rate, line_item_unblended_cost, count(*)
+            FROM read_parquet('{p}')
+            WHERE line_item_line_item_type = 'SavingsPlanRecurringFee'
+            GROUP BY ALL
+            """,
+        ) == [("1 year All Upfront Compute Savings Plan", 1.0, "Hrs", "0.0000000000", 0.0, 3)]
+
+    def test_upfront_fee_plan_id_belongs_to_the_plan(self, tmp_path: Path) -> None:
+        """Two plans on the same terms have different IDs, and a rerun repeats them."""
+
+        def plan_ids(output: Path) -> dict[str, str]:
+            output.mkdir()
+            scenario = _scenario(
+                duration_hours=3,
+                commitments=[
+                    _sp(payment_option="All Upfront", name=name, start_hour=1)
+                    for name in ("first", "second")
+                ],
+                events=[_launch(count=1)],
+            )
+            rows = _rows(
+                _run(output, scenario),
+                """
+                SELECT savings_plan_savings_plan_a_r_n, line_item_line_item_description
+                FROM read_parquet('{p}')
+                WHERE line_item_line_item_type = 'SavingsPlanUpfrontFee'
+                """,
+            )
+            return {arn: desc.rsplit("ID: ", 1)[1] for arn, desc in rows}
+
+        first_run = plan_ids(tmp_path / "a")
+        assert len(set(first_run.values())) == 2
+        assert plan_ids(tmp_path / "b") == first_run
 
     def test_daily_recurring_fee_quantity_is_hours_and_rate_stays_hourly(
         self, tmp_path: Path
@@ -782,9 +840,10 @@ class TestSavingsPlanEndToEnd:
         assert rate == pytest.approx(2628.00)
         assert cost == pytest.approx(2628.00)
         assert rate * qty == pytest.approx(cost, rel=1e-9, abs=1e-9)
-        assert desc == (
-            "USD $2628.00 one-time fee for "
-            "3 year Partial Upfront t3 EC2 Instance Savings Plan in us-east-2"
+        assert re.fullmatch(
+            r"USD \$2628\.00 one-time fee for "
+            r"3-year Partial Upfront us-east-2 T3 Instance Type EC2 Savings Plans ID: [1-9]\d{7}",
+            desc,
         )
         assert total == pytest.approx(0.20)
 

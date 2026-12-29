@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import duckdb
+import polars as pl
 import pyarrow.parquet as pq  # type: ignore[import-untyped]
 import pytest
 
@@ -342,6 +344,66 @@ class TestIdentityLineItemId:
             )
         }
         assert {"AmazonEKS", "AmazonECS"} <= split_products
+
+    def test_identity_windows_stay_small_without_changing_parquet(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Prepare keys in small windows even when all the rows fit in one row group."""
+        scenario = _build_scenario(
+            duration_hours=12,
+            baseline=[
+                {"service": "ec2", "count": 2, "instance_type": "m5.large", "state": "running"}
+            ],
+        )
+        original = _run(tmp_path, scenario, name="original")
+        sizes: list[int] = []
+        prepare = cur2_module._prepare_identity_frame
+
+        def record(frame: pl.DataFrame, **kwargs: Any) -> pl.DataFrame:
+            sizes.append(frame.height)
+            return prepare(frame, **kwargs)
+
+        monkeypatch.setattr(cur2_module, "_RENDER_CHUNK_ROWS", 8)
+        monkeypatch.setattr(cur2_module, "_prepare_identity_frame", record)
+        windowed = _run(tmp_path, scenario, name="windowed")
+        assert len(sizes) > 1
+        assert max(sizes) <= 8
+        [expected] = cur2_parquet_files(original)
+        [actual] = cur2_parquet_files(windowed)
+        assert actual.read_bytes() == expected.read_bytes()
+
+    @pytest.mark.parametrize("hours", [1, 5])
+    @pytest.mark.parametrize("rich", [True, False], ids=["rich", "month-boundary"])
+    def test_window_width_does_not_change_the_files(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rich: bool, hours: int
+    ) -> None:
+        """Windows are a memory setting: cutting mid-day must leave every byte alone.
+
+        The rich scenario covers the row types whose identities or costs are
+        worked out per window; the other bills on both sides of a month boundary.
+        """
+        scenario = (
+            _rich_scenario()
+            if rich
+            else _build_scenario(
+                start="2024-01-30T07:00:00",
+                duration_hours=60,
+                baseline=[{"service": "ec2", "count": 2, "instance_type": "m5.large"}],
+            )
+        )
+
+        def files(width: timedelta, name: str) -> dict[str, bytes]:
+            monkeypatch.setattr(cur2_module, "_window_width", lambda *_args, **_kwargs: width)
+            out = _run(tmp_path, scenario, name=name)
+            return {
+                path.relative_to(out).as_posix(): path.read_bytes()
+                for path in sorted(out.rglob("*"))
+                if path.is_file()
+            }
+
+        whole = files(timedelta(days=31), "whole")
+        assert sum(name.endswith(".parquet") for name in whole) == (1 if rich else 2)
+        assert files(timedelta(hours=hours), "narrow") == whole
 
     def test_ids_identical_for_jobs_1_and_4(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -165,6 +165,7 @@ from curgen.discounts import (
 )
 from curgen.exact_sum import EXACT_SCALE, exact_sum
 from curgen.expansion import get_interval_cur_metadata, get_interval_line_items
+from curgen.focus_metadata import SAVINGS_PLAN_GLOBAL_REGION
 from curgen.hourly import (
     anchor_intervals,
     anchored_intervals,
@@ -183,11 +184,7 @@ from curgen.marketplace import (
 from curgen.observers.base import Observer
 from curgen.parallel import ordered_map, resolve_jobs
 from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, settings_for_compression, write_batches
-from curgen.product_attributes import (
-    SAVINGS_PLAN_GLOBAL_REGION,
-    ProductAttributes,
-    product_attributes,
-)
+from curgen.product_attributes import ProductAttributes, product_attributes
 from curgen.restated_bill import (
     build_period_manifest,
     snapshot_data_path,
@@ -765,7 +762,9 @@ def _interval_usage_items(
 #: hourly frame it reads; a quarter of a row group keeps that transient small
 #: (measured on ``scale/10k_resources``: peak RSS 1.21 GB rendering whole
 #: 262,144-row groups vs 0.72 GB at 65,536). It divides the row-group size, so
-#: the writer still emits full row groups (see :func:`_rechunk`).
+#: the writer still emits full row groups (see :func:`_rechunk`). Expansion
+#: windows aim for the same size, so the identity keys prepared for a window
+#: cover about one chunk of rows, not a row group.
 _RENDER_CHUNK_ROWS = DEFAULT_ROW_GROUP_SIZE // 4
 
 #: Longest window the split cost pass renders at once, when the flag is on.
@@ -3728,18 +3727,8 @@ def _build_adjustment_table(
     blank_rates = [
         record.category in (AdjustmentCategory.TAX, AdjustmentCategory.REFUND) for record in records
     ]
-    cur_usage_starts = [
-        period_start
-        if record.category in (AdjustmentCategory.TAX, AdjustmentCategory.REFUND)
-        else _ensure_utc(record.usage_start)
-        for record in records
-    ]
-    cur_usage_ends = [
-        period_end
-        if record.category in (AdjustmentCategory.TAX, AdjustmentCategory.REFUND)
-        else _ensure_utc(record.usage_end)
-        for record in records
-    ]
+    cur_usage_starts = [_ensure_utc(record.charge_period[0]) for record in records]
+    cur_usage_ends = [_ensure_utc(record.charge_period[1]) for record in records]
     descriptions = [
         f"Tax for product code {record.product_code}"
         if record.category is AdjustmentCategory.TAX
@@ -4570,13 +4559,10 @@ def _fee_row_dict(
                 "reservation_net_unused_amortized_upfront_fee_for_billing_period",
             )
     else:
-        phrase = _savings_plan_fee_phrase(fee)
         if fee.line_item_type == "SavingsPlanRecurringFee":
-            values["line_item_line_item_description"] = phrase
+            values["line_item_line_item_description"] = _savings_plan_fee_phrase(fee)
         else:
-            values["line_item_line_item_description"] = (
-                f"USD ${fee.unblended_cost:.2f} one-time fee for {phrase}"
-            )
+            values["line_item_line_item_description"] = _savings_plan_upfront_description(fee)
         values["savings_plan_savings_plan_a_r_n"] = fee.commitment_arn
         values["savings_plan_offering_type"] = fee.offering_type
         values["savings_plan_payment_option"] = fee.purchase_option
@@ -4608,10 +4594,10 @@ def _fee_row_dict(
 
 
 def _savings_plan_fee_phrase(fee: CommitmentFeeRow) -> str:
-    """Return AWS's description phrase for a Savings Plan fee row.
+    """Return AWS's description of a ``SavingsPlanRecurringFee`` row.
 
     Args:
-        fee: The Savings Plan fee row.
+        fee: The recurring fee row.
 
     Returns:
         A phrase such as ``1 year Partial Upfront Compute Savings Plan`` or
@@ -4629,6 +4615,36 @@ def _savings_plan_fee_phrase(fee: CommitmentFeeRow) -> str:
     if offering == "ComputeSavingsPlans":
         return f"{term} {fee.purchase_option} Compute Savings Plan"
     return f"{term} {fee.purchase_option} {offering} Savings Plan"
+
+
+def _savings_plan_upfront_description(fee: CommitmentFeeRow) -> str:
+    """Return AWS's description of a ``SavingsPlanUpfrontFee`` row.
+
+    AWS's Savings Plans page words it differently from the recurring fee: it
+    says "Savings Plans", ends with a numeric plan ID, and hyphenates the term
+    of an EC2 Instance plan. Its EC2 example names "Any Region"; an EC2 Instance
+    plan covers one region, so that region is named instead. The plan ID is
+    derived from the ARN, so every run of a scenario gives a plan the same one.
+
+    Args:
+        fee: The upfront fee row.
+
+    Returns:
+        A description such as ``USD $43.80 one-time fee for 1 year All Upfront
+        Compute Savings Plans ID: 70352035``.
+    """
+    years = fee.lease_contract_length.removesuffix("yr")
+    if fee.offering_type == "EC2InstanceSavingsPlans":
+        family = (fee.commitment_instance_family or "").upper()
+        plan = (
+            f"{years}-year {fee.purchase_option} {fee.commitment_region} "
+            f"{family} Instance Type EC2 Savings Plans"
+        )
+    else:
+        offering = (fee.offering_type or "").removesuffix("SavingsPlans")
+        plan = f"{years} year {fee.purchase_option} {offering} Savings Plans"
+    plan_id = _numeric_id(fee.commitment_arn, salt="savings-plan-id", digits=8)
+    return f"USD ${fee.unblended_cost:.2f} one-time fee for {plan} ID: {plan_id}"
 
 
 def _fee_quantity(fee: CommitmentFeeRow) -> float:
@@ -4972,7 +4988,9 @@ def _marketplace_usage_items(
     windows = (
         [(subscription.start_time, subscription.end_time)]
         if subscription.line_item_type == "Usage"
-        else [(charge.start, charge.end) for charge in subscription.charges()]
+        else [
+            (charge.start, charge.start + timedelta(hours=1)) for charge in subscription.charges()
+        ]
     )
     return [
         _IntervalUsage(
@@ -5894,10 +5912,13 @@ class CUR2Observer(Observer):
         anchored = anchored.with_columns(
             tag_set=pl.col("interval_idx").replace_strict(tag_set_of, return_dtype=pl.Int64)
         )
-        width = _window_width(anchored)
+        # Identity preparation builds several strings per row before rechunking.
+        # Target one render chunk of rows here, leaving the Parquet row groups
+        # and the exact chunk boundaries chosen by _rechunk unchanged.
+        width = _window_width(anchored, target_rows=_RENDER_CHUNK_ROWS)
         if self._split_cost_allocation:
             # Split rows are generated per window, so cap the window even when
-            # the ledger is sparse enough that the row-group sizing would ask
+            # the ledger is sparse enough that the density estimate would ask
             # for a much wider one. Chunking re-cuts every window, so the file
             # is unchanged either way.
             width = min(width, _SPLIT_WINDOW_WIDTH)

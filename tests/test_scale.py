@@ -20,11 +20,19 @@ from curgen.scenario import load_scenario
 # Path to scale test scenarios
 SCALE_SCENARIOS = Path(__file__).parent.parent / "scenarios" / "scale"
 
-#: Peak memory ceiling for the 10K scenario, rendered with :data:`MAX_DEFAULT_JOBS`
-#: worker threads. A serial render peaks near 1.4 GiB; each worker holds about one
-#: rendered chunk on top of that (see :mod:`curgen.parallel`), which puts the
-#: default near 2.2 GiB.
-MEMORY_CEILING_BYTES = int(2.5 * 2**30)
+#: Peak memory ceiling for the 10K scenario, hourly throughout, rendered with
+#: :data:`MAX_DEFAULT_JOBS` worker threads. It sits between two groups of peaks
+#: measured on Linux x86-64 with the locked dependencies:
+#:
+#: - A streaming render peaks at 2.0-2.2 GiB. About 1.3 GiB of that is a serial
+#:   render; the rest is chunks in flight on the workers. The peak moves by up to
+#:   0.15 GiB between identical runs, because it depends on which chunks are in
+#:   flight together, and by about 0.2 GiB with the size of Polars' thread pool
+#:   (one thread per CPU, or ``POLARS_MAX_THREADS``).
+#: - A render that holds every hourly row at once peaks at 3.25 GiB or more.
+#:
+#: If this fails, look for something that stopped streaming before raising it.
+MEMORY_CEILING_BYTES = int(2.75 * 2**30)
 
 #: A hung run is killed after this long. It is a safety net, not a speed target:
 #: wall time depends on the machine, so no test asserts it.
@@ -59,6 +67,9 @@ def peak_rss_bytes() -> int:
 
 
 scenario = load_scenario(sys.argv[1])
+# As --fidelity full does. The scenario keeps only its last days hourly, too few
+# rows for holding them all to stand out from a streaming run's normal peak.
+scenario.output.cur.aggregation_enabled = False
 output_dir = Path(sys.argv[2])
 director = FluxDirector(scenario=scenario, output_dir=output_dir)
 director.add_observer(
@@ -121,7 +132,8 @@ def test_10k_run_finishes_within_the_memory_ceiling(ten_k_run: dict[str, int]) -
     assert ten_k_run["current_hour"] == ten_k_run["total_hours"] - 1
     assert ten_k_run["resources"] == 10_000
     assert ten_k_run["peak_bytes"] < MEMORY_CEILING_BYTES, (
-        f"peak RSS {ten_k_run['peak_bytes'] / 2**20:.0f} MiB"
+        f"peak RSS {ten_k_run['peak_bytes'] / 2**20:.0f} MiB, "
+        f"ceiling {MEMORY_CEILING_BYTES / 2**20:.0f} MiB"
     )
 
 

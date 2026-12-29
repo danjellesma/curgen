@@ -4,7 +4,7 @@
 # Scale Test Scenario - 10K Resources
 # Purpose: Performance testing CURGen at 10K resource scale
 # Duration: 1 week (168 hours)
-# Expects: Completion in < 5 minutes with < 2GB memory
+# Expects: Completion in < 5 minutes, within the memory ceiling in tests/test_scale.py
 
 scenario_name: "Scale Test - 10K Resources"
 version: "1.0"
