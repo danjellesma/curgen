@@ -12,7 +12,7 @@ from __future__ import annotations
 import functools
 import json
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import polars as pl
@@ -321,7 +321,7 @@ def test_cur_bills_what_the_anomaly_was_observed_to_cost(
             ],
         )
     ).filter(pl.col("line_item_resource_id").is_in(observed["resource_ids"]))
-    start = load_scenario(str(scenario_path)).simulation.start_date.replace(tzinfo=UTC)
+    start = load_scenario(str(scenario_path)).simulation.start_date.replace(tzinfo=None)
     # A launch is pending at its own tick, so the next hour is the first billed.
     first_billed = start + timedelta(hours=anomaly["sim_hour"] + 1)
 
@@ -338,7 +338,8 @@ def test_cur_bills_what_the_anomaly_was_observed_to_cost(
 # ---------------------------------------------------------------------------
 
 #: The commitment_anomalies scenario starts here (a Monday in January).
-COMMITMENT_START = datetime(2024, 1, 1, tzinfo=UTC)
+# CUR 2.0 timestamps are UTC with no time zone attached.
+COMMITMENT_START = datetime(2024, 1, 1)
 
 
 @pytest.mark.slow
