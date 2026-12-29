@@ -22,6 +22,7 @@ unmapped spelling fails loudly instead of leaking through.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Final
 
 from curgen.zones import resolve_availability_zone
 
@@ -167,6 +168,12 @@ REGION_DISPLAY_NAMES: dict[str, str] = {
 }
 
 
+#: The region code and name AWS writes on a Savings Plan recurring fee, which
+#: belongs to no region.
+SAVINGS_PLAN_GLOBAL_REGION: Final = "global"
+SAVINGS_PLAN_GLOBAL_LOCATION: Final = "Any"
+
+
 def focus_region_name(region: str) -> str:
     """Return the human-readable AWS name for a region code.
 
@@ -175,11 +182,14 @@ def focus_region_name(region: str) -> str:
     including the code, never the bare code itself.
 
     Args:
-        region: An AWS region code, e.g. ``"us-east-1"``.
+        region: An AWS region code, e.g. ``"us-east-1"``, or
+            :data:`SAVINGS_PLAN_GLOBAL_REGION`.
 
     Returns:
         The display name, or ``"<region> (unknown display name)"``.
     """
+    if region == SAVINGS_PLAN_GLOBAL_REGION:
+        return SAVINGS_PLAN_GLOBAL_LOCATION
     return REGION_DISPLAY_NAMES.get(region, f"{region} (unknown display name)")
 
 

@@ -256,8 +256,6 @@ def _assert_support_row_shape(
     gross: Decimal,
     net: Decimal | None = None,
     account_id: str = PAYER,
-    charge_start: datetime = JAN,
-    charge_end: datetime = FEB,
     billing_start: datetime = JAN,
     billing_end: datetime = FEB,
 ) -> None:
@@ -294,8 +292,9 @@ def _assert_support_row_shape(
     assert row["ChargeDescription"] == service_name
     assert row["BillingPeriodStart"] == billing_start
     assert row["BillingPeriodEnd"] == billing_end
-    assert row["ChargePeriodStart"] == charge_start
-    assert row["ChargePeriodEnd"] == charge_end
+    # The fee covers the whole month, even when the run does not.
+    assert row["ChargePeriodStart"] == billing_start
+    assert row["ChargePeriodEnd"] == billing_end
     assert row["InvoiceId"] and row["InvoiceDetailId"].startswith(row["InvoiceId"] + "-")
     assert row["SkuMeter"] == "Support"
     assert row["SkuId"].startswith("SKU-")
@@ -348,8 +347,6 @@ def test_teaching_scenario_totals_row_and_versions(tmp_path: Path) -> None:
             plan="enterprise",
             gross=Decimal("15596.064"),
             net=Decimal("14816.2608"),
-            charge_start=JAN,
-            charge_end=datetime(2024, 1, 31, tzinfo=UTC),
         )
 
     # Both spec versions carry the same Support row values on their shared columns.
@@ -402,7 +399,6 @@ def test_every_plan_type_renders_one_matching_row(
         product_code=product_code,
         plan=plan,
         gross=gross,
-        charge_end=datetime(2024, 1, 13, 12, tzinfo=UTC),
     )
     cur_support = _cur_support_rows(cur_rows)
     assert len(cur_support) == 1
@@ -439,7 +435,6 @@ def test_multi_account_plans_bill_the_right_accounts(tmp_path: Path) -> None:
         product_code="AWSSupportBusiness",
         plan="business",
         gross=Decimal("1455.84"),
-        charge_end=datetime(2024, 1, 13, 12, tzinfo=UTC),
     )
 
     _assert_totals_match(cur_e, focus_e["1.5"])
@@ -451,14 +446,13 @@ def test_multi_account_plans_bill_the_right_accounts(tmp_path: Path) -> None:
         product_code="AWSSupportEnterprise",
         plan="enterprise",
         gross=Decimal("15000"),
-        charge_end=datetime(2024, 1, 13, 12, tzinfo=UTC),
     )
     assert [row["SubAccountId"] for row in rows_b] == [PAYER]
     assert [row["SubAccountId"] for row in rows_e] == [PAYER]
 
 
 def test_multi_month_and_partial_month_write_one_row_per_period(tmp_path: Path) -> None:
-    """A run crossing a month boundary emits one row per calendar month, clipped."""
+    """A run crossing a month boundary emits one row per whole calendar month."""
     scenario = _scenario(
         support={"plan": "business"},
         baseline=[_p5()],
@@ -477,8 +471,6 @@ def test_multi_month_and_partial_month_write_one_row_per_period(tmp_path: Path) 
         product_code="AWSSupportBusiness",
         plan="business",
         gross=Decimal("1409.6064"),
-        charge_start=datetime(2024, 1, 20, tzinfo=UTC),
-        charge_end=FEB,
         billing_start=JAN,
         billing_end=FEB,
     )
@@ -488,8 +480,6 @@ def test_multi_month_and_partial_month_write_one_row_per_period(tmp_path: Path) 
         product_code="AWSSupportBusiness",
         plan="business",
         gross=Decimal("1964.4096"),
-        charge_start=FEB,
-        charge_end=datetime(2024, 2, 19, tzinfo=UTC),
         billing_start=FEB,
         billing_end=MAR,
     )
@@ -519,7 +509,6 @@ def test_versions_and_daily_granularity_preserve_the_support_row(tmp_path: Path)
         product_code="AWSSupportDeveloper",
         plan="developer",
         gross=Decimal("79.2576"),
-        charge_end=datetime(2024, 1, 3, tzinfo=UTC),
     )
     daily_row = _support_rows(daily["1.5"])[0]
     assert daily_row == {**hourly_row, "InvoiceDetailId": daily_row["InvoiceDetailId"]}
@@ -557,7 +546,6 @@ def test_discount_nets_the_support_row_not_the_fee_base(tmp_path: Path) -> None:
         product_code="AWSSupportDeveloper",
         plan="developer",
         gross=Decimal("495.36"),
-        charge_end=datetime(2024, 1, 13, 12, tzinfo=UTC),
     )
     _assert_support_row_shape(
         _support_rows(focus_disc["1.5"])[0],
@@ -566,7 +554,6 @@ def test_discount_nets_the_support_row_not_the_fee_base(tmp_path: Path) -> None:
         plan="developer",
         gross=Decimal("495.36"),
         net=Decimal("445.824"),
-        charge_end=datetime(2024, 1, 13, 12, tzinfo=UTC),
     )
 
 
@@ -611,7 +598,6 @@ def test_commitments_are_part_of_the_focus_support_base(tmp_path: Path) -> None:
         product_code="AWSSupportDeveloper",
         plan="developer",
         gross=Decimal("671.12"),
-        charge_end=datetime(2024, 1, 13, 12, tzinfo=UTC),
     )
 
 
@@ -650,7 +636,6 @@ def test_marketplace_joins_the_support_base_only_when_included(tmp_path: Path) -
         product_code="AWSSupportDeveloper",
         plan="developer",
         gross=Decimal("29"),
-        charge_end=datetime(2024, 1, 2, tzinfo=UTC),
     )
     _assert_support_row_shape(
         in_row,
@@ -658,7 +643,6 @@ def test_marketplace_joins_the_support_base_only_when_included(tmp_path: Path) -
         product_code="AWSSupportDeveloper",
         plan="developer",
         gross=Decimal("36"),
-        charge_end=datetime(2024, 1, 2, tzinfo=UTC),
     )
     assert any(row["BillingAccountId"] == PAYER for row in focus_out["1.5"])
     assert any(row["ServiceName"] == "Acme Observability Pro" for row in focus_in["1.5"])

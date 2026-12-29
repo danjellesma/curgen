@@ -19,6 +19,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking: FOCUS fee, tax and adjustment rows match CUR 2.0's region and charge period**
+  ([#169](https://github.com/danjellesma/curgen/issues/169)). Costs, row counts, CUR 2.0 and ground
+  truth are unchanged; queries that filter these rows by region or period may need updating.
+  - A Savings Plan's recurring fee and unused commitment have `RegionId` `global` and `RegionName`
+    `Any`. Compute plans had no region and EC2 Instance plans had their own.
+  - A monthly Marketplace fee has no region and runs from the charge to the start of the next
+    month. Its `SkuPriceId` changes, because it no longer depends on a region.
+  - Tax, refund and AWS Support rows span the whole calendar billing period, and an upfront
+    reservation fee covers its whole term.
+  - `ChargeDescription` leaves out the region when a charge has none, instead of saying
+    `Unknown Region`.
 - **Breaking: CUR 2.0 Reserved Instance and Savings Plan rows changed.** Costs per billing period,
   account and line item type are unchanged; row counts and queries on these columns may need
   updating.
