@@ -24,6 +24,7 @@ from curgen.models import (
     APIGatewayState,
     BedrockResource,
     BedrockState,
+    CapacityReservationResource,
     CloudFrontDistributionResource,
     CloudFrontState,
     CloudWatchLogsResource,
@@ -125,6 +126,21 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
                 "spot",
                 str(resource.spot_price_multiplier),
             )
+        ec2_key = (
+            resource.state,
+            resource.account_id,
+            resource.region,
+            resource.instance_type,
+            resource.operating_system,
+            resource.tenancy,
+        )
+        # The reservation an instance runs in does not change its price, but its rows
+        # name it, so entering or leaving one splits the interval.
+        if resource.capacity_reservation_arn is not None:
+            return (*ec2_key, resource.capacity_reservation_arn)
+        return ec2_key
+
+    if isinstance(resource, CapacityReservationResource):
         return (
             resource.state,
             resource.account_id,
@@ -132,6 +148,8 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             resource.instance_type,
             resource.operating_system,
             resource.tenancy,
+            resource.instance_count,
+            resource.used_count,
         )
 
     if isinstance(resource, EBSResource):
@@ -545,6 +563,18 @@ def _is_rds_key(key: tuple[Any, ...]) -> bool:
     return (
         len(key) == 13 and isinstance(substate, str) and substate.lower() in _RDS_ALL_STATE_VALUES
     )
+
+
+def capacity_reservation_arn(interval: BillingInterval) -> str | None:
+    """Return the capacity reservation an interval belongs to, or ``None``.
+
+    That is the reservation an EC2 instance ran in, or the reservation itself.
+    """
+    if interval.resource_type == "capacity_reservation":
+        return interval.resource_id
+    if interval.resource_type == "ec2" and len(interval.key) == 7:
+        return str(interval.key[6])
+    return None
 
 
 def is_billable(

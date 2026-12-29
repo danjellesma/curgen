@@ -99,6 +99,9 @@ DEMAND_FIXED_SERVICES: Mapping[str, str] = {
         "Billed per GB from the declared traffic flow's gb_per_hour, which the flow and its "
         "pattern already drive."
     ),
+    "capacity_reservation": (
+        "Fixed instance count; the running instances that fill it decide what is unused."
+    ),
     "ebs": (
         "Fixed volume size, IOPS and throughput; billed per GB-month with no request-volume "
         "attribute."

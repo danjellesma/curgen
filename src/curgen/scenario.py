@@ -88,6 +88,10 @@ VALID_ACTIONS: frozenset[str] = frozenset(
         "start_instances",
         "modify_tags",
         "modify_instance_type",
+        # EC2 On-Demand Capacity Reservation actions
+        "create_capacity_reservations",
+        "modify_capacity_reservations",
+        "cancel_capacity_reservations",
         # EBS actions
         "create_volumes",
         "delete_volumes",
@@ -231,6 +235,29 @@ def _validate_ec2_tenancy(v: str | None) -> str | None:
     return v
 
 
+def _validate_capacity_reservation(
+    instance_type: str | None, availability_zone: str | None, tenancy: str | None, context: str
+) -> None:
+    """Reject a capacity reservation that names no type or zone, or a tenancy not modelled."""
+    missing = [
+        name
+        for name, value in (
+            ("instance_type", instance_type),
+            ("availability_zone", availability_zone),
+        )
+        if not value
+    ]
+    if missing:
+        raise ValueError(
+            f"{context} requires {' and '.join(repr(name) for name in missing)}: a capacity "
+            "reservation holds one instance type in one Availability Zone"
+        )
+    if tenancy not in (None, "Shared"):
+        raise ValueError(
+            f"{context}: only Shared tenancy capacity reservations are modelled, got {tenancy!r}"
+        )
+
+
 def _validate_selector_field(v: str | None) -> str | None:
     """Shared field-validator body for every model that carries a `selector`.
 
@@ -342,7 +369,10 @@ class ScriptedEvent(BaseModel):
     )
     engine_version: str | None = Field(default=None, description="OpenSearch engine version")
     instance_count: int | None = Field(
-        default=None, ge=1, description="Number of data node instances"
+        default=None,
+        ge=1,
+        description="Number of OpenSearch data node instances, or of instances an EC2 "
+        "capacity reservation holds",
     )
     ebs_volume_size: int | None = Field(
         default=None, ge=10, description="EBS volume size in GB per node"
@@ -613,28 +643,14 @@ class ScriptedEvent(BaseModel):
         )
         return self
 
-
-def _validate_action(v: str) -> str:
-    """Reject an action name that is not in ``VALID_ACTIONS``."""
-    if v not in VALID_ACTIONS:
-        raise ValueError(
-            f"Invalid action '{v}'. Must be one of: {', '.join(sorted(VALID_ACTIONS))}"
-        )
-    return v
-
     @model_validator(mode="after")
-    def validate_commitment_params(self) -> ScriptedEvent:
-        """Require the parameters each commitment action needs at dispatch time.
+    def validate_reserved_instance(self) -> ScriptedEvent:
+        """Reject a reservation that AWS does not sell.
 
-        The director would otherwise have to invent them (a default Savings Plan
-        spend, an RI instance type, or a target to expire), so a missing
-        parameter is a scenario error rather than a silent default.
+        A commitment event that leaves out what it needs is not an error here: the
+        director skips it and reports an event warning.
         """
-        if self.action == "purchase_savings_plan" and self.hourly_commitment is None:
-            raise ValueError("purchase_savings_plan requires 'hourly_commitment'")
-        if self.action == "purchase_reserved_instance":
-            if self.instance_type is None:
-                raise ValueError("purchase_reserved_instance requires 'instance_type'")
+        if self.action == "purchase_reserved_instance" and self.instance_type is not None:
             service = self.service or "ec2"
             problem = reserved_capacity_error(
                 service=service,
@@ -646,9 +662,25 @@ def _validate_action(v: str) -> str:
             )
             if problem is not None:
                 raise ValueError(problem)
-        if self.action == "expire_commitment" and self.commitment_id is None and self.name is None:
-            raise ValueError("expire_commitment requires 'commitment_id' or 'name'")
         return self
+
+    @model_validator(mode="after")
+    def validate_capacity_reservation(self) -> ScriptedEvent:
+        """Require what AWS needs to create an On-Demand Capacity Reservation."""
+        if self.action == "create_capacity_reservations":
+            _validate_capacity_reservation(
+                self.instance_type, self.availability_zone, self.tenancy, self.action
+            )
+        return self
+
+
+def _validate_action(v: str) -> str:
+    """Reject an action name that is not in ``VALID_ACTIONS``."""
+    if v not in VALID_ACTIONS:
+        raise ValueError(
+            f"Invalid action '{v}'. Must be one of: {', '.join(sorted(VALID_ACTIONS))}"
+        )
+    return v
 
 
 def _validate_account_id_format(v: str) -> str:
@@ -1962,6 +1994,10 @@ class BaselineResource(BaseModel):
         default="on_demand",
         description="EC2 purchase option: on_demand (default) or spot",
     )
+    # Capacity-reservation-specific
+    instance_count: int | None = Field(
+        default=None, ge=1, description="Number of instances an EC2 capacity reservation holds"
+    )
     # EBS-specific
     volume_type: str | None = Field(default=None, description="EBS volume type")
     size_gb: int | None = Field(default=None, ge=1, description="Volume/storage size in GB")
@@ -2044,6 +2080,7 @@ class BaselineResource(BaseModel):
         # accepted as baseline-able.
         valid_services = {
             "ec2",
+            "capacity_reservation",
             "ebs",
             "elb",
             "lambda",
@@ -2118,6 +2155,18 @@ class BaselineResource(BaseModel):
             )
         elif self.purchase_option == "spot":
             raise ValueError("purchase_option: spot is only valid for ec2 baseline resources")
+        return self
+
+    @model_validator(mode="after")
+    def validate_capacity_reservation(self) -> BaselineResource:
+        """Require what AWS needs to create an On-Demand Capacity Reservation."""
+        if self.service == "capacity_reservation":
+            _validate_capacity_reservation(
+                self.instance_type,
+                self.availability_zone,
+                self.tenancy,
+                "baseline service capacity_reservation",
+            )
         return self
 
     @model_validator(mode="after")

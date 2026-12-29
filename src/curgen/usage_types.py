@@ -108,6 +108,13 @@ def ec2_operation(
     return f"{operation}:SV{zone_number:03d}"
 
 
+#: Usage-type prefix of the $0 row for everything a capacity reservation holds.
+RESERVATION_USAGE = "Reservation:"
+
+#: Usage-type prefix of the instance hours a capacity reservation holds and nothing uses.
+UNUSED_RESERVATION_USAGE = "UnusedBox:"
+
+
 def regional(base: str, region: str) -> str:
     """Prefix ``base`` with the region's short code, except in us-east-1.
 

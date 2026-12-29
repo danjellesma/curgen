@@ -101,7 +101,7 @@ from curgen.adjustments import (
     resolve_adjustments,
     validate_refund_resources,
 )
-from curgen.billing_interval import BillingInterval, IntervalLedger
+from curgen.billing_interval import BillingInterval, IntervalLedger, capacity_reservation_arn
 from curgen.billing_periods import (
     ISO_FORMAT,
     billing_period_partition,
@@ -190,6 +190,7 @@ from curgen.parquet_writer import (
 )
 from curgen.scenario import ACCOUNT_TYPE_STANDALONE, normalize_focus_versions, resolve_accounts
 from curgen.schemas import SUPPORTED_FOCUS_VERSIONS, focus_schema
+from curgen.service_names import pricing_service_for_resource_type
 from curgen.split_hosts import build_split_context
 from curgen.support import (
     SupportCharge,
@@ -205,7 +206,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping, Sequence
 
     from curgen.models import Resource, ResourceState
-    from curgen.pricing import PricingLoader
+    from curgen.pricing import LineItem, PricingLoader
     from curgen.scenario import ResolvedAccount, ScenarioConfig
     from curgen.world import WorldState
 
@@ -254,6 +255,9 @@ _FREQUENCY_RECURRING = "Recurring"
 _PRICING_CATEGORY_COMMITTED = "Committed"
 _STATUS_USED = "Used"
 _STATUS_UNUSED = "Unused"
+
+#: ``ResourceType`` of a row a capacity reservation itself is charged for.
+_CAPACITY_RESERVATION_TYPE = "capacity_reservation"
 
 #: ``CommitmentDiscountCategory`` values: a reservation discounts a usage
 #: quantity, a savings plan discounts spend.
@@ -432,7 +436,7 @@ Across a billing period, `SUM(BilledCost)` equals the invoiced cash,
 public on-demand cost — the same three totals CUR 2.0 reports.
 
 Still **out of scope**, and therefore absent from this dataset: credits, refunds,
-taxes, capacity reservations, and split cost allocation. This run declares no
+taxes, billing corrections, and split cost allocation. This run declares no
 negotiated discount, so no charge is priced below the agreed list rate; a
 scenario that declares one gets the discounted caveat instead. `ChargeClass` is
 null because no correction rows exist. A FOCUS validator passing against this
@@ -475,7 +479,7 @@ even though CUR 2.0 keeps the gross unblended cost and adds an `EdpDiscount` /
 `BilledCost` with `line_item_unblended_cost`.
 
 Still **out of scope**, and therefore absent from this dataset: refunds, taxes,
-capacity reservations, and split cost allocation. `ChargeClass` is null because
+billing corrections, and split cost allocation. `ChargeClass` is null because
 no correction rows exist. A FOCUS validator passing against this data confirms
 schema and structural conformance; it does not imply coverage of those
 remaining features.
@@ -503,7 +507,7 @@ even though CUR 2.0 keeps the gross unblended cost and adds an `EdpDiscount` /
 `BilledCost` with `line_item_unblended_cost`.
 
 Still **out of scope**, and therefore absent from this dataset: refunds, taxes,
-capacity reservations, and split cost allocation. `ChargeClass` is null because
+billing corrections, and split cost allocation. `ChargeClass` is null because
 no correction rows exist. A FOCUS validator passing against this data confirms
 schema, structural and commitment-discount conformance; it does not imply
 coverage of those remaining features.
@@ -539,6 +543,7 @@ _INTERVAL_USAGE_DTYPE: dict[str, Any] = {
     "x_operation": pl.String,
     "interval_idx": pl.Int64,
     "is_spot": pl.Boolean,
+    "capacity_reservation_id": pl.String,
 }
 
 
@@ -636,6 +641,7 @@ class _IntervalUsage:
     interval_idx: int
     availability_zone_pin: str | None = None
     is_spot: bool = False
+    capacity_reservation_id: str | None = None
 
 
 def _ensure_utc(timestamp: datetime) -> datetime:
@@ -830,6 +836,25 @@ def _sku_price_details(
     return _canonical_json(details)
 
 
+def _repeats_reserved_capacity(interval: BillingInterval, item: LineItem) -> bool:
+    """Report whether a line item is the $0 total of what a capacity reservation holds.
+
+    FOCUS has a status for capacity used and for capacity unused, and none for their
+    sum, so the total is left out: its hours are already on those rows.
+    """
+    return (
+        interval.resource_type == _CAPACITY_RESERVATION_TYPE
+        and item.product_attributes.get("capacity_status") == "Reserved"
+    )
+
+
+def _capacity_reservation_status(resource_id: str, reservation_id: str | None) -> str | None:
+    """Return ``CapacityReservationStatus``: a reservation's own rows are unused capacity."""
+    if reservation_id is None:
+        return None
+    return _STATUS_UNUSED if resource_id == reservation_id else _STATUS_USED
+
+
 def _interval_usage_items(
     interval: BillingInterval, pricing_loader: PricingLoader, interval_idx: int
 ) -> list[_IntervalUsage]:
@@ -861,7 +886,10 @@ def _interval_usage_items(
     start_time = _ensure_utc(interval.start_time)
     end_time = _ensure_utc(interval.end_time)
     items: list[_IntervalUsage] = []
+    reservation = capacity_reservation_arn(interval)
     for item in line_items:
+        if _repeats_reserved_capacity(interval, item):
+            continue
         sku_meter = item.meter
         sku_id = _stable_sku_id(meta.service_name, sku_meter, item.product_attributes)
         unit = focus_unit(item.unit)
@@ -915,6 +943,7 @@ def _interval_usage_items(
                     meta.product_code == "AmazonEC2"
                     and item.product_attributes.get("spot") == "True"
                 ),
+                capacity_reservation_id=reservation,
             )
         )
     return items
@@ -1142,6 +1171,7 @@ def _build_focus_table(
     ]
     resource_ids = [str(v) for v in hourly["resource_id"].to_list()]
     resource_types = [str(v) for v in hourly["resource_type"].to_list()]
+    reservation_ids = hourly["capacity_reservation_id"].to_list()
     region_codes = [str(v) for v in hourly["region"].to_list()]
     region_names = [focus_region_name(region) for region in region_codes]
     availability_zone_pins = hourly["availability_zone_pin"].to_list()
@@ -1199,6 +1229,11 @@ def _build_focus_table(
         "BillingCurrency": [_DEFAULT_CURRENCY] * n,
         "BillingPeriodEnd": [period_end] * n,
         "BillingPeriodStart": [period_start] * n,
+        "CapacityReservationId": reservation_ids,
+        "CapacityReservationStatus": [
+            _capacity_reservation_status(resource_id, reservation_id)
+            for resource_id, reservation_id in zip(resource_ids, reservation_ids, strict=True)
+        ],
         "ChargeCategory": [_DEFAULT_CHARGE_CATEGORY] * n,
         "ChargeDescription": charge_descriptions,
         "ChargeFrequency": [_DEFAULT_CHARGE_FREQUENCY] * n,
@@ -1261,7 +1296,9 @@ def _build_focus_table(
         }
         discounted.update({column: list(unit_prices) for column in _CONTRACTED_UNIT_PRICE_COLUMNS})
         for index, resource_type in enumerate(resource_types):
-            fraction = _discount_fraction(discount, resource_type)
+            fraction = _discount_fraction(
+                discount, pricing_service_for_resource_type(resource_type)
+            )
             if fraction <= _ZERO_COST:
                 continue
             factor = 1 - fraction
@@ -1878,8 +1915,8 @@ lists the ones that are assumptions.
 #: What the caveats above say is out of scope, corrected for a run that splits host
 #: charges. Applied after the adjustment rewrites, which shorten the same list.
 _SPLIT_CAVEAT_REWRITES: tuple[tuple[str, str], ...] = (
-    (": capacity reservations, and split cost allocation.", ": capacity reservations."),
-    ("capacity reservations, and split cost allocation.", "and capacity reservations."),
+    (": billing corrections, and split cost allocation.", ": billing corrections."),
+    ("billing corrections, and split cost allocation.", "and billing corrections."),
 )
 
 #: Sentences in the caveats above that stop being true once a run declares
@@ -1892,8 +1929,8 @@ _ADJUSTMENT_CAVEAT_REWRITES: tuple[tuple[str, str], ...] = (
         "of scope for this simulator today.",
         "or any FOCUS charge\ncategory this dataset does not contain.",
     ),
-    ("credits, refunds,\ntaxes, capacity", "capacity"),
-    ("refunds, taxes,\ncapacity", "capacity"),
+    ("credits, refunds,\ntaxes, billing", "billing"),
+    ("refunds, taxes,\nbilling", "billing"),
     ("so no `Credit` row is emitted", "so a discount emits no `Credit` row"),
 )
 
@@ -1990,6 +2027,8 @@ class _CommitmentRenderContext:
         sku_index: FOCUS SKU identities for the usage rows.
         line_items: Every resolved interval/line-item pair, expanded into
             allocation input rows window by window.
+        capacity_reservations: The capacity reservation of each interval that has one,
+            keyed by ``interval_idx``.
         discount: The scenario's resolved discount, or ``None`` when it declares
             none.
         seed: The scenario seed, for the invoice ID of an upfront reservation
@@ -2001,6 +2040,7 @@ class _CommitmentRenderContext:
     commitments_by_id: dict[str, Commitment]
     sku_index: _SkuIndex
     line_items: Sequence[IntervalLineItem]
+    capacity_reservations: Mapping[int, str]
     discount: DiscountPolicy | None = None
     seed: int = 0
 
@@ -2348,6 +2388,8 @@ def _usage_row_values(
     # NAT-Gateway hour names the service its ``line_item_product_code`` does.
     service = focus_service_info(row.product_code)
     region = row.region or None
+    reservation = context.capacity_reservations.get(row.interval_idx)
+    resource_type = _CAPACITY_RESERVATION_TYPE if row.resource_id == reservation else row.service
     unit = focus_unit(row.pricing_unit)
     ec2_spot = row.is_spot and row.product_code == "AmazonEC2"
     # Contracted and billed pricing is the line item's own rate, which for EC2
@@ -2387,7 +2429,7 @@ def _usage_row_values(
     resource_name = resource_display_name(
         resource=resources.get(row.interval_idx),
         resource_id=row.resource_id,
-        resource_type=row.service,
+        resource_type=resource_type,
         tags=dict(tags or ()),
     )
     covered = row.line_item_type != "Usage"
@@ -2400,13 +2442,15 @@ def _usage_row_values(
             service=service,
             resource_id=row.resource_id,
             resource_name=resource_name,
-            resource_type=row.service,
+            resource_type=resource_type,
             tags=tags,
             accounts=accounts,
         ),
         **sku,
         SERVICE_CODE: row.product_code,
         OPERATION: aws_operation(row) or None,
+        "CapacityReservationId": reservation,
+        "CapacityReservationStatus": _capacity_reservation_status(row.resource_id, reservation),
         "ChargeCategory": _CHARGE_CATEGORY_USAGE,
         "ChargeDescription": charge_description(
             service_name=service.name,
@@ -3101,13 +3145,11 @@ def _support_row_values(
     return _discounted(values, discount, service=policy.discount_service_key)
 
 
-def _discount_rate_expr(discount: DiscountPolicy | None, column: str) -> pl.Expr:
-    """Return a per-row discount fraction keyed by a frame's service column.
+def _discount_rate_expr(discount: DiscountPolicy | None) -> pl.Expr:
+    """Return a per-row discount fraction keyed by a usage block's ``resource_type``.
 
     Args:
         discount: The scenario's resolved discount, or ``None``.
-        column: The frame column holding each row's service code
-            (``resource_type`` on a usage block, ``service`` on a commitment one).
 
     Returns:
         An expression evaluating to the fraction off the public rate: ``0.0``
@@ -3117,8 +3159,12 @@ def _discount_rate_expr(discount: DiscountPolicy | None, column: str) -> pl.Expr
     if discount is None:
         return pl.lit(0.0, dtype=pl.Float64)
     if discount.service_rates:
-        return pl.col(column).replace_strict(
-            dict(discount.service_rates), default=discount.default_rate, return_dtype=pl.Float64
+        rates = dict(discount.service_rates)
+        ec2_rate = rates.get(pricing_service_for_resource_type(_CAPACITY_RESERVATION_TYPE))
+        if ec2_rate is not None:
+            rates[_CAPACITY_RESERVATION_TYPE] = ec2_rate
+        return pl.col("resource_type").replace_strict(
+            rates, default=discount.default_rate, return_dtype=pl.Float64
         )
     return pl.lit(discount.default_rate, dtype=pl.Float64)
 
@@ -3159,9 +3205,7 @@ def _record_frame_costs(
         return
     columns: dict[str, pl.Expr] = {}
     if accumulator is not None:
-        columns["charge"] = pl.col("hourly_cost") * (
-            1.0 - _discount_rate_expr(discount, "resource_type")
-        )
+        columns["charge"] = pl.col("hourly_cost") * (1.0 - _discount_rate_expr(discount))
     if support_costs is not None:
         columns["support_charge"] = pl.col("hourly_cost")
     grouped_by = frame.with_columns(day=pl.col("usage_start").dt.date(), **columns).group_by(
@@ -4223,7 +4267,11 @@ class FocusObserver(Observer):
         Returns:
             The per-run commitment rendering context.
         """
-        items = build_interval_line_items(intervals, self.pricing_loader)
+        items = [
+            resolved
+            for resolved in build_interval_line_items(intervals, self.pricing_loader)
+            if not _repeats_reserved_capacity(resolved.interval, resolved.item)
+        ]
         return _CommitmentRenderContext(
             pricing_provider=self._commitment_pricing or CommitmentPricingProvider(),
             ri_od_rates=resolve_ri_on_demand_rates(self.commitment_ledger, self.pricing_loader),
@@ -4233,6 +4281,11 @@ class FocusObserver(Observer):
             },
             sku_index=_build_sku_index(items, self.pricing_loader),
             line_items=items,
+            capacity_reservations={
+                idx: reservation
+                for idx, interval in enumerate(intervals)
+                if (reservation := capacity_reservation_arn(interval)) is not None
+            },
             discount=self._discount,
             seed=self._seed,
         )

@@ -30,6 +30,7 @@ from decimal import Decimal
 from typing import Final, NamedTuple
 
 from curgen.focus_metadata import REGION_DISPLAY_NAMES
+from curgen.usage_types import RESERVATION_USAGE, UNUSED_RESERVATION_USAGE
 
 #: The ``product`` map region AWS writes on a Savings Plan recurring fee, which
 #: applies to no region.
@@ -1869,11 +1870,19 @@ def _apply_ec2_instance(
         _put(attributes, "tenancy", "Dedicated")
     elif base.startswith("HostBoxUsage"):
         _put(attributes, "tenancy", "Host")
-    elif base.startswith(("BoxUsage", "SpotUsage")):
+    elif base.startswith(("BoxUsage", "SpotUsage", RESERVATION_USAGE, UNUSED_RESERVATION_USAGE)):
         _put(attributes, "tenancy", "Shared")
 
     if base.startswith("DedicatedRes"):
         _put(attributes, "capacitystatus", "AllocatedCapacityReservation")
+    elif base.startswith((RESERVATION_USAGE, UNUSED_RESERVATION_USAGE)):
+        unused = base.startswith(UNUSED_RESERVATION_USAGE)
+        _put(
+            attributes,
+            "capacitystatus",
+            "UnusedCapacityReservation" if unused else "AllocatedCapacityReservation",
+        )
+        _put(attributes, "marketoption", "OnDemand")
     elif base.startswith(("BoxUsage", "SpotUsage", "DedicatedUsage", "HostBoxUsage")):
         _put(attributes, "capacitystatus", "Used")
         _put(attributes, "marketoption", "Spot" if base.startswith("SpotUsage") else "OnDemand")

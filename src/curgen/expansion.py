@@ -27,6 +27,7 @@ from curgen.pricing import LineItem, PricingLoader
 from curgen.usage_tiers import apply_tier_mixes
 from curgen.usage_types import (
     RDS_INSTANCE_USAGE_PREFIXES,
+    UNUSED_RESERVATION_USAGE,
     always_short,
     inter_region_transfer,
     opensearch_node_type,
@@ -348,6 +349,22 @@ def get_interval_cur_metadata(
             usage_type=usage_type,
             base_rate=rate,
             base_cost=rate,
+            instance_type=instance_type,
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
+    if svc == "capacity_reservation":
+        instance_type = str(key[3])
+        return _IntervalCURMetadata(
+            product_code="AmazonEC2",
+            usage_type=f"{UNUSED_RESERVATION_USAGE}{instance_type}",
+            # Priced per line item: the rate alone cannot say how much is unused.
+            base_rate=0.0,
+            base_cost=0.0,
             instance_type=instance_type,
             region=interval.region,
             lb_type="",
@@ -1045,6 +1062,15 @@ def _priced_interval_line_items(
             instance_type=instance_type,
             operating_system=operating_system,
             tenancy=tenancy,
+        )
+
+    if svc == "capacity_reservation":
+        return pricing_loader.price_capacity_reservation(
+            region=interval.region,
+            instance_type=str(key[3]),
+            operating_system=str(key[4]),
+            instance_count=int(key[6]),
+            used_count=int(key[7]),
         )
 
     if svc == "elb":

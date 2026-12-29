@@ -30,6 +30,7 @@ SERVICE_PRODUCT_CODES: dict[str, str] = {
 
 #: Resource types whose name is not already the short service name.
 _RESOURCE_TYPE_SERVICES: dict[str, str] = {
+    "capacity_reservation": "ec2",
     "natgateway": "nat_gateway",
     "cloudwatchlogs": "cloudwatch_logs",
     "apigateway": "api_gateway",
@@ -53,3 +54,12 @@ def product_code_for_resource_type(resource_type: str) -> str:
         # Worker nodes are EC2 instances; only the control plane bills as EKS.
         return "AmazonEC2"
     return SERVICE_PRODUCT_CODES[service_for_resource_type(resource_type)]
+
+
+def pricing_service_for_resource_type(resource_type: str) -> str:
+    """Return the service whose discounts and commitments apply to a resource type.
+
+    That is the resource type itself, except for an EC2 capacity reservation: its unused
+    capacity is EC2 usage to a Reserved Instance, a Savings Plan or a service discount.
+    """
+    return "ec2" if resource_type == "capacity_reservation" else resource_type

@@ -24,6 +24,7 @@ from curgen.discounts import (
     resolve_discount,
 )
 from curgen.scenario import ScenarioConfig, ScenarioValidationError, load_scenario
+from curgen.service_names import pricing_service_for_resource_type
 
 ACCOUNT_ID = "123456789012"
 
@@ -260,6 +261,10 @@ def test_vocabulary_matches_the_billable_resource_types() -> None:
     EKS node groups all bill as ``AmazonEC2``), so it says nothing about which keys are
     billable; ``tests/test_focus_metadata.py`` pins *that* table to the product codes. A new
     billable service that lands in ``expansion.py`` without landing here would be
-    undiscountable.
+    undiscountable. An EC2 capacity reservation has no key: its unused capacity takes the
+    ``ec2`` rate.
     """
-    assert _priced_resource_types() == DISCOUNTABLE_SERVICES
+    assert {
+        pricing_service_for_resource_type(resource_type)
+        for resource_type in _priced_resource_types()
+    } == DISCOUNTABLE_SERVICES

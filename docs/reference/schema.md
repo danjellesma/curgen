@@ -10,12 +10,12 @@ FOCUS columns also carry the specification's requirement level — `Mandatory`, 
 
 ## CUR 2.0 — 131 columns
 
-119 in scope, 12 present but not populated. File: `schemas/cur2_columns.json`.
+122 in scope, 9 present but not populated. File: `schemas/cur2_columns.json`.
 
 | Group | In scope / total | Columns |
 |---|---|---|
 | `bill` | 8 / 8 | `bill_bill_type`, `bill_billing_entity`, `bill_billing_period_end_date`, `bill_billing_period_start_date`, `bill_invoice_id`, `bill_invoicing_entity`, `bill_payer_account_id`, `bill_payer_account_name` |
-| `capacity_reservation` | 0 / 3 | `capacity_reservation_capacity_reservation_arn`, `capacity_reservation_capacity_reservation_status`, `capacity_reservation_capacity_reservation_type` |
+| `capacity_reservation` | 3 / 3 | `capacity_reservation_capacity_reservation_arn`, `capacity_reservation_capacity_reservation_status`, `capacity_reservation_capacity_reservation_type` |
 | `cost_category` | 0 / 1 | `cost_category` |
 | `discount` | 2 / 3 | `discount`, `discount_bundled_discount`, `discount_total_discount` |
 | `identity` | 2 / 2 | `identity_line_item_id`, `identity_time_interval` |
@@ -41,9 +41,9 @@ FOCUS columns also carry the specification's requirement level — `Mandatory`, 
 | `bill_invoicing_entity` | `string` | no | yes | The AWS entity that issues the invoice. |
 | `bill_payer_account_id` | `string` | yes | yes | The account ID of the paying account. For an organization in AWS Organizations, this is the account ID of the management account. |
 | `bill_payer_account_name` | `string` | yes | yes | The account name of the paying account. For an organization in AWS Organizations, this is the name of the management account. |
-| `capacity_reservation_capacity_reservation_arn` | `string` | yes | no | **Table configuration:** Added by: INCLUDE CAPACITY RESERVATION DATA The capacity reservation ARN represents the unique identifier of the capacity reservation |
-| `capacity_reservation_capacity_reservation_status` | `string` | yes | no | **Table configuration:** Added by: INCLUDE CAPACITY RESERVATION DATA Indicates whether the line item represents either the consumption or the cancellation (in the case of Future-dated Capacity reservation) of the capacity reservation identified in the capacity\_reservation\_capacity\_reservation\_arn column or when the capacity reservation is unused or when the capacity reservation is reserved. |
-| `capacity_reservation_capacity_reservation_type` | `string` | yes | no | **Table configuration:** Added by: INCLUDE CAPACITY RESERVATION DATA The capacity reservation type field represents the type of capacity reservation purchased. Currently, there are 2 types ODCR and EC2 Capacity Blocks for ML |
+| `capacity_reservation_capacity_reservation_arn` | `string` | yes | yes | **Table configuration:** Added by: INCLUDE CAPACITY RESERVATION DATA The capacity reservation ARN represents the unique identifier of the capacity reservation |
+| `capacity_reservation_capacity_reservation_status` | `string` | yes | yes | **Table configuration:** Added by: INCLUDE CAPACITY RESERVATION DATA Indicates whether the line item represents either the consumption or the cancellation (in the case of Future-dated Capacity reservation) of the capacity reservation identified in the capacity\_reservation\_capacity\_reservation\_arn column or when the capacity reservation is unused or when the capacity reservation is reserved. |
+| `capacity_reservation_capacity_reservation_type` | `string` | yes | yes | **Table configuration:** Added by: INCLUDE CAPACITY RESERVATION DATA The capacity reservation type field represents the type of capacity reservation purchased. Currently, there are 2 types ODCR and EC2 Capacity Blocks for ML |
 | `cost_category` | `mapmap<string, string>` | yes | no | A map column containing key-value pairs of the cost categories and their values for a given line item. These keys and values are populated based on the categorization rules you create in the cost categories feature. A cost category key only appears in the map column if it has a value that applies to the specific line item. The keys of this column can be queried as individual columns using the dot operator. For more information, see Data query. |
 | `discount` | `mapmap<string, double>` | yes | yes | **Table configuration:** Removed by: INCLUDE MANUAL DISCOUNT COMPATIBILITY A "struct" column containing key-value pairs of any specific discounts that apply to this line item. The keys correspond to a discount type and the values correspond to either the discount value or other information. The values in this column are either data type "numeric" or "string" depending on the specific key. The keys of this column can be queried as individual columns by using the dot operator. For more information, see Data query. This column is not available when "Manual discount compatibility" is enabled. When it's enabled, discounts are populated as separate line items and not in this column. |
 | `discount_bundled_discount` | `double` | yes | no | The bundled discount applied to the line item. A bundled discount is a usage-based discount that provides free or discounted usage of a service or feature based on the usage of another service or feature. As of August 2025, bundled discounts are applied using an "Owner-first approach" where discounts are first applied to the account that generates the source usage. Within the source account, discounts are applied based on the following sequence:+ Highest per-unit price + Earlier usage timestamps + Larger usage amounts when other factors are equal Any remaining discounts are distributed across other accounts in the Consolidated Billing Family (CBF) based on the following sequence:+ Highest per-unit price + Ascending order of account Id + Earlier usage timestamps + Larger usage amounts Examples of bundled discounts include:+ If you use AWS Shield Advanced, then you don't have to pay for AWS WAF separately. AWS WAF usage is bundled with AWS Shield Advanced. For more information about AWS Shield Advanced, see Amazon CloudFront pricing. + If you create a NAT gateway with AWS Network Firewall, then the standard NAT gateway processing and per-hour usage charges are waived on a one-to-one basis with the firewall's processing per GB and usage hours. For more information, see AWS Network Firewall pricing. + With Amazon Interactive Video Service (IVS) Chat, for every hour of video input sent, you get 2,700 sent messages and 270,000 delivered messages at no additional cost. For more information, see Amazon Interactive Video Service pricing. |
@@ -169,12 +169,12 @@ FOCUS columns also carry the specification's requirement level — `Mandatory`, 
 
 ## FOCUS v1.2 (AWS) — 60 columns
 
-57 in scope, 3 present but not populated. File: `schemas/focus_v1_2_columns.json`.
+59 in scope, 1 present but not populated. File: `schemas/focus_v1_2_columns.json`.
 
 | Group | In scope / total | Columns |
 |---|---|---|
 | `AWS` | 3 / 3 | `x_Discounts`, `x_Operation`, `x_ServiceCode` |
-| `Dimension` | 42 / 45 | `AvailabilityZone`, `BillingAccountId`, `BillingAccountName`, `BillingAccountType`, `BillingCurrency`, `BillingPeriodEnd`, `BillingPeriodStart`, `CapacityReservationId`, `CapacityReservationStatus`, `ChargeCategory`, `ChargeClass`, `ChargeDescription`, `ChargeFrequency`, `ChargePeriodEnd`, `ChargePeriodStart`, `CommitmentDiscountCategory`, `CommitmentDiscountId`, `CommitmentDiscountName`, `CommitmentDiscountStatus`, `CommitmentDiscountType`, `CommitmentDiscountUnit`, `ConsumedUnit`, `InvoiceId`, `InvoiceIssuerName`, `PricingCategory`, `PricingCurrency`, `PricingUnit`, `ProviderName`, `PublisherName`, `RegionId`, `RegionName`, `ResourceId`, `ResourceName`, `ResourceType`, `ServiceCategory`, `ServiceName`, `ServiceSubcategory`, `SkuId`, `SkuMeter`, `SkuPriceDetails`, `SkuPriceId`, `SubAccountId`, `SubAccountName`, `SubAccountType`, `Tags` |
+| `Dimension` | 44 / 45 | `AvailabilityZone`, `BillingAccountId`, `BillingAccountName`, `BillingAccountType`, `BillingCurrency`, `BillingPeriodEnd`, `BillingPeriodStart`, `CapacityReservationId`, `CapacityReservationStatus`, `ChargeCategory`, `ChargeClass`, `ChargeDescription`, `ChargeFrequency`, `ChargePeriodEnd`, `ChargePeriodStart`, `CommitmentDiscountCategory`, `CommitmentDiscountId`, `CommitmentDiscountName`, `CommitmentDiscountStatus`, `CommitmentDiscountType`, `CommitmentDiscountUnit`, `ConsumedUnit`, `InvoiceId`, `InvoiceIssuerName`, `PricingCategory`, `PricingCurrency`, `PricingUnit`, `ProviderName`, `PublisherName`, `RegionId`, `RegionName`, `ResourceId`, `ResourceName`, `ResourceType`, `ServiceCategory`, `ServiceName`, `ServiceSubcategory`, `SkuId`, `SkuMeter`, `SkuPriceDetails`, `SkuPriceId`, `SubAccountId`, `SubAccountName`, `SubAccountType`, `Tags` |
 | `Metric` | 12 / 12 | `BilledCost`, `CommitmentDiscountQuantity`, `ConsumedQuantity`, `ContractedCost`, `ContractedUnitPrice`, `EffectiveCost`, `ListCost`, `ListUnitPrice`, `PricingCurrencyContractedUnitPrice`, `PricingCurrencyEffectiveCost`, `PricingCurrencyListUnitPrice`, `PricingQuantity` |
 
 <details>
@@ -190,8 +190,8 @@ FOCUS columns also carry the specification's requirement level — `Mandatory`, 
 | `BillingCurrency` | `string` | no | Mandatory | yes | Represents the currency that a charge was billed in. |
 | `BillingPeriodEnd` | `timestamp_milliseconds` | no | Mandatory | yes | The exclusive end bound of a billing period. |
 | `BillingPeriodStart` | `timestamp_milliseconds` | no | Mandatory | yes | The inclusive start bound of a billing period. |
-| `CapacityReservationId` | `string` | yes | Conditional | no | The identifier assigned to a capacity reservation by the provider. |
-| `CapacityReservationStatus` | `string` | yes | Conditional | no | Indicates whether the charge represents either the consumption of a capacity reservation or when a capacity reservation is unused. |
+| `CapacityReservationId` | `string` | yes | Conditional | yes | The identifier assigned to a capacity reservation by the provider. |
+| `CapacityReservationStatus` | `string` | yes | Conditional | yes | Indicates whether the charge represents either the consumption of a capacity reservation or when a capacity reservation is unused. |
 | `ChargeCategory` | `string` | no | Mandatory | yes | Represents the highest-level classification of a charge based on the nature of how it is billed. |
 | `ChargeClass` | `string` | yes | Mandatory | no | Indicates whether the row represents a correction to a previously invoiced billing period. |
 | `ChargeDescription` | `string` | yes | Mandatory | yes | Self-contained summary of the charge's purpose and price. |
@@ -247,11 +247,11 @@ FOCUS columns also carry the specification's requirement level — `Mandatory`, 
 
 ## FOCUS v1.4 — 65 columns
 
-60 in scope, 5 present but not populated. File: `schemas/focus_v1_4_columns.json`.
+62 in scope, 3 present but not populated. File: `schemas/focus_v1_4_columns.json`.
 
 | Group | In scope / total | Columns |
 |---|---|---|
-| `Dimension` | 47 / 51 | `AllocatedMethodId`, `AllocatedResourceId`, `AllocatedResourceName`, `AllocatedTags`, `AvailabilityZone`, `BillingAccountId`, `BillingAccountName`, `BillingAccountType`, `BillingCurrency`, `BillingPeriodEnd`, `BillingPeriodStart`, `CapacityReservationId`, `CapacityReservationStatus`, `ChargeCategory`, `ChargeClass`, `ChargeDescription`, `ChargeFrequency`, `ChargePeriodEnd`, `ChargePeriodStart`, `CommitmentDiscountCategory`, `CommitmentDiscountId`, `CommitmentDiscountName`, `CommitmentDiscountStatus`, `CommitmentDiscountType`, `CommitmentDiscountUnit`, `CommitmentProgramEligibilityDetails`, `ConsumedUnit`, `HostProviderName`, `InvoiceDetailId`, `InvoiceId`, `InvoiceIssuerName`, `PricingCategory`, `PricingCurrency`, `PricingUnit`, `RegionId`, `RegionName`, `ResourceId`, `ResourceName`, `ResourceType`, `ServiceCategory`, `ServiceName`, `ServiceProviderName`, `ServiceSubcategory`, `SkuId`, `SkuMeter`, `SkuPriceDetails`, `SkuPriceId`, `SubAccountId`, `SubAccountName`, `SubAccountType`, `Tags` |
+| `Dimension` | 49 / 51 | `AllocatedMethodId`, `AllocatedResourceId`, `AllocatedResourceName`, `AllocatedTags`, `AvailabilityZone`, `BillingAccountId`, `BillingAccountName`, `BillingAccountType`, `BillingCurrency`, `BillingPeriodEnd`, `BillingPeriodStart`, `CapacityReservationId`, `CapacityReservationStatus`, `ChargeCategory`, `ChargeClass`, `ChargeDescription`, `ChargeFrequency`, `ChargePeriodEnd`, `ChargePeriodStart`, `CommitmentDiscountCategory`, `CommitmentDiscountId`, `CommitmentDiscountName`, `CommitmentDiscountStatus`, `CommitmentDiscountType`, `CommitmentDiscountUnit`, `CommitmentProgramEligibilityDetails`, `ConsumedUnit`, `HostProviderName`, `InvoiceDetailId`, `InvoiceId`, `InvoiceIssuerName`, `PricingCategory`, `PricingCurrency`, `PricingUnit`, `RegionId`, `RegionName`, `ResourceId`, `ResourceName`, `ResourceType`, `ServiceCategory`, `ServiceName`, `ServiceProviderName`, `ServiceSubcategory`, `SkuId`, `SkuMeter`, `SkuPriceDetails`, `SkuPriceId`, `SubAccountId`, `SubAccountName`, `SubAccountType`, `Tags` |
 | `Dimension / Metric` | 1 / 2 | `AllocatedMethodDetails`, `ContractApplied` |
 | `Metric` | 12 / 12 | `BilledCost`, `CommitmentDiscountQuantity`, `ConsumedQuantity`, `ContractedCost`, `ContractedUnitPrice`, `EffectiveCost`, `ListCost`, `ListUnitPrice`, `PricingCurrencyContractedUnitPrice`, `PricingCurrencyEffectiveCost`, `PricingCurrencyListUnitPrice`, `PricingQuantity` |
 
@@ -273,8 +273,8 @@ FOCUS columns also carry the specification's requirement level — `Mandatory`, 
 | `BillingCurrency` | `String` | no | Mandatory | yes | Represents the currency that a charge was billed in. |
 | `BillingPeriodEnd` | `Date/Time` | no | Mandatory | yes | The exclusive end bound of a billing period. |
 | `BillingPeriodStart` | `Date/Time` | no | Mandatory | yes | The inclusive start bound of a billing period. |
-| `CapacityReservationId` | `String` | yes | Conditional | no | The identifier assigned to a capacity reservation by the service provider. |
-| `CapacityReservationStatus` | `String` | yes | Conditional | no | Indicates whether the charge represents either the consumption of a capacity reservation or when a capacity reservation is unused. |
+| `CapacityReservationId` | `String` | yes | Conditional | yes | The identifier assigned to a capacity reservation by the service provider. |
+| `CapacityReservationStatus` | `String` | yes | Conditional | yes | Indicates whether the charge represents either the consumption of a capacity reservation or when a capacity reservation is unused. |
 | `ChargeCategory` | `String` | no | Mandatory | yes | Represents the highest-level classification of a charge based on the nature of how it is billed. |
 | `ChargeClass` | `String` | yes | Mandatory | no | Indicates whether a charge represents a correction to a previously closed billing period. |
 | `ChargeDescription` | `String` | yes | Mandatory | yes | Self-contained summary of the charge's purpose and price. |
@@ -330,11 +330,11 @@ FOCUS columns also carry the specification's requirement level — `Mandatory`, 
 
 ## FOCUS v1.5 — 69 columns
 
-61 in scope, 8 present but not populated. File: `schemas/focus_v1_5_columns.json`.
+63 in scope, 6 present but not populated. File: `schemas/focus_v1_5_columns.json`.
 
 | Group | In scope / total | Columns |
 |---|---|---|
-| `Dimension` | 48 / 55 | `AllocatedMethodId`, `AllocatedResourceId`, `AllocatedResourceName`, `AllocatedServiceName`, `AllocatedTags`, `AvailabilityZone`, `BillingAccountId`, `BillingAccountName`, `BillingAccountType`, `BillingCurrency`, `BillingPeriodEnd`, `BillingPeriodStart`, `CapacityReservationId`, `CapacityReservationStatus`, `ChargeCategory`, `ChargeClass`, `ChargeDescription`, `ChargeFrequency`, `ChargePeriodEnd`, `ChargePeriodStart`, `CommitmentDiscountCategory`, `CommitmentDiscountId`, `CommitmentDiscountName`, `CommitmentDiscountStatus`, `CommitmentDiscountType`, `CommitmentDiscountUnit`, `CommitmentProgramEligibilityDetails`, `ConsumedUnit`, `CredentialId`, `HostProviderName`, `InvoiceDetailId`, `InvoiceId`, `InvoiceIssuerName`, `PricingCategory`, `PricingCurrency`, `PricingUnit`, `PrincipalId`, `RegionId`, `RegionName`, `RequesterDetails`, `ResourceId`, `ResourceName`, `ResourceType`, `ServiceCategory`, `ServiceName`, `ServiceProviderName`, `ServiceSubcategory`, `SkuId`, `SkuMeter`, `SkuPriceDetails`, `SkuPriceId`, `SubAccountId`, `SubAccountName`, `SubAccountType`, `Tags` |
+| `Dimension` | 50 / 55 | `AllocatedMethodId`, `AllocatedResourceId`, `AllocatedResourceName`, `AllocatedServiceName`, `AllocatedTags`, `AvailabilityZone`, `BillingAccountId`, `BillingAccountName`, `BillingAccountType`, `BillingCurrency`, `BillingPeriodEnd`, `BillingPeriodStart`, `CapacityReservationId`, `CapacityReservationStatus`, `ChargeCategory`, `ChargeClass`, `ChargeDescription`, `ChargeFrequency`, `ChargePeriodEnd`, `ChargePeriodStart`, `CommitmentDiscountCategory`, `CommitmentDiscountId`, `CommitmentDiscountName`, `CommitmentDiscountStatus`, `CommitmentDiscountType`, `CommitmentDiscountUnit`, `CommitmentProgramEligibilityDetails`, `ConsumedUnit`, `CredentialId`, `HostProviderName`, `InvoiceDetailId`, `InvoiceId`, `InvoiceIssuerName`, `PricingCategory`, `PricingCurrency`, `PricingUnit`, `PrincipalId`, `RegionId`, `RegionName`, `RequesterDetails`, `ResourceId`, `ResourceName`, `ResourceType`, `ServiceCategory`, `ServiceName`, `ServiceProviderName`, `ServiceSubcategory`, `SkuId`, `SkuMeter`, `SkuPriceDetails`, `SkuPriceId`, `SubAccountId`, `SubAccountName`, `SubAccountType`, `Tags` |
 | `Dimension / Metric` | 1 / 2 | `AllocatedMethodDetails`, `ContractApplied` |
 | `Metric` | 12 / 12 | `BilledCost`, `CommitmentDiscountQuantity`, `ConsumedQuantity`, `ContractedCost`, `ContractedUnitPrice`, `EffectiveCost`, `ListCost`, `ListUnitPrice`, `PricingCurrencyContractedUnitPrice`, `PricingCurrencyEffectiveCost`, `PricingCurrencyListUnitPrice`, `PricingQuantity` |
 
@@ -357,8 +357,8 @@ FOCUS columns also carry the specification's requirement level — `Mandatory`, 
 | `BillingCurrency` | `String` | no | Mandatory | yes | Represents the currency that a charge was billed in. |
 | `BillingPeriodEnd` | `Date/Time` | no | Mandatory | yes | The exclusive end bound of a billing period. |
 | `BillingPeriodStart` | `Date/Time` | no | Mandatory | yes | The inclusive start bound of a billing period. |
-| `CapacityReservationId` | `String` | yes | Conditional | no | The identifier assigned to a capacity reservation by the service provider. |
-| `CapacityReservationStatus` | `String` | yes | Conditional | no | Indicates whether the charge represents either the consumption of a capacity reservation or when a capacity reservation is unused. |
+| `CapacityReservationId` | `String` | yes | Conditional | yes | The identifier assigned to a capacity reservation by the service provider. |
+| `CapacityReservationStatus` | `String` | yes | Conditional | yes | Indicates whether the charge represents either the consumption of a capacity reservation or when a capacity reservation is unused. |
 | `ChargeCategory` | `String` | no | Mandatory | yes | Represents the highest-level classification of a charge based on the nature of how it is billed. |
 | `ChargeClass` | `String` | yes | Mandatory | no | Indicates whether a charge represents a correction to a previously closed billing period. |
 | `ChargeDescription` | `String` | yes | Mandatory | yes | Self-contained summary of the charge's purpose and price. |

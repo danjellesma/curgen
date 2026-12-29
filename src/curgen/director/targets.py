@@ -17,6 +17,7 @@ from __future__ import annotations
 from curgen.models import (
     APIGatewayResource,
     BedrockResource,
+    CapacityReservationResource,
     CloudFrontDistributionResource,
     CloudWatchLogsResource,
     DynamoDBResource,
@@ -51,6 +52,9 @@ ACTION_TARGET_TYPES: dict[str, type[Resource] | None] = {
     "stop_instances": EC2Resource,
     "start_instances": EC2Resource,
     "modify_instance_type": EC2Resource,
+    # EC2 capacity reservations
+    "modify_capacity_reservations": CapacityReservationResource,
+    "cancel_capacity_reservations": CapacityReservationResource,
     # ELB
     "delete_load_balancers": ELBResource,
     "update_load_balancers": ELBResource,

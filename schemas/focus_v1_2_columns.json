@@ -75,7 +75,7 @@
     "column_name": "CapacityReservationId",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "level": "Conditional",
     "group": "Dimension",
     "description": "The identifier assigned to a capacity reservation by the provider."
@@ -84,7 +84,7 @@
     "column_name": "CapacityReservationStatus",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "level": "Conditional",
     "group": "Dimension",
     "description": "Indicates whether the charge represents either the consumption of a capacity reservation or when a capacity reservation is unused."

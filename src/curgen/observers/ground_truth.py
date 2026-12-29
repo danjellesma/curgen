@@ -96,6 +96,7 @@ from curgen.marketplace import (
 from curgen.models import (
     APIGatewayResource,
     BedrockResource,
+    CapacityReservationResource,
     CloudFrontDistributionResource,
     CloudWatchLogsResource,
     DataTransferResource,
@@ -124,7 +125,11 @@ from curgen.models import (
 from curgen.observers.base import DemandChangeDetail, Observer
 from curgen.pricing import LineItem, PricingLoader, sum_line_items
 from curgen.scenario import SimulationConfig
-from curgen.service_names import product_code_for_resource_type, service_for_resource_type
+from curgen.service_names import (
+    pricing_service_for_resource_type,
+    product_code_for_resource_type,
+    service_for_resource_type,
+)
 from curgen.support import (
     SupportCharge,
     SupportPolicy,
@@ -671,6 +676,16 @@ class GroundTruthObserver(Observer):
                     instance_type=resource.instance_type,
                     operating_system=resource.operating_system,
                     tenancy=resource.tenancy,
+                )
+            )
+        if isinstance(resource, CapacityReservationResource):
+            return sum_line_items(
+                self.pricing_loader.price_capacity_reservation(
+                    region=resource.region,
+                    instance_type=resource.instance_type,
+                    operating_system=resource.operating_system,
+                    instance_count=resource.instance_count,
+                    used_count=resource.used_count,
                 )
             )
         if isinstance(resource, ELBResource):
@@ -1374,7 +1389,8 @@ class GroundTruthObserver(Observer):
             )
             # EC2 billing keys carry the platform at slots 4 and 5 (WP-16); every
             # other service keeps the neutral defaults the allocator ignores.
-            is_ec2 = interval.resource_type == "ec2"
+            service = pricing_service_for_resource_type(interval.resource_type)
+            is_ec2 = service == "ec2"
             operating_system = str(interval.key[4]) if is_ec2 and len(interval.key) > 4 else "Linux"
             tenancy = str(interval.key[5]) if is_ec2 and len(interval.key) > 5 else "Shared"
             engine, multi_az = ri_scope_attributes(interval)
@@ -1387,7 +1403,7 @@ class GroundTruthObserver(Observer):
                         account_id=interval.account_id,
                         region=region,
                         availability_zone=availability_zone,
-                        service=interval.resource_type,
+                        service=service,
                         product_code=meta.product_code,
                         usage_type=item.usage_type,
                         operation=item.operation,
@@ -1395,7 +1411,7 @@ class GroundTruthObserver(Observer):
                         od_rate=Decimal(str(item.rate)),
                         pricing_unit=item.unit,
                         instance_type=instance_type_from_usage_type(
-                            interval.resource_type, item.usage_type, meta.instance_type
+                            service, item.usage_type, meta.instance_type
                         ),
                         operating_system=operating_system,
                         tenancy=tenancy,
@@ -1709,6 +1725,28 @@ class GroundTruthObserver(Observer):
             cause="spot_price",
         )
 
+    def on_capacity_reservation_change(
+        self, resource: Resource, timestamp: datetime, trigger: Resource
+    ) -> None:
+        """Record reserved capacity gained or given up, with cause ``capacity_reservation``.
+
+        The cost of unused capacity falls by what the instance filling it costs, so an
+        anomaly that started the instance is credited with both.
+
+        Args:
+            resource: The reservation or instance that changed.
+            timestamp: The simulation time of the change.
+            trigger: The instance or reservation whose change caused it.
+        """
+        self._record_state_change(
+            resource,
+            resource.state,
+            resource.state,
+            timestamp,
+            cause="capacity_reservation",
+            origin_id=trigger.id,
+        )
+
     def on_demand_change(
         self,
         resource: Resource,
@@ -1901,6 +1939,7 @@ class GroundTruthObserver(Observer):
         cause: str,
         demand: Mapping[str, object] | None = None,
         known_cost_now: float | None = None,
+        origin_id: str | None = None,
     ) -> None:
         """Write one ``state_change`` record for ``resource``.
 
@@ -1919,11 +1958,15 @@ class GroundTruthObserver(Observer):
                 transition, ``"stochastic_event"`` for stochastic churn,
                 ``"automatic_restart"`` for an RDS seven-day automatic restart, ``"demand"``
                 for a demand-driven re-pricing, ``"spot_price"`` for a daily Spot re-pricing,
-                ``"usage_tier"`` when the month's usage reaches another volume tier.
+                ``"usage_tier"`` when the month's usage reaches another volume tier,
+                ``"capacity_reservation"`` when an instance enters or leaves an EC2
+                capacity reservation.
             demand: The ``demand`` object for a demand re-pricing, or ``None`` for other
                 causes.
             known_cost_now: The resource's already-computed hourly billed cost, when the
                 caller has priced it; see :meth:`_billed_cost_delta`.
+            origin_id: The resource whose change caused this one, when an anomaly behind
+                that change also owns this record's cost. ``None`` for ``resource``.
         """
         self._ensure_file_for_date(timestamp)
 
@@ -1931,10 +1974,12 @@ class GroundTruthObserver(Observer):
         cost_delta = self._billed_cost_delta(resource, known_cost_now=known_cost_now)
         self._settlement_costs[resource.id] = self._settlement_cost(resource)
         old_state = self._last_recorded_state.get(resource.id, old_state)
-        if cause in ("demand", "spot_price", "usage_tier"):
+        if cause in ("demand", "spot_price", "usage_tier", "capacity_reservation"):
             new_state = old_state
-        else:
-            self._track_anomaly_state_change(resource, timestamp, cost_delta, settled_before)
+        if cause not in ("demand", "spot_price", "usage_tier"):
+            self._track_anomaly_state_change(
+                resource, timestamp, cost_delta, settled_before, origin_id=origin_id
+            )
         self._last_recorded_state[resource.id] = new_state
 
         record: dict[str, object] = {
@@ -1955,6 +2000,13 @@ class GroundTruthObserver(Observer):
                 record["purchase_option"] = "spot"
                 if resource.interrupted:
                     record["interrupted"] = True
+            if resource.capacity_reservation_arn is not None:
+                record["capacity_reservation_arn"] = resource.capacity_reservation_arn
+
+        if isinstance(resource, CapacityReservationResource):
+            record["instance_type"] = resource.instance_type
+            record["instance_count"] = resource.instance_count
+            record["used_count"] = resource.used_count
 
         # Add lb_type for ELB resources
         if isinstance(resource, ELBResource):
@@ -2367,11 +2419,12 @@ class GroundTruthObserver(Observer):
         timestamp: datetime,
         cost_delta: float,
         settled_before: float,
+        origin_id: str | None = None,
     ) -> None:
         """Attribute a non-demand state change and refresh settlement tracking."""
         if self._resource_origin is None:
             return
-        origin = self._resource_origin.get(resource.id)
+        origin = self._resource_origin.get(origin_id or resource.id)
         if origin is not None:
             observation = self._observation_for(origin)
             observation.resource_ids.add(resource.id)

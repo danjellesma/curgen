@@ -67,7 +67,7 @@
     "column_name": "capacity_reservation_capacity_reservation_arn",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "capacity_reservation",
     "description": "**Table configuration:** Added by: INCLUDE CAPACITY RESERVATION DATA The capacity reservation ARN represents the unique identifier of the capacity reservation"
   },
@@ -75,7 +75,7 @@
     "column_name": "capacity_reservation_capacity_reservation_status",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "capacity_reservation",
     "description": "**Table configuration:** Added by: INCLUDE CAPACITY RESERVATION DATA Indicates whether the line item represents either the consumption or the cancellation (in the case of Future-dated Capacity reservation) of the capacity reservation identified in the capacity\\_reservation\\_capacity\\_reservation\\_arn column or when the capacity reservation is unused or when the capacity reservation is reserved."
   },
@@ -83,7 +83,7 @@
     "column_name": "capacity_reservation_capacity_reservation_type",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "capacity_reservation",
     "description": "**Table configuration:** Added by: INCLUDE CAPACITY RESERVATION DATA The capacity reservation type field represents the type of capacity reservation purchased. Currently, there are 2 types ODCR and EC2 Capacity Blocks for ML"
   },

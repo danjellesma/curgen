@@ -144,6 +144,7 @@ class TestAvailabilityZone:
             frozenset(
                 {
                     "ec2",
+                    "capacity_reservation",
                     "ebs",
                     "rds",
                     "elasticache",

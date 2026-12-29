@@ -222,6 +222,10 @@ class DirectorCoreMixin:
         # order. Populated once at baseline initialization.
         self.commitment_ledger: CommitmentLedger = CommitmentLedger()
 
+        # Active capacity reservation IDs in creation order, by the attributes an
+        # instance must match (see curgen.director.services.capacity_reservations).
+        self._capacity_pools: dict[tuple[str, str, str | None, str, str], list[str]] = {}
+
         # Suppress observer notifications during baseline initialization
         self._suppress_notifications: bool = False
 
@@ -360,11 +364,25 @@ class DirectorCoreMixin:
             self._resource_origin[resource.id] = self._active_event_origin
         if self._active_change_cause is not None:
             self.world.set_change_cause(resource.id, self._active_change_cause)
+        capacity_changes: list[Resource] = []
+        if self._capacity_pools and isinstance(resource, EC2Resource):
+            capacity_changes = self._settle_instance_capacity(resource)
         self._record_billing_change(resource, timestamp)
         if self._suppress_notifications:
             return
         for observer in self.observers:
             observer.on_state_change(resource, old_state, new_state, timestamp)
+        if capacity_changes:
+            self._notify_capacity_changes(capacity_changes, resource, timestamp)
+
+    def _settle_instance_capacity(self, instance: EC2Resource) -> list[Resource]:  # noqa: ARG002
+        """Match an instance to a capacity reservation; the service mixin overrides this."""
+        return []
+
+    def _notify_capacity_changes(  # noqa: B027
+        self, changed: Sequence[Resource], trigger: Resource, timestamp: datetime
+    ) -> None:
+        """Announce capacity reservation matches; the service mixin overrides this."""
 
     def _notify_hour_boundary(self, hour: int, timestamp: datetime) -> None:
         """Notify all observers of an hour boundary, in registration order.
@@ -810,6 +828,9 @@ class DirectorCoreMixin:
 from curgen.director.demand import DemandDirectorMixin  # noqa: E402
 from curgen.director.services.api_gateway import APIGatewayDirectorMixin  # noqa: E402
 from curgen.director.services.bedrock import BedrockDirectorMixin  # noqa: E402
+from curgen.director.services.capacity_reservations import (  # noqa: E402
+    CapacityReservationDirectorMixin,
+)
 from curgen.director.services.cloudfront import CloudFrontDirectorMixin  # noqa: E402
 from curgen.director.services.cloudwatch_logs import CloudWatchLogsDirectorMixin  # noqa: E402
 from curgen.director.services.commitments import CommitmentDirectorMixin  # noqa: E402
@@ -835,6 +856,7 @@ from curgen.director.services.sqs import SQSDirectorMixin  # noqa: E402
 
 class FluxDirector(
     EC2DirectorMixin,
+    CapacityReservationDirectorMixin,
     ELBDirectorMixin,
     LambdaDirectorMixin,
     EBSDirectorMixin,
@@ -1126,6 +1148,34 @@ class FluxDirector(
                 selected = self._select_for_event(event, count)
                 for resource in selected:
                     applied = self.modify_instance_type(resource.id, new_instance_type)
+                    self._record_refusal(event, resource, applied)
+
+            # EC2 On-Demand Capacity Reservation actions
+            elif event.action == "create_capacity_reservations":
+                for _ in range(event.count or 1):
+                    self.create_capacity_reservation(
+                        # Validated at load: the type is required and tenancy is Shared.
+                        instance_type=event.instance_type or "",
+                        account_id=account_id,
+                        region=region,
+                        instance_count=event.instance_count or 1,
+                        operating_system=event.operating_system or "Linux",
+                        tenancy=event.tenancy or "Shared",
+                        tags=event.tags or {},
+                    )
+
+            elif event.action == "modify_capacity_reservations":
+                selected = self._select_for_event(event, event.count or 1)
+                for resource in selected:
+                    applied = self.modify_capacity_reservation(
+                        resource.id, instance_count=event.instance_count
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "cancel_capacity_reservations":
+                selected = self._select_for_event(event, self._resolve_terminate_count(event))
+                for resource in selected:
+                    applied = self.cancel_capacity_reservation(resource.id)
                     self._record_refusal(event, resource, applied)
 
             elif event.action == "create_load_balancers":
@@ -2774,6 +2824,7 @@ class FluxDirector(
                             waste_config, account, region, created_at
                         )
 
+            self.settle_baseline_capacity()
             self._initialize_baseline_commitments()
 
         finally:
@@ -2836,6 +2887,20 @@ class FluxDirector(
                     ResourceState.STOPPED if config.state == "stopped" else ResourceState.RUNNING
                 )
                 self.world.update_resource_state(resource_id, target_state, created_at)
+
+        elif service == "capacity_reservation":
+            resource_id = self.create_capacity_reservation(
+                instance_type=config.instance_type or "",
+                account_id=account.id,
+                region=region,
+                instance_count=config.instance_count or 1,
+                operating_system=config.operating_system or "Linux",
+                tenancy=config.tenancy or "Shared",
+                tags=tags,
+            )
+            reservation = self.world.get_resource(resource_id)
+            if reservation is not None:
+                reservation.created_at = created_at
 
         elif service == "ebs":
             vol_type: EBSVolumeType = config.volume_type or "gp3"  # type: ignore[assignment]

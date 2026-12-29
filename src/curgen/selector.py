@@ -10,6 +10,7 @@ import difflib
 from curgen.models import (
     APIGatewayResource,
     BedrockResource,
+    CapacityReservationResource,
     CloudFrontDistributionResource,
     CloudWatchLogsResource,
     DynamoDBResource,
@@ -47,6 +48,7 @@ VALID_SELECTOR_KEYS: frozenset[str] = frozenset(
         "instance_type",
         "operating_system",
         "tenancy",
+        "capacity_reservation_id",
         "purchase_option",
         "state",
         "resource_type",
@@ -239,18 +241,23 @@ def _matches_selector(resource: Resource, selector_key: str, selector_value: str
             `VALID_SELECTOR_KEYS`) and is not a "tag:" selector.
     """
     if selector_key == "instance_type":
-        if isinstance(resource, EC2Resource):
+        if isinstance(resource, (EC2Resource, CapacityReservationResource)):
             return resource.instance_type == selector_value
         return False
 
     if selector_key == "operating_system":
-        if isinstance(resource, EC2Resource):
+        if isinstance(resource, (EC2Resource, CapacityReservationResource)):
             return resource.operating_system == selector_value
         return False
 
     if selector_key == "tenancy":
         if isinstance(resource, EC2Resource):
             return resource.tenancy == selector_value
+        return False
+
+    if selector_key == "capacity_reservation_id":
+        if isinstance(resource, CapacityReservationResource):
+            return resource.capacity_reservation_id == selector_value
         return False
 
     if selector_key == "purchase_option":

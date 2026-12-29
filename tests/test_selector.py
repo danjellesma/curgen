@@ -17,6 +17,7 @@ from curgen.models import (
     APIGatewayState,
     BedrockResource,
     BedrockState,
+    CapacityReservationResource,
     CloudFrontDistributionResource,
     CloudFrontState,
     CloudWatchLogsResource,
@@ -74,6 +75,7 @@ _NON_STRING_FIELDS: dict[str, Any] = {
     "size_gb": 100,
     "ebs_state": EBSState.AVAILABLE,
     "memory_mb": 128,
+    "instance_count": 1,
 }
 
 
@@ -123,6 +125,9 @@ def _case(key: str, cls: type[Resource], a: Any, b: Any, field: str | None = Non
 _case("instance_type", EC2Resource, "t3.micro", "t3.micro.x")
 _case("operating_system", EC2Resource, "Linux", "Windows")
 _case("tenancy", EC2Resource, "Shared", "Dedicated")
+_case("instance_type", CapacityReservationResource, "t3.micro", "t3.micro.x")
+_case("operating_system", CapacityReservationResource, "Linux", "Windows")
+_case("capacity_reservation_id", CapacityReservationResource, "cr-1", "cr-2")
 _case("purchase_option", EC2Resource, "on-demand", "spot")
 _case("state", EC2Resource, ResourceState.RUNNING, ResourceState.STOPPED)
 _case("state", ELBResource, ResourceState.ACTIVE, ResourceState.PROVISIONING)
@@ -257,7 +262,7 @@ def test_every_selector_key_has_a_case() -> None:
 def test_key_selects_only_its_own_value_and_type(
     key: str, cls: type[Resource], field: str, first: _Side, second: _Side
 ) -> None:
-    other_type = EBSResource if cls is EC2Resource else EC2Resource
+    other_type = EBSResource if cls in (EC2Resource, CapacityReservationResource) else EC2Resource
     world = world_of(
         make(cls, "first", **{field: first[0]}),
         make(cls, "second", **{field: second[0]}),

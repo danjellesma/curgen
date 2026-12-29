@@ -248,3 +248,23 @@ class Observer(ABC):
         and perform final cleanup.
         """
         ...
+
+    def on_capacity_reservation_change(  # noqa: B027 - optional hook, no-op by default
+        self,
+        resource: Resource,
+        timestamp: datetime,
+        trigger: Resource,
+    ) -> None:
+        """Handle a change in reserved EC2 capacity caused by another resource.
+
+        Called after ``trigger``'s own notification: a reservation when an instance
+        starts or stops filling it, and an instance that was moved in or out of a
+        reservation by someone else's change. The resource's state is unchanged. CUR 2.0
+        and FOCUS render from the interval ledger, which is already split.
+
+        Args:
+            resource: The reservation or instance that changed.
+            timestamp: The simulation time of the change.
+            trigger: The instance or reservation whose change caused it.
+        """
+        ...

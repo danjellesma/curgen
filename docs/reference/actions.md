@@ -2,7 +2,7 @@
 
 # Scripted Event Actions
 
-Every action a `scripted_events` entry may use — **82 in total** across 21 services.
+Every action a `scripted_events` entry may use — **85 in total** across 21 services.
 
 Generated from `curgen.scenario.VALID_ACTIONS`, the same vocabulary the scenario loader validates against, so an action listed here cannot be rejected as invalid. Descriptions come from the docstring of the director method that implements the action. Every action here is asserted to have a dispatch branch in `FluxDirector._execute_scripted_event` by `tests/test_scenario_action_coverage.py`.
 
@@ -33,6 +33,14 @@ Which resources an action applies to is chosen by its `selector`; see [selectors
 | `create_bedrock_endpoints` | creates | Create a new Bedrock model endpoint / application. |
 | `delete_bedrock_endpoints` | Bedrock | Delete an Amazon Bedrock model endpoint. |
 | `update_bedrock_endpoints` | Bedrock | Update a Bedrock endpoint's model or token throughput. |
+
+## capacity_reservations
+
+| Action | Targets | Description |
+|---|---|---|
+| `cancel_capacity_reservations` | Capacity Reservation | Cancel an active reservation. Its instances keep running at the On-Demand rate. |
+| `create_capacity_reservations` | creates | Create an open capacity reservation, active and billed at once. |
+| `modify_capacity_reservations` | Capacity Reservation | Change how many instances an active reservation holds. |
 
 ## CloudFront
 

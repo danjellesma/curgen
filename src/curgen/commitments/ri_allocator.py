@@ -67,7 +67,7 @@ from curgen.commitments.records import (
     HourlyUsageRow,
     RIHourTally,
 )
-from curgen.usage_types import RDS_INSTANCE_USAGE_PREFIXES
+from curgen.usage_types import RDS_INSTANCE_USAGE_PREFIXES, UNUSED_RESERVATION_USAGE
 
 __all__ = [
     "PeriodRIAccumulator",
@@ -269,7 +269,11 @@ def _ec2_ri_covers_row(
     """
     if row.product_code != "AmazonEC2":
         return False
-    if _EC2_BOX_USAGE_PREFIX not in row.usage_type:
+    # A regional RI also covers capacity reserved and not used. A zonal one does not: it
+    # already reserves capacity of its own.
+    if _EC2_BOX_USAGE_PREFIX not in row.usage_type and (
+        UNUSED_RESERVATION_USAGE not in row.usage_type or ri.scope is RIScope.AVAILABILITY_ZONE
+    ):
         return False
     if row.is_spot or row.quantity <= _ZERO:
         return False
@@ -468,8 +472,10 @@ def _candidate_key(
     ri: ReservedInstanceCommitment,
     row: HourlyUsageRow,
     payer_account_ids: Mapping[str, str],
-) -> tuple[int, str, str, str, str, int]:
+) -> tuple[int, bool, str, str, str, str, int]:
     """Return the deterministic candidate order key for one usage row.
+
+    Within an account tier, running usage comes before unused reserved capacity.
 
     Args:
         ri: The Reserved Instance that would cover the row.
@@ -477,11 +483,12 @@ def _candidate_key(
         payer_account_ids: Map from account id to payer account id.
 
     Returns:
-        ``(account tier, account_id, resource_id, usage_type, operation,
-        interval_idx)``.
+        ``(account tier, unused capacity, account_id, resource_id, usage_type,
+        operation, interval_idx)``.
     """
     return (
         _account_tier(ri, row.account_id, payer_account_ids),
+        UNUSED_RESERVATION_USAGE in row.usage_type,
         row.account_id,
         row.resource_id,
         row.usage_type,

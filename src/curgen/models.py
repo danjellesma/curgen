@@ -202,6 +202,10 @@ class EC2Resource(Resource):
             "None for on-demand instances."
         ),
     )
+    capacity_reservation_arn: str | None = Field(
+        default=None,
+        description="ARN of the On-Demand Capacity Reservation the instance runs in",
+    )
     spot_price_day: str | None = Field(
         default=None,
         description="UTC date (YYYY-MM-DD) spot_price_multiplier was computed for",
@@ -215,6 +219,38 @@ class EC2Resource(Resource):
         default_factory=list,
         description="History of state transitions",
     )
+
+
+class CapacityReservationResource(Resource):
+    """An EC2 On-Demand Capacity Reservation.
+
+    It holds ``instance_count`` instances of one type and platform in one Availability
+    Zone from creation to cancellation. AWS bills each reserved instance-hour once: as
+    ``BoxUsage`` on the instance that fills it, or as ``UnusedBox`` on the reservation
+    at the same On-Demand rate.
+
+    Only open reservations with Shared tenancy are modelled: a matching running
+    On-Demand instance of the same account fills one without asking for it.
+
+    Attributes:
+        capacity_reservation_id: The reservation's ID (``cr-`` and 17 hex digits).
+        instance_type: The instance type reserved.
+        operating_system: The platform reserved.
+        tenancy: Always ``Shared``.
+        instance_count: How many instances the reservation holds.
+        used_count: How many of them running instances fill now.
+    """
+
+    resource_type: str = Field(
+        default="capacity_reservation",
+        description="Always 'capacity_reservation' for EC2 capacity reservations",
+    )
+    capacity_reservation_id: str = Field(..., description="Capacity reservation ID")
+    instance_type: str = Field(..., description="Reserved EC2 instance type")
+    operating_system: str = Field(default="Linux", description="Reserved platform")
+    tenancy: str = Field(default="Shared", description="Reserved tenancy (always Shared)")
+    instance_count: int = Field(..., ge=1, description="Instances the reservation holds")
+    used_count: int = Field(default=0, ge=0, description="Reserved instances in use")
 
 
 class DynamoDBStateTransition(BaseModel):

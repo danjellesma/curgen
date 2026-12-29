@@ -3,8 +3,9 @@
 Checks the allowed-value enums, the cross-column rules and that exactly the
 columns the pinned schema marks ``in_scope`` carry values. Two shipped scenarios
 cover multi-service rows and payer/member naming; an inline one adds Reserved
-Instances and Savings Plans, whose columns are null without commitments, and
-another adds container hosts with split cost allocation on.
+Instances and Savings Plans, whose columns are null without commitments,
+another adds container hosts with split cost allocation on, and another holds a
+partly used On-Demand Capacity Reservation.
 """
 
 from __future__ import annotations
@@ -157,6 +158,31 @@ discount:
   percent: 10
 """
 
+#: One instance running in a reservation for two, for the capacity reservation
+#: columns and their ``Used`` and ``Unused`` rows.
+CAPACITY_RESERVATION_SCENARIO_YAML = """\
+scenario_name: focus-capacity-reservation-coverage
+company: Test Corp
+seed: 42
+simulation:
+  start_date: 2024-01-01T00:00:00
+  duration_hours: 8
+  accounts:
+    - id: "123456789012"
+      name: Production
+      regions: [us-east-1]
+baseline:
+  resources:
+    - service: ec2
+      count: 1
+      instance_type: m5.large
+      availability_zone: us-east-1a
+    - service: capacity_reservation
+      instance_type: m5.large
+      instance_count: 2
+      availability_zone: us-east-1a
+"""
+
 
 @pytest.fixture(scope="module")
 def datasets(tmp_path_factory: pytest.TempPathFactory) -> dict[str, FocusDataset]:
@@ -168,11 +194,14 @@ def datasets(tmp_path_factory: pytest.TempPathFactory) -> dict[str, FocusDataset
     split_cost.write_text(SPLIT_COST_SCENARIO_YAML, encoding="utf-8")
     support = base / "support.yaml"
     support.write_text(SUPPORT_SCENARIO_YAML, encoding="utf-8")
+    capacity_reservation = base / "capacity_reservation.yaml"
+    capacity_reservation.write_text(CAPACITY_RESERVATION_SCENARIO_YAML, encoding="utf-8")
     scenarios = {
         **SCENARIOS,
         "commitments": commitments,
         "split_cost": split_cost,
         "support": support,
+        "capacity_reservation": capacity_reservation,
     }
     return {
         name: read_focus_dataset(run_focus_scenario(path, base / name))
@@ -180,7 +209,7 @@ def datasets(tmp_path_factory: pytest.TempPathFactory) -> dict[str, FocusDataset
     }
 
 
-@pytest.fixture(params=[*SCENARIOS, "commitments", "split_cost", "support"])
+@pytest.fixture(params=[*SCENARIOS, "commitments", "split_cost", "support", "capacity_reservation"])
 def rows(request: pytest.FixtureRequest, datasets: dict[str, FocusDataset]) -> list[dict[str, Any]]:
     """Rows from one scenario, parametrised over the matrix."""
     return datasets[request.param].rows

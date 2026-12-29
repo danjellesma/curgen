@@ -39,7 +39,12 @@ from typing import TYPE_CHECKING
 from curgen.commitments.models import DYNAMODB_CAPACITY_UNITS, ReservedInstanceCommitment
 from curgen.commitments.records import HourlyUsageRow
 from curgen.expansion import get_interval_cur_metadata, get_interval_line_items
-from curgen.usage_types import RDS_INSTANCE_USAGE_PREFIXES
+from curgen.service_names import pricing_service_for_resource_type
+from curgen.usage_types import (
+    RDS_INSTANCE_USAGE_PREFIXES,
+    RESERVATION_USAGE,
+    UNUSED_RESERVATION_USAGE,
+)
 from curgen.zones import resolve_availability_zone
 
 if TYPE_CHECKING:
@@ -77,7 +82,7 @@ ZONAL_PRODUCT_CODES: frozenset[str] = frozenset(
 #: CUR usage-type prefixes each RI service encodes its instance type in.
 #: Most services have one spelling; RDS has a single-AZ and a Multi-AZ prefix.
 _RI_USAGE_TYPE_PREFIXES: dict[str, tuple[str, ...]] = {
-    "ec2": ("BoxUsage:",),
+    "ec2": ("BoxUsage:", UNUSED_RESERVATION_USAGE, RESERVATION_USAGE),
     "rds": RDS_INSTANCE_USAGE_PREFIXES,
     "elasticache": ("NodeUsage:",),
     "opensearch": ("ESInstance:",),
@@ -292,13 +297,12 @@ def _row_from_meta(
     region = interval.region
     # EC2 billing keys carry the platform at slots 4 and 5 (WP-16); shorter keys
     # belong to other services and keep the neutral defaults.
-    is_ec2 = interval.resource_type == "ec2"
+    service = pricing_service_for_resource_type(interval.resource_type)
+    is_ec2 = service == "ec2"
     operating_system = str(interval.key[4]) if is_ec2 and len(interval.key) > 4 else "Linux"
     tenancy = str(interval.key[5]) if is_ec2 and len(interval.key) > 5 else "Shared"
     engine, multi_az = ri_scope_attributes(interval)
-    instance_type = instance_type_from_usage_type(
-        interval.resource_type, item.usage_type, meta.instance_type
-    )
+    instance_type = instance_type_from_usage_type(service, item.usage_type, meta.instance_type)
     return HourlyUsageRow(
         usage_start=usage_start,
         usage_end=usage_end,
@@ -310,7 +314,7 @@ def _row_from_meta(
             if meta.product_code in ZONAL_PRODUCT_CODES and region
             else None
         ),
-        service=interval.resource_type,
+        service=service,
         product_code=meta.product_code,
         usage_type=item.usage_type,
         operation=item.operation,
