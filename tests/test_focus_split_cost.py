@@ -184,7 +184,12 @@ class TestAgreementWithCur:
             when = period(row["line_item_usage_start_date"])
             for target, figure in ((row["line_item_resource_id"], "split"), (None, "unused")):
                 bucket = cur[(host, target, when)]
-                bucket[0] += row[f"{prefix}net_{figure}_cost"]
+                net_value = row[f"{prefix}net_{figure}_cost"]
+                if net_value is None:
+                    # Without a declared discount the net split pair is null;
+                    # FOCUS's effective cost falls back to the gross split.
+                    net_value = row[f"{prefix}{figure}_cost"]
+                bucket[0] += net_value
                 bucket[1] += row[f"{prefix}public_on_demand_{figure}_cost"]
 
         focus: dict[Any, list[float]] = defaultdict(lambda: [0.0, 0.0])

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -34,14 +35,21 @@ if TYPE_CHECKING:
     from curgen.parquet_writer import ParquetWriteSettings
 
 __all__ = [
+    "CUR2_BUCKET_URI",
     "EXPORT_NAME",
     "FOLDER_TIME_FORMAT",
     "MANIFEST_FILENAME",
     "RestatedSnapshot",
     "build_manifest",
+    "build_period_manifest",
+    "data_file_uri",
     "execution_id",
+    "execution_uuid",
+    "export_arn",
     "filter_snapshot_table",
     "latest_manifest_path",
+    "manifest_columns",
+    "manifest_type",
     "snapshot_data_path",
     "snapshot_folder",
     "snapshot_manifest_path",
@@ -52,6 +60,9 @@ __all__ = [
 
 #: Export name prefixed onto CUR 2.0 data files and manifests.
 EXPORT_NAME = "curgen-cur2"
+#: Base URI the manifests use for data files. Everything after the export name
+#: (``curgen-cur2/``) is the path under the run's ``cur2/`` directory.
+CUR2_BUCKET_URI = f"s3://curgen-example-bucket/{EXPORT_NAME}"
 #: Manifest file name inside each execution folder and at the latest pointer.
 MANIFEST_FILENAME = "curgen-cur2-Manifest.json"
 #: UTC timestamp format used in each execution's folder name.
@@ -220,12 +231,130 @@ def latest_manifest_path(cur2_dir: Path, period_start: datetime) -> Path:
     return cur2_dir / "metadata" / billing_period_partition(period_start) / MANIFEST_FILENAME
 
 
+def execution_uuid(seed: int, period_start: datetime, *, snapshot_index: int | None = None) -> str:
+    """Return the deterministic UUID identifying an export execution.
+
+    Args:
+        seed: The scenario seed.
+        period_start: Start of the billing period (first of the month).
+        snapshot_index: Snapshot index for a restated-bill execution, or
+            ``None`` for the single execution of a default run.
+
+    Returns:
+        A lowercase RFC 4122 UUID string derived from the seed and billing
+        period (and snapshot index, when given).
+    """
+    month = _as_utc(period_start).strftime("%Y-%m")
+    name = f"curgen:execution:{seed}:{month}"
+    if snapshot_index is not None:
+        name = f"{name}:{snapshot_index}"
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, name))
+
+
+def export_arn(seed: int, payer_account_id: str) -> str:
+    """Return the deterministic Data Exports export ARN for a run.
+
+    Args:
+        seed: The scenario seed.
+        payer_account_id: Payer account of the run's first declared account.
+
+    Returns:
+        The export ARN naming the deterministic export UUID.
+    """
+    export_uuid = uuid.uuid5(uuid.NAMESPACE_URL, f"curgen:export:{seed}")
+    return (
+        f"arn:aws:bcm-data-exports:us-east-1:{payer_account_id}:export/{EXPORT_NAME}-{export_uuid}"
+    )
+
+
+def manifest_type(arrow_type: pa.DataType) -> str:
+    """Return the manifest type name for one CUR 2.0 column type.
+
+    Raises:
+        ValueError: If the type is not one of the four CUR 2.0 manifest types.
+    """
+    if pa.types.is_string(arrow_type):
+        return "string"
+    if pa.types.is_floating(arrow_type):
+        return "double"
+    if pa.types.is_timestamp(arrow_type):
+        return "timestamp"
+    if pa.types.is_map(arrow_type):
+        return "map"
+    raise ValueError(f"CUR 2.0 manifest has no type name for {arrow_type}")
+
+
+def manifest_columns(schema: pa.Schema) -> list[dict[str, str]]:
+    """Return the manifest's ``columns`` list in file order."""
+    return [{"name": field.name, "type": manifest_type(field.type)} for field in schema]
+
+
+def data_file_uri(relative_path: str) -> str:
+    """Return the manifest URI for a path relative to the run's ``cur2/``."""
+    return f"{CUR2_BUCKET_URI}/{relative_path.lstrip('/')}"
+
+
+def _manifest_base(
+    *,
+    seed: int,
+    period_start: datetime,
+    payer_account_id: str,
+    schema: pa.Schema,
+    data_files: Sequence[str],
+    row_count: int,
+    snapshot_index: int | None = None,
+) -> dict[str, Any]:
+    return {
+        "executionId": execution_uuid(seed, period_start, snapshot_index=snapshot_index),
+        "exportArn": export_arn(seed, payer_account_id),
+        "columns": manifest_columns(schema),
+        "dataFiles": [data_file_uri(path) for path in data_files],
+        "additionalOutputFiles": [],
+        "additionalInfo": {"rowCount": row_count},
+    }
+
+
+def build_period_manifest(
+    *,
+    seed: int,
+    period_start: datetime,
+    payer_account_id: str,
+    schema: pa.Schema,
+    data_files: Sequence[str],
+    row_count: int,
+) -> dict[str, Any]:
+    """Build the manifest for a default (non-restated) billing period.
+
+    Args:
+        seed: The scenario seed.
+        period_start: Start of the billing period (first of the month).
+        payer_account_id: Payer account of the run's first declared account.
+        schema: The pinned CUR 2.0 schema.
+        data_files: Data-file paths relative to ``cur2/``, in order.
+        row_count: Number of rows in this period's data files.
+
+    Returns:
+        The manifest dictionary with exactly the CUR 2.0 manifest keys.
+    """
+    return _manifest_base(
+        seed=seed,
+        period_start=period_start,
+        payer_account_id=payer_account_id,
+        schema=schema,
+        data_files=data_files,
+        row_count=row_count,
+    )
+
+
 def build_manifest(
     period: tuple[datetime, datetime],
     schema: pa.Schema,
     snapshot: RestatedSnapshot,
     data_files: Sequence[str],
     row_count: int,
+    *,
+    seed: int,
+    payer_account_id: str,
 ) -> dict[str, Any]:
     """Build a restatement manifest mapping for one snapshot.
 
@@ -235,24 +364,29 @@ def build_manifest(
         snapshot: The snapshot this manifest describes.
         data_files: Data-file paths relative to ``cur2/``, in order.
         row_count: Number of rows in this snapshot's data file.
+        seed: The scenario seed.
+        payer_account_id: Payer account of the run's first declared account.
 
     Returns:
         The manifest dictionary with the standard keys plus execution metadata.
     """
-    return {
-        "exportName": EXPORT_NAME,
-        "billingPeriod": {
-            "start": period[0].strftime(ISO_FORMAT),
-            "end": period[1].strftime(ISO_FORMAT),
-        },
-        "dataFiles": list(data_files),
-        "rowCount": row_count,
-        "columns": [{"name": field.name, "type": str(field.type)} for field in schema],
-        "executionId": snapshot.execution_id,
-        "snapshotTime": snapshot.time.strftime(ISO_FORMAT),
-        "final": snapshot.final,
-        "invoiced": snapshot.invoiced,
-    }
+    manifest = _manifest_base(
+        seed=seed,
+        period_start=period[0],
+        payer_account_id=payer_account_id,
+        schema=schema,
+        data_files=data_files,
+        row_count=row_count,
+        snapshot_index=snapshot.index,
+    )
+    manifest.update(
+        {
+            "snapshotTime": snapshot.time.strftime(ISO_FORMAT),
+            "final": snapshot.final,
+            "invoiced": snapshot.invoiced,
+        }
+    )
+    return manifest
 
 
 def write_manifest(path: Path, manifest: Mapping[str, Any]) -> None:
@@ -279,7 +413,20 @@ def _filter_snapshot_rows(
     boundaries.
     """
     snapshot_us = _microseconds_since_epoch(snapshot_time)
-    end_us = pc.cast(table.column("line_item_usage_end_date"), pa.int64())
+    end_us: Any = pc.cast(table.column("line_item_usage_end_date"), pa.int64())
+    if {"bill_bill_type", "line_item_usage_start_date"} <= set(table.column_names):
+        # A purchase's interval is the period or term it buys, not when it was
+        # charged: it arrives one hour after its start, when it is billed.
+        start_us = pc.cast(table.column("line_item_usage_start_date"), pa.int64())
+        is_purchase = pc.fill_null(
+            pc.equal(table.column("bill_bill_type"), pa.scalar("Purchase", type=pa.string())),
+            pa.scalar(False, type=pa.bool_()),
+        )
+        end_us = pc.if_else(
+            is_purchase,
+            pc.add(start_us, pa.scalar(_MICROSECONDS_PER_HOUR, type=pa.int64())),
+            end_us,
+        )
     lag_us: Any = pa.scalar(late_arrival_lag_hours * _MICROSECONDS_PER_HOUR, type=pa.int64())
     if service_lag_hours:
         product_codes = table.column("line_item_product_code")
@@ -329,7 +476,9 @@ def filter_snapshot_table(
     """Filter a final period table to the rows visible at a non-final snapshot.
 
     A usage row is visible at snapshot time ``T`` when
-    ``line_item_usage_end_date + lag(product_code) <= T``. The lag defaults to
+    ``line_item_usage_end_date + lag(product_code) <= T``; a ``Purchase`` row,
+    whose interval is what it buys, when
+    ``line_item_usage_start_date + 1 hour + lag(product_code) <= T``. The lag defaults to
     ``late_arrival_lag_hours`` and is overridden per ``line_item_product_code``
     by ``service_lag_hours``; rows with a null product code always use the
     default lag. Rows at positions ``>= tail_start_row`` are tail rows
@@ -373,6 +522,7 @@ def write_restated_versions(
     late_arrival_lag_hours: int,
     service_lag_hours: Mapping[str, int],
     settings: ParquetWriteSettings,
+    payer_account_id: str = "",
 ) -> None:
     """Write every non-final snapshot plus the final and latest manifests.
 
@@ -397,8 +547,8 @@ def write_restated_versions(
         late_arrival_lag_hours: Default visibility lag in hours.
         service_lag_hours: Per-product-code lag overrides in hours.
         settings: Parquet write settings for the snapshot data files.
+        payer_account_id: Payer account of the run's first declared account.
     """
-    del seed  # Schedule already carries the seed-derived execution IDs.
     close_time = min(_as_utc(period[1]), _as_utc(sim_end))
     final_snapshot = schedule[-1]
     if not final_snapshot.final:
@@ -411,6 +561,8 @@ def write_restated_versions(
         snapshot=final_snapshot,
         data_files=[final_relative],
         row_count=final_row_count,
+        seed=seed,
+        payer_account_id=payer_account_id,
     )
     write_manifest(snapshot_manifest_path(cur2_dir, period[0], final_snapshot), final_manifest)
 
@@ -477,6 +629,8 @@ def write_restated_versions(
             snapshot=snapshot,
             data_files=[data_path.relative_to(cur2_dir).as_posix()],
             row_count=filtered_row_count,
+            seed=seed,
+            payer_account_id=payer_account_id,
         )
         write_manifest(snapshot_manifest_path(cur2_dir, period[0], snapshot), manifest)
 

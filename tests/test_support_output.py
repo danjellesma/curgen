@@ -209,23 +209,24 @@ def test_developer_plan_bills_its_minimum(tmp_path: Path) -> None:
     assert row["line_item_product_code"] == "AWSSupportDeveloper"
     assert row["line_item_line_item_type"] == "Usage"
     assert row["line_item_usage_type"] == "Dollar"
-    assert row["line_item_operation"] == "Support"
+    assert row["line_item_operation"] is None
+    assert row["product_operation"] is None
     assert row["line_item_line_item_description"] == "AWS Support (Developer)"
     assert row["line_item_usage_account_id"] == PAYER
     assert row["line_item_unblended_cost"] == 29.0
-    assert row["line_item_net_unblended_cost"] == 29.0
+    assert row["line_item_net_unblended_cost"] is None
     assert row["discount_total_discount"] is None
     assert row["line_item_resource_id"] is None
     assert row["line_item_usage_amount"] == 1.0
     assert row["pricing_unit"] == "Dollar"
-    assert row["product_pricing_unit"] == "Dollar"
+    assert row["product_pricing_unit"] is None
     assert row["product_product_family"] == "Support"
     assert row["pricing_term"] == "OnDemand"
-    # The charge period is the simulated window; the bill stays the whole month.
-    assert row["line_item_usage_start_date"] == JAN
-    assert row["line_item_usage_end_date"] == datetime(2024, 1, 31, tzinfo=UTC)
-    assert row["bill_billing_period_start_date"] == JAN
-    assert row["bill_billing_period_end_date"] == FEB
+    # The charge period spans the whole calendar month, ending 23:59:59 on its last day.
+    assert row["line_item_usage_start_date"] == JAN.replace(tzinfo=None)
+    assert row["line_item_usage_end_date"] == datetime(2024, 1, 31, 23, 59, 59)
+    assert row["bill_billing_period_start_date"] == JAN.replace(tzinfo=None)
+    assert row["bill_billing_period_end_date"] == FEB.replace(tzinfo=None)
 
 
 def test_discount_nets_the_support_line_but_not_the_fee_base(tmp_path: Path) -> None:
@@ -241,6 +242,8 @@ def test_discount_nets_the_support_line_but_not_the_fee_base(tmp_path: Path) -> 
     assert charge["discount_total_discount"] == pytest.approx(-2.9)
     assert discount_row["line_item_unblended_cost"] == pytest.approx(-2.9)
     assert discount_row["line_item_net_unblended_cost"] == pytest.approx(0.0)
+    assert discount_row["line_item_usage_start_date"] == charge["line_item_usage_start_date"]
+    assert discount_row["line_item_usage_end_date"] == charge["line_item_usage_end_date"]
 
     record = _one_support_charge(records)
     assert record["fee"] == pytest.approx(29.0)

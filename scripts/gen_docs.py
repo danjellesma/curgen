@@ -830,10 +830,13 @@ def gen_schema() -> Path:
         "hand-deriving them in code.",
         "",
         "Every pinned column is written to the Parquet output, in this order. Columns CURGen does "
-        "not populate today are still present and correctly typed, but always `null` — a CUR 2.0 "
-        "consumer expects the full data dictionary, not a subset. `in_scope: false` means "
-        "**not populated today**, not unsupported: the column ships in the schema and a later "
-        "change may start filling it.",
+        "not populate today are still present and correctly typed — a CUR 2.0 consumer expects the "
+        "full data dictionary, not a subset. `in_scope: false` means **not populated today**, not "
+        "unsupported: the column ships in the schema and a later change may start filling it. "
+        "CUR 2.0 columns are alphabetical by name; its timestamps are UTC wall-clock values in "
+        "timezone-naive Parquet timestamps, non-nullable numbers are `0.0` where they do not apply, "
+        "non-nullable strings are never null, blank nullable strings are null and map columns are "
+        "never null (an empty map when empty).",
         "",
         "FOCUS columns also carry the specification's requirement level — `Mandatory`, "
         "`Conditional`, `Recommended` or `Optional` — as `level` metadata in each "
@@ -853,7 +856,7 @@ def gen_schema() -> Path:
         sections += [
             f"## {label} — {len(columns)} columns",
             "",
-            f"{len(in_scope)} in scope, {len(out_scope)} present-but-null. "
+            f"{len(in_scope)} in scope, {len(out_scope)} present but not populated. "
             f"File: `schemas/{path.name}`.",
             "",
         ]
@@ -874,13 +877,17 @@ def gen_schema() -> Path:
                     ),
                 ]
             )
-        detail_headers = ["Column", "Type"]
+        detail_headers = ["Column", "Type", "Nullable"]
         if has_levels:
             detail_headers.append("Level")
         detail_headers += ["In scope", "Description"]
         detail_rows = []
         for c in columns:
-            row = [f"`{c['column_name']}`", f"`{c['type']}`"]
+            row = [
+                f"`{c['column_name']}`",
+                f"`{c['type']}`",
+                "yes" if c.get("nullable", True) else "no",
+            ]
             if has_levels:
                 row.append(str(c.get("level") or "—"))
             row += [
@@ -894,9 +901,9 @@ def gen_schema() -> Path:
             "<details>",
             "<summary>"
             + (
-                "All columns, with type, requirement level, scope and description"
+                "All columns, with type, nullability, requirement level, scope and description"
                 if has_levels
-                else "All columns, with type, scope and description"
+                else "All columns, with type, nullability, scope and description"
             )
             + "</summary>",
             "",

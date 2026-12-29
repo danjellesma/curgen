@@ -530,7 +530,7 @@ class TestRIFeeRateAndNormalization:
         cost = fee["line_item_unblended_cost"]
         assert rate * quantity == pytest.approx(cost, rel=1e-9, abs=1e-9)
         assert float(fee["line_item_blended_rate"]) == pytest.approx(rate, abs=1e-12)
-        assert float(fee["line_item_net_unblended_rate"]) == pytest.approx(rate, abs=1e-12)
+        assert fee["line_item_net_unblended_rate"] is None
         if payment_option == "All Upfront":
             assert rate == 0.0
         else:
@@ -678,12 +678,12 @@ class TestRIFeeRateAndNormalization:
         ]
         assert rds_non_instance
         for row in rds_non_instance:
-            assert row["line_item_normalization_factor"] is None
-            assert row["line_item_normalized_usage_amount"] is None
+            assert row["line_item_normalization_factor"] == 0.0
+            assert row["line_item_normalized_usage_amount"] == 0.0
 
         for label, resource_ids in (("EBS", ebs_ids), ("NAT", nat_ids), ("Spot", spot_ids)):
             non_instance = [row for row in rows if row["line_item_resource_id"] in resource_ids]
             assert non_instance, label
             for row in non_instance:
-                assert row["line_item_normalization_factor"] is None, label
-                assert row["line_item_normalized_usage_amount"] is None, label
+                assert row["line_item_normalization_factor"] == 0.0, label
+                assert row["line_item_normalized_usage_amount"] == 0.0, label

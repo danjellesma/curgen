@@ -24,20 +24,29 @@ if TYPE_CHECKING:
 CUR2_DIRNAME = "cur2"
 #: Name of the CUR 2.0 manifest inside a billing-period metadata directory.
 _MANIFEST_FILENAME = "curgen-cur2-Manifest.json"
+#: Export name; everything after it in a data-file URI (``curgen-cur2/``) is
+#: the path under the run's ``cur2/`` directory.
+_EXPORT_NAME = "curgen-cur2"
 
 
 def _manifest_data_files(cur2_dir: Path, manifest_path: Path) -> list[Path]:
-    """Read and validate a manifest's ``dataFiles`` list, resolved under ``cur2/``."""
+    """Read and validate a manifest's ``dataFiles`` list, resolved under ``cur2/``.
+
+    Entries are full ``s3://curgen-example-bucket/curgen-cur2/...`` URIs, whose
+    part after ``curgen-cur2/`` is the path under ``cur2/``. Older manifests
+    that stored paths relative to ``cur2/`` are accepted too.
+    """
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     data_files = manifest.get("dataFiles", [])
     if not isinstance(data_files, list):
         raise ValueError(f"Manifest {manifest_path} has non-list dataFiles: {data_files!r}")
     files: list[Path] = []
-    for relative in data_files:
-        if not isinstance(relative, str):
-            raise ValueError(
-                f"Manifest {manifest_path} has non-string data file entry: {relative!r}"
-            )
+    marker = f"{_EXPORT_NAME}/"
+    for entry in data_files:
+        if not isinstance(entry, str):
+            raise ValueError(f"Manifest {manifest_path} has non-string data file entry: {entry!r}")
+        index = entry.find(marker)
+        relative = entry[index + len(marker) :] if index >= 0 else entry
         files.append(cur2_dir / relative)
     return files
 

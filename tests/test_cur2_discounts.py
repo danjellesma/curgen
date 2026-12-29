@@ -29,6 +29,7 @@ from curgen.cur2_files import read_cur2_table
 from curgen.director import FluxDirector
 from curgen.observers.cur2 import CUR2Observer
 from curgen.scenario import ScenarioConfig
+from curgen.schemas import cur2_schema
 
 ACCOUNT = "123456789012"
 REGION = "us-east-1"
@@ -132,7 +133,7 @@ def _totals(table: pa.Table) -> tuple[float, float]:
     """Return ``(sum(line_item_unblended_cost), sum(line_item_net_unblended_cost))``."""
     return (
         float(pc.sum(table.column("line_item_unblended_cost")).as_py()),
-        float(pc.sum(table.column("line_item_net_unblended_cost")).as_py()),
+        float(pc.sum(pc.fill_null(table.column("line_item_net_unblended_cost"), 0.0)).as_py()),
     )
 
 
@@ -299,18 +300,28 @@ class TestDiscountedUsageRows:
             assert row["line_item_line_item_description"] == "Enterprise Discount Program discount"
             # The discount row carries its saving in its amount, not in the columns.
             assert row["discount_total_discount"] is None
-            assert row["discount"] is None
+            assert row["discount"] == []
+            schema = cur2_schema()
             for column, value in row.items():
                 if column.startswith(("reservation_", "savings_plan_")):
-                    assert value is None, column
+                    field = schema.field(column)
+                    if field.nullable:
+                        assert value is None, column
+                    elif pa.types.is_string(field.type):
+                        assert value == "", column
+                    else:
+                        assert value == 0.0, column
             for column in (
                 "pricing_lease_contract_length",
                 "pricing_offering_class",
                 "pricing_purchase_option",
+            ):
+                assert row[column] is None, column
+            for column in (
                 "line_item_normalization_factor",
                 "line_item_normalized_usage_amount",
             ):
-                assert row[column] is None, column
+                assert row[column] == 0.0, column
 
     def test_charges_carry_the_discount_amount_and_map(self, ten_percent: pa.Table) -> None:
         """A discounted charge records its saving in both discount columns."""
@@ -368,7 +379,7 @@ class TestDiscountRates:
             # A zero rate means "not covered": net is the charge, columns stay null.
             assert row["line_item_net_unblended_cost"] == row["line_item_unblended_cost"]
             assert row["discount_total_discount"] is None
-            assert row["discount"] is None
+            assert row["discount"] == []
 
         assert len(_rows(table, "EdpDiscount")) == len(instances)
         _assert_reconciles(table, _run(tmp_path, _scenario(baseline=baseline), name="plain"))
@@ -465,7 +476,7 @@ class TestCommitments:
                 "SavingsPlanNegation",
             ):
                 assert row["discount_total_discount"] is None
-                assert row["discount"] is None
+                assert row["discount"] == []
             elif row["line_item_unblended_cost"] != 0:
                 assert row["discount_total_discount"] == pytest.approx(
                     -row["line_item_unblended_cost"] * 0.1
@@ -510,7 +521,7 @@ class TestCommitments:
         assert net_total == pytest.approx(gross_total * 0.9)
         # The discount must not move the gross amortized bill: it is the same
         # charges, viewed after the discount.
-        assert gross_total == pytest.approx(_amortized(plain, net=True))
+        assert gross_total == pytest.approx(_amortized(plain, net=False))
 
     def test_covered_amortized_cost_takes_the_commitments_fee_rate(self, tmp_path: Path) -> None:
         """A per-service override must not split a commitment's fee from what it amortizes into.
@@ -643,18 +654,15 @@ class TestNoDiscount:
     """A scenario without a ``discount`` block is untouched."""
 
     def test_absent_discount_leaves_output_undiscounted(self, plain: pa.Table) -> None:
-        """Discount columns stay null, net equals gross, and no discount rows appear."""
+        """Discount columns stay empty, net stays null, and no discount rows appear."""
         assert plain.num_rows > 0
-        assert plain.column("discount").null_count == plain.num_rows
+        assert plain.column("discount").null_count == 0
+        assert all(entries == [] for entries in plain.column("discount").to_pylist())
         assert plain.column("discount_total_discount").null_count == plain.num_rows
         assert not _rows(plain, "EdpDiscount")
         assert not _rows(plain, "PrivateRateDiscount")
-        assert plain.column("line_item_net_unblended_cost").equals(
-            plain.column("line_item_unblended_cost")
-        )
-        assert plain.column("line_item_net_unblended_rate").equals(
-            plain.column("line_item_unblended_rate")
-        )
+        assert plain.column("line_item_net_unblended_cost").null_count == plain.num_rows
+        assert plain.column("line_item_net_unblended_rate").null_count == plain.num_rows
 
     def test_a_zero_rate_is_no_discount_at_all(self, tmp_path: Path, plain: pa.Table) -> None:
         """``percent: 0`` with no overrides produces exactly the undiscounted bill."""

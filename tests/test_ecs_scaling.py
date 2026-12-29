@@ -588,7 +588,7 @@ class TestScaleUpDemandProfile:
             and row["line_item_usage_type"] == "USE1-Fargate-GB-Hours"
         ]
         by_hour = {
-            row["line_item_usage_start_date"].astimezone(UTC).hour: float(
+            row["line_item_usage_start_date"].replace(tzinfo=UTC).hour: float(
                 row["line_item_usage_amount"]
             )
             for row in rows

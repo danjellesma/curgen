@@ -18,6 +18,7 @@ import pyarrow.parquet as pq  # type: ignore[import-untyped]
 import pytest
 
 from curgen.billing_interval import IntervalLedger
+from curgen.billing_periods import invoice_id_for
 from curgen.focus_files import (
     focus_filename,
     focus_parquet_files,
@@ -287,7 +288,7 @@ class TestBillAndChargeColumns:
         assert pylist(table, "BillingPeriodStart") == [T0_UTC, T0_UTC]
         # Calendar month, as in CUR 2.0 (T0 is 2026-01-01).
         assert pylist(table, "BillingPeriodEnd") == [datetime(2026, 2, 1, tzinfo=UTC)] * 2
-        assert pylist(table, "InvoiceId") == ["curgen-42-202601"] * 2
+        assert pylist(table, "InvoiceId") == [invoice_id_for(42, T0_UTC)] * 2
         assert pylist(table, "BillingAccountId") == [ACCOUNT_ID] * 2
         assert pylist(table, "BillingCurrency") == ["USD"] * 2
         assert pylist(table, "PricingCurrency") == ["USD"] * 2
@@ -629,7 +630,7 @@ class TestChunkedRendering:
         table = read_focus(tmp_path)
         assert table.num_rows == 6
         invoice_ids = set(pylist(table, "InvoiceId"))
-        assert invoice_ids == {"curgen-42-202601"}
+        assert invoice_ids == {invoice_id_for(42, T0_UTC)}
         invoice_id = invoice_ids.pop()
         assert pylist(table, "InvoiceDetailId") == [
             f"{invoice_id}-{ordinal:08d}" for ordinal in range(1, 7)

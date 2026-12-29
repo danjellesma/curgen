@@ -879,7 +879,12 @@ class TestBusinessWeek:
             float(row["line_item_unblended_cost"] or 0.0) for row in business_run.cur_rows
         )
         cur_net = sum(
-            float(row["line_item_net_unblended_cost"] or 0.0) for row in business_run.cur_rows
+            float(
+                row["line_item_net_unblended_cost"]
+                if row["line_item_net_unblended_cost"] is not None
+                else row["line_item_unblended_cost"]
+            )
+            for row in business_run.cur_rows
         )
         focus_billed = sum(float(row["BilledCost"]) for row in business_run.focus_rows)
         focus_effective = sum(float(row["EffectiveCost"]) for row in business_run.focus_rows)

@@ -25,12 +25,19 @@ import pyarrow.parquet as pq
 import pytest
 
 from curgen.billing_interval import IntervalLedger
+from curgen.billing_periods import invoice_id_for
 from curgen.cur2_files import cur2_parquet_files, read_cur2_table
 from curgen.director import FluxDirector
 from curgen.models import EC2Resource, ResourceState
 from curgen.observers import GroundTruthObserver
 from curgen.observers.cur2 import CUR2Observer
 from curgen.pricing import PricingLoader
+from curgen.restated_bill import (
+    CUR2_BUCKET_URI,
+    execution_uuid,
+    export_arn,
+    manifest_columns,
+)
 from curgen.scenario import (
     AccountConfig,
     CUROutputConfig,
@@ -49,6 +56,9 @@ ACCOUNT_ID = "123456789012"
 JAN = datetime(2024, 1, 1, tzinfo=UTC)
 FEB = datetime(2024, 2, 1, tzinfo=UTC)
 MAR = datetime(2024, 3, 1, tzinfo=UTC)
+JAN_NAIVE = JAN.replace(tzinfo=None)
+FEB_NAIVE = FEB.replace(tzinfo=None)
+MAR_NAIVE = MAR.replace(tzinfo=None)
 
 
 def _run(
@@ -111,14 +121,15 @@ class TestPartitionedLayout:
 
         assert jan.num_rows == 4
         assert feb.num_rows == 4
-        assert all(t < FEB for t in jan.column("line_item_usage_start_date").to_pylist())
-        assert all(t >= FEB for t in feb.column("line_item_usage_start_date").to_pylist())
-        assert set(jan.column("bill_billing_period_start_date").to_pylist()) == {JAN}
-        assert set(jan.column("bill_billing_period_end_date").to_pylist()) == {FEB}
-        assert set(feb.column("bill_billing_period_start_date").to_pylist()) == {FEB}
-        assert set(feb.column("bill_billing_period_end_date").to_pylist()) == {MAR}
-        assert set(jan.column("bill_invoice_id").to_pylist()) == {"curgen-42-202401"}
-        assert set(feb.column("bill_invoice_id").to_pylist()) == {"curgen-42-202402"}
+        assert all(t < FEB_NAIVE for t in jan.column("line_item_usage_start_date").to_pylist())
+        assert all(t >= FEB_NAIVE for t in feb.column("line_item_usage_start_date").to_pylist())
+        assert set(jan.column("bill_billing_period_start_date").to_pylist()) == {JAN_NAIVE}
+        assert set(jan.column("bill_billing_period_end_date").to_pylist()) == {FEB_NAIVE}
+        assert set(feb.column("bill_billing_period_start_date").to_pylist()) == {FEB_NAIVE}
+        assert set(feb.column("bill_billing_period_end_date").to_pylist()) == {MAR_NAIVE}
+        assert set(jan.column("bill_invoice_id").to_pylist()) == {invoice_id_for(42, JAN)}
+        assert set(feb.column("bill_invoice_id").to_pylist()) == {invoice_id_for(42, FEB)}
+        assert invoice_id_for(42, JAN) != invoice_id_for(42, FEB)
 
     def test_line_item_ids_stay_stable_across_months_and_unique(self, tmp_path: Path) -> None:
         run = _run(tmp_path, FEB - timedelta(hours=4), 8)
@@ -153,21 +164,31 @@ class TestManifest:
         run = _run(tmp_path, FEB - timedelta(hours=4), 8)
         cur2_dir = run / "cur2"
 
-        for month, start, end in (
-            ("2024-01", "2024-01-01T00:00:00Z", "2024-02-01T00:00:00Z"),
-            ("2024-02", "2024-02-01T00:00:00Z", "2024-03-01T00:00:00Z"),
-        ):
+        schema = cur2_schema()
+        for month, month_start in (("2024-01", JAN), ("2024-02", FEB)):
             manifest = json.loads(
                 (
                     cur2_dir / "metadata" / f"BILLING_PERIOD={month}" / "curgen-cur2-Manifest.json"
                 ).read_text()
             )
-            assert manifest["exportName"] == "curgen-cur2"
-            assert manifest["billingPeriod"] == {"start": start, "end": end}
-            (data_file,) = manifest["dataFiles"]
-            assert (cur2_dir / data_file).is_file()
-            assert manifest["rowCount"] == pq.ParquetFile(cur2_dir / data_file).metadata.num_rows
-            assert [c["name"] for c in manifest["columns"]] == cur2_schema().names
+            relative = f"data/BILLING_PERIOD={month}/curgen-cur2-00001.zstd.parquet"
+            row_count = pq.ParquetFile(cur2_dir / relative).metadata.num_rows
+            assert manifest == {
+                "executionId": execution_uuid(42, month_start),
+                "exportArn": export_arn(42, ACCOUNT_ID),
+                "columns": manifest_columns(schema),
+                "dataFiles": [f"{CUR2_BUCKET_URI}/{relative}"],
+                "additionalOutputFiles": [],
+                "additionalInfo": {"rowCount": row_count},
+            }
+            assert set(manifest) == {
+                "executionId",
+                "exportArn",
+                "columns",
+                "dataFiles",
+                "additionalOutputFiles",
+                "additionalInfo",
+            }
 
 
 class TestChosenCompression:
@@ -186,7 +207,7 @@ class TestChosenCompression:
             ).read_text()
         )
         assert manifest["dataFiles"] == [
-            "data/BILLING_PERIOD=2024-01/curgen-cur2-00001.snappy.parquet"
+            f"{CUR2_BUCKET_URI}/data/BILLING_PERIOD=2024-01/curgen-cur2-00001.snappy.parquet"
         ]
 
         metadata = pq.ParquetFile(data_file).metadata

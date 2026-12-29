@@ -707,7 +707,11 @@ def test_support_stays_outside_credit_refund_and_tax_bases(tmp_path: Path) -> No
     cur_adjustments = {
         (
             cur_type_to_category[row["line_item_line_item_type"]],
-            row["line_item_line_item_description"],
+            (
+                f"{row['line_item_tax_type']} on {row['bill_billing_entity']} charges"
+                if row["line_item_line_item_type"] == "Tax"
+                else row["line_item_line_item_description"]
+            ),
         ): Decimal(str(row["line_item_unblended_cost"]))
         for row in cur_rows
         if row["line_item_line_item_type"] in cur_type_to_category

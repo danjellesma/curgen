@@ -167,18 +167,22 @@ class TestSplitRowsExist:
         }
 
     def test_split_rows_cost_nothing(self, split_run: Path) -> None:
-        """Every cost and rate column is zero, so no invoice total moves."""
+        """Every gross cost and rate column is zero, so no invoice total moves."""
         table = read_cur2_table(split_run)
         parents = _strings(table, "split_line_item_parent_resource_id")
         for name in (
             "line_item_unblended_cost",
-            "line_item_net_unblended_cost",
             "line_item_blended_cost",
             "pricing_public_on_demand_cost",
         ):
             for value, parent in zip(_floats(table, name), parents, strict=True):
                 if parent:
                     assert value == 0.0, f"{name} on a split row of {parent}"
+        # Net columns are null without a declared discount.
+        for name in ("line_item_net_unblended_cost", "line_item_net_unblended_rate"):
+            for value, parent in zip(table.column(name).to_pylist(), parents, strict=True):
+                if parent:
+                    assert value is None, f"{name} on a split row of {parent}"
         # The rate columns are rendered as fixed-point strings.
         for name in ("line_item_unblended_rate", "pricing_public_on_demand_rate"):
             for value, parent in zip(_strings(table, name), parents, strict=True):
@@ -241,14 +245,39 @@ class TestSplitRowsReconcile:
     def test_split_plus_unused_equals_host_cost(
         self, split_run: Path, split_column: str, unused_column: str, host_column: str
     ) -> None:
-        columns = [
-            "line_item_resource_id",
-            "line_item_usage_start_date",
-            "split_line_item_parent_resource_id",
-            split_column,
-            unused_column,
-            host_column,
-        ]
+        if "_net_" in split_column:
+            # Without a declared discount the net split pair is null, like every
+            # other net column; TestCommitmentCoveredHosts proves the discounted
+            # case reconciles against the host's net effective cost.
+            table = read_cur2_table(
+                split_run,
+                columns=["split_line_item_parent_resource_id", split_column, unused_column],
+            )
+            parents = _strings(table, "split_line_item_parent_resource_id")
+            assert any(parents)
+            for value, unused_value, parent in zip(
+                _floats(table, split_column),
+                _floats(table, unused_column),
+                parents,
+                strict=True,
+            ):
+                if parent:
+                    assert value is None
+                    assert unused_value is None
+            return
+        columns = list(
+            dict.fromkeys(
+                (
+                    "line_item_resource_id",
+                    "line_item_usage_start_date",
+                    "split_line_item_parent_resource_id",
+                    split_column,
+                    unused_column,
+                    host_column,
+                    "line_item_unblended_cost",
+                )
+            )
+        )
         table = read_cur2_table(split_run, columns=columns)
         parents = _strings(table, "split_line_item_parent_resource_id")
         resource_ids = _strings(table, "line_item_resource_id")
@@ -256,11 +285,12 @@ class TestSplitRowsReconcile:
         allocated = _floats(table, split_column)
         unused = _floats(table, unused_column)
         host_costs = _floats(table, host_column)
+        gross_costs = _floats(table, "line_item_unblended_cost")
 
         split_totals: dict[tuple[str, datetime], float] = {}
         host_totals: dict[tuple[str, datetime], float] = {}
-        for resource_id, start, parent, allocated_value, unused_value, cost in zip(
-            resource_ids, starts, parents, allocated, unused, host_costs, strict=True
+        for resource_id, start, parent, allocated_value, unused_value, cost, gross in zip(
+            resource_ids, starts, parents, allocated, unused, host_costs, gross_costs, strict=True
         ):
             assert start is not None
             if parent:
@@ -270,7 +300,8 @@ class TestSplitRowsReconcile:
                 )
             else:
                 key = (resource_id or "", start)
-                host_totals[key] = host_totals.get(key, 0.0) + (cost or 0.0)
+                host_value = cost if cost is not None else gross
+                host_totals[key] = host_totals.get(key, 0.0) + (host_value or 0.0)
 
         matched = 0
         for key, total in split_totals.items():
