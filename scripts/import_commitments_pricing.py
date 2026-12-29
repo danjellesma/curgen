@@ -307,6 +307,7 @@ def check_ri_invariants(table: pa.Table, report: Report) -> None:
     """Every Reserved Instance row satisfies its payment-option and amortization rules."""
     columns = [
         "commitment_family",
+        "service",
         "region",
         "offering_type",
         "lease_contract_length",
@@ -349,10 +350,12 @@ def check_ri_invariants(table: pa.Table, report: Report) -> None:
         option = row["purchase_option"]
         if option == "All Upfront" and not (recurring == 0.0 and upfront > 0.0):
             violations["All Upfront"].append(str(context))
-        elif option in ("Partial Upfront", "Heavy Utilization") and not (
-            recurring > 0.0 and upfront > 0.0
+        elif option == "Partial Upfront" and not (recurring > 0.0 and upfront > 0.0):
+            violations["Partial Upfront"].append(str(context))
+        elif option == "Heavy Utilization" and not (
+            row["service"] == "dynamodb" and recurring > 0.0 and upfront > 0.0
         ):
-            violations[option].append(str(context))
+            violations["Heavy Utilization"].append(str(context))
         elif option == "No Upfront" and not (recurring > 0.0 and upfront == 0.0):
             violations["No Upfront"].append(str(context))
         expected_rate = recurring + upfront / term_hours
@@ -370,7 +373,7 @@ def check_ri_invariants(table: pa.Table, report: Report) -> None:
         "and recurring_hourly_rate > 0.0",
         "No Upfront": "reserved_instance 'No Upfront' rows must have upfront_fee == 0.0 and "
         "recurring_hourly_rate > 0.0",
-        "Heavy Utilization": "reserved_instance 'Heavy Utilization' rows must have "
+        "Heavy Utilization": "reserved_instance 'Heavy Utilization' rows must be dynamodb and have "
         "upfront_fee > 0.0 and recurring_hourly_rate > 0.0",
         "term": "reserved_instance rows must use a 1yr or 3yr lease_contract_length",
         "effective_rate": "reserved_instance effective_rate must equal recurring_hourly_rate + "
