@@ -1,10 +1,11 @@
 {
   "aws_commitments": {
     "accepted_changes": {},
-    "data_snapshot": null,
-    "exporter_commit": null,
+    "data_snapshot": "AmazonDynamoDB 20261210175451",
+    "exporter_commit": "fc7f299ca2b3564d84350ac789c9372f40635804",
     "files": {
-      "aws_commitments_provenance.json": "8f1fa29ea8901880f9d2bfdefbebcf0dcf9f2c84ecedce378e19370db06e3b09",
+      "aws_commitments_provenance.json": "bca0601d4e80989ae721484df61c87a1608c368a76bc00284b9b205cd3815744",
+      "commitments/dynamodb.reserved_instance.csv": "29c60c2dcc9f5921c280fa49b9bbbe0d65fab5673244e46751ffca8e6e37d1b4",
       "commitments/ec2.reserved_instance.csv": "9dabb771d62e73bc3ca00e9d1f72f251f073057b0a5767869b173692fe3418c6",
       "commitments/ec2.savings_plan.csv": "d65db2d6ef7aefa8acfc884381025ee2cb74a493217e49dd6af91dc9e8eb598d",
       "commitments/ecs.savings_plan.csv": "2b184ed0c146fce7447a08ba87b5da2f75531f23c8551a0c735346768fe0b799",
@@ -14,18 +15,19 @@
       "commitments/rds.reserved_instance.csv": "dec1369b73a5140928e7265d394d5dd2b613d555b0c6981f6ad4b07263d2160d",
       "commitments/redshift.reserved_instance.csv": "057983d14af1fc6721143dd63a6d59b773ed96101403205f7bb24e000ffc98c4"
     },
-    "generator_version": "0.1.0",
+    "generator_version": "0.2.0",
     "last_updated": "2026-12-11",
-    "note": "Imported before this file existed, so its exporter commit and data snapshot were not recorded. The CSV files were then converted from the imported Parquet table (parquet_sha256 in the provenance) without changing a rate.",
+    "note": "Only dynamodb.reserved_instance comes from this commit and snapshot: scripts/build_dynamodb_reserved_capacity.py built it from the AmazonDynamoDB 20261210175451 offers. Every other rate is carried over from the table with SHA-256 ce9d60689128fc8b16277e97bd2da007cf89ef7f37df1f747e36d5cd07843226. About that table: Imported before this file existed, so its exporter commit and data snapshot were not recorded. The CSV files were then converted from the imported Parquet table (parquet_sha256 in the provenance) without changing a rate.",
     "offers": {
       "AWSComputeSavingsPlan": "2026-12-11",
+      "AmazonDynamoDB": "2026-12-10",
       "AmazonEC2": "2026-12-11",
       "AmazonES": "2026-12-10",
       "AmazonElastiCache": "2026-12-10",
       "AmazonRDS": "2026-12-10",
       "AmazonRedshift": "2026-12-10"
     },
-    "schema_version": "1.0.0"
+    "schema_version": "1.1.0"
   },
   "aws_pricing": {
     "accepted_changes": {},

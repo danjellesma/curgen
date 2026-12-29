@@ -848,6 +848,7 @@ def allocate_ris_for_hour(
                     unused_recurring_fee=total_recurring - used_recurring,
                     unused_amortized_upfront_fee=total_amortized_upfront - used_amortized_upfront,
                     total_upfront_per_unit=rates.total_upfront,
+                    capacity_units=ri.service == "dynamodb",
                 ),
             )
         )

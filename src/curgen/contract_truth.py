@@ -84,6 +84,8 @@ class PeriodMetrics:
     savings_plan_covered_on_demand_cost: Decimal = _ZERO
     ri_reserved_normalized_unit_hours: Decimal = _ZERO
     ri_used_normalized_unit_hours: Decimal = _ZERO
+    dynamodb_reserved_capacity_unit_hours: Decimal = _ZERO
+    dynamodb_used_capacity_unit_hours: Decimal = _ZERO
     ri_covered_on_demand_cost: Decimal = _ZERO
 
 
@@ -153,6 +155,12 @@ class ContractTruthTracker:
                 metrics.savings_plan_used += used
         metrics.savings_plan_covered_on_demand_cost += summary.sp_covered_od_cost
         for tally in allocation.ri_tallies:
+            if tally.capacity_units:
+                metrics.dynamodb_reserved_capacity_unit_hours += tally.reserved_units
+                metrics.dynamodb_used_capacity_unit_hours += (
+                    tally.reserved_units - tally.unused_units
+                )
+                continue
             metrics.ri_reserved_normalized_unit_hours += tally.reserved_normalized_units
             metrics.ri_used_normalized_unit_hours += tally.used_normalized_units
         metrics.ri_covered_on_demand_cost += summary.ri_covered_od_cost
@@ -531,6 +539,16 @@ def build_contract_truth_document(
                         metrics.ri_reserved_normalized_unit_hours,
                     ),
                     "covered_on_demand_cost": float(metrics.ri_covered_on_demand_cost),
+                    "dynamodb_reserved_capacity_unit_hours": float(
+                        metrics.dynamodb_reserved_capacity_unit_hours
+                    ),
+                    "dynamodb_used_capacity_unit_hours": float(
+                        metrics.dynamodb_used_capacity_unit_hours
+                    ),
+                    "dynamodb_utilization_pct": _percentage(
+                        metrics.dynamodb_used_capacity_unit_hours,
+                        metrics.dynamodb_reserved_capacity_unit_hours,
+                    ),
                     "coverage_pct": _percentage(metrics.ri_covered_on_demand_cost, eligible),
                 },
                 "eligible_on_demand_cost": float(eligible),
