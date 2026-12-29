@@ -39,6 +39,10 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
 - **DynamoDB reserved capacity covers Standard tables only.** It is bought in blocks of 100 read or
   write capacity units for a region and shared across the payer family. On-demand tables,
   Standard-Infrequent Access tables, storage and global table replication are never covered.
+- **A DynamoDB table keeps the class it was created with.** `table_class: STANDARD_IA` bills AWS's
+  `IA-` usage types at their own rates for capacity, on-demand requests and storage. No action
+  switches an existing table between classes. Indexes, backups, streams, vector search and bulk
+  import are not modelled for either class.
 - **EC2 Spot prices are declared by the scenario, not real AWS prices.** The bundled price snapshot
   has no Spot prices, so a scenario using Spot must state its discount in a
   [`spot`](scenarios.md#spot) block; there is no default. Spot spend is never covered by a

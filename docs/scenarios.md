@@ -423,6 +423,7 @@ baseline:
       billing_mode: PROVISIONED
       read_capacity_units: 25      # note: not `rcu`
       write_capacity_units: 10     # note: not `wcu`
+      table_class: STANDARD_IA     # default STANDARD
       tags: {team: data}
 
   waste:
@@ -1569,6 +1570,7 @@ not examples.
 | `teaching/convertible_exchange.yaml` | A convertible RI exchanged after its workload changed instance type, with a true-up, then merged with a second one |
 | `teaching/capacity_reservations.yaml` | A capacity reservation partly used, full, idle, resized and cancelled, with a regional RI covering unused capacity |
 | `teaching/dynamodb_reserved_capacity.yaml` | Reserved read and write capacity shared across a payer family, with a mid-run purchase and unused units |
+| `teaching/dynamodb_table_classes.yaml` | The same DynamoDB workloads in the Standard and Standard-IA table classes, beside a reservation that covers only the Standard ones |
 | `teaching/savings_plans.yaml` | EC2 Instance and Compute SPs, covered/negation pairs, a finite hourly commitment |
 | `teaching/consolidated_commitments.yaml` | RI and SP sharing across a payer hierarchy |
 | `teaching/marketplace.yaml` | Hourly and monthly AWS Marketplace subscriptions that a Savings Plan never covers, across a month boundary |

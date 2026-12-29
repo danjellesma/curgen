@@ -253,18 +253,38 @@
     },
     "dynamodb": {
       "type": "object",
-      "x-required": ["provisioned", "on_demand", "storage"],
+      "x-required": ["provisioned", "on_demand", "storage", "standard_ia"],
       "properties": {
-        "provisioned": {"type": "object", "x-required": ["write_capacity_unit_per_hour", "read_capacity_unit_per_hour"],
-                        "properties": {
-                          "write_capacity_unit_per_hour": {"$ref": "#/$defs/price_lt100", "x-unit": "USD per WCU-hour"},
-                          "read_capacity_unit_per_hour": {"$ref": "#/$defs/price_lt100", "x-unit": "USD per RCU-hour"}}},
-        "on_demand": {"type": "object", "x-required": ["write_request_per_million", "read_request_per_million"],
-                      "properties": {
-                        "write_request_per_million": {"$ref": "#/$defs/price_lt100", "x-unit": "USD per million write request units"},
-                        "read_request_per_million": {"$ref": "#/$defs/price_lt100", "x-unit": "USD per million read request units"}}},
+        "provisioned": {"$ref": "#/$defs/dynamodb_provisioned"},
+        "on_demand": {"$ref": "#/$defs/dynamodb_on_demand"},
         "storage": {"type": "object", "x-required": ["gb_per_hour"],
-                    "properties": {"gb_per_hour": {"$ref": "#/$defs/price_lt100", "x-unit": "USD per GB-hour (GB-month price / 730, 6 dp)"}}}
+                    "properties": {"gb_per_hour": {"$ref": "#/$defs/price_lt100", "x-unit": "USD per GB-hour (GB-month price / 730, 6 dp)"}}},
+        "standard_ia": {
+          "type": "object",
+          "x-required": ["provisioned", "on_demand", "storage"],
+          "properties": {
+            "provisioned": {"$ref": "#/$defs/dynamodb_provisioned"},
+            "on_demand": {"$ref": "#/$defs/dynamodb_on_demand"},
+            "storage": {"type": "object", "x-required": ["gb_month_price"],
+                        "properties": {"gb_month_price": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB-month"}}}
+          }
+        }
+      }
+    },
+    "dynamodb_provisioned": {
+      "type": "object",
+      "x-required": ["write_capacity_unit_per_hour", "read_capacity_unit_per_hour"],
+      "properties": {
+        "write_capacity_unit_per_hour": {"$ref": "#/$defs/price_lt100", "x-unit": "USD per WCU-hour"},
+        "read_capacity_unit_per_hour": {"$ref": "#/$defs/price_lt100", "x-unit": "USD per RCU-hour"}
+      }
+    },
+    "dynamodb_on_demand": {
+      "type": "object",
+      "x-required": ["write_request_per_million", "read_request_per_million"],
+      "properties": {
+        "write_request_per_million": {"$ref": "#/$defs/price_lt100", "x-unit": "USD per million write request units"},
+        "read_request_per_million": {"$ref": "#/$defs/price_lt100", "x-unit": "USD per million read request units"}
       }
     },
     "ebs": {

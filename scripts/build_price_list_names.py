@@ -151,6 +151,11 @@ _EXACT_USAGE_TYPES: dict[str, frozenset[str]] = {
             "ReadRequestUnits",
             "WriteRequestUnits",
             "TimedStorage-ByteHrs",
+            "IA-ReadCapacityUnit-Hrs",
+            "IA-WriteCapacityUnit-Hrs",
+            "IA-ReadRequestUnits",
+            "IA-WriteRequestUnits",
+            "IA-TimedStorage-ByteHrs",
         }
     ),
     "AWSELB": frozenset({"LoadBalancerUsage", "LCUUsage"}),

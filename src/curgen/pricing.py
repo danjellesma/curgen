@@ -330,6 +330,11 @@ def _sum_line_items(items: list[LineItem]) -> float:
 sum_line_items = _sum_line_items
 
 
+def _decimal_rate(value: Any) -> Decimal:
+    """Convert a looked-up price to Decimal, raising TypeError or ValueError on a bad one."""
+    return Decimal(str(float(value)))
+
+
 #: EBS volume types that bill provisioned IOPS / throughput above the included baseline.
 _EBS_IOPS_BILLED = frozenset({"gp3", "io1", "io2"})
 _EBS_THROUGHPUT_BILLED = frozenset({"gp3"})
@@ -1309,6 +1314,7 @@ class PricingLoader:
         write_capacity_units: int | None = None,
         storage_gb: float = 1.0,
         region: str = "us-east-1",
+        table_class: str = "STANDARD",
     ) -> list[LineItem]:
         """Get structured line items for a DynamoDB table.
 
@@ -1322,6 +1328,7 @@ class PricingLoader:
                 write_capacity_units,
                 storage_gb,
                 region,
+                table_class,
             )
         )
 
@@ -1332,6 +1339,7 @@ class PricingLoader:
         write_capacity_units: int | None = None,
         storage_gb: float = 1.0,
         region: str = "us-east-1",
+        table_class: str = "STANDARD",
     ) -> list[LineItem]:
         """Get structured line items for a DynamoDB table.
 
@@ -1341,141 +1349,163 @@ class PricingLoader:
           line items. CURGen tracks no separate request volume, so the
           resource's ``read_capacity_units`` / ``write_capacity_units`` inputs
           are interpreted as request units per hour in on-demand mode.
-        """
-        # Default on-demand request rates (us-east-1, per million request units).
-        DEFAULT_READ_REQUEST_PER_MILLION = 0.125
-        DEFAULT_WRITE_REQUEST_PER_MILLION = 0.625
-        HOURS_PER_MONTH = Decimal("730")
 
+        A ``STANDARD_IA`` table has its own rates, and AWS puts ``IA-`` in front
+        of each usage type. Operations and pricing units are the same as for a
+        ``STANDARD`` table.
+        """
+        HOURS_PER_MONTH = Decimal("730")
+        infrequent_access = table_class == "STANDARD_IA"
+        provisioned = billing_mode == "PROVISIONED"
+        read_units = Decimal(str(read_capacity_units or 5))
+        write_units = Decimal(str(write_capacity_units or 5))
         product_attributes = {
             "region": region,
             "billing_mode": billing_mode,
             "service": "dynamodb",
         }
+        if infrequent_access:
+            # The FOCUS SkuId is built from these; without it both classes share one.
+            product_attributes["table_class"] = table_class
 
+        def line_items(
+            read_rate: Decimal, write_rate: Decimal, storage_rate: Decimal, *, capacity: bool
+        ) -> list[LineItem]:
+            prefix = "IA-" if infrequent_access else ""
+            read_unit, write_unit, operation = (
+                ("ReadCapacityUnit-Hrs", "WriteCapacityUnit-Hrs", "CommittedThroughput")
+                if capacity
+                else ("ReadRequestUnits", "WriteRequestUnits", "PayPerRequestThroughput")
+            )
+            throughput = [
+                LineItem(
+                    usage_type=regional(f"{prefix}{unit}", region),
+                    operation=operation,
+                    unit=unit,
+                    quantity=quantity,
+                    rate=rate,
+                    product_attributes=product_attributes,
+                )
+                for unit, quantity, rate in (
+                    (read_unit, read_units, read_rate),
+                    (write_unit, write_units, write_rate),
+                )
+            ]
+            return [
+                *throughput,
+                LineItem(
+                    usage_type=regional(f"{prefix}TimedStorage-ByteHrs", region),
+                    operation="StandardStorage",
+                    unit="GB-Mo",
+                    quantity=Decimal(str(storage_gb)) / HOURS_PER_MONTH,
+                    rate=storage_rate,
+                    product_attributes=product_attributes,
+                    # S3 and CloudWatch Logs share this usage type; DynamoDB is
+                    # table storage, not object or log storage.
+                    meter="Storage",
+                ),
+            ]
+
+        # The defaults are the us-east-1 rates.
         try:
-            storage_hourly_rate = float(
-                self._lookup("dynamodb", region, "storage", "gb_per_hour", default=0.000342)
-            )
-            storage_monthly_rate = Decimal(str(storage_hourly_rate)) * HOURS_PER_MONTH
-            storage_quantity = Decimal(str(storage_gb)) / HOURS_PER_MONTH
-
-            storage_item = LineItem(
-                usage_type=regional("TimedStorage-ByteHrs", region),
-                operation="StandardStorage",
-                unit="GB-Mo",
-                quantity=storage_quantity,
-                rate=storage_monthly_rate,
-                product_attributes=product_attributes,
-                # S3 and CloudWatch Logs share this usage type; DynamoDB is
-                # table storage, not object or log storage.
-                meter="Storage",
-            )
-
-            if billing_mode == "PROVISIONED":
-                wcu_rate = float(
+            if infrequent_access:
+                storage_rate = _decimal_rate(
                     self._lookup(
                         "dynamodb",
                         region,
-                        "provisioned",
-                        "write_capacity_unit_per_hour",
-                        default=0.00065,
+                        "standard_ia",
+                        "storage",
+                        "gb_month_price",
+                        default=0.1,
                     )
                 )
-                rcu_rate = float(
-                    self._lookup(
-                        "dynamodb",
-                        region,
-                        "provisioned",
-                        "read_capacity_unit_per_hour",
-                        default=0.00013,
+            else:
+                storage_rate = (
+                    _decimal_rate(
+                        self._lookup("dynamodb", region, "storage", "gb_per_hour", default=0.000342)
                     )
+                    * HOURS_PER_MONTH
                 )
 
-                rcu = read_capacity_units or 5
-                wcu = write_capacity_units or 5
-
-                logger.debug(
-                    "DynamoDB hourly cost (PROVISIONED): WCU=%d @ $%.6f, "
-                    "RCU=%d @ $%.6f, storage=%.2fGB @ $%.6f",
-                    wcu,
-                    wcu_rate,
-                    rcu,
-                    rcu_rate,
-                    storage_gb,
-                    storage_hourly_rate,
-                )
-
-                return [
-                    LineItem(
-                        usage_type=regional("ReadCapacityUnit-Hrs", region),
-                        operation="CommittedThroughput",
-                        unit="ReadCapacityUnit-Hrs",
-                        quantity=Decimal(str(rcu)),
-                        rate=Decimal(str(rcu_rate)),
-                        product_attributes=product_attributes,
-                    ),
-                    LineItem(
-                        usage_type=regional("WriteCapacityUnit-Hrs", region),
-                        operation="CommittedThroughput",
-                        unit="WriteCapacityUnit-Hrs",
-                        quantity=Decimal(str(wcu)),
-                        rate=Decimal(str(wcu_rate)),
-                        product_attributes=product_attributes,
-                    ),
-                    storage_item,
-                ]
-
-            read_request_rate = float(
-                self._lookup(
+            if provisioned and infrequent_access:
+                write_rate = self._lookup(
                     "dynamodb",
                     region,
+                    "standard_ia",
+                    "provisioned",
+                    "write_capacity_unit_per_hour",
+                    default=0.00081,
+                )
+                read_rate = self._lookup(
+                    "dynamodb",
+                    region,
+                    "standard_ia",
+                    "provisioned",
+                    "read_capacity_unit_per_hour",
+                    default=0.00016,
+                )
+            elif provisioned:
+                write_rate = self._lookup(
+                    "dynamodb",
+                    region,
+                    "provisioned",
+                    "write_capacity_unit_per_hour",
+                    default=0.00065,
+                )
+                read_rate = self._lookup(
+                    "dynamodb",
+                    region,
+                    "provisioned",
+                    "read_capacity_unit_per_hour",
+                    default=0.00013,
+                )
+            elif infrequent_access:
+                read_rate = self._lookup(
+                    "dynamodb",
+                    region,
+                    "standard_ia",
                     "on_demand",
                     "read_request_per_million",
-                    default=DEFAULT_READ_REQUEST_PER_MILLION,
+                    default=0.155,
                 )
-            )
-            write_request_rate = float(
-                self._lookup(
+                write_rate = self._lookup(
                     "dynamodb",
                     region,
+                    "standard_ia",
                     "on_demand",
                     "write_request_per_million",
-                    default=DEFAULT_WRITE_REQUEST_PER_MILLION,
+                    default=0.78,
                 )
-            )
-            read_requests = read_capacity_units or 5
-            write_requests = write_capacity_units or 5
+            else:
+                read_rate = self._lookup(
+                    "dynamodb", region, "on_demand", "read_request_per_million", default=0.125
+                )
+                write_rate = self._lookup(
+                    "dynamodb", region, "on_demand", "write_request_per_million", default=0.625
+                )
 
-            logger.debug(
-                "DynamoDB hourly cost (PAY_PER_REQUEST): RRU=%d @ $%.6f/M, "
-                "WRU=%d @ $%.6f/M, storage=%.2fGB @ $%.6f",
-                read_requests,
-                read_request_rate,
-                write_requests,
-                write_request_rate,
-                storage_gb,
-                storage_hourly_rate,
+            # Request rates are quoted per million.
+            scale = Decimal(1) if provisioned else Decimal(1_000_000)
+            items = line_items(
+                _decimal_rate(read_rate) / scale,
+                _decimal_rate(write_rate) / scale,
+                storage_rate,
+                capacity=provisioned,
             )
-            return [
-                LineItem(
-                    usage_type=regional("ReadRequestUnits", region),
-                    operation="PayPerRequestThroughput",
-                    unit="ReadRequestUnits",
-                    quantity=Decimal(str(read_requests)),
-                    rate=Decimal(str(read_request_rate)) / Decimal("1000000"),
-                    product_attributes=product_attributes,
-                ),
-                LineItem(
-                    usage_type=regional("WriteRequestUnits", region),
-                    operation="PayPerRequestThroughput",
-                    unit="WriteRequestUnits",
-                    quantity=Decimal(str(write_requests)),
-                    rate=Decimal(str(write_request_rate)) / Decimal("1000000"),
-                    product_attributes=product_attributes,
-                ),
-                storage_item,
-            ]
+            logger.debug(
+                "DynamoDB hourly cost in %s: %s=%s @ $%s, %s=%s @ $%s, "
+                "storage=%.2fGB @ $%s per GB-month",
+                region,
+                items[0].usage_type,
+                read_units,
+                items[0].rate,
+                items[1].usage_type,
+                write_units,
+                items[1].rate,
+                storage_gb,
+                storage_rate,
+            )
+            return items
 
         except (KeyError, TypeError, ValueError) as e:
             logger.warning(
@@ -1484,6 +1514,17 @@ class PricingLoader:
                 region,
                 e,
             )
+            if infrequent_access:
+                self._record_fallback(
+                    "dynamodb",
+                    region,
+                    "standard_ia.storage.gb_month_price",
+                    0.1,
+                    reason=f"invalid value: {e}",
+                )
+                return line_items(
+                    Decimal("0.00016"), Decimal("0.00081"), Decimal("0.1"), capacity=True
+                )
             self._record_fallback(
                 "dynamodb",
                 region,
@@ -1491,33 +1532,12 @@ class PricingLoader:
                 0.000342,
                 reason=f"invalid value: {e}",
             )
-            return [
-                LineItem(
-                    usage_type=regional("ReadCapacityUnit-Hrs", region),
-                    operation="CommittedThroughput",
-                    unit="ReadCapacityUnit-Hrs",
-                    quantity=Decimal(str(read_capacity_units or 5)),
-                    rate=Decimal("0.00013"),
-                    product_attributes=product_attributes,
-                ),
-                LineItem(
-                    usage_type=regional("WriteCapacityUnit-Hrs", region),
-                    operation="CommittedThroughput",
-                    unit="WriteCapacityUnit-Hrs",
-                    quantity=Decimal(str(write_capacity_units or 5)),
-                    rate=Decimal("0.00065"),
-                    product_attributes=product_attributes,
-                ),
-                LineItem(
-                    usage_type=regional("TimedStorage-ByteHrs", region),
-                    operation="StandardStorage",
-                    unit="GB-Mo",
-                    quantity=Decimal(str(storage_gb)) / HOURS_PER_MONTH,
-                    rate=Decimal("0.000342") * HOURS_PER_MONTH,
-                    product_attributes=product_attributes,
-                    meter="Storage",
-                ),
-            ]
+            return line_items(
+                Decimal("0.00013"),
+                Decimal("0.00065"),
+                Decimal("0.000342") * HOURS_PER_MONTH,
+                capacity=True,
+            )
 
     def get_dynamodb_hourly_price(
         self,
@@ -1526,6 +1546,7 @@ class PricingLoader:
         write_capacity_units: int | None = None,
         storage_gb: float = 1.0,
         region: str = "us-east-1",
+        table_class: str = "STANDARD",
     ) -> float:
         """Get the hourly price for a DynamoDB table."""
         return _sum_line_items(
@@ -1535,6 +1556,7 @@ class PricingLoader:
                 write_capacity_units=write_capacity_units,
                 storage_gb=storage_gb,
                 region=region,
+                table_class=table_class,
             )
         )
 

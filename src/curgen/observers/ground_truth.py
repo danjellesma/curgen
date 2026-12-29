@@ -735,6 +735,7 @@ class GroundTruthObserver(Observer):
                     write_capacity_units=resource.write_capacity_units,
                     storage_gb=resource.storage_gb,
                     region=resource.region,
+                    table_class=resource.table_class.value,
                 )
             )
         if isinstance(resource, RDSResource):
@@ -2037,6 +2038,7 @@ class GroundTruthObserver(Observer):
         if isinstance(resource, DynamoDBResource):
             record["table_name"] = resource.table_name
             record["billing_mode"] = resource.billing_mode.value
+            record["table_class"] = resource.table_class.value
             record["read_capacity_units"] = resource.read_capacity_units
             record["write_capacity_units"] = resource.write_capacity_units
 

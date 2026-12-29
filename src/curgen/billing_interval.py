@@ -197,8 +197,9 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             resource.write_capacity_units,
             resource.storage_gb,
         )
-        # Reserved capacity covers Standard tables only, so any other class is
-        # part of the key. Standard tables keep the seven-slot key.
+        # Standard-IA tables have their own rates and reserved capacity does not
+        # cover them, so any class but Standard is part of the key. Standard
+        # tables keep the seven-slot key.
         if resource.table_class is not DynamoDBTableClass.STANDARD:
             return (*dynamodb_key, resource.table_class.value)
         return dynamodb_key

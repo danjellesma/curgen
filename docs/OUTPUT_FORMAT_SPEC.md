@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.52
+**Version:** 3.53
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.53 | 2026-12-29 | **Output format change.** DynamoDB tables with `table_class: STANDARD_IA` bill AWS's Standard-IA usage types (`IA-ReadCapacityUnit-Hrs`, `IA-WriteCapacityUnit-Hrs`, `IA-ReadRequestUnits`, `IA-WriteRequestUnits`, `IA-TimedStorage-ByteHrs`) at their own rates in CUR 2.0, FOCUS and ground truth, instead of the Standard ones. Their `product` attributes, SKU, rate identifiers and CUR 2.0 descriptions follow, and FOCUS `SkuPriceDetails` adds `x_TableClass`. Ground truth records of every DynamoDB table add `table_class`. Standard tables' CUR 2.0 and FOCUS rows are unchanged. |
 | 3.52 | 2026-12-29 | EC2 On-Demand Capacity Reservations, convertible Reserved Instance exchanges and DynamoDB reserved capacity are simulated. CUR 2.0 populates `capacity_reservation_capacity_reservation_arn`, `_status` and `_type` and adds `Reservation:<type>` and `UnusedBox:<type>` usage; FOCUS populates `CapacityReservationId` and `CapacityReservationStatus`. DynamoDB reserved capacity bills as `HeavyUsage:dynamodb.read` / `HeavyUsage:dynamodb.write` with `pricing_purchase_option` `Heavy Utilization`. Ground truth adds the `commitment_exchange` record type, the `capacity_reservation` cause and resource type, and `capacity_reservation_arn` on EC2 records; `contract_truth.json` adds `exchanged_from`, `exchanged_for` and `true_up` to each commitment and three `dynamodb_*` fields to each period's `reserved_instances`. A run that declares none of them writes the same CUR 2.0, FOCUS and JSONL rows as before. |
 | 3.51 | 2026-12-29 | CUR 2.0 fills columns that were blank. Internet data transfer rows (S3 `DataTransfer-Out-Bytes` and CloudFront `<geography>-DataTransfer-Out-Bytes`, with their discount rows) carry `product_from_location`, `product_from_location_type`, `product_to_location` and `product_to_location_type`, and S3's also carry `product_from_region_code`. A scenario's [`cost_categories`](scenarios.md#cost_categories) fill `cost_category` and add `costCategory/<name>` entries to `tags` on every line item. A Bedrock endpoint's `iam_principal` fills `line_item_iam_principal` and appears on its ground truth `state_change` records. `cost_category` and `line_item_iam_principal` are now `in_scope`. Without the two new scenario inputs, both stay as they were: an empty map and null. Costs, FOCUS and every other column are unchanged. See [Cost categories](#cost-categories) and [Bedrock callers](#bedrock-callers). |
 | 3.50 | 2026-12-29 | **Output format change.** The CUR 2.0 `SavingsPlanUpfrontFee` description uses the wording on AWS's Savings Plans page and ends with an eight-digit plan ID: `USD $43.80 one-time fee for 1 year All Upfront Compute Savings Plans ID: 70352035`, or `... for 3-year Partial Upfront us-east-2 T3 Instance Type EC2 Savings Plans ID: 12355516` for an EC2 Instance plan. No other column, cost, row count or file changes. See [Savings Plan fee shape](#commitment-line-items). |
@@ -282,7 +283,7 @@ In FOCUS the true-up is the `Purchase` row with `ChargeFrequency` `One-Time`. It
 
 Reserved capacity bills with the same line item types as a Reserved Instance:
 
-- Covered `ReadCapacityUnit-Hrs` and `WriteCapacityUnit-Hrs` hours are `DiscountedUsage`. A table whose capacity is partly covered has a `DiscountedUsage` and a `Usage` row in the same hour.
+- Covered `ReadCapacityUnit-Hrs` and `WriteCapacityUnit-Hrs` hours are `DiscountedUsage`. A table whose capacity is partly covered has a `DiscountedUsage` and a `Usage` row in the same hour. A Standard-IA table's `IA-` capacity is always `Usage`.
 - `RIFee` and `Fee` have usage type `HeavyUsage:dynamodb.read` or `HeavyUsage:dynamodb.write` and purchase option `Heavy Utilization` (`Partial Upfront` in `ap-southeast-6`). `reservation_number_of_reservations` is the capacity units reserved.
 - Capacity units have no size, so the normalization factor is `0.0` and the normalized reservation columns are blank. In FOCUS, `CommitmentDiscountUnit` is the capacity unit instead of `Normalized Units`.
 
@@ -576,7 +577,12 @@ EBS is not an AWS product code. AWS bills EBS storage, provisioned IOPS and prov
 - DynamoDB: `ReadCapacityUnit-Hrs` / `WriteCapacityUnit-Hrs` (provisioned, operation
   `CommittedThroughput`), `ReadRequestUnits` / `WriteRequestUnits` (on-demand, operation
   `PayPerRequestThroughput`), `TimedStorage-ByteHrs` (storage, unit `GB-Mo`, operation
-  `StandardStorage`)
+  `StandardStorage`). A `STANDARD_IA` table has `IA-` before each of them, after any region
+  prefix (`IA-ReadCapacityUnit-Hrs`, `EU-IA-TimedStorage-ByteHrs`), with the same units and
+  operations. Its `product` map has `group` `DDB-ReadUnitsIA` or `DDB-WriteUnitsIA` on capacity
+  and requests, and `volume_type` `Amazon DynamoDB - Indexed DataStore - IA` on storage.
+  In FOCUS, its rows have their own `SkuId` and `x_TableClass` `STANDARD_IA` in
+  `SkuPriceDetails`; a Standard table's rows have no `x_TableClass`
 - NAT Gateway: `NatGateway-Hours` / `NatGateway-Bytes`
 - Data transfer: `DataTransfer-Regional-Bytes` between Availability Zones;
   `USE1-USE2-AWS-Out-Bytes` / `USE2-USE1-AWS-In-Bytes` between regions, which always name both
@@ -1646,7 +1652,7 @@ the priced attributes**, so a consumer can tell *what* changed without cross-ref
 | ELB | `lb_type`, `scheme` |
 | EBS | `volume_type`, `size_gb` |
 | Lambda | `function_name`, `runtime`, `memory_mb` |
-| DynamoDB | `table_name`, `billing_mode`, `read_capacity_units`, `write_capacity_units` |
+| DynamoDB | `table_name`, `billing_mode`, `table_class`, `read_capacity_units`, `write_capacity_units` |
 | RDS | `db_instance_identifier`, `db_instance_class`, `engine`, `multi_az` |
 | Inter-region data transfer | `transfer_type`, `from_region_code`, `to_region_code`, `gb_per_hour` |
 | Bedrock | `iam_principal`, on `state_change` records of an endpoint that declares one. A change of caller alone has `cost_delta` 0 |
