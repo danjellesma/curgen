@@ -78,7 +78,7 @@ SIX_PLACES = Decimal("0.000001")
 ADJUSTMENT_LINE_ITEM_TYPES: tuple[str, ...] = ("Credit", "Refund", "Tax")
 
 _HOUR = timedelta(hours=1)
-#: A refund row is one hour long, from midnight UTC on its date or the run start.
+#: A refund covers one hour, from midnight UTC on its date or the run start.
 _REFUND_HOUR = time.min
 
 
@@ -481,8 +481,9 @@ class AdjustmentRecord:
         name: The credit or refund name, or the tax type.
         period_start: Start of the billing period the record belongs to.
         period_end: End of that billing period.
-        usage_start: The row's charge-period start.
-        usage_end: The row's charge-period end (exclusive).
+        usage_start: Start of the usage the record covers: the refund's hour, or the
+            billing period clipped to the run.
+        usage_end: Exclusive end of that usage.
         account_id: The usage account.
         product_code: The CUR product code.
         billing_entity: ``AWS`` or ``AWS Marketplace``.
@@ -504,6 +505,17 @@ class AdjustmentRecord:
     amount: Decimal
     tax_type: str | None = None
     resource_id: str | None = None
+
+    @property
+    def charge_period(self) -> tuple[datetime, datetime]:
+        """The billed row's ``(start, exclusive end)``, in CUR 2.0 and FOCUS alike.
+
+        AWS bills a tax or refund over the whole billing period; a credit keeps the
+        window it covers.
+        """
+        if self.category is AdjustmentCategory.CREDIT:
+            return self.usage_start, self.usage_end
+        return self.period_start, self.period_end
 
     @property
     def description(self) -> str:
