@@ -41,7 +41,8 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   as its own negative line item; FOCUS reflects it as reduced pricing inside the charge, so
   `BilledCost`, `ContractedCost` and `EffectiveCost` are net of the rate while `ListCost` stays the
   public price. Both renderers' totals agree; per-row `BilledCost` vs `line_item_unblended_cost` does
-  not. Credits, refunds and tax declared alongside a discount apply to the after-discount charge,
+  not. Without a declared `discount`, every `line_item_net_*`, `reservation_net_*` and
+  `savings_plan_net_*` column is null. Credits, refunds and tax declared alongside a discount apply to the after-discount charge,
   and so does split cost allocation: a split host hour's `net_` figures are net of the rate while its
   gross figures are not.
   Ground truth's hourly checkpoints stay at the public rate, as they do before credits and tax;
@@ -124,8 +125,9 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   its traffic to the one geography its region maps to; a mix of viewer geographies is not modelled.
 - **Some columns are out of scope, not merely null.** The remaining always-null columns are
   `discount_bundled_discount`, the `capacity_reservation_*` columns,
-  `line_item_user_identifier`, `line_item_iam_principal`, `cost_category`, `product_comment` and
-  the `product_fee_*` family. `schemas/cur2_columns.json` marks those columns `in_scope: false`;
+  `line_item_user_identifier`, `line_item_iam_principal`, `product_comment`, the `product_fee_*`
+  family, `product_instancesku` and `product_pricing_unit`; `cost_category` is out of scope too
+  and carries an empty map. `schemas/cur2_columns.json` marks those columns `in_scope: false`;
   the [schema reference](reference/schema.md) lists what is in scope. Two families are in scope but
   are only ever populated conditionally: the eleven `split_line_item_*` columns appear on opt-in
   split cost rows, and the six `product_from_*` / `product_to_*` columns only on scenario-declared
@@ -149,11 +151,17 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   of final canonical tags, not a time series: scripts that modify tags mid-run mean
   `canonical_tags` reflects each resource's final tags, while `projected` describes the
   steady-state projection and bill rows are time-gated by `activation`.
-- **SKUs and rate IDs are synthetic.** `product_sku`, `product_instanceSKU`, `pricing_rate_code`
-  and `pricing_rate_id` are stable hashes of the fields AWS documents, not AWS's own identifiers.
-  The `product` map, `product_product_family`, `product_location` and `product_instance_family`
-  follow the AWS price list where it publishes a value; unknown products, usage kinds and
-  instance families get fewer map keys or blank columns rather than guessed values.
+- **SKUs and rate IDs are synthetic identifiers in AWS's shape.** `product_sku` is a stable
+  16-character identifier of the fields AWS documents (a SKU is `ProductCode + UsageType +
+  Operation`). `pricing_rate_code` is `<product_sku>.<offer term code>.<rate code>` (16, 10 and 10
+  characters of `[A-Z0-9]`, with `JRTCKXETXF` for `OnDemand` and a stable 10-character code derived
+  from any other term); `pricing_rate_id` is a stable 12-digit number with no leading zero derived
+  from the same inputs. `bill_invoice_id` is a stable 10-digit number with no leading zero derived
+  from the seed and billing period, and FOCUS `InvoiceId` carries the same value.
+  `product_instancesku` and `product_pricing_unit` are null on every row. The `product` map,
+  `product_product_family`, `product_location` and `product_instance_family` follow the AWS price
+  list where it publishes a value; unknown products, usage kinds and instance families get fewer
+  map keys or blank columns rather than guessed values.
 - **S3 resource IDs are bare bucket names**, as in AWS's data, while DynamoDB tables and load
   balancers are identified by their ARN.
 - **Inter-region traffic is billed only when a scenario declares it, and only as EC2 transfer.**

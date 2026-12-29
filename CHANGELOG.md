@@ -19,6 +19,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking: CUR 2.0 column conventions, identifiers, timestamps and manifests changed.** Costs,
+  row counts, FOCUS output (apart from its invoice ID) and ground truth are unchanged; saved
+  queries, schema assertions, timestamp parsing and manifest readers may need updating.
+  - Columns are in alphabetical order and `product_instanceSKU` is renamed `product_instancesku`.
+  - Timestamps are Parquet `INT64` microsecond timestamps with no timezone annotation, holding the
+    UTC wall-clock value; FOCUS timestamps remain timezone-aware UTC.
+  - The 36 columns marked `nullable: false` in `schemas/cur2_columns.json` are non-nullable:
+    inapplicable numbers are `0.0`, the five reservation strings are `""` when blank. Every other
+    string column writes blank as null, and every map column is an empty map rather than null.
+  - `product_instancesku` and `product_pricing_unit` are null on every row and out of scope.
+  - Every `line_item_net_*`, `reservation_net_*` and `savings_plan_net_*` column is null unless
+    the scenario declares a `discount`; with one they behave as before.
+  - `pricing_rate_code` is `<product_sku>.<offer term code>.<rate code>` (16.10.10 characters of
+    `[A-Z0-9]`; `JRTCKXETXF` for `OnDemand`) and `pricing_rate_id` is a 12-digit number with no
+    leading zero. `bill_invoice_id` is a 10-digit number with no leading zero derived from the seed
+    and billing period; FOCUS `InvoiceId` uses the same value.
+  - `bill_invoicing_entity` is `Amazon Web Services, Inc.` on every row.
+  - The per-period `curgen-cur2-Manifest.json` has exactly `executionId` (UUID), `exportArn`,
+    `columns` (`string`, `double`, `timestamp` or `map`), `dataFiles` (full
+    `s3://curgen-example-bucket/curgen-cur2/...` URIs), `additionalOutputFiles` and
+    `additionalInfo` (`{"rowCount": n}`); there is no `billingPeriod` key. Restated-bill manifests
+    have the same keys plus `snapshotTime`, `final` and `invoiced` and execution-folder URI paths.
 - **Breaking: CUR 2.0 pricing terms, Spot rows and two resource ID formats changed**
   ([#160](https://github.com/danjellesma/curgen/issues/160)). Demand variation is seeded by the
   resource ID, so load balancer capacity units and DynamoDB usage shift slightly in runs that use

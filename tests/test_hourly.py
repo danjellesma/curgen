@@ -281,6 +281,10 @@ class TestBillingPeriods:
         ]
 
     def test_period_identifiers(self) -> None:
-        assert invoice_id_for(42, JAN) == "curgen-42-202401"
+        invoice = invoice_id_for(42, JAN)
+        assert len(invoice) == 10 and invoice.isdigit() and invoice[0] != "0"
+        assert invoice == invoice_id_for(42, JAN)
+        assert invoice != invoice_id_for(42, FEB)
+        assert invoice != invoice_id_for(43, JAN)
         assert billing_period_partition(DEC) == "BILLING_PERIOD=2023-12"
         assert JAN.strftime(ISO_FORMAT) == "2024-01-01T00:00:00Z"

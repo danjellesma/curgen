@@ -371,7 +371,7 @@ class TestAggregatedMatchesFull:
 _SIM_START = datetime(2024, 1, 1, tzinfo=UTC)
 _SIM_END = _SIM_START + timedelta(hours=72)
 #: Midnight of the last simulated day: usage starting at or after it is hourly.
-_CUTOFF = hourly_cutoff(_SIM_END, 1)
+_CUTOFF = hourly_cutoff(_SIM_END, 1).replace(tzinfo=None)
 
 
 def _aggregation_scenario() -> ScenarioConfig:

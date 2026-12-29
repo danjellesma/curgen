@@ -176,6 +176,7 @@ from curgen.parallel import ordered_map, resolve_jobs
 from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, settings_for_compression, write_batches
 from curgen.product_attributes import ProductAttributes, product_attributes
 from curgen.restated_bill import (
+    build_period_manifest,
     snapshot_data_path,
     snapshot_schedule,
     write_restated_versions,
@@ -218,7 +219,7 @@ from curgen.usage_types import (
 from curgen.zones import resolve_availability_zone
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 
     from curgen.commitments.models import Commitment
     from curgen.models import Resource, ResourceState
@@ -233,7 +234,8 @@ _EXPORT_NAME = "curgen-cur2"
 _MANIFEST_FILENAME = f"{_EXPORT_NAME}-Manifest.json"
 _DEFAULT_BILL_TYPE = "Anniversary"
 _DEFAULT_BILLING_ENTITY = "AWS"
-_DEFAULT_INVOICING_ENTITY = "AWS"
+#: AWS's invoicing entity on every CUR 2.0 row, AWS and Marketplace alike.
+_DEFAULT_INVOICING_ENTITY = "Amazon Web Services, Inc."
 _DEFAULT_CURRENCY = "USD"
 _DEFAULT_LINE_ITEM_TYPE = "Usage"
 _DEFAULT_PRICING_TERM = PRICING_TERM_ON_DEMAND
@@ -249,6 +251,12 @@ _ADJUSTMENT_LINE_ITEM_TYPE: dict[AdjustmentCategory, str] = {
 #: Commitment row types that are upfront cash purchases. They are billed but
 #: are never credit-eligible, unlike usage and recurring-fee rows.
 _UPFRONT_FEE_LINE_ITEM_TYPES = frozenset({"Fee", "SavingsPlanUpfrontFee"})
+
+#: CUR 2.0's net column families: null unless the scenario declares a discount.
+_NET_COLUMN_PREFIXES = ("line_item_net_", "reservation_net_", "savings_plan_net_")
+
+#: AWS's offer term code for OnDemand pricing.
+_ON_DEMAND_OFFER_TERM_CODE = "JRTCKXETXF"
 
 
 # AWS names a Parquet chunk ``<export-name>-<NNNNN>.snappy.parquet``. CURGen
@@ -1489,6 +1497,13 @@ def _hashed_id(value: str, *, salt: str, length: int) -> str:
     return hashlib.sha1(f"{salt}|{value}".encode()).hexdigest()[:length].upper()
 
 
+def _numeric_id(value: str, *, salt: str, digits: int) -> str:
+    """Return a stable decimal ID with no leading zero for one ``|``-joined key."""
+    digest = hashlib.sha1(f"{salt}|{value}".encode()).hexdigest()
+    base = 10 ** (digits - 1)
+    return str(base + int(digest, 16) % (9 * base))
+
+
 def _equivalent_on_demand_sku(product_code: str, usage_type: str, operation: str) -> str:
     """Return the ``product_sku`` of the On-Demand usage a Spot row replaces.
 
@@ -1507,6 +1522,21 @@ def _equivalent_on_demand_sku(product_code: str, usage_type: str, operation: str
     )
 
 
+def _id_column(
+    frame: pl.DataFrame,
+    columns: tuple[str, ...],
+    build: Callable[[str], str],
+) -> pl.Series:
+    """Map one ``|``-joined key per row through ``build``, dictionary-encoded."""
+    key = frame.select(
+        pl.concat_str([pl.col(name) for name in columns], separator="|").alias("__key")
+    )["__key"]
+    encoded = cast("pa.DictionaryArray[Any, Any]", pc.dictionary_encode(key.to_arrow()))
+    ids = [None if value is None else build(value) for value in encoded.dictionary.to_pylist()]
+    mapped = pa.array(ids, type=pa.string())
+    return cast("pl.Series", pl.from_arrow(pc.take(mapped, encoded.indices)))
+
+
 def _hashed_id_column(
     frame: pl.DataFrame,
     columns: tuple[str, ...],
@@ -1516,12 +1546,11 @@ def _hashed_id_column(
 ) -> pl.Series:
     """Build an opaque, deterministic ID from one or more string columns.
 
-    AWS's ``product_sku``, ``product_instanceSKU``, ``pricing_rate_code`` and
-    ``pricing_rate_id`` are opaque identifiers. CURGen derives a stable
-    SHA-1-based identifier from the inputs AWS documents (a SKU is
-    ``ProductCode + UsageType + Operation``; a rate ID identifies a rate
-    dimension). Hashing only the distinct combinations keeps this cheap even
-    on a multi-million-row run.
+    ``product_sku``, ``pricing_rate_code`` and ``pricing_rate_id`` are opaque
+    identifiers. CURGen derives a stable SHA-1-based identifier from the inputs
+    AWS documents (a SKU is ``ProductCode + UsageType + Operation``; a rate
+    identifies a price dimension). Hashing only the distinct combinations keeps
+    this cheap even on a multi-million-row run.
 
     Args:
         frame: Frame containing the source columns.
@@ -1532,16 +1561,36 @@ def _hashed_id_column(
     Returns:
         A string Series with one identifier per row.
     """
-    key = frame.select(
-        pl.concat_str([pl.col(name) for name in columns], separator="|").alias("__key")
-    )["__key"]
-    encoded = cast("pa.DictionaryArray[Any, Any]", pc.dictionary_encode(key.to_arrow()))
-    ids = [
-        None if value is None else _hashed_id(value, salt=salt, length=length)
-        for value in encoded.dictionary.to_pylist()
-    ]
-    mapped = pa.array(ids, type=pa.string())
-    return cast("pl.Series", pl.from_arrow(pc.take(mapped, encoded.indices)))
+    return _id_column(
+        frame,
+        columns,
+        lambda value: _hashed_id(value, salt=salt, length=length),
+    )
+
+
+def _numeric_id_column(
+    frame: pl.DataFrame,
+    columns: tuple[str, ...],
+    *,
+    salt: str,
+    digits: int,
+) -> pl.Series:
+    """Build a stable decimal ID (no leading zero) from string columns.
+
+    Args:
+        frame: Frame containing the source columns.
+        columns: Column names whose values define the identifier.
+        salt: Namespace string so different ID families never collide.
+        digits: Number of decimal digits to return.
+
+    Returns:
+        A string Series with one decimal identifier per row.
+    """
+    return _id_column(
+        frame,
+        columns,
+        lambda value: _numeric_id(value, salt=salt, digits=digits),
+    )
 
 
 #: Separator for the description key; it never occurs in a CUR attribute.
@@ -2294,24 +2343,30 @@ def _with_usage_normalization(hourly: pl.DataFrame) -> pl.DataFrame:
 
 
 def _with_derived_product_columns(
-    hourly: pl.DataFrame, formatted_rates: pa.Array[Any]
+    hourly: pl.DataFrame,
+    formatted_rates: pa.Array[Any],
+    *,
+    pricing_terms: pa.Array[Any] | None = None,
 ) -> pl.DataFrame:
     """Add the CUR 2.0 product/pricing columns that are derived from a row.
 
     Product family, service code, location and instance family come from
     :func:`curgen.product_attributes.product_attributes`, called once per
     distinct input combination in the chunk by :func:`_with_product_attributes`.
-    Operation and pricing unit mirror the line item, SKUs and rate IDs are
-    stable hashes, and the Availability Zone is resolved per row through
-    :func:`curgen.zones.resolve_availability_zone` (see
-    :func:`_resolved_availability_zone`). The columns are added once per
+    Operation mirrors the line item, ``product_sku``, ``pricing_rate_code`` and
+    ``pricing_rate_id`` are stable identifiers, and the Availability Zone is
+    resolved per row through :func:`curgen.zones.resolve_availability_zone`
+    (see :func:`_resolved_availability_zone`). The columns are added once per
     rendered chunk and consumed by both the scalar columns and the ``product``
     map.
 
     Args:
         hourly: The hourly rows chunk.
         formatted_rates: The chunk's ``line_item_unblended_rate`` strings, used
-            so rate IDs hash exactly the rate value that is rendered.
+            so rate identifiers hash exactly the rate value that is rendered.
+        pricing_terms: The rendered ``pricing_term`` values, used to choose the
+            offer term code in ``pricing_rate_code``. Defaults to the frame's
+            ``pricing_term`` column, or ``OnDemand`` when the frame has none.
 
     Returns:
         The frame with the derived columns added.
@@ -2344,7 +2399,6 @@ def _with_derived_product_columns(
         availability_zone = pl.coalesce([availability_zone, pl.col("_split_availability_zone")])
     enriched = enriched.with_columns(
         product_operation=pl.col("operation"),
-        product_pricing_unit=pl.col("pricing_unit"),
         product_from_location=(
             pl.col("from_location")
             if "from_location" in enriched.columns
@@ -2383,24 +2437,48 @@ def _with_derived_product_columns(
         product_sku=_hashed_id_column(
             enriched, ("product_code", "usage_type", "operation"), salt="sku", length=16
         ),
-        _instance_sku=_hashed_id_column(
-            enriched, ("product_code", "instance_type", "region"), salt="instance-sku", length=16
+    )
+    if pricing_terms is not None:
+        term_series = pl.Series("__pricing_term", pricing_terms)
+    elif "pricing_term" in enriched.columns:
+        term_series = enriched["pricing_term"]
+    else:
+        term_series = pl.Series(
+            "__pricing_term", [_DEFAULT_PRICING_TERM] * enriched.height, dtype=pl.String
+        )
+    terms = sorted(set(term_series.drop_nulls().to_list()))
+    term_codes = {
+        term: _ON_DEMAND_OFFER_TERM_CODE
+        if term == _DEFAULT_PRICING_TERM
+        else _hashed_id(term, salt="offer-term", length=10)
+        for term in terms
+    }
+    rate_inputs = ("product_sku", "rate_str", "pricing_unit")
+    enriched = enriched.with_columns(
+        __pricing_term=term_series,
+        __rate_hash=_hashed_id_column(enriched, rate_inputs, salt="rate-code", length=10),
+        pricing_rate_id=_numeric_id_column(enriched, rate_inputs, salt="rate-id", digits=12),
+    )
+    enriched = enriched.with_columns(
+        __offer_term_code=pl.col("__pricing_term").replace_strict(
+            term_codes, default=None, return_dtype=pl.String
         ),
     )
     enriched = enriched.with_columns(
-        product_instance_sku=pl.when(pl.col("instance_type") != "")
-        .then(pl.col("_instance_sku"))
+        pricing_rate_code=pl.when(
+            pl.col("product_sku").is_not_null()
+            & pl.col("__offer_term_code").is_not_null()
+            & pl.col("__rate_hash").is_not_null()
+        )
+        .then(
+            pl.concat_str(
+                [pl.col("product_sku"), pl.col("__offer_term_code"), pl.col("__rate_hash")],
+                separator=".",
+            )
+        )
         .otherwise(None),
-        pricing_rate_code=_hashed_id_column(
-            enriched, ("product_sku", "rate_str", "pricing_unit"), salt="rate-code", length=16
-        ),
     )
-    enriched = enriched.with_columns(
-        pricing_rate_id=_hashed_id_column(
-            enriched, ("product_sku", "rate_str", "pricing_unit"), salt="rate-id", length=20
-        ),
-    )
-    return enriched.drop("_instance_sku")
+    return enriched.drop("__pricing_term", "__offer_term_code", "__rate_hash")
 
 
 #: Line-item types that never get a discount line item even when the scenario
@@ -2614,6 +2692,82 @@ def _with_discount_rows(frame: pl.DataFrame, discount: DiscountPolicy) -> pl.Dat
     return combined.sort("__order").drop("__row", "__order")
 
 
+def _empty_map_array(map_type: pa.MapType[Any, Any, Any], rows: int) -> pa.Array[Any]:
+    """Return ``rows`` empty maps of ``map_type``."""
+    return cast(
+        "pa.Array[Any]",
+        pa.MapArray.from_arrays(  # type: ignore[call-overload]
+            pa.array([0] * (rows + 1), type=pa.int32()),
+            pa.array([], type=map_type.key_type),
+            pa.array([], type=map_type.item_type),
+        ),
+    )
+
+
+def _contains_empty_string(array: pa.Array[Any]) -> bool:
+    """Whether a string array contains ``""`` (ignoring nulls)."""
+    if not len(array):
+        return False
+    smallest = pc.min(array)
+    return bool(smallest.is_valid and smallest.as_py() == "")
+
+
+def _finish_cur2_table(table: pa.Table) -> pa.Table:
+    """Apply the CUR 2.0 column conventions driven by the pinned schema.
+
+    One vectorized pass over the chunk:
+
+    - map columns never hold a null; a row with no entries gets an empty map;
+    - non-nullable columns never hold a null: numbers become ``0.0`` and
+      strings become ``""``;
+    - every other string column converts blank ``""`` to null;
+    - nullable numeric and timestamp columns keep their nulls.
+
+    A column with no nulls, or no empty string, is left untouched.
+
+    Args:
+        table: A chunk assembled with the pinned CUR 2.0 column names and
+            types.
+
+    Returns:
+        The chunk with every CUR 2.0 column convention applied.
+    """
+    schema = cur2_schema()
+    finished: list[pa.Array[Any]] = []
+    for field in schema:
+        column = table.column(field.name)
+        array: pa.Array[Any] = (
+            column.combine_chunks() if isinstance(column, pa.ChunkedArray) else column
+        )
+        if pa.types.is_map(field.type):
+            if array.null_count:
+                empty = _empty_map_array(field.type, len(array))
+                array = cast("pa.Array[Any]", pc.if_else(array.is_null(), empty, array))
+        elif not field.nullable:
+            if array.null_count:
+                if pa.types.is_string(field.type):
+                    fill: pa.Scalar[Any] = pa.scalar("", type=field.type)
+                elif pa.types.is_floating(field.type) or pa.types.is_integer(field.type):
+                    fill = pa.scalar(0, type=field.type)
+                else:
+                    raise ValueError(
+                        f"non-nullable CUR 2.0 column {field.name!r} has nulls and "
+                        f"no fill value for type {field.type}"
+                    )
+                array = cast("pa.Array[Any]", array.fill_null(fill.as_py()))
+        elif pa.types.is_string(field.type) and _contains_empty_string(array):
+            array = cast(
+                "pa.Array[Any]",
+                pc.if_else(
+                    pc.equal(array, pa.scalar("", type=field.type)),
+                    pa.scalar(None, type=field.type),
+                    array,
+                ),
+            )
+        finished.append(array)
+    return pa.Table.from_arrays(finished, schema=schema)
+
+
 def _build_cur2_table(
     hourly: pl.DataFrame,
     *,
@@ -2757,7 +2911,19 @@ def _build_cur2_table(
         rendered_rates = pc.if_else(is_spot_row, no_rate, rendered_rates)
         net_rates = pc.if_else(is_spot_row, no_rate, net_rates)
     hourly = _with_usage_normalization(hourly)
-    hourly = _with_derived_product_columns(hourly, rates)
+    pricing_terms = hourly["pricing_term"].to_arrow().cast(pa.string())
+    if has_spot:
+        pricing_terms = pc.if_else(
+            is_spot_row, pa.scalar(PRICING_TERM_SPOT, type=pa.string()), pricing_terms
+        )
+    if is_discount_row is not None:
+        # AWS leaves a discount line item's rate identifiers and pricing term
+        # empty: it is not a priced SKU, it is an adjustment to one. The SKU and
+        # the ``product`` map stay mirrored so the adjustment can be attributed.
+        pricing_terms = pc.if_else(
+            is_discount_row, pa.scalar(None, type=pa.string()), pricing_terms
+        )
+    hourly = _with_derived_product_columns(hourly, rates, pricing_terms=pricing_terms)
     schema = cur2_schema()
 
     def _constant(name: str, value: object) -> pa.Array[Any]:
@@ -2804,18 +2970,6 @@ def _build_cur2_table(
     pricing_unit_col = hourly["pricing_unit"].to_arrow().cast(pa.string())
     operation_col = hourly["operation"].to_arrow().cast(pa.string())
     line_item_types = hourly["line_item_type"].to_arrow().cast(pa.string())
-    pricing_terms = hourly["pricing_term"].to_arrow().cast(pa.string())
-    if has_spot:
-        pricing_terms = pc.if_else(
-            is_spot_row, pa.scalar(PRICING_TERM_SPOT, type=pa.string()), pricing_terms
-        )
-    if is_discount_row is not None:
-        # AWS leaves a discount line item's rate identifiers and pricing term
-        # empty: it is not a priced SKU, it is an adjustment to one. The SKU and
-        # the ``product`` map stay mirrored so the adjustment can be attributed.
-        pricing_terms = pc.if_else(
-            is_discount_row, pa.scalar(None, type=pa.string()), pricing_terms
-        )
 
     derived = hourly.select(
         identity_time_interval=_identity_interval_expression(),
@@ -2845,12 +2999,10 @@ def _build_cur2_table(
     )
 
     availability_zone_col = hourly["line_item_availability_zone"].to_arrow().cast(pa.string())
-    product_instance_sku_col = hourly["product_instance_sku"].to_arrow().cast(pa.string())
     product_instance_family_col = hourly["product_instance_family"].to_arrow().cast(pa.string())
     product_location_col = hourly["product_location"].to_arrow().cast(pa.string())
     product_location_type_col = hourly["product_location_type"].to_arrow().cast(pa.string())
     product_operation_col = hourly["product_operation"].to_arrow().cast(pa.string())
-    product_pricing_unit_col = hourly["product_pricing_unit"].to_arrow().cast(pa.string())
     product_product_family_col = hourly["product_product_family"].to_arrow().cast(pa.string())
     product_servicecode_col = hourly["product_servicecode"].to_arrow().cast(pa.string())
     product_sku_col = hourly["product_sku"].to_arrow().cast(pa.string())
@@ -2920,13 +3072,11 @@ def _build_cur2_table(
         "pricing_term": pricing_terms,
         "pricing_unit": pricing_unit_col,
         "product": _product_map_column(hourly),
-        "product_instanceSKU": product_instance_sku_col,
         "product_instance_family": product_instance_family_col,
         "product_instance_type": product_instance_type,
         "product_location": product_location_col,
         "product_location_type": product_location_type_col,
         "product_operation": product_operation_col,
-        "product_pricing_unit": product_pricing_unit_col,
         "product_product_family": product_product_family_col,
         "product_region_code": region_codes,
         "product_servicecode": product_servicecode_col,
@@ -2937,20 +3087,25 @@ def _build_cur2_table(
     }
     if discount is not None and is_discount_row is not None:
         data.update(_discount_columns(hourly, discount, is_discount_row))
+    if discount is None:
+        # No declared discount: every ``*_net_*`` column is null on every row.
+        for name in schema.names:
+            if name.startswith(_NET_COLUMN_PREFIXES):
+                data[name] = pa.nulls(n, type=schema.field(name).type)
     for name in schema.names:
         if name in data:
             continue
         field = schema.field(name)
         if name in hourly.columns:
             column = hourly[name].to_arrow()
-            if field.type == pa.string():
+            if pa.types.is_string(field.type):
                 # Polars renders String as Arrow ``large_string``; the pinned
                 # schema is ``string``, so narrow it back.
                 column = column.cast(pa.string())
             data[name] = column
         else:
             data[name] = pa.nulls(n, type=field.type)
-    return pa.Table.from_pydict(data, schema=schema)
+    return _finish_cur2_table(pa.Table.from_pydict(data, schema=schema))
 
 
 #: CUR 2.0's chunking is the shared one (see :func:`curgen.hourly.rechunk`).
@@ -3223,6 +3378,7 @@ def _build_adjustment_table(
     invoice_id: str,
     marketplace_products: Mapping[str, tuple[str, str]] | None = None,
     identity_state: _IdentityState | None = None,
+    discount: DiscountPolicy | None = None,
 ) -> pa.Table:
     """Assemble credit, refund and tax records into a CUR 2.0 table.
 
@@ -3242,6 +3398,10 @@ def _build_adjustment_table(
             name)``, so a tax row on a listing keeps that listing's identity.
         identity_state: The billing period's occurrence state, shared with the
             period's usage and support rows, or ``None`` to create one.
+        discount: The scenario's resolved discount, or ``None``. Adjustment
+            rows are never discounted themselves; the flag keeps today's
+            ``line_item_net_*`` values when a discount is declared and leaves
+            them null when none is.
 
     Returns:
         A pyarrow table with exactly the pinned CUR 2.0 schema.
@@ -3334,8 +3494,12 @@ def _build_adjustment_table(
         ],
         "line_item_line_item_description": [record.description for record in records],
         "line_item_line_item_type": adjustment_types,
-        "line_item_net_unblended_cost": amounts,
-        "line_item_net_unblended_rate": rate_strings,
+        "line_item_net_unblended_cost": (
+            amounts if discount is not None else pa.nulls(n, type=pa.float64())
+        ),
+        "line_item_net_unblended_rate": (
+            rate_strings if discount is not None else pa.nulls(n, type=pa.string())
+        ),
         "line_item_product_code": _values("product_code"),
         "line_item_resource_id": _values("resource_id"),
         "line_item_tax_type": _values("tax_type"),
@@ -3372,7 +3536,7 @@ def _build_adjustment_table(
             data[field.name] = pa.nulls(n, type=field.type)
         elif isinstance(column, list):
             data[field.name] = pa.array(column, type=field.type)
-    return pa.Table.from_pydict(data, schema=schema)
+    return _finish_cur2_table(pa.Table.from_pydict(data, schema=schema))
 
 
 def _build_support_table(
@@ -4972,6 +5136,13 @@ class CUR2Observer(Observer):
         self._payer_account_ids: dict[str, str] = resolve_payer_account_ids(
             scenario.simulation.accounts
         )
+        #: Payer account of the first declared account, used in the manifest's
+        #: export ARN.
+        self._manifest_payer_account_id: str = (
+            self._payer_account_ids[scenario.simulation.accounts[0].id]
+            if scenario.simulation.accounts
+            else ""
+        )
         self._marketplace = resolve_marketplace_subscriptions(scenario)
         #: Marketplace product code -> (seller, product name), for rendering.
         self._marketplace_products: dict[str, tuple[str, str]] = {
@@ -5015,7 +5186,7 @@ class CUR2Observer(Observer):
             period_start: Start of the billing period (first of the month).
 
         Returns:
-            ``curgen-<seed>-<YYYYMM>``.
+            The period's stable 10-digit invoice ID.
         """
         return invoice_id_for(self._seed, period_start)
 
@@ -5510,6 +5681,7 @@ class CUR2Observer(Observer):
                         invoice_id=self.invoice_id(period[0]),
                         marketplace_products=self._marketplace_products,
                         identity_state=state,
+                        discount=self._discount,
                     )
                     tail_tables.append(adjustment_table)
             if support_costs is not None:
@@ -6141,16 +6313,14 @@ class CUR2Observer(Observer):
             )
             row_count = pq.ParquetFile(data_path).metadata.num_rows
 
-            manifest = {
-                "exportName": _EXPORT_NAME,
-                "billingPeriod": {
-                    "start": period[0].strftime(_ISO_FORMAT),
-                    "end": period[1].strftime(_ISO_FORMAT),
-                },
-                "dataFiles": [data_path.relative_to(cur2_dir).as_posix()],
-                "rowCount": row_count,
-                "columns": [{"name": field.name, "type": str(field.type)} for field in schema],
-            }
+            manifest = build_period_manifest(
+                seed=self._seed,
+                period_start=period[0],
+                payer_account_id=self._manifest_payer_account_id,
+                schema=schema,
+                data_files=[data_path.relative_to(cur2_dir).as_posix()],
+                row_count=row_count,
+            )
             manifest_path = cur2_dir / "metadata" / partition / _MANIFEST_FILENAME
             manifest_path.parent.mkdir(parents=True, exist_ok=True)
             manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
@@ -6188,5 +6358,6 @@ class CUR2Observer(Observer):
             late_arrival_lag_hours=restated_bill.late_arrival_lag_hours,
             service_lag_hours=restated_bill.service_lag_hours,
             settings=self._write_settings,
+            payer_account_id=self._manifest_payer_account_id,
         )
         return row_count

@@ -198,7 +198,7 @@ class TestActivationInCur:
         assert policy_cost == pytest.approx(no_policy_cost, rel=1e-9, abs=1e-9)
 
         (row,) = table.to_pylist()
-        assert row["line_item_usage_start_date"] == datetime(2024, 1, 2, tzinfo=UTC)
+        assert row["line_item_usage_start_date"] == datetime(2024, 1, 2)
         assert dict(row["resource_tags"])["user_environment"] == "prod"
         assert dict(row["tags"])["resourceTags/Environment"] == "prod"
 

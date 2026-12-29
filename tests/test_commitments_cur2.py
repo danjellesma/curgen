@@ -998,12 +998,12 @@ class TestSharingAndPrecedence:
 
 
 class TestDeterminismAndNetColumns:
-    """The renderer is deterministic and its net columns mirror the gross ones."""
+    """The renderer is deterministic and its net columns follow the discount declaration."""
 
-    def _scenario(self) -> ScenarioConfig:
-        return _scenario(
-            duration_hours=6,
-            commitments=[
+    def _scenario_kwargs(self) -> dict[str, Any]:
+        return {
+            "duration_hours": 6,
+            "commitments": [
                 _ri(payment_option="Partial Upfront", count=1),
                 _sp(
                     offering_type="EC2InstanceSavingsPlans",
@@ -1014,8 +1014,11 @@ class TestDeterminismAndNetColumns:
                 ),
                 _sp(hourly_commitment="2", name="csp"),
             ],
-            events=[_launch(count=2)],
-        )
+            "events": [_launch(count=2)],
+        }
+
+    def _scenario(self) -> ScenarioConfig:
+        return _scenario(**self._scenario_kwargs())
 
     def test_two_runs_are_identical_and_ids_are_stable_hashes(self, tmp_path: Path) -> None:
         scenario = self._scenario()
@@ -1040,9 +1043,9 @@ class TestDeterminismAndNetColumns:
             "identity_time_interval FROM read_parquet('{p}'))",
         ) == len(ids)
 
-    def test_net_columns_equal_their_gross_twins(self, tmp_path: Path) -> None:
-        out = _run(tmp_path, self._scenario())
-
+    def test_net_columns_are_null_without_a_discount_and_scale_with_one(
+        self, tmp_path: Path
+    ) -> None:
         pairs = [
             ("reservation_effective_cost", "reservation_net_effective_cost"),
             (
@@ -1079,12 +1082,32 @@ class TestDeterminismAndNetColumns:
                 "savings_plan_net_recurring_commitment_for_billing_period",
             ),
         ]
+        plain = _run(tmp_path, self._scenario(), name="plain")
+        for _gross, net in pairs:
+            assert (
+                _scalar(
+                    plain,
+                    f"SELECT count(*) FROM read_parquet('{{p}}') WHERE \"{net}\" IS NOT NULL",
+                )
+                == 0
+            ), net
+
+        discounted = _run(
+            tmp_path, _scenario(discount={"percent": 10}, **self._scenario_kwargs()), name="disc"
+        )
+        valued = 0
         for gross, net in pairs:
             mismatches = _scalar(
-                out,
+                discounted,
                 f"""
                 SELECT count(*) FROM read_parquet('{{p}}')
-                WHERE "{gross}" IS DISTINCT FROM "{net}"
+                WHERE "{net}" IS NOT NULL
+                  AND abs("{net}" - "{gross}" * 0.9) > 1e-9
                 """,
             )
             assert mismatches == 0, f"{gross} != {net}"
+            valued += _scalar(
+                discounted,
+                f"SELECT count(*) FROM read_parquet('{{p}}') WHERE \"{net}\" IS NOT NULL",
+            )
+        assert valued > 0

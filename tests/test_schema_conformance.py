@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +44,7 @@ FOCUS_SCHEMA_CASES = (
 EXPECTED_TYPES: dict[str, pa.DataType] = {
     "string": pa.string(),
     "double": pa.float64(),
-    "timestamp": pa.timestamp("us", tz="UTC"),
+    "timestamp": pa.timestamp("us"),
     "mapmap<string, string>": pa.map_(pa.string(), pa.string()),
     "mapmap<string, double>": pa.map_(pa.string(), pa.float64()),
     "String": pa.string(),
@@ -122,6 +123,13 @@ def test_cur2_schema_parquet_round_trip_preserves_map_types(tmp_path: Path) -> N
             row[field.name] = (
                 [("enabled", "true")] if field.type.item_type == pa.string() else [("weight", 1.0)]
             )
+        elif not field.nullable:
+            if pa.types.is_string(field.type):
+                row[field.name] = ""
+            elif pa.types.is_timestamp(field.type):
+                row[field.name] = datetime(2024, 1, 1)
+            else:
+                row[field.name] = 0.0
     table = pa.Table.from_pylist([row], schema=schema)
 
     parquet_path = tmp_path / "cur2_roundtrip.parquet"

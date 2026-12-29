@@ -765,7 +765,7 @@ class TestCUR2:
             "AND line_item_usage_account_id = '100000000002'",
         )
         assert rows == [
-            ("Tax", "Anniversary", "AWS", "USSalesTax", 0.022336, 0.022336, 0.022336, 0.0, 1.0)
+            ("Tax", "Anniversary", "AWS", "USSalesTax", 0.022336, 0.022336, None, 0.0, 1.0)
         ]
 
     def test_tax_type_is_set_only_on_tax_rows(self, shipped_run: Path) -> None:
@@ -988,7 +988,7 @@ class TestGroundTruth:
             shipped_run,
             "SELECT round(sum(line_item_unblended_cost), 6) FROM cur "
             "WHERE line_item_line_item_type NOT IN ('Credit', 'Refund', 'Tax') "
-            "AND line_item_usage_start_date = TIMESTAMPTZ '2024-02-03 05:00:00+00'",
+            "AND line_item_usage_start_date = TIMESTAMP '2024-02-03 05:00:00'",
         )
         assert float(last_hour) > 0
         last_checkpoint = max(checkpoints, key=lambda record: record["timestamp"])
@@ -1435,7 +1435,7 @@ class TestDiscounts:
             root,
             "SELECT count(*), "
             "count(*) FILTER (WHERE discount_total_discount IS NOT NULL), "
-            "count(*) FILTER (WHERE discount IS NOT NULL), "
+            "count(*) FILTER (WHERE cardinality(discount) > 0), "
             "count(*) FILTER (WHERE line_item_net_unblended_cost <> line_item_unblended_cost) "
             "FROM cur WHERE line_item_line_item_type IN ('Credit', 'Refund', 'Tax')",
         )

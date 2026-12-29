@@ -213,19 +213,19 @@ def test_developer_plan_bills_its_minimum(tmp_path: Path) -> None:
     assert row["line_item_line_item_description"] == "AWS Support (Developer)"
     assert row["line_item_usage_account_id"] == PAYER
     assert row["line_item_unblended_cost"] == 29.0
-    assert row["line_item_net_unblended_cost"] == 29.0
+    assert row["line_item_net_unblended_cost"] is None
     assert row["discount_total_discount"] is None
     assert row["line_item_resource_id"] is None
     assert row["line_item_usage_amount"] == 1.0
     assert row["pricing_unit"] == "Dollar"
-    assert row["product_pricing_unit"] == "Dollar"
+    assert row["product_pricing_unit"] is None
     assert row["product_product_family"] == "Support"
     assert row["pricing_term"] == "OnDemand"
     # The charge period is the simulated window; the bill stays the whole month.
-    assert row["line_item_usage_start_date"] == JAN
-    assert row["line_item_usage_end_date"] == datetime(2024, 1, 31, tzinfo=UTC)
-    assert row["bill_billing_period_start_date"] == JAN
-    assert row["bill_billing_period_end_date"] == FEB
+    assert row["line_item_usage_start_date"] == JAN.replace(tzinfo=None)
+    assert row["line_item_usage_end_date"] == datetime(2024, 1, 31)
+    assert row["bill_billing_period_start_date"] == JAN.replace(tzinfo=None)
+    assert row["bill_billing_period_end_date"] == FEB.replace(tzinfo=None)
 
 
 def test_discount_nets_the_support_line_but_not_the_fee_base(tmp_path: Path) -> None:

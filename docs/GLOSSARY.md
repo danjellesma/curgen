@@ -15,11 +15,16 @@ The AWS billing export format. CURGen emits **CUR 2.0** only. Line-item oriented
 dimension of one charge for one hour of one resource.
 
 ### CUR 2.0
-The current AWS CUR schema. The columns are pinned in `schemas/cur2_columns.json`; for which columns
-are `in_scope` and populated, see [`reference/schema.md`](reference/schema.md). Output lands at
+The current AWS CUR schema. The columns are pinned in alphabetical order in
+`schemas/cur2_columns.json`; for which columns are `in_scope`, nullable and populated, see
+[`reference/schema.md`](reference/schema.md). Output lands at
 `cur2/data/BILLING_PERIOD=YYYY-MM/`, one file per calendar month (see
-[OUTPUT_FORMAT_SPEC.md](OUTPUT_FORMAT_SPEC.md#billing-periods)). Columns outside `in_scope` are
-present in the file but may be null, and some in-scope columns are not yet populated.
+[OUTPUT_FORMAT_SPEC.md](OUTPUT_FORMAT_SPEC.md#billing-periods)). Timestamps are Parquet `INT64`
+microseconds without a timezone annotation, holding the UTC wall-clock value. Non-nullable numbers
+are `0.0` where they do not apply and the five non-nullable reservation strings are `""`; every
+other string writes blank as null; every map column is an empty map rather than null when it has
+nothing to say. Columns outside `in_scope` are present in the file but may be null, and some
+in-scope columns are not yet populated.
 
 ### FOCUS
 FinOps Cost and Reporting Specification — a vendor-neutral, emerging alternative to CUR. CURGen's
@@ -44,7 +49,10 @@ It is the reference your tooling is graded against. See [Ground truth in depth](
 `manifest.json` — run metadata: scenario path, seed, version, time bounds, resource and event counts,
 and a `diagnostics` block listing every silent degradation the run hit. Written by the director, not an
 observer. `expected_cost_changes[]` lists each scripted event's `hour` and `action` only; per-event
-costs live in `ground_truth/*.jsonl` (`expected_delta_source` points there).
+costs live in `ground_truth/*.jsonl` (`expected_delta_source` points there). The per-period CUR 2.0
+and FOCUS manifests under `cur2/metadata/` and `focus/metadata/` are separate files; the CUR 2.0
+manifest's `dataFiles` are full `s3://curgen-example-bucket/curgen-cur2/...` URIs whose part after
+`curgen-cur2/` is the path under the run's `cur2/` directory.
 
 ### Diagnostics
 The three ways a run can quietly do the wrong thing, all surfaced in `manifest.json` and the CLI summary:
@@ -173,8 +181,9 @@ exclusion when measuring commitment coverage. A scenario declares subscriptions 
 An Enterprise Discount Program agreement, or a privately negotiated rate: a scenario-level
 percentage off every service's public on-demand rate, with per-service overrides and an opt-in for
 Marketplace. CUR 2.0 keeps the gross `line_item_unblended_cost` and adds a matching negative
-`EdpDiscount`/`PrivateRateDiscount` row, so gross minus the discount is net; FOCUS bills the reduced
-price inside the charge, with `ListCost` left at the public price. Declared under `discount:`
+`EdpDiscount`/`PrivateRateDiscount` row, so gross minus the discount is net; without a declared
+discount the `line_item_net_*`, `reservation_net_*` and `savings_plan_net_*` columns are null.
+FOCUS bills the reduced price inside the charge, with `ListCost` left at the public price. Declared under `discount:`
 ([Scenarios](scenarios.md#discount)), and [Discounts](OUTPUT_FORMAT_SPEC.md#discounts) has the
 column detail.
 

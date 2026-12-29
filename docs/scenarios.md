@@ -1157,8 +1157,8 @@ month still pays a whole month's plan fee.
 
 A declared discount nets the rendered support line like any other charge — the row keeps its gross
 plan fee, a negative `EdpDiscount`/`PrivateRateDiscount` row offsets it, and its net columns are the
-discounted amount — but the tier is chosen from the undiscounted base, so the discount never moves
-the fee into a lower band. Support charges are outside the credit, refund and tax bases. FOCUS
+discounted amount (without a declared discount the net columns are null) — but the tier is chosen
+from the undiscounted base, so the discount never moves the fee into a lower band. Support charges are outside the credit, refund and tax bases. FOCUS
 renders one `Usage` row per billing period carrying the same fee.
 
 The column-by-column row shape is in

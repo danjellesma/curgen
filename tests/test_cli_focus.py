@@ -6,6 +6,7 @@ CUR untouched, is covered in ``test_cli.py``; the query views in ``test_cli_quer
 
 from __future__ import annotations
 
+from datetime import UTC
 from pathlib import Path
 
 import pytest
@@ -33,8 +34,8 @@ def test_rows_costs_periods_and_invoices_match_cur(run_dir: Path) -> None:
     )
     assert {(r["BillingPeriodStart"], r["BillingPeriodEnd"], r["InvoiceId"]) for r in focus} == {
         (
-            r["bill_billing_period_start_date"],
-            r["bill_billing_period_end_date"],
+            r["bill_billing_period_start_date"].replace(tzinfo=UTC),
+            r["bill_billing_period_end_date"].replace(tzinfo=UTC),
             r["bill_invoice_id"],
         )
         for r in cur
@@ -82,5 +83,5 @@ def test_daily_cur_agrees_with_hourly_focus_across_a_month(tmp_path: Path) -> No
         sum(r["line_item_unblended_cost"] for r in cur), rel=1e-9
     )
     assert {(r["BillingPeriodStart"], r["InvoiceId"]) for r in focus} == {
-        (r["bill_billing_period_start_date"], r["bill_invoice_id"]) for r in cur
+        (r["bill_billing_period_start_date"].replace(tzinfo=UTC), r["bill_invoice_id"]) for r in cur
     }

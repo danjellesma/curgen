@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 import pyarrow as pa
@@ -14,11 +15,20 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+def _fill(field: pa.Field[pa.DataType], rows: int) -> pa.Array:
+    if field.nullable:
+        return pa.nulls(rows, type=field.type)
+    if pa.types.is_string(field.type):
+        return pa.array([""] * rows, type=field.type)
+    if pa.types.is_timestamp(field.type):
+        return pa.array([datetime(2024, 1, 1)] * rows, type=field.type)
+    return pa.array([0.0] * rows, type=field.type)
+
+
 def _write(path: Path, resource_ids: list[str]) -> None:
     schema = cur2_schema()
-    data = {
-        name: pa.nulls(len(resource_ids), type=schema.field(name).type) for name in schema.names
-    }
+    n = len(resource_ids)
+    data = {field.name: _fill(field, n) for field in schema}
     data["line_item_resource_id"] = pa.array(resource_ids, type=pa.string())
     path.parent.mkdir(parents=True, exist_ok=True)
     pq.write_table(pa.Table.from_pydict(data, schema=schema), path)

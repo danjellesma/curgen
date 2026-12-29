@@ -612,13 +612,14 @@ def test_usage_rows_use_aws_price_list_names(
                 row["product_servicecode"],
                 row["line_item_usage_type"],
                 row["line_item_operation"],
-                row["product_pricing_unit"],
+                row["pricing_unit"],
                 row["product_product_family"],
             )
             for row in usage_rows
         }
     )
     assert distinct_rows, "Scenario produced no CUR Usage rows"
+    assert all(row["product_pricing_unit"] is None for row in usage_rows)
 
     fixture = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
     services = fixture["services"]

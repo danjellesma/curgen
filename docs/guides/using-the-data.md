@@ -8,7 +8,9 @@ printed at the end of a run.
 
 `curgen query` is the shortest route. To use your own DuckDB session or script, read the files
 directly. `BILLING_PERIOD` comes from the directory name when you turn on Hive partitioning. All
-[timestamps are UTC](../OUTPUT_FORMAT_SPEC.md#timestamp-formats), so set the session to UTC too:
+[timestamps are UTC](../OUTPUT_FORMAT_SPEC.md#timestamp-formats): CUR 2.0 stores the UTC wall-clock
+value in a timestamp without a time zone, while FOCUS tags its timestamps as UTC. Set the session
+to UTC too so timezone-aware data (FOCUS and ground truth JSON) is displayed in UTC:
 
 ```sql
 SET TimeZone='UTC';
@@ -74,7 +76,13 @@ We have not tested this end to end against Athena, so treat it as a starting poi
 ## Things that catch people out
 
 - **Every column is present, but many are null.** A column being in the schema doesn't mean it
-  has data. See [Limitations](../limitations.md#cost-model).
+  has data, and columns marked non-nullable carry `0.0` or `""` rather than null. Blank strings are
+  null and map columns are empty maps, never null. See [Limitations](../limitations.md#cost-model).
+- **Net columns need a declared `discount`.** Without one, every `line_item_net_*`,
+  `reservation_net_*` and `savings_plan_net_*` column is null.
+- **The per-period CUR manifest lists full data-file URIs.** The part after `curgen-cur2/` in each
+  `dataFiles` entry is the path under the run's `cur2/` directory; the period itself is the folder
+  name, not a manifest key.
 - **Everything is on-demand unless a scenario says otherwise.** Reserved Instances, Savings Plans,
   Marketplace subscriptions, a negotiated discount, credits, refunds and tax only appear when a
   scenario declares them, so a default run exercises none of those code paths.

@@ -8,6 +8,7 @@ neutral, rather than in one observer.
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime
 
 __all__ = [
@@ -70,9 +71,11 @@ def invoice_id_for(seed: int, period_start: datetime) -> str:
         period_start: Start of the billing period (first of the month).
 
     Returns:
-        ``curgen-<seed>-<YYYYMM>``.
+        A stable 10-digit number with no leading zero, derived from the seed
+        and the billing period's month.
     """
-    return f"curgen-{seed}-{period_start:%Y%m}"
+    digest = hashlib.sha256(f"invoice|{seed}|{period_start:%Y-%m}".encode()).hexdigest()
+    return str(1_000_000_000 + int(digest, 16) % 9_000_000_000)
 
 
 def billing_period_partition(period_start: datetime) -> str:

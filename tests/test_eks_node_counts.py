@@ -177,7 +177,7 @@ def test_scaling_nodegroup_to_zero_stops_billing_nodes(
     assert node_rows
     assert sum(row["line_item_unblended_cost"] for row in node_rows) > 0
 
-    scale_at = datetime(2024, 1, 15, tzinfo=UTC) + timedelta(hours=3)
+    scale_at = (datetime(2024, 1, 15, tzinfo=UTC) + timedelta(hours=3)).replace(tzinfo=None)
     assert all(row["line_item_usage_start_date"] < scale_at for row in node_rows)
     assert director.pricing_loader.fallbacks == []
 
