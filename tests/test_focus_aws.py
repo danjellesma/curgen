@@ -150,6 +150,34 @@ def test_aws_columns_reconcile_with_cur(run_dir: Path) -> None:
     assert focus_discount == pytest.approx(cur_discount, abs=1e-5)
 
 
+def test_sku_meter_matches_cur_usage_types(run_dir: Path) -> None:
+    """The AWS table names the same meters as CUR, including commitment fees."""
+    cur = read_cur2_table(
+        run_dir, ["line_item_product_code", "line_item_usage_type", "line_item_line_item_type"]
+    )
+    expected = {
+        (row["line_item_product_code"], row["line_item_usage_type"] or None)
+        for row in cur.to_pylist()
+        if row["line_item_line_item_type"] not in DISCOUNT_TYPES
+    }
+    aws = read_focus_table(run_dir, ["x_ServiceCode", "SkuMeter"], version="1.2")
+    assert {(row["x_ServiceCode"], row["SkuMeter"]) for row in aws.to_pylist()} == expected
+
+
+def test_aws_usage_and_purchase_meters(
+    granularity: str, every_version: Callable[[Path | None, str], Path]
+) -> None:
+    """AWS filters by usage type find both instance hours and recurring fees."""
+    run = every_version(TEACHING_DIR / "savings_plans.yaml", granularity)
+    aws = read_focus_table(run, ["ChargeCategory", "SkuMeter"], version="1.2")
+    meters = {(row["ChargeCategory"], row["SkuMeter"]) for row in aws.to_pylist()}
+    assert ("Usage", "BoxUsage:t3.medium") in meters
+    assert ("Purchase", "ComputeSP:1yrNoUpfront") in meters
+    for version in SPEC_VERSIONS:
+        labels = read_focus_table(run, ["SkuMeter"], version=version).column("SkuMeter")
+        assert {"Compute Usage", "Savings Plan"} <= set(labels.to_pylist())
+
+
 def test_other_versions_do_not_change(
     granularity: str, every_version: Callable[[Path | None, str], Path], tmp_path: Path
 ) -> None:

@@ -150,6 +150,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **FOCUS 1.2 reports AWS usage types in `SkuMeter`**
+  ([#179](https://github.com/danjellesma/curgen/issues/179)). Queries can now filter on the
+  same usage types as CUR 2.0, including Savings Plan fees. Costs are unchanged. FOCUS 1.4
+  and 1.5 keep their generic meter labels.
 - **DynamoDB Standard-IA tables bill at Standard-IA rates**
   ([#172](https://github.com/danjellesma/curgen/issues/172)). A table with
   `table_class: STANDARD_IA` was priced and labelled as a Standard table. CUR 2.0 and FOCUS now

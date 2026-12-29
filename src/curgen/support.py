@@ -60,6 +60,9 @@ if TYPE_CHECKING:
 #: support line already in the costs cannot make AWS Support charge for itself.
 SUPPORT_PRODUCT_CODE_PREFIX = "AWSSupport"
 
+#: Usage type of a support fee in CUR 2.0 and AWS's FOCUS 1.2 export.
+SUPPORT_USAGE_TYPE = "Dollar"
+
 #: Key the renderers resolve this scenario's discount rate under. It is deliberately absent from
 #: :data:`curgen.discounts.DISCOUNTABLE_SERVICES`, so only the default rate ever applies.
 SUPPORT_SERVICE_KEY = "support"
