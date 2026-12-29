@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -97,7 +97,8 @@ class CommitmentRates:
         effective_rate: The amortized hourly rate the commitment pays.
         hourly_upfront_amortization: The upfront fee spread across the term.
         hourly_recurring_fee: The recurring hourly fee.
-        total_upfront: The whole-term upfront fee.
+        total_upfront: The upfront fee for the whole term, or for what is left
+            of it on a reservation that came out of an exchange.
         discount_pct: The percentage saved against on-demand.
         normalization_factor: AWS NormalizationSizeFactor for the covered
             instance type, when the offer publishes one.
@@ -285,6 +286,17 @@ class CommitmentPricingProvider:
             The commitment's rates. Rates are per unit and are never
             multiplied by the commitment's count.
         """
+        rates = self._whole_term_ri_rates(ri, od_rate=od_rate)
+        if ri.exchange is None:
+            return rates
+        return replace(
+            rates, total_upfront=rates.hourly_upfront_amortization * Decimal(ri.lease_hours)
+        )
+
+    def _whole_term_ri_rates(
+        self, ri: ReservedInstanceCommitment, *, od_rate: Decimal
+    ) -> CommitmentRates:
+        """Return the rates of a reservation held for its whole term."""
         if ri.effective_rate is not None:
             effective = ri.effective_rate
             upfront, recurring, total_upfront = payment_option_split(

@@ -660,14 +660,17 @@ def _upfront_fee_row(
     hour_start: datetime,
     hour_end: datetime,
     upfront_value: Decimal,
+    charge: Decimal,
 ) -> CommitmentFeeRow:
-    """Build the one-time ``Fee`` row for an upfront RI purchase.
+    """Build the one-time ``Fee`` row for an upfront RI purchase or exchange.
 
     Args:
         ri: The Reserved Instance that was purchased.
         hour_start: Start of the purchase hour.
         hour_end: End of the purchase hour.
-        upfront_value: Total upfront cash for every reservation purchased.
+        upfront_value: Total upfront fee for every reservation held.
+        charge: The part of ``upfront_value`` due now: all of it for a purchase,
+            the true-up for an exchange.
 
     Returns:
         The frozen ``Fee`` row.
@@ -682,7 +685,7 @@ def _upfront_fee_row(
         product_code=_product_code(ri.service),
         line_item_type="Fee",
         pricing_term=PRICING_TERM_RESERVED,
-        unblended_cost=upfront_value,
+        unblended_cost=charge,
         commitment_id=ri.commitment_id,
         commitment_arn=ri.arn,
         commitment_family=CommitmentFamily.RESERVED_INSTANCE.value,
@@ -860,17 +863,21 @@ def allocate_ris_for_hour(
             )
         )
 
+        upfront_value = reserved_units * rates.total_upfront
+        charge = upfront_value if ri.exchange is None else ri.exchange.true_up
         if (
             not ri.is_baseline
             and ri.payment_option is not PaymentOption.NO_UPFRONT
             and hour_start <= ri.start_time < hour_end
+            and (ri.exchange is None or charge > _ZERO)
         ):
             upfront_fee_rows.append(
                 _upfront_fee_row(
                     ri,
                     hour_start=hour_start,
                     hour_end=hour_end,
-                    upfront_value=reserved_units * rates.total_upfront,
+                    upfront_value=upfront_value,
+                    charge=charge,
                 )
             )
 

@@ -364,6 +364,11 @@ def _serialize_commitment(
         scope: str | None = commitment.scope.value
         count: int | None = commitment.count
         hourly_commitment: float | None = None
+        exchanged_from = (
+            None if commitment.exchange is None else list(commitment.exchange.source_commitment_ids)
+        )
+        exchanged_for = commitment.exchanged_for
+        true_up = None if commitment.exchange is None else float(commitment.exchange.true_up)
     elif isinstance(commitment, SavingsPlanCommitment):
         split = get_sp_commitment_split(commitment)
         upfront_amount = split.total_upfront
@@ -382,6 +387,9 @@ def _serialize_commitment(
         scope = None
         count = None
         hourly_commitment = float(commitment.hourly_commitment)
+        exchanged_from = None
+        exchanged_for = None
+        true_up = None
     else:  # pragma: no cover - the Commitment union has only two members
         raise TypeError(f"Unsupported commitment type: {type(commitment)!r}")
 
@@ -413,6 +421,9 @@ def _serialize_commitment(
         "hourly_commitment": hourly_commitment,
         "upfront_amount": float(upfront_amount),
         "recurring_hourly_amount": float(recurring_hourly_amount),
+        "exchanged_from": exchanged_from,
+        "exchanged_for": exchanged_for,
+        "true_up": true_up,
         "discount_rate": (
             None if commitment.discount_rate is None else float(commitment.discount_rate)
         ),

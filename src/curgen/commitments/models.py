@@ -212,6 +212,32 @@ class _CommitmentBase(BaseModel):
         return self
 
 
+class RIExchange(BaseModel):
+    """What a convertible Reserved Instance exchange gave up and returned.
+
+    Attributes:
+        source_commitment_ids: The reservations given up.
+        lease_hours: Hours from the exchange to the new reservation's term end.
+        source_value: Upfront value not yet amortized plus hourly payments still
+            due on the reservations given up, in USD.
+        source_upfront_value: The upfront part of ``source_value``.
+        target_value: The new reservation's value on the same basis.
+        target_upfront_value: The upfront part of ``target_value``.
+        true_up: The one-time charge for upfront value the old reservations did
+            not cover; zero when they covered it.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source_commitment_ids: tuple[str, ...] = Field(min_length=1)
+    lease_hours: int = Field(gt=0)
+    source_value: Decimal
+    source_upfront_value: Decimal
+    target_value: Decimal
+    target_upfront_value: Decimal
+    true_up: Decimal = Field(ge=0)
+
+
 class ReservedInstanceCommitment(_CommitmentBase):
     """A purchased AWS Reserved Instance.
 
@@ -236,6 +262,9 @@ class ReservedInstanceCommitment(_CommitmentBase):
         term: The lease length.
         payment_option: The payment schedule.
         count: Number of reservations held; capacity units for DynamoDB.
+        exchange: How this reservation came out of an exchange, or None when it
+            was purchased.
+        exchanged_for: The reservation this one was given up for, or None.
     """
 
     commitment_id: str
@@ -257,6 +286,13 @@ class ReservedInstanceCommitment(_CommitmentBase):
     term: CommitmentTerm = CommitmentTerm.ONE_YEAR
     payment_option: PaymentOption = PaymentOption.NO_UPFRONT
     count: int = Field(ge=1)
+    exchange: RIExchange | None = None
+    exchanged_for: str | None = None
+
+    @property
+    def lease_hours(self) -> int:
+        """Hours the reservation was bought for, whatever ended it early."""
+        return self.term.hours if self.exchange is None else self.exchange.lease_hours
 
     @field_validator("service")
     @classmethod
@@ -491,11 +527,13 @@ class CommitmentLedger:
             raise ValueError(f"duplicate commitment_id {commitment.commitment_id!r}")
         self._commitments[commitment.commitment_id] = commitment
 
-    def find(self, identifier: str) -> Commitment | None:
+    def find(self, identifier: str, at: datetime | None = None) -> Commitment | None:
         """Find a commitment by identifier, then by name.
 
         Args:
             identifier: A ``commitment_id`` or a commitment name.
+            at: When several commitments share the name, prefer the first one
+                active at this instant.
 
         Returns:
             The matching commitment, or None.
@@ -503,10 +541,36 @@ class CommitmentLedger:
         match = self._commitments.get(identifier)
         if match is not None:
             return match
-        for commitment in self._commitments.values():
-            if commitment.name == identifier:
-                return commitment
-        return None
+        named = [c for c in self._commitments.values() if c.name == identifier]
+        if at is not None:
+            ts = _to_utc(at)
+            named.sort(key=lambda c: not c.start_time <= ts < c.end_time)
+        return named[0] if named else None
+
+    def exchange(self, replacement: ReservedInstanceCommitment) -> None:
+        """Retire the reservations an exchange gave up and add the one it returned.
+
+        Args:
+            replacement: The new reservation. Its ``exchange`` names the
+                reservations it replaces, which end when it starts.
+
+        Raises:
+            ValueError: If ``replacement`` did not come from an exchange, or a
+                reservation it replaces is unknown.
+        """
+        if replacement.exchange is None:
+            raise ValueError("replacement did not come from an exchange")
+        for source_id in replacement.exchange.source_commitment_ids:
+            source = self._commitments.get(source_id)
+            if not isinstance(source, ReservedInstanceCommitment):
+                raise ValueError(f"unknown reservation {source_id!r}")
+            self._commitments[source_id] = source.model_copy(
+                update={
+                    "end_time": replacement.start_time,
+                    "exchanged_for": replacement.commitment_id,
+                }
+            )
+        self.add(replacement)
 
     def expire(self, identifier: str, timestamp: datetime) -> Commitment | None:
         """End a commitment early at ``timestamp``.
@@ -520,7 +584,7 @@ class CommitmentLedger:
             timestamp falls outside the commitment's open interval.
         """
         ts = _to_utc(timestamp)
-        commitment = self.find(identifier)
+        commitment = self.find(identifier, at=ts)
         if commitment is None or ts <= commitment.start_time or ts >= commitment.end_time:
             return None
         replacement = commitment.model_copy(update={"end_time": ts})

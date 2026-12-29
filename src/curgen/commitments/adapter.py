@@ -478,13 +478,13 @@ def resolve_ri_on_demand_rates(
     for commitment in ledger.commitments:
         if not isinstance(commitment, ReservedInstanceCommitment):
             continue
-        rate = _ri_on_demand_rate_for(commitment, pricing_loader)
+        rate = ri_on_demand_rate(commitment, pricing_loader)
         if rate is not None:
             rates[commitment.commitment_id] = rate
     return rates
 
 
-def _ri_on_demand_rate_for(
+def ri_on_demand_rate(
     commitment: ReservedInstanceCommitment,
     pricing_loader: PricingLoader,
 ) -> Decimal | None:

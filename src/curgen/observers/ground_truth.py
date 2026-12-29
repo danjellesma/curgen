@@ -229,7 +229,12 @@ _UPFRONT_FEE_LINE_ITEM_TYPES = frozenset({"Fee", "SavingsPlanUpfrontFee"})
 
 #: Scripted actions whose cost effect is not a resource state change.
 _COMMITMENT_ACTIONS = frozenset(
-    {"expire_commitment", "purchase_reserved_instance", "purchase_savings_plan"}
+    {
+        "exchange_reservation",
+        "expire_commitment",
+        "purchase_reserved_instance",
+        "purchase_savings_plan",
+    }
 )
 
 
@@ -2231,9 +2236,12 @@ class GroundTruthObserver(Observer):
         showing the resulting total. Expirations are deduplicated by
         commitment id: a scripted ``expire_commitment`` and the boundary scan
         that notices the same shortened ``end_time`` report one event, not two.
+        An exchange is one event about the reservation it returned; the ones it
+        gave up do not expire.
 
         Args:
-            event_type: ``"commitment_purchase"`` or ``"commitment_expiration"``.
+            event_type: ``"commitment_purchase"``, ``"commitment_exchange"`` or
+                ``"commitment_expiration"``.
             commitment: The commitment that changed.
             timestamp: The simulation time when the event occurred.
         """
@@ -2241,6 +2249,11 @@ class GroundTruthObserver(Observer):
             if commitment.commitment_id in self._emitted_expirations:
                 return
             self._emitted_expirations.add(commitment.commitment_id)
+        elif isinstance(commitment, ReservedInstanceCommitment) and commitment.exchange:
+            self._emitted_expirations.update(commitment.exchange.source_commitment_ids)
+        # The ledger changed, so what was looked up from it is out of date.
+        self._ri_od_rates_resolved = False
+        self._commitments_by_id_cache = None
 
         self._ensure_file_for_date(timestamp)
 
@@ -2255,7 +2268,8 @@ class GroundTruthObserver(Observer):
         """Build the JSONL record for one commitment lifecycle event.
 
         Args:
-            event_type: ``"commitment_purchase"`` or ``"commitment_expiration"``.
+            event_type: ``"commitment_purchase"``, ``"commitment_exchange"`` or
+                ``"commitment_expiration"``.
             commitment: The commitment that changed.
             timestamp: The simulation time when the event occurred.
 
@@ -2285,6 +2299,12 @@ class GroundTruthObserver(Observer):
             record["count"] = commitment.count
             record["scope"] = commitment.scope.value
             record["offering_class"] = commitment.offering_class.value
+            if event_type == "commitment_exchange" and commitment.exchange is not None:
+                exchange = commitment.exchange
+                record["source_commitment_ids"] = list(exchange.source_commitment_ids)
+                record["source_value"] = float(exchange.source_value)
+                record["target_value"] = float(exchange.target_value)
+                record["true_up"] = float(exchange.true_up)
         else:
             record["offering_type"] = commitment.offering_type.value
             record["hourly_commitment"] = str(commitment.hourly_commitment)

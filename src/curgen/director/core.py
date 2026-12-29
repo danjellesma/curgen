@@ -37,6 +37,7 @@ import simpy
 
 from curgen import __version__
 from curgen.billing_interval import BillingInterval, IntervalLedger
+from curgen.commitments.exchange import ExchangeTarget, ReservationExchangeError
 from curgen.commitments.models import (
     CommitmentLedger,
     CommitmentTerm,
@@ -515,7 +516,8 @@ class DirectorCoreMixin:
         """Notify all observers of a commitment lifecycle event.
 
         Args:
-            event_type: ``"commitment_purchase"`` or ``"commitment_expiration"``.
+            event_type: ``"commitment_purchase"``, ``"commitment_exchange"`` or
+                ``"commitment_expiration"``.
             commitment: The commitment that changed.
             timestamp: When the change occurred.
         """
@@ -1064,12 +1066,14 @@ class FluxDirector(
         zone = event.availability_zone
         if zone is not None:
             # purchase_reserved_instance honours its own `region:` field, so a zonal
-            # RI there is checked against that region rather than the account's.
+            # RI there is checked against that region rather than the account's. An
+            # exchange checks the zone against the region of what it gives up.
             zone_region = region
             if event.action == "purchase_reserved_instance" and event.region:
                 zone_region = event.region
             try:
-                validate_availability_zone(zone, zone_region)
+                if event.action != "exchange_reservation":
+                    validate_availability_zone(zone, zone_region)
             except ValueError as exc:
                 raise ValueError(
                     f"scripted event at hour {event.hour} (action={event.action}): {exc}"
@@ -2384,6 +2388,32 @@ class FluxDirector(
                         effective_rate=event.effective_rate,
                         tags=event.tags or {},
                     )
+
+            elif event.action == "exchange_reservation":
+                if not event.source_commitments:
+                    self._record_event_warning(
+                        event,
+                        "exchange_reservation has no source_commitments; nothing was exchanged",
+                    )
+                else:
+                    try:
+                        self.exchange_reservation(
+                            event.source_commitments,
+                            ExchangeTarget(
+                                instance_type=event.instance_type,
+                                operating_system=event.operating_system,
+                                tenancy=event.tenancy,
+                                scope=event.scope,
+                                availability_zone=event.availability_zone,
+                                payment_option=event.payment_option,
+                                discount_rate=event.discount_rate,
+                                effective_rate=event.effective_rate,
+                            ),
+                            name=event.name,
+                            tags=event.tags,
+                        )
+                    except ReservationExchangeError as exc:
+                        self._record_event_warning(event, f"nothing was exchanged: {exc}")
 
             elif event.action == "expire_commitment":
                 identifier = event.commitment_id or event.name

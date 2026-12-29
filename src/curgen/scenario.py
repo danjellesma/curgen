@@ -187,6 +187,7 @@ VALID_ACTIONS: frozenset[str] = frozenset(
         # Commitment actions
         "purchase_reserved_instance",
         "purchase_savings_plan",
+        "exchange_reservation",
         "expire_commitment",
     }
 )
@@ -585,6 +586,11 @@ class ScriptedEvent(BaseModel):
         default=None, gt=0, description="Rate override as an absolute hourly rate"
     )
     commitment_id: str | None = Field(default=None, description="Commitment to expire")
+    source_commitments: list[str] | None = Field(
+        default=None,
+        min_length=1,
+        description="Names or IDs of the convertible reservations an exchange gives up",
+    )
     name: str | None = Field(default=None, description="Commitment name")
 
     @model_validator(mode="after")

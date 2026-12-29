@@ -366,6 +366,20 @@ ACTION_FIELDS: dict[str, frozenset[str]] = {
             "term",
         ]
     ),
+    "exchange_reservation": frozenset(
+        [
+            "discount_rate",
+            "effective_rate",
+            "instance_type",
+            "name",
+            "operating_system",
+            "payment_option",
+            "scope",
+            "source_commitments",
+            "tags",
+            "tenancy",
+        ]
+    ),
     "expire_commitment": frozenset(["commitment_id", "name"]),
 }
 

@@ -2,7 +2,7 @@
 
 # Scripted Event Actions
 
-Every action a `scripted_events` entry may use — **85 in total** across 21 services.
+Every action a `scripted_events` entry may use — **86 in total** across 21 services.
 
 Generated from `curgen.scenario.VALID_ACTIONS`, the same vocabulary the scenario loader validates against, so an action listed here cannot be rejected as invalid. Descriptions come from the docstring of the director method that implements the action. Every action here is asserted to have a dispatch branch in `FluxDirector._execute_scripted_event` by `tests/test_scenario_action_coverage.py`.
 
@@ -62,6 +62,7 @@ Which resources an action applies to is chosen by its `selector`; see [selectors
 
 | Action | Targets | Description |
 |---|---|---|
+| `exchange_reservation` | creates | Exchange convertible Reserved Instances for another configuration. |
 | `expire_commitment` | creates | End a commitment early, by commitment id or by name. |
 | `purchase_reserved_instance` | creates | Purchase a Reserved Instance and register it in the commitment ledger. |
 | `purchase_savings_plan` | creates | Purchase a Savings Plan and register it in the commitment ledger. |

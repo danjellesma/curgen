@@ -225,15 +225,17 @@ class Observer(ABC):
         commitment: Commitment,
         timestamp: datetime,
     ) -> None:
-        """Handle a commitment lifecycle event ('commitment_purchase' or 'commitment_expiration').
+        """Handle a commitment being purchased, exchanged or ended.
 
         Called by the FluxDirector when a Reserved Instance or Savings Plan is
-        purchased or expires. The default is a no-op: observers that do not
+        purchased or expires, and once per exchange with the reservation it
+        returned. The default is a no-op: observers that do not
         model commitments need not implement it, so existing subclasses --
         including third-party and test ones -- keep working unchanged.
 
         Args:
-            event_type: ``"commitment_purchase"`` or ``"commitment_expiration"``.
+            event_type: ``"commitment_purchase"``, ``"commitment_exchange"`` or
+                ``"commitment_expiration"``.
             commitment: The commitment that changed.
             timestamp: The simulation time when the event occurred.
         """

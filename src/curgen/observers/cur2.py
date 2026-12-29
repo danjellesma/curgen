@@ -4205,6 +4205,33 @@ def _commitment_term_window(start: datetime, lease_contract_length: str) -> tupl
     return _format_commitment_timestamp(start), _format_commitment_timestamp(end)
 
 
+def _lease_hours(fee: CommitmentFeeRow, commitment: Commitment | None) -> int:
+    """Return the hours the reservation behind a fee row was bought for."""
+    if isinstance(commitment, ReservedInstanceCommitment):
+        return commitment.lease_hours
+    return CommitmentTerm(fee.lease_contract_length).hours
+
+
+def _reservation_window(fee: CommitmentFeeRow, commitment: Commitment | None) -> tuple[str, str]:
+    """Return a reservation's rendered ``(start_time, end_time)`` for one fee row.
+
+    The end is the term's, except that a reservation given up in an exchange
+    ends at the exchange. Only the bill for the period of the exchange can know
+    that: ``RIFee`` rows for earlier periods, and the upfront ``Fee``, keep the
+    end the reservation was bought with.
+    """
+    start = fee.commitment_start_time
+    end = start + timedelta(hours=_lease_hours(fee, commitment))
+    if (
+        isinstance(commitment, ReservedInstanceCommitment)
+        and commitment.exchanged_for is not None
+        and fee.line_item_type == "RIFee"
+        and fee.usage_end >= commitment.end_time
+    ):
+        end = commitment.end_time
+    return _format_commitment_timestamp(start), _format_commitment_timestamp(end - _ONE_SECOND)
+
+
 def _savings_plan_region(offering_type: str | None, region: str | None) -> str | None:
     """Return ``savings_plan_region``: ``Any`` for a Compute plan, else the plan's region."""
     if offering_type == SavingsPlanOfferingType.COMPUTE.value:
@@ -4547,7 +4574,7 @@ def _fee_row_dict(
         usage_end = fee.usage_end - _ONE_SECOND
     elif fee.line_item_type == "Fee":
         # The upfront payment buys the whole term.
-        usage_end = _term_end(fee.commitment_start_time, fee.lease_contract_length)
+        usage_end = fee.commitment_start_time + timedelta(hours=_lease_hours(fee, commitment))
     elif fee.line_item_type == "SavingsPlanRecurringFee":
         # A recurring fee belongs to no region: AWS writes a blank region code,
         # the location "Any" and the product map region "global".
@@ -4618,8 +4645,8 @@ def _fee_row_dict(
             values["line_item_line_item_description"] = f"Upfront fee for {reserved}"
         values["reservation_reservation_a_r_n"] = fee.commitment_arn
         values["reservation_subscription_id"] = fee.subscription_id
-        values["reservation_start_time"], values["reservation_end_time"] = _commitment_term_window(
-            fee.commitment_start_time, fee.lease_contract_length
+        values["reservation_start_time"], values["reservation_end_time"] = _reservation_window(
+            fee, commitment
         )
         values["reservation_availability_zone"] = fee.availability_zone
         values["reservation_number_of_reservations"] = _optional_str(fee.ri_number_of_reservations)
@@ -4630,7 +4657,7 @@ def _fee_row_dict(
             "reservation_net_upfront_value",
         )
         if fee.line_item_type == "Fee":
-            hours = CommitmentTerm(fee.lease_contract_length).hours
+            hours = _lease_hours(fee, commitment)
             values["reservation_units_per_reservation"] = str(hours)
             values["reservation_total_reserved_units"] = str(
                 hours * (fee.ri_number_of_reservations or 1)

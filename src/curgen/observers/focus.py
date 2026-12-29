@@ -2835,9 +2835,7 @@ def _window_rows(
     for fee in result.upfront_fee_rows:
         commitment = context.commitments_by_id[fee.commitment_id]
         if isinstance(commitment, ReservedInstanceCommitment):
-            quantity = _reserved_normalized_units(
-                commitment, CommitmentTerm(fee.lease_contract_length).hours
-            )
+            quantity = _reserved_normalized_units(commitment, commitment.lease_hours)
         else:
             quantity = (fee.sp_total_commitment_to_date or _ZERO_COST) * Decimal(
                 CommitmentTerm(fee.lease_contract_length).hours
