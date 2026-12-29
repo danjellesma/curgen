@@ -408,13 +408,14 @@ class TestIdentityLineItemId:
     def test_ids_identical_for_jobs_1_and_4(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setitem(cur2_module._iter_cur2_tables.__kwdefaults__, "chunk_size", 3)
+        chunk_rows = 50
+        monkeypatch.setitem(cur2_module._iter_cur2_tables.__kwdefaults__, "chunk_size", chunk_rows)
         serial = _run(tmp_path, _rich_scenario(), name="jobs-1", jobs=1)
         parallel = _run(tmp_path, _rich_scenario(), name="jobs-4", jobs=4)
         columns = ["identity_line_item_id", "identity_time_interval"]
         serial_table = read_cur2_table(serial, columns=columns)
         parallel_table = read_cur2_table(parallel, columns=columns)
-        assert serial_table.num_rows > 3
+        assert serial_table.num_rows > 4 * chunk_rows, "too few chunks to keep 4 workers busy"
         assert serial_table.column("identity_line_item_id").to_pylist() == (
             parallel_table.column("identity_line_item_id").to_pylist()
         )

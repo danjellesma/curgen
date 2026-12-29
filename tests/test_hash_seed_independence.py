@@ -3,8 +3,8 @@
 The same scenario and seed must produce byte-identical files whatever the interpreter's
 string-hash seed, because set iteration order for strings follows their hashes.
 `PYTHONHASHSEED` can only be set before interpreter start, so each seed runs the CLI in its
-own subprocess. Seeds are fixed for reproducibility; CI also runs the whole suite under a
-random seed.
+own subprocess. Seeds are fixed for reproducibility; the rest of the
+suite runs under whatever random seed its interpreter picks.
 """
 
 from __future__ import annotations
@@ -19,8 +19,8 @@ import pytest
 
 from curgen.cur2_files import read_cur2_table
 
-# Differ in the low bits, where CPython's string hash mixing diverges most. Includes
-# 0, which CI pins, so a CI-only failure is distinguishable from a local one.
+# Differ in the low bits, where CPython's string hash mixing diverges most. 0 turns hash
+# randomization off.
 HASH_SEEDS = ["0", "1", "31337"]
 
 SCENARIOS = Path(__file__).parent.parent / "scenarios"

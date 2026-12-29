@@ -1,25 +1,33 @@
-# Checks every pull request and every push to main. `make ci` runs the same checks locally,
-# except the Python-version and operating-system matrices.
+# Checks every pull request and every push to main. `make ci` runs the pull request checks locally.
 #
-# The repository is public, so GitHub-hosted runners are free and CI favours coverage:
-# - Tests run on Python 3.12, 3.13 and 3.14, each under PYTHONHASHSEED=0 and =random. Output
-#   must not depend on the hash seed, so both run on every change.
-# - The built wheel is installed and run, outside the checkout, on Linux and Windows. macOS is
-#   not covered: the code is pure Python, and the hosted macOS runner is often unavailable.
-# - One job resolves the lowest versions pyproject.toml allows for each direct dependency
-#   instead of uv.lock, so a floor that no longer works fails here, not for a user.
-# - Weekly, the whole workflow runs on main (catching upstream breakage while main is quiet)
-#   together with the scale tests.
+# Pull requests run one of each check, so they merge quickly:
+# - Lint and typecheck.
+# - The tests, on the oldest supported Python (a newer one would accept syntax and standard
+#   library calls that 3.12 lacks) with the locked dependencies. PYTHONHASHSEED is left unset,
+#   so every run uses a new random seed. tests/test_hash_seed_independence.py compares whole
+#   runs under three fixed seeds.
+# - The built wheel, installed and run outside the checkout, on Linux.
+# - The strict docs build.
+#
+# The compatibility jobs repeat those checks in other environments, where a failure is rare:
+# the tests on Python 3.13, the tests on 3.14 with the lowest versions pyproject.toml allows
+# for each direct dependency, and the wheel on Windows. They run on every push to main, weekly,
+# by hand, and on a pull request that changes the dependencies or this file. macOS is not
+# covered: the code is pure Python, and the hosted macOS runner is often unavailable.
+#
+# Weekly, the whole workflow runs on main (catching upstream breakage while main is quiet)
+# together with the scale tests.
 #
 # Branch protection requires one check: `CI OK`. Every pull request gets it, because this
 # workflow has no `paths:` filter. Instead the `changes` job lists the files a pull request
-# touches and sets two flags:
+# touches and sets three flags:
 # - `code`: false only when every file is hand-written documentation or repository metadata
-#   (the list is in the job). Anything else, including a path nobody listed, runs the full suite.
+#   (the list is in the job). Anything else, including a path nobody listed, runs the tests.
+# - `compat`: true when the compatibility jobs should run too.
 # - `docs`: true when the documentation site's inputs change. The strict docs build runs here,
 #   so a docs-only pull request is gated by it; docs.yml only deploys from main.
 # Jobs whose flag is false are skipped, and `CI OK` treats skipped as passing and failed or
-# cancelled as failing. Pushes, the schedule and manual runs set both flags.
+# cancelled as failing. Pushes, the schedule and manual runs set every flag.
 name: CI
 on:
   pull_request:
@@ -39,8 +47,9 @@ permissions:
   contents: read
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
-  # Superseded pull request runs are cancelled; runs on main always finish.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A newer commit supersedes the run of an older one, on main too: after several merges in a
+  # row, only the last needs checking.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 env:
   UV_FROZEN: "1"
 jobs:
@@ -50,6 +59,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.detect.outputs.code }}
+      compat: ${{ steps.detect.outputs.compat }}
       docs: ${{ steps.detect.outputs.docs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,10 +73,10 @@ jobs:
         run: |
           if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
             echo "Not a pull request; running everything."
-            code=true docs=true
+            code=true compat=true docs=true
           else
             changed="$(git diff --name-only HEAD^1 HEAD)"
-            code=false docs=false
+            code=false compat=false docs=false
             while IFS= read -r file; do
               [ -n "$file" ] || continue
               echo "changed: $file"
@@ -75,7 +85,8 @@ jobs:
                 docs/reference/*) code=true docs=true ;;
                 docs/* | zensical.toml) docs=true ;;
                 # The docs build installs its dependencies from uv.lock.
-                uv.lock | .github/workflows/ci.yml) code=true docs=true ;;
+                uv.lock | .github/workflows/ci.yml) code=true compat=true docs=true ;;
+                pyproject.toml) code=true compat=true ;;
                 # Documentation and metadata that no test, build or wheel reads. README.md is
                 # not here: it is the wheel's long description, checked by twine.
                 AGENTS.md | CHANGELOG.md | CODE_OF_CONDUCT.md | CONTRIBUTING.md | SECURITY.md) ;;
@@ -87,9 +98,10 @@ jobs:
               esac
             done <<< "$changed"
           fi
-          echo "code=$code docs=$docs"
+          echo "code=$code compat=$compat docs=$docs"
           {
             echo "code=$code"
+            echo "compat=$compat"
             echo "docs=$docs"
           } >> "$GITHUB_OUTPUT"
 
@@ -112,18 +124,11 @@ jobs:
       - run: make typecheck
 
   test:
-    name: Tests (Python ${{ matrix.python }}, PYTHONHASHSEED=${{ matrix.hashseed }})
+    name: Tests
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        python: ["3.12", "3.13", "3.14"]
-        hashseed: ["0", "random"]
-    env:
-      PYTHONHASHSEED: ${{ matrix.hashseed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -131,13 +136,42 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
-          python-version: ${{ matrix.python }}
+          python-version: "3.12"
       - run: uv run pytest tests/ -m "not slow" -n auto --dist worksteal -q
 
-  lowest:
-    name: Tests (lowest direct dependencies)
+  packaging:
+    name: Wheel installs and runs
     needs: changes
     if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - run: make package-check
+
+  compat-python:
+    name: Compatibility (Python 3.13)
+    needs: changes
+    if: needs.changes.outputs.compat == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          python-version: "3.13"
+      - run: uv run pytest tests/ -m "not slow" -n auto --dist worksteal -q
+
+  compat-lowest:
+    name: Compatibility (Python 3.14, lowest dependencies)
+    needs: changes
+    if: needs.changes.outputs.compat == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -153,16 +187,12 @@ jobs:
       # Resolves afresh instead of installing uv.lock: the target ignores UV_FROZEN.
       - run: make test-lowest
 
-  packaging:
-    name: Wheel installs and runs (${{ matrix.os }})
+  compat-windows:
+    name: Compatibility (wheel on Windows)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ matrix.os }}
+    if: needs.changes.outputs.compat == 'true'
+    runs-on: windows-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
     defaults:
       run:
         shell: bash
@@ -172,24 +202,18 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: uv build --out-dir dist
-      - run: uvx twine check --strict dist/*
-      # Install the wheel into a clean environment and run it outside the checkout, so a run
-      # cannot fall back to the repository's own pricing, schema or scenario files.
+      # `make package-check` for Windows: install the wheel into a clean environment and run it
+      # outside the checkout, so a run cannot fall back to the repository's own data files.
       - name: Smoke-test the installed wheel
         run: |
-          wheel="$(ls "$PWD"/dist/*.whl)"
-          bin=smoke/bin
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            # uv is a native Windows program: give it a C:/... path, not Git Bash's /c/...
-            wheel="$(cygpath -m "$wheel")"
-            bin=smoke/Scripts
-          fi
+          # uv is a native Windows program: give it a C:/... path, not Git Bash's /c/...
+          wheel="$(cygpath -m "$(ls "$PWD"/dist/*.whl)")"
           cd "$RUNNER_TEMP"
           uv venv --python 3.14 smoke
           uv pip install --python smoke "$wheel"
-          "$bin/curgen" --version
-          "$bin/curgen" run --preset solo --no-progress
-          "$bin/curgen" run --scenario scenarios/teaching/cost_change_detection.yaml --days 1 --no-progress
+          smoke/Scripts/curgen --version
+          smoke/Scripts/curgen run --preset solo --no-progress
+          smoke/Scripts/curgen run --scenario scenarios/teaching/cost_change_detection.yaml --days 1 --no-progress
 
   docs:
     name: Docs build (strict)
@@ -209,7 +233,7 @@ jobs:
   ci-ok:
     # The one required status check. It runs even when a job it needs fails or is skipped.
     name: CI OK
-    needs: [changes, checks, test, lowest, packaging, docs]
+    needs: [changes, checks, test, packaging, docs, compat-python, compat-lowest, compat-windows]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

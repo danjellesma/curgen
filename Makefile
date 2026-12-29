@@ -75,7 +75,7 @@ test-lowest:
 	cp uv.lock .uv.lock.test-lowest
 	trap 'mv .uv.lock.test-lowest uv.lock' EXIT; \
 	env -u UV_FROZEN -u UV_LOCKED UV_PROJECT_ENVIRONMENT=.venv-lowest \
-	  uv run --resolution lowest-direct pytest tests/ -m "not slow" -n auto -q
+	  uv run --resolution lowest-direct pytest tests/ -m "not slow" $(PYTEST_PARALLEL) -q
 
 # Build the wheel and sdist and check their metadata, then install the wheel into a clean
 # environment and run it outside the checkout, so it cannot fall back to the repository's own
@@ -91,13 +91,11 @@ package-check:
 	smoke/bin/curgen run --preset solo --no-progress; \
 	smoke/bin/curgen run --scenario scenarios/teaching/cost_change_detection.yaml --days 1 --no-progress
 
-# What .github/workflows/ci.yml runs on a pull request, but on this machine's operating system
-# and Python only: CI repeats the tests on Python 3.12, 3.13 and 3.14, and the wheel check on
-# Linux and Windows.
+# What .github/workflows/ci.yml runs on a pull request, on this machine's operating system and
+# Python. CI also runs `make test-lowest`, another Python and Windows after a merge, and on a
+# pull request that changes the dependencies; run `make test-lowest` yourself for one of those.
 ci: lint typecheck
-	PYTHONHASHSEED=0 uv run pytest tests/ -m "not slow" $(PYTEST_PARALLEL) -q
-	PYTHONHASHSEED=random uv run pytest tests/ -m "not slow" $(PYTEST_PARALLEL) -q
-	$(MAKE) test-lowest
+	uv run pytest tests/ -m "not slow" $(PYTEST_PARALLEL) -q
 	$(MAKE) package-check
 	$(MAKE) docs-build
 

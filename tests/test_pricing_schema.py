@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import functools
 import hashlib
 import importlib.util
 import json
@@ -272,11 +273,17 @@ SMALL_TYPES = {"m5.large", "m5.xlarge", "db.r5.large", "db.r5.xlarge"}
 
 
 def _small_artifact() -> dict[str, Any]:
-    """The bundled artifact cut to three regions and a few instance types.
+    """A fresh copy of the bundled artifact cut to three regions and a few instance types.
 
     It keeps the real provenance, services and key layout, so it passes the whole gate. The
     full artifact takes seconds to validate; only the tests that are about it use it.
     """
+    return copy.deepcopy(_cut_artifact())
+
+
+@functools.cache
+def _cut_artifact() -> dict[str, Any]:
+    """The cut itself, made once because copying the whole artifact is the slow part."""
     data = copy.deepcopy(BUNDLED)
     services = data["services"]
     for service, regions in services.items():

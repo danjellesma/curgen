@@ -10,7 +10,10 @@ partly used On-Demand Capacity Reservation.
 
 from __future__ import annotations
 
+import functools
 import json
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -184,35 +187,45 @@ baseline:
 """
 
 
+#: Scenario name -> a shipped file, or the text of an inline one.
+MATRIX: dict[str, Path | str] = {
+    **SCENARIOS,
+    "commitments": COMMITMENT_SCENARIO_YAML,
+    "split_cost": SPLIT_COST_SCENARIO_YAML,
+    "support": SUPPORT_SCENARIO_YAML,
+    "capacity_reservation": CAPACITY_RESERVATION_SCENARIO_YAML,
+}
+
+
 @pytest.fixture(scope="module")
-def datasets(tmp_path_factory: pytest.TempPathFactory) -> dict[str, FocusDataset]:
-    """Run each scenario in the matrix once for this module."""
+def dataset(tmp_path_factory: pytest.TempPathFactory) -> Callable[[str], FocusDataset]:
+    """Run a scenario of the matrix the first time a test asks for it.
+
+    Under pytest-xdist this module's tests can be spread over many workers. Running the
+    whole matrix up front would repeat all of it on each of them.
+    """
     base = tmp_path_factory.mktemp("focus_conformance")
-    commitments = base / "commitments.yaml"
-    commitments.write_text(COMMITMENT_SCENARIO_YAML, encoding="utf-8")
-    split_cost = base / "split_cost.yaml"
-    split_cost.write_text(SPLIT_COST_SCENARIO_YAML, encoding="utf-8")
-    support = base / "support.yaml"
-    support.write_text(SUPPORT_SCENARIO_YAML, encoding="utf-8")
-    capacity_reservation = base / "capacity_reservation.yaml"
-    capacity_reservation.write_text(CAPACITY_RESERVATION_SCENARIO_YAML, encoding="utf-8")
-    scenarios = {
-        **SCENARIOS,
-        "commitments": commitments,
-        "split_cost": split_cost,
-        "support": support,
-        "capacity_reservation": capacity_reservation,
-    }
-    return {
-        name: read_focus_dataset(run_focus_scenario(path, base / name))
-        for name, path in scenarios.items()
-    }
+
+    @functools.cache
+    def run(name: str) -> FocusDataset:
+        source = MATRIX[name]
+        if isinstance(source, str):
+            path = base / f"{name}.yaml"
+            path.write_text(source, encoding="utf-8")
+        else:
+            path = source
+        return read_focus_dataset(run_focus_scenario(path, base / name))
+
+    return run
 
 
-@pytest.fixture(params=[*SCENARIOS, "commitments", "split_cost", "support", "capacity_reservation"])
-def rows(request: pytest.FixtureRequest, datasets: dict[str, FocusDataset]) -> list[dict[str, Any]]:
+# Module scope makes pytest run one scenario's tests together, so a worker rarely needs two.
+@pytest.fixture(scope="module", params=MATRIX)
+def rows(
+    request: pytest.FixtureRequest, dataset: Callable[[str], FocusDataset]
+) -> list[dict[str, Any]]:
     """Rows from one scenario, parametrised over the matrix."""
-    return datasets[request.param].rows
+    return dataset(request.param).rows
 
 
 def _usage_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -222,24 +235,41 @@ def _usage_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return usage
 
 
-class TestColumns:
-    """The emitted columns are the pinned ones, and scope means populated."""
+class TestWholeMatrix:
+    """Checks over every scenario at once: the pinned columns, their scope, and tags.
 
-    def test_columns_match_the_pinned_schema(self, datasets: dict[str, FocusDataset]) -> None:
-        for name, dataset in datasets.items():
-            assert dataset.table.schema.equals(focus_schema("1.5"), check_metadata=False), name
+    They are adjacent so that one worker usually runs them all.
+    """
+
+    def test_columns_match_the_pinned_schema(self, dataset: Callable[[str], FocusDataset]) -> None:
+        for name in MATRIX:
+            assert dataset(name).table.schema.equals(focus_schema("1.5"), check_metadata=False), (
+                name
+            )
 
     def test_exactly_the_in_scope_columns_carry_values(
-        self, datasets: dict[str, FocusDataset]
+        self, dataset: Callable[[str], FocusDataset]
     ) -> None:
         """``in_scope`` in the pinned schema is the promise users read; output must match it."""
         populated = {
             column
-            for dataset in datasets.values()
-            for column in dataset.column_names
-            if dataset.table.column(column).null_count < dataset.table.num_rows
+            for data in map(dataset, MATRIX)
+            for column in data.column_names
+            if data.table.column(column).null_count < data.table.num_rows
         }
         assert populated == set(focus_in_scope_columns("1.5"))
+
+    def test_tags_are_json_objects_of_strings(self, dataset: Callable[[str], FocusDataset]) -> None:
+        tagged = [
+            json.loads(row["Tags"])
+            for data in map(dataset, MATRIX)
+            for row in data.rows
+            if row["Tags"] is not None
+        ]
+        assert any(tagged)
+        for tags in tagged:
+            assert isinstance(tags, dict)
+            assert all(isinstance(value, str) for value in tags.values()), tags
 
 
 class TestAllowedValues:
@@ -276,11 +306,11 @@ class TestCrossColumnRules:
                 assert row[column] is not None, (row["ResourceId"], column)
 
     def test_commitment_columns_are_populated_together(
-        self, datasets: dict[str, FocusDataset]
+        self, dataset: Callable[[str], FocusDataset]
     ) -> None:
         """A row naming a commitment must also say which kind it is and what it is called."""
         committed = [
-            row for row in datasets["commitments"].rows if row["CommitmentDiscountId"] is not None
+            row for row in dataset("commitments").rows if row["CommitmentDiscountId"] is not None
         ]
         assert {row["CommitmentDiscountName"] for row in committed} == {
             "coverage-reservation",
@@ -303,9 +333,9 @@ class TestCrossColumnRules:
                 assert row[column], (row["ResourceId"], column)
 
     def test_consolidated_billing_uses_payer_and_member_names(
-        self, datasets: dict[str, FocusDataset]
+        self, dataset: Callable[[str], FocusDataset]
     ) -> None:
-        rows = datasets["consolidated_billing"].rows
+        rows = dataset("consolidated_billing").rows
         assert {row["BillingAccountName"] for row in rows} == {CONSOLIDATED_PAYER_NAME}
         assert {
             row["SubAccountId"]: row["SubAccountName"] for row in rows
@@ -345,18 +375,6 @@ class TestCrossColumnRules:
             else:
                 assert row["ConsumedUnit"] in focus_units, row["ResourceId"]
                 assert row["PricingUnit"] in focus_units, row["ResourceId"]
-
-    def test_tags_are_json_objects_of_strings(self, datasets: dict[str, FocusDataset]) -> None:
-        tagged = [
-            json.loads(row["Tags"])
-            for dataset in datasets.values()
-            for row in dataset.rows
-            if row["Tags"] is not None
-        ]
-        assert any(tagged)
-        for tags in tagged:
-            assert isinstance(tags, dict)
-            assert all(isinstance(value, str) for value in tags.values()), tags
 
     def test_charge_period_falls_inside_billing_period(self, rows: list[dict[str, Any]]) -> None:
         for row in rows:

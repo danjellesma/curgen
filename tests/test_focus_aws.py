@@ -7,8 +7,10 @@ charges, and that asking for 1.2 leaves the other versions' files alone.
 
 from __future__ import annotations
 
+import functools
 import json
 from collections import defaultdict
+from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -71,19 +73,31 @@ def granularity(request: pytest.FixtureRequest) -> str:
     return str(request.param)
 
 
+@pytest.fixture(scope="module")
+def every_version(tmp_path_factory: pytest.TempPathFactory) -> Callable[[Path | None, str], Path]:
+    """Run a source at a granularity with every FOCUS version next to CUR 2.0, once each."""
+
+    @functools.cache
+    def run(source: Path | None, granularity: str) -> Path:
+        return _run(source, tmp_path_factory.mktemp("aws"), granularity, SUPPORTED_FOCUS_VERSIONS)
+
+    return run
+
+
 @pytest.fixture(scope="module", params=SCENARIOS)
 def run_dir(
-    request: pytest.FixtureRequest, granularity: str, tmp_path_factory: pytest.TempPathFactory
+    request: pytest.FixtureRequest,
+    granularity: str,
+    every_version: Callable[[Path | None, str], Path],
 ) -> Path:
-    """A run that writes every FOCUS version next to CUR 2.0."""
-    source = TEACHING_DIR / f"{request.param}.yaml"
-    return _run(source, tmp_path_factory.mktemp("aws"), granularity, SUPPORTED_FOCUS_VERSIONS)
+    """A teaching scenario's run in every version."""
+    return every_version(TEACHING_DIR / f"{request.param}.yaml", granularity)
 
 
 @pytest.fixture(scope="module")
-def split_run(granularity: str, tmp_path_factory: pytest.TempPathFactory) -> Path:
+def split_run(granularity: str, every_version: Callable[[Path | None, str], Path]) -> Path:
     """A Kubernetes run with split cost allocation on, in every version."""
-    return _run(None, tmp_path_factory.mktemp("split"), granularity, SUPPORTED_FOCUS_VERSIONS)
+    return every_version(None, granularity)
 
 
 def test_schema_and_totals_match_the_other_versions(run_dir: Path) -> None:
@@ -136,14 +150,16 @@ def test_aws_columns_reconcile_with_cur(run_dir: Path) -> None:
     assert focus_discount == pytest.approx(cur_discount, abs=1e-5)
 
 
-def test_other_versions_do_not_change(granularity: str, tmp_path: Path) -> None:
+def test_other_versions_do_not_change(
+    granularity: str, every_version: Callable[[Path | None, str], Path], tmp_path: Path
+) -> None:
     """Asking for 1.2 as well leaves 1.4 and 1.5 byte-identical, splits included."""
     for name, source in (
         ("commitments", TEACHING_DIR / "consolidated_commitments.yaml"),
         ("kubernetes", None),
     ):
         alone = _run(source, tmp_path / name / "alone", granularity, SPEC_VERSIONS)
-        together = _run(source, tmp_path / name / "all", granularity, SUPPORTED_FOCUS_VERSIONS)
+        together = every_version(source, granularity)
         expected = _bytes_by_file(alone, SPEC_VERSIONS)
         assert expected
         assert _bytes_by_file(together, SPEC_VERSIONS) == expected

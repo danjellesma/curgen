@@ -1,13 +1,10 @@
 """Shared FOCUS test support: the scenario runner and the v1.4 allowed values.
 
-Scenarios run through ``curgen run --focus`` in a subprocess, exactly as a user
-runs them. A plain ``--focus`` writes the latest spec version, v1.5.
+Scenarios run through the ``curgen run --focus`` command line, in this process. A plain ``--focus`` writes the latest spec version, v1.5.
 """
 
 from __future__ import annotations
 
-import subprocess
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -15,6 +12,7 @@ from typing import Any
 import pyarrow as pa
 
 from curgen.focus_files import focus_parquet_files, read_focus_table
+from tests.cli_helpers import simulate
 
 PROJECT_ROOT = Path(__file__).parent.parent
 FOCUS_FILENAME = "curgen-focus-v1_5.zstd.parquet"
@@ -177,27 +175,7 @@ def run_focus_scenario(scenario: Path, output_dir: Path, *extra: str) -> Path:
     Returns:
         The single run directory created under ``output_dir``.
     """
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "curgen.cli",
-            "run",
-            "--scenario",
-            str(scenario),
-            "--output",
-            str(output_dir),
-            "--no-ground-truth",
-            "--focus",
-            *extra,
-        ],
-        capture_output=True,
-        text=True,
-        cwd=PROJECT_ROOT,
-    )
-    assert result.returncode == 0, result.stderr
-    (run_dir,) = [entry for entry in output_dir.iterdir() if entry.is_dir()]
-    return run_dir
+    return simulate(scenario, output_dir, "--no-ground-truth", "--focus", *extra)
 
 
 def read_focus_dataset(run_dir: Path) -> FocusDataset:

@@ -107,7 +107,7 @@ class TestOrderedMap:
 
 #: Rows per render chunk in the end-to-end test. Small, so a short run needs many
 #: chunks per billing period instead of the 65,536-row production size needing a big one.
-_CHUNK_ROWS = 256
+_CHUNK_ROWS = 512
 
 
 @pytest.fixture

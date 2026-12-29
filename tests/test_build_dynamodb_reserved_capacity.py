@@ -12,6 +12,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pyarrow as pa
+import pyarrow.compute as pc
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -115,7 +117,13 @@ def test_every_region_must_have_the_same_offer(tmp_path: Path) -> None:
 
 def test_only_dynamodb_rates_are_replaced() -> None:
     schema = gate.load_schema()
-    current = gate.read_current(gate.RATES_DIR, schema)
+    bundled = gate.read_current(gate.RATES_DIR, schema)
+    # Every DynamoDB rate and every 500th other one: the builder converts each row to
+    # Python objects, which takes about 25 seconds over the whole table.
+    dynamodb = pc.equal(bundled["service"], "dynamodb")
+    sampled = pa.array(index % 500 == 0 for index in range(bundled.num_rows))
+    current = bundled.filter(pc.or_(dynamodb, sampled))
+    assert 0 < pc.sum(dynamodb).as_py() < current.num_rows
     document = json.loads(gate.PROVENANCE_PATH.read_text())
     rows = builder.reserved_rows(offer(), "us-east-1")
     table, updated = builder.with_reserved_capacity(current, document, rows, published=DATE)
