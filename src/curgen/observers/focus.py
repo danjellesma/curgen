@@ -761,6 +761,7 @@ _SKU_DETAIL_CUSTOM_KEYS: dict[str, str] = {
     "api_type": "x_ApiType",
     "desired_size": "x_DesiredSize",
     "billing_mode": "x_BillingMode",
+    "table_class": "x_TableClass",
     "memory_mb": "x_MemoryMb",
     "cpu": "x_Cpu",
     "memory": "x_Memory",

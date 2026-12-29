@@ -21,8 +21,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **DynamoDB reserved capacity** ([#19](https://github.com/danjellesma/curgen/issues/19)). A
   `reserved_instance` with [`service: dynamodb`](docs/scenarios.md#dynamodb-reserved-capacity)
   covers provisioned Standard tables at AWS's published rates.
-- Three teaching scenarios: `capacity_reservations`, `convertible_exchange` and
-  `dynamodb_reserved_capacity`.
+- Four teaching scenarios: `capacity_reservations`, `convertible_exchange`,
+  `dynamodb_reserved_capacity` and `dynamodb_table_classes`.
 - **Cost categories, Bedrock callers and internet transfer endpoints in CUR 2.0**
   ([#26](https://github.com/danjellesma/curgen/issues/26)). Costs and FOCUS
   are unchanged, and existing scenarios keep the same rows.
@@ -150,6 +150,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **DynamoDB Standard-IA tables bill at Standard-IA rates**
+  ([#172](https://github.com/danjellesma/curgen/issues/172)). A table with
+  `table_class: STANDARD_IA` was priced and labelled as a Standard table. CUR 2.0 and FOCUS now
+  write AWS's `IA-` usage types and product attributes, and ground truth uses the same rates, for
+  provisioned and on-demand tables in all 36 regions. Costs change for scenarios that use the
+  class; Standard tables bill as before. Ground truth records of DynamoDB tables add `table_class`,
+  and the pricing snapshot's schema is 2.8.0.
 - **Ground truth prices a Reserved Instance bought mid-run from its first hour.** One with a
   `discount_rate` and nothing to cover was recorded at no cost, while CUR 2.0 and FOCUS billed it.
 

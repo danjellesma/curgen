@@ -157,6 +157,26 @@ def _scenario_dict() -> dict[str, Any]:
             "wcu": 100,
             "storage_gb": 50,
         },
+        {
+            "hour": 0,
+            "action": "create_tables",
+            "count": 1,
+            "billing_mode": "PROVISIONED",
+            "table_class": "STANDARD_IA",
+            "rcu": 10,
+            "wcu": 20,
+            "storage_gb": 50,
+        },
+        {
+            "hour": 0,
+            "action": "create_tables",
+            "count": 1,
+            "billing_mode": "PAY_PER_REQUEST",
+            "table_class": "STANDARD_IA",
+            "rcu": 100,
+            "wcu": 100,
+            "storage_gb": 50,
+        },
         # RDS: mysql/postgres/mariadb engines, gp3/io1 storage, single/multi-AZ.
         {
             "hour": 0,

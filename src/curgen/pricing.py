@@ -1364,6 +1364,9 @@ class PricingLoader:
             "billing_mode": billing_mode,
             "service": "dynamodb",
         }
+        if infrequent_access:
+            # The FOCUS SkuId is built from these; without it both classes share one.
+            product_attributes["table_class"] = table_class
 
         def line_items(
             read_rate: Decimal, write_rate: Decimal, storage_rate: Decimal, *, capacity: bool

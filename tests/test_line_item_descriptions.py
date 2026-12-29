@@ -405,6 +405,26 @@ _CASES: list[tuple[dict[str, Any], str]] = [
         "$0.25 per GB-Month of table storage",
         pricing_unit="GB-Mo",
     ),
+    _case(
+        "AmazonDynamoDB",
+        "IA-ReadCapacityUnit-Hrs",
+        0.00016,
+        "$0.00016 per hour for a provisioned IA read capacity unit",
+    ),
+    _case(
+        "AmazonDynamoDB",
+        "EU-IA-WriteRequestUnits",
+        0.00000078,
+        "$0.78 per million IA write request units",
+        pricing_unit="WriteRequestUnits",
+    ),
+    _case(
+        "AmazonDynamoDB",
+        "USW2-IA-TimedStorage-ByteHrs",
+        0.1,
+        "$0.10 per GB-Month of IA table storage",
+        pricing_unit="GB-Mo",
+    ),
     # AmazonCloudWatch.
     _case(
         "AmazonCloudWatch",

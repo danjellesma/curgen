@@ -32,8 +32,9 @@ from curgen.usage_types import REGION_PREFIX, RESERVATION_USAGE, UNUSED_RESERVAT
 #: Short region-code prefixes AWS puts on usage types outside us-east-1, e.g.
 #: ``USW2-`` or ``EU-``. CloudFront's edge-geography prefixes (``US-``, ``EU-``)
 #: match too, which is fine: the CloudFront rule reads the geography from the
-#: original usage type, not from the stripped base name.
-_SHORT_REGION_PREFIX: Final[re.Pattern[str]] = re.compile(r"^[A-Z]{2,4}[0-9]?-")
+#: original usage type, not from the stripped base name. DynamoDB's ``IA-`` looks
+#: the same but names a table class, so it is kept.
+_SHORT_REGION_PREFIX: Final[re.Pattern[str]] = re.compile(r"^(?!IA-)[A-Z]{2,4}[0-9]?-")
 
 #: Full region-name prefixes, used by KMS (``us-east-1-KMS-Keys``) and by the
 #: GovCloud spelling (``us-gov-west-1-...``).

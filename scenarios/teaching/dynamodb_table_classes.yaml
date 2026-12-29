@@ -1,0 +1,112 @@
+# DynamoDB Table Classes Teaching Scenario
+#
+# Purpose: show how a table's class changes what DynamoDB bills it for.
+#
+# What this scenario teaches:
+#   1. Standard-Infrequent Access (Standard-IA) tables bill under their own usage
+#      types: `IA-ReadCapacityUnit-Hrs`, `IA-WriteCapacityUnit-Hrs`,
+#      `IA-ReadRequestUnits`, `IA-WriteRequestUnits` and `IA-TimedStorage-ByteHrs`.
+#   2. Storage costs less in Standard-IA, and reads and writes cost more. Which
+#      class costs less depends on the table, so each workload runs in both.
+#   3. Reserved capacity covers Standard tables only. The Standard-IA tables have
+#      more than enough capacity to use the reservation, and it ignores them.
+#
+# On-demand references for us-east-1:
+#                            Standard      Standard-IA
+#   1 read capacity unit     $0.00013/hr   $0.00016/hr
+#   1 write capacity unit    $0.00065/hr   $0.00081/hr
+#   1M read request units    $0.125        $0.155
+#   1M write request units   $0.625        $0.78
+#   1 GB-month of storage    $0.25         $0.10
+#
+# Expected behavior, per hour, at public On-Demand prices:
+#   archive   2,000 GB with little traffic: about $0.69 Standard, $0.28 Standard-IA
+#   orders       20 GB with heavy traffic:  about $0.40 Standard, $0.49 Standard-IA
+#   events      500 GB on-demand Standard-IA: about $1.00
+#   Hour 24:  both orders tables double their capacity, to about $0.79 Standard and
+#             $0.97 Standard-IA.
+# The 100 reserved read units cover the Standard tables' reads only.
+
+scenario_name: "DynamoDB Table Classes"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 48  # 2 days
+  accounts:
+    - id: "100000000000"
+      name: "Payer"
+      regions:
+        - "us-east-1"
+
+# Capacity stays where the scenario puts it, so the figures above hold at every hour.
+demand:
+  enabled: false
+
+baseline:
+  resources:
+    - service: dynamodb
+      billing_mode: PROVISIONED
+      table_class: STANDARD
+      read_capacity_units: 10
+      write_capacity_units: 10
+      storage_gb: 2000
+      tags:
+        Workload: "archive"
+
+    - service: dynamodb
+      billing_mode: PROVISIONED
+      table_class: STANDARD_IA
+      read_capacity_units: 10
+      write_capacity_units: 10
+      storage_gb: 2000
+      tags:
+        Workload: "archive"
+
+    - service: dynamodb
+      billing_mode: PROVISIONED
+      table_class: STANDARD
+      read_capacity_units: 500
+      write_capacity_units: 500
+      storage_gb: 20
+      tags:
+        Workload: "orders"
+
+    - service: dynamodb
+      billing_mode: PROVISIONED
+      table_class: STANDARD_IA
+      read_capacity_units: 500
+      write_capacity_units: 500
+      storage_gb: 20
+      tags:
+        Workload: "orders"
+
+    # On-demand: the capacity fields are request units per hour.
+    - service: dynamodb
+      billing_mode: PAY_PER_REQUEST
+      table_class: STANDARD_IA
+      read_capacity_units: 1000000
+      write_capacity_units: 1000000
+      storage_gb: 500
+      tags:
+        Workload: "events"
+
+commitments:
+  - type: reserved_instance
+    name: "rcu-1yr"
+    service: "dynamodb"
+    region: "us-east-1"
+    instance_type: "dynamodb.read"
+    count: 100
+    term: "1yr"
+    owner_account_id: "100000000000"
+
+scripted_events:
+  - hour: 24
+    action: update_table_capacity
+    selector: "tag:Workload=orders"
+    count: 2
+    rcu: 1000
+    wcu: 1000
