@@ -95,6 +95,11 @@ AWS offer: `AmazonDynamoDB`.
 | `on_demand.write_request_per_million` | yes | USD per million write request units | 0 < x < 100 |
 | `on_demand.read_request_per_million` | yes | USD per million read request units | 0 < x < 100 |
 | `storage.gb_per_hour` | yes | USD per GB-hour (GB-month price / 730, 6 dp) | 0 < x < 100 |
+| `standard_ia.provisioned.write_capacity_unit_per_hour` | yes | USD per WCU-hour | 0 < x < 100 |
+| `standard_ia.provisioned.read_capacity_unit_per_hour` | yes | USD per RCU-hour | 0 < x < 100 |
+| `standard_ia.on_demand.write_request_per_million` | yes | USD per million write request units | 0 < x < 100 |
+| `standard_ia.on_demand.read_request_per_million` | yes | USD per million read request units | 0 < x < 100 |
+| `standard_ia.storage.gb_month_price` | yes | USD per GB-month | 0 < x < 10 |
 
 ## `ebs`
 

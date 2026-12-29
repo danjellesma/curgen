@@ -149,6 +149,21 @@ Each offer must be the version the artifact's `provenance.offers` is dated to. A
 delivery without these keys is refused, because their prices would disappear. Run the script on it
 first, with `--artifact` and the matching offer versions.
 
+### DynamoDB Standard-IA
+
+The exporter carries only DynamoDB's Standard table class, so
+`scripts/build_dynamodb_standard_ia.py` adds `dynamodb.<region>.standard_ia` from the
+AmazonDynamoDB offer, of the version the artifact is dated to:
+
+```bash
+uv run python scripts/build_dynamodb_standard_ia.py OFFER_JSON HANDOFF_DIR
+make import-pricing SRC=HANDOFF_DIR
+```
+
+It stops if a region has no single, untiered rate for any of the five `IA-` usage types. Storage is
+stored as the published GB-month price. A new exporter delivery without this block is refused,
+because its prices would disappear. Run the script on it first, with `--artifact`.
+
 ### DynamoDB reserved capacity
 
 The exporter does not carry DynamoDB reserved capacity prices yet, so
