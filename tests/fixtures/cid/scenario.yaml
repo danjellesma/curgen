@@ -38,6 +38,14 @@ commitments:
   # Each commitment holds more capacity than the estate consumes so the
   # unused-capacity paths in the dashboards have values too.
   - type: reserved_instance
+    name: "rcu-dynamodb"
+    service: dynamodb
+    region: "us-east-1"
+    instance_type: "dynamodb.read"
+    count: 200
+    term: "1yr"
+    owner_account_id: "111122223333"
+  - type: reserved_instance
     name: "ri-ec2-r5"
     region: "us-east-1"
     instance_type: "r5.large"

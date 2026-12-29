@@ -153,7 +153,7 @@ def reserved_capacity_error(
     return None
 
 
-def _to_utc(value: datetime) -> datetime:
+def to_utc(value: datetime) -> datetime:
     """Return ``value`` as an aware UTC datetime."""
     if value.tzinfo is None:
         return value.replace(tzinfo=UTC)
@@ -163,7 +163,7 @@ def _to_utc(value: datetime) -> datetime:
 def _normalize_timestamp(value: Any) -> Any:
     """Normalize datetime input to UTC, leaving other values for Pydantic."""
     if isinstance(value, datetime):
-        return _to_utc(value)
+        return to_utc(value)
     return value
 
 
@@ -201,8 +201,8 @@ class _CommitmentBase(BaseModel):
 
     @model_validator(mode="after")
     def _validate_common(self) -> Self:
-        start = _to_utc(self.start_time)
-        end = _to_utc(self.end_time)
+        start = to_utc(self.start_time)
+        end = to_utc(self.end_time)
         if end <= start:
             raise ValueError("end_time must be after start_time")
         if self.discount_rate is not None and self.effective_rate is not None:
@@ -543,7 +543,7 @@ class CommitmentLedger:
             return match
         named = [c for c in self._commitments.values() if c.name == identifier]
         if at is not None:
-            ts = _to_utc(at)
+            ts = to_utc(at)
             named.sort(key=lambda c: not c.start_time <= ts < c.end_time)
         return named[0] if named else None
 
@@ -583,7 +583,7 @@ class CommitmentLedger:
             The shortened commitment, or None if it was not found or the
             timestamp falls outside the commitment's open interval.
         """
-        ts = _to_utc(timestamp)
+        ts = to_utc(timestamp)
         commitment = self.find(identifier, at=ts)
         if commitment is None or ts <= commitment.start_time or ts >= commitment.end_time:
             return None
@@ -600,7 +600,7 @@ class CommitmentLedger:
         Returns:
             Active commitments sorted by ``(start_time, commitment_id)``.
         """
-        ts = _to_utc(timestamp)
+        ts = to_utc(timestamp)
         active = [c for c in self._commitments.values() if c.start_time <= ts < c.end_time]
         return sorted(active, key=lambda c: (c.start_time, c.commitment_id))
 
@@ -644,8 +644,8 @@ class CommitmentLedger:
         Returns:
             Overlapping commitments sorted by ``(start_time, commitment_id)``.
         """
-        window_start = _to_utc(start)
-        window_end = _to_utc(end)
+        window_start = to_utc(start)
+        window_end = to_utc(end)
         hits = [
             c
             for c in self._commitments.values()
@@ -663,8 +663,8 @@ class CommitmentLedger:
         Returns:
             Matching commitments sorted by ``(start_time, commitment_id)``.
         """
-        window_start = _to_utc(start)
-        window_end = _to_utc(end)
+        window_start = to_utc(start)
+        window_end = to_utc(end)
         hits = [
             c
             for c in self._commitments.values()

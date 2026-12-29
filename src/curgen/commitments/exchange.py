@@ -25,6 +25,7 @@ from curgen.commitments.models import (
     RIExchange,
     RIOfferingClass,
     RIScope,
+    to_utc,
 )
 from curgen.commitments.pricing import CommitmentRates
 
@@ -130,7 +131,7 @@ def quote_exchange(
         subscription_id: The new reservation's subscription ID.
         name: The new reservation's name.
         tags: The new reservation's tags.
-        timestamp: When the exchange happens (aware UTC).
+        timestamp: When the exchange happens. Normalized to UTC.
         rates_for: Prices a reservation.
 
     Returns:
@@ -142,6 +143,7 @@ def quote_exchange(
         ReservationExchangeError: If AWS would refuse the exchange, or a
             reservation has no price.
     """
+    timestamp = to_utc(timestamp)
     if not sources:
         raise ReservationExchangeError("no reservation to exchange was named")
     if len({source.commitment_id for source in sources}) != len(sources):

@@ -58,6 +58,13 @@ def _digests(run_dir: Path) -> dict[str, str]:
             {"DiscountedUsage", "SavingsPlanCoveredUsage", "SavingsPlanNegation"},
             id="commitments",
         ),
+        # Instances are matched to reservations, and reservations to pools.
+        pytest.param(
+            "teaching/capacity_reservations.yaml",
+            [],
+            {"DiscountedUsage", "Usage"},
+            id="capacity-reservations",
+        ),
     ],
 )
 def test_output_identical_across_hash_seeds(

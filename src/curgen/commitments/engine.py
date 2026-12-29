@@ -182,7 +182,7 @@ def _percentage(numerator: Decimal, denominator: Decimal) -> Decimal:
 def _to_utc(value: datetime) -> datetime:
     """Return ``value`` as an aware UTC datetime.
 
-    Mirrors :func:`curgen.commitments.models._to_utc`: naive timestamps are
+    Mirrors :func:`curgen.commitments.models.to_utc`: naive timestamps are
     treated as UTC and aware timestamps are converted.
 
     Args:

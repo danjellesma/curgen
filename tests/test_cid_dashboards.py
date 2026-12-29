@@ -71,11 +71,6 @@ ALLOWED_BLANK: dict[str, dict[str, str]] = {
             "CURGen does not model Amazon SageMaker "
             "and never emits AmazonSageMaker or MachineLearningSavingsPlans rows."
         ),
-        "dynamodb_commit_savings": (
-            "CURGen does not model DynamoDB reserved capacity; its DynamoDB "
-            "billing modes are PROVISIONED and PAY_PER_REQUEST only, and Reserved "
-            "Instances cover only ec2, rds, elasticache, opensearch and redshift."
-        ),
         "lambda_graviton_cost": (
             "A scenario cannot choose a Lambda function's architecture, so every "
             "duration row is x86 (AWS marks Arm usage types with -ARM)."

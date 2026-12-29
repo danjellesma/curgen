@@ -1,0 +1,108 @@
+# DynamoDB Reserved Capacity Teaching Scenario
+#
+# Purpose: show how DynamoDB reserved capacity covers provisioned tables across
+# a payer family, and what it leaves alone.
+#
+# What this scenario teaches:
+#   1. Reserved capacity is bought in blocks of 100 read or write capacity
+#      units, separately. A read reservation never covers writes.
+#   2. It belongs to a region, not a table. Every provisioned table in the
+#      region draws on it, the owner's first and then the other accounts under
+#      the same payer.
+#   3. Covered capacity is `DiscountedUsage`. A table whose capacity is only
+#      partly covered gets a `DiscountedUsage` and a `Usage` row in the same hour.
+#   4. On-demand tables and storage are never covered.
+#   5. The price list calls the payment option `Heavy Utilization`: an upfront
+#      fee plus an hourly fee.
+#
+# On-demand references for us-east-1:
+#   1 read capacity unit  = $0.00013/hr
+#   1 write capacity unit = $0.00065/hr
+#
+# Expected behavior:
+#   Hours  0-23: 200 reserved read units against 250 provisioned: the payer's
+#                150 are covered, and 50 of the member's 100. Writes have no
+#                reservation yet and bill On-Demand.
+#   Hour  24:    100 write units are bought for one year: one `Fee` row, then
+#                full use, since 160 are provisioned.
+#   Hour  72:    the payer's table drops to 40 read units. Demand is 140 against
+#                200 reserved, so 60 units an hour go unused.
+
+scenario_name: "DynamoDB Reserved Capacity"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 96  # 4 days
+  accounts:
+    - id: "100000000000"
+      name: "Payer"
+      regions:
+        - "us-east-1"
+    - id: "200000000000"
+      name: "Orders"
+      payer_account_id: "100000000000"
+      regions:
+        - "us-east-1"
+
+# Provisioned capacity stays where the scenario puts it, so the figures above hold
+# at every hour.
+demand:
+  enabled: false
+
+baseline:
+  resources:
+    - service: dynamodb
+      account_id: "100000000000"
+      billing_mode: PROVISIONED
+      read_capacity_units: 150
+      write_capacity_units: 100
+      storage_gb: 20
+      tags:
+        Workload: "catalog"
+
+    - service: dynamodb
+      account_id: "200000000000"
+      billing_mode: PROVISIONED
+      read_capacity_units: 100
+      write_capacity_units: 60
+      storage_gb: 20
+      tags:
+        Workload: "orders"
+
+    # Not covered: an on-demand table has no provisioned capacity.
+    - service: dynamodb
+      account_id: "200000000000"
+      billing_mode: PAY_PER_REQUEST
+      storage_gb: 20
+      tags:
+        Workload: "sessions"
+
+commitments:
+  # Two blocks of 100 read capacity units, bought before the run.
+  - type: reserved_instance
+    name: "rcu-1yr"
+    service: "dynamodb"
+    region: "us-east-1"
+    instance_type: "dynamodb.read"
+    count: 200
+    term: "1yr"
+    owner_account_id: "100000000000"
+
+scripted_events:
+  - hour: 24
+    action: purchase_reserved_instance
+    name: "wcu-1yr"
+    service: dynamodb
+    region: "us-east-1"
+    instance_type: dynamodb.write
+    count: 100
+    term: "1yr"
+    account_id: "100000000000"
+
+  - hour: 72
+    action: update_table_capacity
+    selector: "tag:Workload=catalog"
+    rcu: 40

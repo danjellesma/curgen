@@ -1,0 +1,116 @@
+# On-Demand Capacity Reservation Teaching Scenario
+#
+# Purpose: show how an EC2 On-Demand Capacity Reservation bills while it is
+# partly used, full, idle and cancelled.
+#
+# What this scenario teaches:
+#   1. A reservation holds capacity; it is not a discount. Capacity that a
+#      running instance uses bills as that instance's normal `BoxUsage`.
+#      Capacity nothing uses bills on the reservation's ARN as `UnusedBox`, at
+#      the same On-Demand rate.
+#   2. CUR 2.0 also writes a zero-cost `Reservation` row for the whole
+#      reservation every hour. `capacity_reservation_capacity_reservation_status`
+#      tells the three apart: `Reserved` = `Used` + `Unused`. FOCUS has no row
+#      for `Reserved`.
+#   3. Matching is by instance type, platform, tenancy and Availability Zone.
+#      The m5.xlarge below runs in the same zone and never uses the reservation.
+#   4. Regional Reserved Instances and Savings Plans also apply to unused
+#      capacity, after running instances have taken their share. Zonal
+#      Reserved Instances do not.
+#   5. Terminating instances does not lower the bill while the reservation
+#      stays: their cost moves from `BoxUsage` to `UnusedBox`.
+#
+# On-demand references for us-east-1:
+#   m5.large  = $0.096/hr
+#   m5.xlarge = $0.192/hr
+#
+# Expected cost behavior. The Reserved Instance has 12 normalized units; an
+# m5.large needs 4 and an m5.xlarge 8. The m5.large estate costs, before it:
+#   Hours  0-23: 2 instances run in a reservation for 4: $0.192/hr used and
+#                $0.192/hr unused. The Reserved Instance covers both instances
+#                and half of the m5.xlarge, so the unused capacity bills
+#                On-Demand.
+#   Hour  24:    2 more instances launch and fill the reservation: $0.384/hr,
+#                all of it used. The total does not move.
+#   Hour  48:    all 4 instances are terminated. Still $0.384/hr, all unused.
+#                The Reserved Instance covers the m5.xlarge and has 4 units left
+#                for one unused m5.large.
+#   Hour  72:    the reservation shrinks to 1: $0.096/hr, unused, and covered by
+#                the Reserved Instance.
+#   Hour  84:    the reservation is cancelled. Only the m5.xlarge is left, and
+#                4 of the Reserved Instance's units go unused.
+
+scenario_name: "Capacity Reservations"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 96  # 4 days
+  accounts:
+    - id: "200000000000"
+      name: "Prod"
+      regions:
+        - "us-east-1"
+
+baseline:
+  resources:
+    - service: ec2
+      count: 2
+      instance_type: m5.large
+      availability_zone: us-east-1a
+      tags:
+        Workload: "checkout"
+
+    # Same zone, different size: never uses the m5.large reservation.
+    - service: ec2
+      count: 1
+      instance_type: m5.xlarge
+      availability_zone: us-east-1a
+      tags:
+        Workload: "reporting"
+
+    - service: capacity_reservation
+      instance_type: m5.large
+      instance_count: 4
+      availability_zone: us-east-1a
+      tags:
+        Workload: "checkout"
+
+commitments:
+  # Three m5.large = 12 normalized units for the whole region.
+  - type: reserved_instance
+    name: "ri-regional-m5"
+    region: "us-east-1"
+    instance_type: "m5.large"
+    count: 3
+    payment_option: "No Upfront"
+    term: "1yr"
+    owner_account_id: "200000000000"
+
+scripted_events:
+  # Launching into the reservation costs nothing extra: the capacity was
+  # already being paid for.
+  - hour: 24
+    action: launch_instances
+    count: 2
+    instance_type: m5.large
+    availability_zone: us-east-1a
+    tags:
+      Workload: "checkout"
+
+  # The workload is retired, but its reservation is not.
+  - hour: 48
+    action: terminate_instances
+    count: 4
+    selector: "instance_type=m5.large"
+
+  - hour: 72
+    action: modify_capacity_reservations
+    selector: "tag:Workload=checkout"
+    instance_count: 1
+
+  - hour: 84
+    action: cancel_capacity_reservations
+    selector: "tag:Workload=checkout"
