@@ -98,14 +98,16 @@ def ri_scope_attributes(interval: BillingInterval) -> tuple[str, bool]:
     RDS keys carry the engine at slot 4 and the Multi-AZ flag at slot 9;
     ElastiCache keys carry the cache engine at slot 4 and are never Multi-AZ.
     DynamoDB reports a Standard-IA table's class as its engine, because
-    reserved capacity covers only Standard tables. Every other service has neither, so it gets neutral defaults. Short or
-    synthetic keys fall back to the defaults too.
+    reserved capacity covers only Standard tables. Every other service has
+    neither, so it gets neutral defaults. Short or synthetic keys fall back to
+    the defaults too.
 
     Args:
         interval: The billing interval to inspect.
 
     Returns:
-        ``(engine, multi_az)``, with ``engine`` empty for other services and ``multi_az`` false unless the key says otherwise.
+        ``(engine, multi_az)``, with ``engine`` empty for other services
+        and ``multi_az`` false unless the key says otherwise.
     """
     key = interval.key
     if interval.resource_type == "rds":
