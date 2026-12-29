@@ -413,7 +413,20 @@ def _filter_snapshot_rows(
     boundaries.
     """
     snapshot_us = _microseconds_since_epoch(snapshot_time)
-    end_us = pc.cast(table.column("line_item_usage_end_date"), pa.int64())
+    end_us: Any = pc.cast(table.column("line_item_usage_end_date"), pa.int64())
+    if {"bill_bill_type", "line_item_usage_start_date"} <= set(table.column_names):
+        # A purchase's interval is the period or term it buys, not when it was
+        # charged: it arrives one hour after its start, when it is billed.
+        start_us = pc.cast(table.column("line_item_usage_start_date"), pa.int64())
+        is_purchase = pc.fill_null(
+            pc.equal(table.column("bill_bill_type"), pa.scalar("Purchase", type=pa.string())),
+            pa.scalar(False, type=pa.bool_()),
+        )
+        end_us = pc.if_else(
+            is_purchase,
+            pc.add(start_us, pa.scalar(_MICROSECONDS_PER_HOUR, type=pa.int64())),
+            end_us,
+        )
     lag_us: Any = pa.scalar(late_arrival_lag_hours * _MICROSECONDS_PER_HOUR, type=pa.int64())
     if service_lag_hours:
         product_codes = table.column("line_item_product_code")
@@ -463,7 +476,9 @@ def filter_snapshot_table(
     """Filter a final period table to the rows visible at a non-final snapshot.
 
     A usage row is visible at snapshot time ``T`` when
-    ``line_item_usage_end_date + lag(product_code) <= T``. The lag defaults to
+    ``line_item_usage_end_date + lag(product_code) <= T``; a ``Purchase`` row,
+    whose interval is what it buys, when
+    ``line_item_usage_start_date + 1 hour + lag(product_code) <= T``. The lag defaults to
     ``late_arrival_lag_hours`` and is overridden per ``line_item_product_code``
     by ``service_lag_hours``; rows with a null product code always use the
     default lag. Rows at positions ``>= tail_start_row`` are tail rows

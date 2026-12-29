@@ -1991,6 +1991,8 @@ class _CommitmentRenderContext:
             allocation input rows window by window.
         discount: The scenario's resolved discount, or ``None`` when it declares
             none.
+        seed: The scenario seed, for the invoice ID of an upfront reservation
+            purchase.
     """
 
     pricing_provider: CommitmentPricingProvider
@@ -1999,6 +2001,7 @@ class _CommitmentRenderContext:
     sku_index: _SkuIndex
     line_items: Sequence[IntervalLineItem]
     discount: DiscountPolicy | None = None
+    seed: int = 0
 
     def sku_identity(
         self, interval_idx: int, usage_key: str, pricing_unit: str, rate: Decimal
@@ -2787,19 +2790,24 @@ def _window_rows(
             quantity = (fee.sp_total_commitment_to_date or _ZERO_COST) * Decimal(
                 CommitmentTerm(fee.lease_contract_length).hours
             )
-        rows.append(
-            _discounted(
-                _purchase_row_values(
-                    fee,
-                    commitment,
-                    charge_frequency=_FREQUENCY_ONE_TIME,
-                    quantity=quantity,
-                    accounts=accounts,
-                ),
-                context.discount,
-                service=_commitment_discount_service(commitment),
-            )
+        values = _discounted(
+            _purchase_row_values(
+                fee,
+                commitment,
+                charge_frequency=_FREQUENCY_ONE_TIME,
+                quantity=quantity,
+                accounts=accounts,
+            ),
+            context.discount,
+            service=_commitment_discount_service(commitment),
         )
+        if fee.line_item_type == "Fee":
+            # An upfront reservation payment bills under its own invoice, as in
+            # CUR 2.0.
+            values["InvoiceId"] = invoice_id_for(
+                context.seed, fee.usage_start, bill_type="Purchase"
+            )
+        rows.append(values)
 
     return rows
 
@@ -4218,6 +4226,7 @@ class FocusObserver(Observer):
             sku_index=_build_sku_index(items, self.pricing_loader),
             line_items=items,
             discount=self._discount,
+            seed=self._seed,
         )
 
     def _commitment_period_tables(

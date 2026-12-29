@@ -25,6 +25,7 @@ scenario.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -174,14 +175,14 @@ def test_on_demand_instance_hours_match_describe_usage(run_dirs: dict[str, Path]
 
 
 @pytest.mark.parametrize(
-    ("name", "line_item_type", "prefix"),
+    ("name", "line_item_type", "pattern"),
     [
-        ("reserved_instances", "DiscountedUsage", "Reserved Instance usage for"),
-        ("savings_plans", "SavingsPlanCoveredUsage", "Savings Plan"),
+        ("reserved_instances", "DiscountedUsage", r".+, \S+ reserved instance applied"),
+        ("savings_plans", "SavingsPlanCoveredUsage", r"Savings Plan .+"),
     ],
 )
 def test_commitment_rows_keep_their_commitment_wording(
-    run_dirs: dict[str, Path], name: str, line_item_type: str, prefix: str
+    run_dirs: dict[str, Path], name: str, line_item_type: str, pattern: str
 ) -> None:
     """RI and Savings Plan rows keep the wording the allocator wrote for them."""
     descriptions = [
@@ -197,7 +198,7 @@ def test_commitment_rows_keep_their_commitment_wording(
     ]
     assert descriptions, f"{name}: the run produced no {line_item_type} rows"
     for description in descriptions:
-        assert description.startswith(prefix), description
+        assert re.fullmatch(pattern, description), description
 
 
 def _description_frame() -> pl.DataFrame:

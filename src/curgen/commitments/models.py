@@ -25,6 +25,9 @@ from curgen.commitments.normalization import parse_instance_family_and_size
 #: Services that can be covered by a Reserved Instance.
 RI_SERVICES: frozenset[str] = frozenset({"ec2", "rds", "elasticache", "opensearch", "redshift"})
 
+#: ARN service segments that differ from CURGen's service code.
+_ARN_SERVICE_SEGMENT: dict[str, str] = {"opensearch": "es"}
+
 #: RDS deployment options AWS publishes.
 RDS_DEPLOYMENT_OPTIONS: frozenset[str] = frozenset({"Single-AZ", "Multi-AZ"})
 
@@ -338,6 +341,10 @@ def generate_sp_id(rng: random.Random) -> str:
 def build_ri_arn(service: str, region: str, account_id: str, commitment_id: str) -> str:
     """Build the AWS ARN for a Reserved Instance reservation.
 
+    AWS writes an RDS reserved DB instance as ``...:ri:<id>`` and every other
+    service's reservation as ``...:reserved-instances/<id>``. OpenSearch ARNs
+    use the ``es`` service segment.
+
     Args:
         service: The covered AWS service, e.g. ``ec2``.
         region: The region the reservation applies to.
@@ -347,7 +354,9 @@ def build_ri_arn(service: str, region: str, account_id: str, commitment_id: str)
     Returns:
         The reservation ARN.
     """
-    return f"arn:aws:{service}:{region}:{account_id}:reserved-instances/{commitment_id}"
+    segment = _ARN_SERVICE_SEGMENT.get(service, service)
+    resource = f"ri:{commitment_id}" if service == "rds" else f"reserved-instances/{commitment_id}"
+    return f"arn:aws:{segment}:{region}:{account_id}:{resource}"
 
 
 def build_sp_arn(account_id: str, commitment_id: str) -> str:

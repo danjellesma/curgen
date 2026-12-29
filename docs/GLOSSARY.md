@@ -131,13 +131,14 @@ Critically, `CUR2Observer` **ignores the notifications entirely** — its `on_st
 A reservation of EC2 capacity at a discounted rate for a 1- or 3-year term, paid All, Partial or No
 Upfront. A **regional** RI is size-flexible within an instance family; a **zonal** RI covers only
 the exact instance type in one Availability Zone. Covered usage renders as `DiscountedUsage`; the
-one-time purchase fee is `Fee`, and `RIFee` carries the monthly amortized and unused amounts.
+one-time purchase fee is `Fee` (a `Purchase` on its own invoice, spanning the term), and `RIFee`
+carries the monthly amortized and unused amounts.
 
 ### Savings Plan (SP)
 A commitment to spend a fixed hourly amount on eligible compute for a term, in exchange for a
 discounted rate. A **Compute** SP covers EC2, ECS Fargate and Lambda broadly; an **EC2 Instance** SP
-is narrowed to one region and one instance family. Covered usage emits `SavingsPlanCoveredUsage`
-with a cancelling `SavingsPlanNegation`, while `SavingsPlanRecurringFee` and `SavingsPlanUpfrontFee`
+is narrowed to one region and one instance family. Covered usage emits one `SavingsPlanCoveredUsage`
+row per resource, offset by `SavingsPlanNegation` rows aggregated per account and SKU, while `SavingsPlanRecurringFee` and `SavingsPlanUpfrontFee`
 carry the plan's own cost. Savings Plan fee rows use AWS's usage-type spelling (`ComputeSP:...`
 or `USE2-EC2SP:...`) and a quantity of one, so the rate equals the cost on each row.
 

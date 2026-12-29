@@ -96,5 +96,11 @@ We have not tested this end to end against Athena, so treat it as a starting poi
   `line_item_unblended_cost` and adds a negative `EdpDiscount`/`PrivateRateDiscount` line item, so
   gross plus discount is what the account pays; FOCUS bills the reduced price in `BilledCost` and
   leaves `ListCost` alone. Match them on totals, not per row.
+- **Savings Plan rows don't pair one to one.** `SavingsPlanCoveredUsage` is one row per resource,
+  while `SavingsPlanNegation` is aggregated per hour, account and SKU. Compare their sums, not
+  rows, and take resource IDs and tags from the covered rows.
+- **An upfront reservation `Fee` spans the whole term.** Its `line_item_usage_end_date` can be a
+  year or more past its billing period, so filter by period on the usage start date or
+  `bill_billing_period_start_date`.
 - **Dates are real dates in the simulated period**, not today's. Use `--start` to set them.
 - **Use `--seed` in test fixtures** so a fixture regenerates identically.

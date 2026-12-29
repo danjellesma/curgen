@@ -71,6 +71,10 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   purchases, credits, refunds and tax. See
   [Split cost allocation charges](OUTPUT_FORMAT_SPEC.md#split-cost-allocation-charges).
 
+- **Commitment dates on CUR rows show the full term.** A commitment ended early (by
+  `expire_commitment` or `duration_hours`) stops covering usage at that point, but
+  `reservation_end_time` / `savings_plan_end_time` and the upfront `Fee` row's interval still run to
+  the start plus the term.
 - **Restated bill delivery is a deterministic calendar replay.** With
   `output.cur.restated_bill` (or `--restated-bill`) CUR 2.0 writes dated executions of each billing
   period in the create-new delivery layout, but it is not driven by real AWS delivery events: the

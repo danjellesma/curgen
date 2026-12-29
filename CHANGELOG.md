@@ -19,6 +19,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking: CUR 2.0 Reserved Instance and Savings Plan rows changed.** Costs per billing period,
+  account and line item type are unchanged; row counts and queries on these columns may need
+  updating.
+  - `SavingsPlanNegation` is aggregated to one row per hour (per day in a daily rollup), account,
+    plan, SKU, Availability Zone and rate, with no resource ID or tags. It no longer pairs one to
+    one with `SavingsPlanCoveredUsage`.
+  - The upfront reservation `Fee` is a `Purchase` with its own invoice ID (also on the FOCUS
+    purchase row), spans the whole term, carries the reservation count and term hours, and leaves
+    rates and pricing strings blank. `RIFee` ends at 23:59:59 and is marked `Original`.
+  - Commitment start and end times carry milliseconds and end one second before the term does.
+    `DiscountedUsage` leaves them blank and takes AWS's `... reserved instance applied`
+    description.
+  - Savings Plan usage rows leave the `pricing_*` purchase columns blank, Compute plans report
+    `savings_plan_region` `Any`, `SavingsPlanRecurringFee` carries AWS's global product columns,
+    and `reservation_subscription_id` is blank outside reservation rows.
+  - RDS reservation ARNs are `...:ri:<id>` and OpenSearch's use the `es` service, in CUR 2.0,
+    FOCUS and ground truth.
+  - A restated bill still shows `Purchase` rows from one hour after their usage start (plus the
+    arrival lag), not after their longer interval ends.
 - **Breaking: CUR 2.0 adjustment, Support, Marketplace-fee and invoice conventions changed.** Costs,
   totals, row counts, non-adjustment FOCUS rows and ground truth are unchanged; queries on these
   columns may need updating.

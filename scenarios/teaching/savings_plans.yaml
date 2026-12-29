@@ -1,7 +1,7 @@
 # Savings Plans Teaching Scenario
 #
 # Purpose: show how EC2 Instance and Compute Savings Plans appear in CUR 2.0 --
-# `SavingsPlanCoveredUsage` / `SavingsPlanNegation` pairs, the hourly
+# `SavingsPlanCoveredUsage` and aggregated `SavingsPlanNegation` rows, the hourly
 # `SavingsPlanRecurringFee`, and the on-demand `Usage` rows that survive when a
 # plan's hourly commitment runs out.
 #
@@ -16,7 +16,7 @@
 #   3. A Compute plan can cover EC2, ECS Fargate and AWS Lambda. Its hourly
 #      commitment is finite, so once it is spent the rest of the hour bills at
 #      the public on-demand rate (the `Usage` rows).
-#   4. Covered and negation line items cancel exactly, so the plan changes the
+#   4. Covered and negation totals cancel exactly, so the plan changes the
 #      effective/amortized cost, not the unblended cash on covered usage.
 #   5. A plan purchased mid-run starts covering usage in its purchase hour.
 #   6. When Fargate usage outgrows the plan commitment, the allocator spends the

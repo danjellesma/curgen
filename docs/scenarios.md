@@ -670,15 +670,16 @@ Two kinds:
 
 - **`reserved_instance`** reserves EC2 capacity at a discounted rate: a family or exact instance
   type, a region (or one Availability Zone for zonal scope), a term and a payment option. Covered
-  usage renders as `DiscountedUsage`; the fee side is a one-time `Fee` and a monthly `RIFee`.
+  usage renders as `DiscountedUsage`; the fee side is a one-time `Fee` (a `Purchase` spanning the
+  term, on its own invoice) and a monthly `RIFee`.
   A zonal RI covers only usage of its instance type in its own zone, so pin the baseline group or
   launch events it is meant to cover with `availability_zone` (see
   [Placement: Availability Zone](#placement-availability-zone)) — otherwise the covered instances
   may bill in another zone and the reservation shows as unused.
 - **`savings_plan`** commits to an hourly spend rather than to instances. `ComputeSavingsPlans`
   covers EC2, ECS Fargate and Lambda; `EC2InstanceSavingsPlans` is narrowed to one region and one
-  instance family. Covered usage renders as `SavingsPlanCoveredUsage` plus a cancelling
-  `SavingsPlanNegation`, with `SavingsPlanRecurringFee` rows alongside.
+  instance family. Covered usage renders as `SavingsPlanCoveredUsage`, offset by aggregated
+  `SavingsPlanNegation` rows, with `SavingsPlanRecurringFee` rows alongside.
 
 Precedence is AWS's: zonal RI, then regional RI, then EC2 Instance SP, then Compute SP, with
 whatever remains billed as on-demand `Usage`.

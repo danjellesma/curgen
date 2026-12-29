@@ -97,9 +97,9 @@ import json
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Context, Decimal
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
@@ -134,8 +134,11 @@ from curgen.commitments.adapter import (
 from curgen.commitments.engine import allocate_window
 from curgen.commitments.models import (
     CommitmentLedger,
+    CommitmentTerm,
     ReservedInstanceCommitment,
+    RIOfferingClass,
     SavingsPlanCommitment,
+    SavingsPlanOfferingType,
 )
 from curgen.commitments.normalization import normalization_factor, rds_multi_az_multiplier
 from curgen.commitments.pricing import CommitmentPricingProvider
@@ -154,7 +157,7 @@ from curgen.discounts import (
     DiscountPolicy,
     resolve_discount,
 )
-from curgen.exact_sum import exact_sum
+from curgen.exact_sum import EXACT_SCALE, exact_sum
 from curgen.expansion import get_interval_cur_metadata, get_interval_line_items
 from curgen.hourly import (
     anchor_intervals,
@@ -174,7 +177,11 @@ from curgen.marketplace import (
 from curgen.observers.base import Observer
 from curgen.parallel import ordered_map, resolve_jobs
 from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, settings_for_compression, write_batches
-from curgen.product_attributes import ProductAttributes, product_attributes
+from curgen.product_attributes import (
+    SAVINGS_PLAN_GLOBAL_REGION,
+    ProductAttributes,
+    product_attributes,
+)
 from curgen.restated_bill import (
     build_period_manifest,
     snapshot_data_path,
@@ -234,12 +241,23 @@ _EXPORT_NAME = "curgen-cur2"
 _MANIFEST_FILENAME = f"{_EXPORT_NAME}-Manifest.json"
 _DEFAULT_BILL_TYPE = "Anniversary"
 _PURCHASE_BILL_TYPE = "Purchase"
+#: ``line_item_product_code`` of every Savings Plan fee row.
+_SAVINGS_PLAN_PRODUCT_CODE = "ComputeSavingsPlans"
+#: Frame-only column marking a discount row whose charge is a purchase ``Fee``.
+_PURCHASE_DISCOUNT_COLUMN = "_purchase_discount"
 _DEFAULT_BILLING_ENTITY = "AWS"
 #: AWS's invoicing entity on every CUR 2.0 row, AWS and Marketplace alike.
 _DEFAULT_INVOICING_ENTITY = "Amazon Web Services, Inc."
 _DEFAULT_CURRENCY = "USD"
 _DEFAULT_LINE_ITEM_TYPE = "Usage"
 _DEFAULT_PRICING_TERM = PRICING_TERM_ON_DEMAND
+_ONE_SECOND = timedelta(seconds=1)
+#: ``interval_idx`` of a row that belongs to no billing interval.
+_NO_INTERVAL = -1
+#: Wide context for the negation totals: adding allocation costs never rounds.
+_NEGATION_CONTEXT = Context(prec=60)
+#: The precision a daily rollup sums at (see :func:`curgen.exact_sum.exact_sum`).
+_ROLLUP_QUANTUM = Decimal(1).scaleb(-EXACT_SCALE)
 _DEFAULT_LEGAL_ENTITY = "Amazon Web Services, Inc."
 
 #: ``line_item_line_item_type`` an adjustment row carries, by category.
@@ -2676,6 +2694,8 @@ def _with_discount_rows(frame: pl.DataFrame, discount: DiscountPolicy) -> pl.Dat
         # A discount row needs its own wording; the renderer coalesces the
         # generated usage description underneath this column.
         frame = frame.with_columns(line_item_line_item_description=pl.lit(None, dtype=pl.String))
+    if _PURCHASE_DISCOUNT_COLUMN not in frame.columns:
+        frame = frame.with_columns(pl.lit(False).alias(_PURCHASE_DISCOUNT_COLUMN))
     discounted = (
         (pl.col("discount_rate") > 0)
         & (pl.col("hourly_cost") != 0)
@@ -2686,6 +2706,8 @@ def _with_discount_rows(frame: pl.DataFrame, discount: DiscountPolicy) -> pl.Dat
     if charges.height == 0:
         return frame
     rows = charges.with_columns(
+        # A purchase's discount row shares its bill type and invoice.
+        (pl.col("line_item_type") == "Fee").alias(_PURCHASE_DISCOUNT_COLUMN),
         line_item_type=pl.lit(discount.line_item_type),
         hourly_cost=-(pl.col("discount_rate") * pl.col("hourly_cost")),
         quantity=pl.lit(0.0),
@@ -2899,17 +2921,34 @@ def _build_cur2_table(
     )
     hourly = _apply_marketplace_fee_conventions(hourly, marketplace_products)
     marketplace_codes = sorted(marketplace_products) if marketplace_products else []
+    # ``Fee`` rows are purchases: a Marketplace monthly fee, or the upfront
+    # payment of a Reserved Instance. A discount on one shares its bill.
+    is_fee = (pl.col("line_item_type") == "Fee").fill_null(False)
+    is_listing = (
+        pl.col("product_code").is_in(marketplace_codes).fill_null(False)
+        if marketplace_codes
+        else pl.lit(False)
+    )
+    is_purchase = (
+        is_fee | pl.col(_PURCHASE_DISCOUNT_COLUMN).fill_null(False)
+        if _PURCHASE_DISCOUNT_COLUMN in hourly.columns
+        else is_fee
+    )
+    purchases = hourly.select(
+        purchase=is_purchase,
+        monthly_fee=is_fee & is_listing,
+        ri_purchase=is_purchase & ~is_listing,
+    )
     monthly_fee_mask: pa.Array[Any] | None = None
+    ri_purchase_mask: pa.Array[Any] | None = None
     bill_type_series: pl.Series | None = None
-    if marketplace_products:
-        is_monthly_fee = (
-            (pl.col("line_item_type") == "Fee") & pl.col("product_code").is_in(marketplace_codes)
-        ).fill_null(False)
-        fee_mask_series = hourly.select(is_monthly_fee).to_series()
-        if bool(fee_mask_series.any()):
-            monthly_fee_mask = fee_mask_series.to_arrow()
-        bill_type_series = hourly.select(
-            pl.when(is_monthly_fee)
+    if bool(purchases["monthly_fee"].any()):
+        monthly_fee_mask = purchases["monthly_fee"].to_arrow()
+    if bool(purchases["ri_purchase"].any()):
+        ri_purchase_mask = purchases["ri_purchase"].to_arrow()
+    if marketplace_products or bool(purchases["purchase"].any()):
+        bill_type_series = purchases.select(
+            pl.when(pl.col("purchase"))
             .then(pl.lit(_PURCHASE_BILL_TYPE))
             .otherwise(pl.lit(_DEFAULT_BILL_TYPE))
             .alias("_bill_type")
@@ -2952,6 +2991,17 @@ def _build_cur2_table(
             .replace_strict(invoice_map, default=invoice_id, return_dtype=pl.String)
         )
         bill_invoice_ids = invoice_keys.to_arrow().cast(pa.string())
+    if ri_purchase_mask is not None and seed is not None:
+        bill_invoice_ids = pc.if_else(
+            ri_purchase_mask,
+            pa.scalar(
+                invoice_id_for(seed, period_start, bill_type=_PURCHASE_BILL_TYPE),
+                type=pa.string(),
+            ),
+            bill_invoice_ids
+            if bill_invoice_ids is not None
+            else pa.repeat(pa.scalar(invoice_id, type=pa.string()), n),
+        )
     if "_identity_key" not in hourly.columns:
         # Direct callers (tests) bypass _iter_cur2_tables; compute the same
         # internal identity and zone columns with a fresh per-table state.
@@ -3061,6 +3111,13 @@ def _build_cur2_table(
         pricing_terms = pc.if_else(
             monthly_fee_mask, pa.scalar(_DEFAULT_PRICING_TERM, type=pa.string()), pricing_terms
         )
+    if ri_purchase_mask is not None:
+        # An upfront reservation payment has no rate and no pricing term.
+        null_string = pa.scalar(None, type=pa.string())
+        rendered_rates = pc.if_else(ri_purchase_mask, null_string, rendered_rates)
+        net_rates = pc.if_else(ri_purchase_mask, null_string, net_rates)
+        public_on_demand_rates = pc.if_else(ri_purchase_mask, null_string, public_on_demand_rates)
+        pricing_terms = pc.if_else(ri_purchase_mask, null_string, pricing_terms)
     hourly = _with_derived_product_columns(hourly, rates, pricing_terms=pricing_terms)
     schema = cur2_schema()
 
@@ -3182,6 +3239,33 @@ def _build_cur2_table(
         )
         product_servicecode_col = pc.if_else(monthly_fee_mask, null_string, product_servicecode_col)
         pricing_rate_code_col = pc.if_else(monthly_fee_mask, null_string, pricing_rate_code_col)
+    if ri_purchase_mask is not None:
+        null_string = pa.scalar(None, type=pa.string())
+        pricing_rate_code_col = pc.if_else(ri_purchase_mask, null_string, pricing_rate_code_col)
+        pricing_rate_id_col = pc.if_else(ri_purchase_mask, null_string, pricing_rate_id_col)
+        product_servicecode_col = pc.if_else(ri_purchase_mask, null_string, product_servicecode_col)
+        product_usagetype_col = pc.if_else(ri_purchase_mask, null_string, product_usagetype_col)
+        product_product_family_col = pc.if_else(
+            ri_purchase_mask, null_string, product_product_family_col
+        )
+    commitment_masks = hourly.select(
+        negation=(pl.col("line_item_type") == "SavingsPlanNegation").fill_null(False),
+        global_fee=(pl.col("region") == SAVINGS_PLAN_GLOBAL_REGION).fill_null(False)
+        & (pl.col("product_code") == _SAVINGS_PLAN_PRODUCT_CODE).fill_null(False),
+    )
+    if bool(commitment_masks["negation"].any()):
+        # An aggregated negation stands for no single rate.
+        pricing_rate_code_col = pc.if_else(
+            commitment_masks["negation"].to_arrow(),
+            pa.scalar(None, type=pa.string()),
+            pricing_rate_code_col,
+        )
+    if bool(commitment_masks["global_fee"].any()):
+        region_codes = pc.if_else(
+            commitment_masks["global_fee"].to_arrow(),
+            pa.scalar(None, type=pa.string()),
+            region_codes,
+        )
     support_rows = hourly.select(
         _support=pl.col("product_code")
         .cast(pl.String)
@@ -3993,11 +4077,34 @@ _ProductMeta = tuple[str, str, str, str, str, str, bool]
 _NO_PRODUCT_META: _ProductMeta = ("", "", "", "", "", "", False)
 
 
-def _format_commitment_timestamp(value: datetime | None) -> str | None:
-    """Render a commitment timestamp as CUR 2.0's UTC ISO-8601 string."""
-    if value is None:
-        return None
-    return _ensure_utc(value).strftime(_CUR2_TIMESTAMP_FORMAT)
+def _format_commitment_timestamp(value: datetime) -> str:
+    """Render a commitment timestamp as AWS writes it, with milliseconds."""
+    utc = _ensure_utc(value)
+    return f"{utc:%Y-%m-%dT%H:%M:%S}.{utc.microsecond // 1000:03d}Z"
+
+
+def _term_end(start: datetime, lease_contract_length: str) -> datetime:
+    """Return the exclusive end of a commitment's whole term."""
+    return start + timedelta(hours=CommitmentTerm(lease_contract_length).hours)
+
+
+@cache
+def _commitment_term_window(start: datetime, lease_contract_length: str) -> tuple[str, str]:
+    """Return a commitment's rendered ``(start_time, end_time)``.
+
+    AWS writes the end as the start plus the term minus one second, whatever
+    happens to the commitment in between. Cached: a run has one pair per
+    commitment but one row per covered resource-hour.
+    """
+    end = _term_end(start, lease_contract_length) - _ONE_SECOND
+    return _format_commitment_timestamp(start), _format_commitment_timestamp(end)
+
+
+def _savings_plan_region(offering_type: str | None, region: str | None) -> str | None:
+    """Return ``savings_plan_region``: ``Any`` for a Compute plan, else the plan's region."""
+    if offering_type == SavingsPlanOfferingType.COMPUTE.value:
+        return "Any"
+    return region or None
 
 
 def _optional_float(value: Decimal | int | None) -> float | None:
@@ -4016,8 +4123,17 @@ def _with_nets(values: dict[str, Any], column: str, value: float | None, net_col
     values[net_column] = value
 
 
-def _allocated_row_dict(row: AllocatedUsageRow, meta: _ProductMeta) -> dict[str, Any]:
-    """Turn one post-allocation row into a CUR 2.0 row dict."""
+def _allocated_row_dict(
+    row: AllocatedUsageRow, meta: _ProductMeta, commitment: Commitment | None = None
+) -> dict[str, Any]:
+    """Turn one post-allocation row into a CUR 2.0 row dict.
+
+    Args:
+        row: The allocated row.
+        meta: The row's per-interval product attributes.
+        commitment: The reservation covering a ``DiscountedUsage`` row, when
+            known; its platform or engine words the description.
+    """
     (
         volume_type,
         memory_size,
@@ -4057,23 +4173,31 @@ def _allocated_row_dict(row: AllocatedUsageRow, meta: _ProductMeta) -> dict[str,
         "usage_end": row.usage_end,
         "availability_zone": row.availability_zone,
     }
-    pricing = {
-        "pricing_lease_contract_length": row.lease_contract_length,
-        "pricing_offering_class": row.offering_class,
-        "pricing_purchase_option": row.purchase_option,
-    }
     if row.line_item_type == "DiscountedUsage":
+        if isinstance(commitment, ReservedInstanceCommitment):
+            subject = _ri_subject(
+                commitment.service,
+                commitment.operating_system,
+                commitment.engine,
+                row.product_code,
+            )
+        else:
+            subject = _ri_subject(row.service, None, None, row.product_code)
         values["line_item_line_item_description"] = (
-            f"Reserved Instance usage for {row.instance_type or row.usage_type}"
+            f"{subject}, {row.instance_type or row.usage_type} reserved instance applied"
         )
         values["line_item_normalization_factor"] = _optional_float(row.normalization_factor)
         values["line_item_normalized_usage_amount"] = _optional_float(row.normalized_usage_amount)
-        values.update(pricing)
+        values.update(
+            pricing_lease_contract_length=row.lease_contract_length,
+            pricing_offering_class=row.offering_class,
+            pricing_purchase_option=row.purchase_option,
+        )
+        # AWS leaves the reservation's start time, end time and modification
+        # status blank on covered usage; the RIFee row carries them.
         values.update(
             reservation_reservation_a_r_n=row.commitment_arn,
             reservation_subscription_id=row.subscription_id,
-            reservation_start_time=_format_commitment_timestamp(row.commitment_start_time),
-            reservation_end_time=_format_commitment_timestamp(row.commitment_end_time),
             # A reservation's own Availability Zone (null for regional RIs),
             # not the covered usage's zone.
             reservation_availability_zone=row.commitment_availability_zone,
@@ -4100,15 +4224,22 @@ def _allocated_row_dict(row: AllocatedUsageRow, meta: _ProductMeta) -> dict[str,
         values["line_item_line_item_description"] = (
             f"Savings Plan {row.offering_type or row.usage_type} usage"
         )
-        values.update(pricing)
+        # AWS leaves the pricing_* option, class and term columns blank on
+        # these rows; the savings_plan_* columns carry the plan's.
+        start_time: str | None = None
+        end_time: str | None = None
+        if row.commitment_start_time is not None and row.lease_contract_length:
+            start_time, end_time = _commitment_term_window(
+                row.commitment_start_time, row.lease_contract_length
+            )
         values.update(
             savings_plan_savings_plan_a_r_n=row.commitment_arn,
             savings_plan_offering_type=row.offering_type,
             savings_plan_payment_option=row.purchase_option,
             savings_plan_purchase_term=row.lease_contract_length,
-            savings_plan_start_time=_format_commitment_timestamp(row.commitment_start_time),
-            savings_plan_end_time=_format_commitment_timestamp(row.commitment_end_time),
-            savings_plan_region=row.commitment_region or None,
+            savings_plan_start_time=start_time,
+            savings_plan_end_time=end_time,
+            savings_plan_region=_savings_plan_region(row.offering_type, row.commitment_region),
             savings_plan_instance_type_family=row.commitment_instance_family or None,
             savings_plan_savings_plan_rate=_optional_float(row.sp_rate),
         )
@@ -4173,6 +4304,20 @@ _EC2_RI_PLATFORM_LABEL: dict[str, str] = {
 }
 
 
+def _ri_subject(
+    service: str, operating_system: str | None, engine: str | None, product_code: str
+) -> str:
+    """Return the product wording AWS uses in a reservation's descriptions.
+
+    EC2 names the platform; other services name the engine, or the product
+    code when there is none.
+    """
+    if service == "ec2":
+        platform = operating_system or "Linux"
+        return _EC2_RI_PLATFORM_LABEL.get(platform, f"{platform} (Amazon VPC)")
+    return engine or product_code
+
+
 def _ri_fee_description(
     fee: CommitmentFeeRow,
     rate: float,
@@ -4193,18 +4338,14 @@ def _ri_fee_description(
     if isinstance(commitment, ReservedInstanceCommitment):
         service = commitment.service
         instance_type = commitment.instance_type or fee.instance_type
-        operating_system = commitment.operating_system or "Linux"
+        operating_system = commitment.operating_system
         engine = commitment.engine
     else:
         service = fee.service
         instance_type = fee.instance_type
-        operating_system = "Linux"
+        operating_system = None
         engine = None
-    if service == "ec2":
-        platform = _EC2_RI_PLATFORM_LABEL.get(operating_system, f"{operating_system} (Amazon VPC)")
-        subject = platform
-    else:
-        subject = engine or fee.product_code
+    subject = _ri_subject(service, operating_system, engine, fee.product_code)
     return f"USD {rate_text} hourly fee per {subject}, {instance_type} instance"
 
 
@@ -4232,7 +4373,8 @@ def _fee_row_dict(
     is_ri_fee = fee.line_item_type in ("Fee", "RIFee")
     if is_ri_fee:
         usage_type = f"HeavyUsage:{fee.instance_type}"
-        pricing_unit = "Hrs" if fee.line_item_type == "RIFee" else "Quantity"
+        # AWS writes no unit on an upfront reservation Fee row.
+        pricing_unit = "Hrs" if fee.line_item_type == "RIFee" else ""
     else:
         usage_type = savings_plan_usage_type(
             fee.offering_type or "",
@@ -4270,12 +4412,27 @@ def _fee_row_dict(
         if fee.line_item_type == "RIFee"
         else ""
     )
+    region = fee.region
+    usage_end = fee.usage_end
+    offering_class = fee.offering_class
+    if fee.line_item_type == "RIFee":
+        # The interval ends one second before the period, the reservation or
+        # the run does.
+        usage_end = fee.usage_end - _ONE_SECOND
+    elif fee.line_item_type == "Fee":
+        # The upfront payment buys the whole term.
+        usage_end = _term_end(fee.commitment_start_time, fee.lease_contract_length)
+    elif fee.line_item_type == "SavingsPlanRecurringFee":
+        # A recurring fee belongs to no region: AWS writes a blank region code,
+        # the location "Any" and the product map region "global".
+        region = SAVINGS_PLAN_GLOBAL_REGION
+        offering_class = RIOfferingClass.STANDARD.value
     values: dict[str, Any] = {
         # Fee rows belong to no resource. ``""`` keeps the Polars sort total;
         # the renderer turns it back into a null resource ID.
         "resource_id": "",
         "account_id": fee.account_id,
-        "region": fee.region,
+        "region": region,
         "product_code": fee.product_code,
         "usage_type": usage_type,
         "operation": operation,
@@ -4299,10 +4456,10 @@ def _fee_row_dict(
         "service": fee.service,
         "is_spot": False,
         "usage_start": fee.usage_start,
-        "usage_end": fee.usage_end,
+        "usage_end": usage_end,
         "availability_zone": fee.availability_zone,
         "pricing_lease_contract_length": fee.lease_contract_length,
-        "pricing_offering_class": fee.offering_class,
+        "pricing_offering_class": offering_class,
         "pricing_purchase_option": fee.purchase_option,
     }
     if is_ri_fee:
@@ -4331,8 +4488,9 @@ def _fee_row_dict(
             )
         values["reservation_reservation_a_r_n"] = fee.commitment_arn
         values["reservation_subscription_id"] = fee.subscription_id
-        values["reservation_start_time"] = _format_commitment_timestamp(fee.commitment_start_time)
-        values["reservation_end_time"] = _format_commitment_timestamp(fee.commitment_end_time)
+        values["reservation_start_time"], values["reservation_end_time"] = _commitment_term_window(
+            fee.commitment_start_time, fee.lease_contract_length
+        )
         values["reservation_availability_zone"] = fee.availability_zone
         values["reservation_number_of_reservations"] = _optional_str(fee.ri_number_of_reservations)
         _with_nets(
@@ -4341,7 +4499,14 @@ def _fee_row_dict(
             _optional_float(fee.ri_upfront_value),
             "reservation_net_upfront_value",
         )
-        if fee.line_item_type == "RIFee":
+        if fee.line_item_type == "Fee":
+            hours = CommitmentTerm(fee.lease_contract_length).hours
+            values["reservation_units_per_reservation"] = str(hours)
+            values["reservation_total_reserved_units"] = str(
+                hours * (fee.ri_number_of_reservations or 1)
+            )
+        else:
+            values["reservation_modification_status"] = "Original"
             _with_nets(
                 values,
                 "reservation_amortized_upfront_fee_for_billing_period",
@@ -4386,9 +4551,12 @@ def _fee_row_dict(
         values["savings_plan_offering_type"] = fee.offering_type
         values["savings_plan_payment_option"] = fee.purchase_option
         values["savings_plan_purchase_term"] = fee.lease_contract_length
-        values["savings_plan_start_time"] = _format_commitment_timestamp(fee.commitment_start_time)
-        values["savings_plan_end_time"] = _format_commitment_timestamp(fee.commitment_end_time)
-        values["savings_plan_region"] = fee.commitment_region or None
+        values["savings_plan_start_time"], values["savings_plan_end_time"] = (
+            _commitment_term_window(fee.commitment_start_time, fee.lease_contract_length)
+        )
+        values["savings_plan_region"] = _savings_plan_region(
+            fee.offering_type, fee.commitment_region
+        )
         values["savings_plan_instance_type_family"] = fee.commitment_instance_family or None
         values["savings_plan_total_commitment_to_date"] = _optional_float(
             fee.sp_total_commitment_to_date
@@ -4443,6 +4611,94 @@ def _fee_quantity(fee: CommitmentFeeRow) -> float:
     return 1.0
 
 
+def _negation_group_row(
+    first: AllocatedUsageRow,
+    *,
+    usage_start: datetime,
+    usage_end: datetime,
+    quantity: Decimal,
+    cost: Decimal,
+) -> AllocatedUsageRow:
+    """Build one aggregated ``SavingsPlanNegation`` row from its group's totals."""
+    return replace(
+        first,
+        usage_start=usage_start,
+        usage_end=usage_end,
+        resource_id="",
+        quantity=quantity,
+        unblended_cost=cost,
+        public_on_demand_rate=-first.unblended_rate,
+    )
+
+
+def _aggregate_negations(
+    allocated_rows: Sequence[AllocatedUsageRow], *, daily: bool
+) -> tuple[list[AllocatedUsageRow], list[AllocatedUsageRow]]:
+    """Split off the ``SavingsPlanNegation`` rows and aggregate them as AWS does.
+
+    AWS writes one negation per hour (per day in a daily file), usage account,
+    plan, product SKU, Availability Zone and On-Demand rate, naming no resource.
+    Every row of one plan shares its discount rate. Quantities and costs are
+    summed in :class:`~decimal.Decimal` from the allocation itself, so a group's
+    cost is exactly minus the cost of the covered usage behind it. A daily
+    rollup sums the covered rows at :data:`~curgen.exact_sum.EXACT_SCALE`
+    decimals, so a daily negation rounds each cost the same way before adding.
+
+    Args:
+        allocated_rows: One window's post-allocation rows, in allocation order.
+        daily: Whether the window is rolled up to UTC days.
+
+    Returns:
+        ``(other rows, aggregated negation rows)``, each in first-seen order.
+    """
+    others: list[AllocatedUsageRow] = []
+    # key -> [first row, start, end, quantity, cost]
+    groups: dict[tuple[Any, ...], list[Any]] = {}
+    for row in allocated_rows:
+        if row.line_item_type != "SavingsPlanNegation":
+            others.append(row)
+            continue
+        cost = row.unblended_cost
+        if daily:
+            cost = Decimal(float(cost)).quantize(_ROLLUP_QUANTUM, context=_NEGATION_CONTEXT)
+        key = (
+            row.usage_start.date() if daily else row.usage_start,
+            row.account_id,
+            row.commitment_arn,
+            row.product_code,
+            row.usage_type,
+            row.operation,
+            row.region,
+            row.availability_zone,
+            row.unblended_rate,
+        )
+        group = groups.get(key)
+        if group is None:
+            groups[key] = [row, row.usage_start, row.usage_end, row.quantity, cost]
+            continue
+        group[1] = min(group[1], row.usage_start)
+        group[2] = max(group[2], row.usage_end)
+        group[3] = _NEGATION_CONTEXT.add(group[3], row.quantity)
+        group[4] = _NEGATION_CONTEXT.add(group[4], cost)
+    negations = [
+        _negation_group_row(first, usage_start=start, usage_end=end, quantity=quantity, cost=cost)
+        for first, start, end, quantity, cost in groups.values()
+    ]
+    return others, negations
+
+
+def _negation_row_dict(row: AllocatedUsageRow, meta: _ProductMeta) -> dict[str, Any]:
+    """Turn one aggregated negation into a CUR 2.0 row dict."""
+    values = _allocated_row_dict(row, meta)
+    # No interval, so no resource tags.
+    values["interval_idx"] = _NO_INTERVAL
+    sku = _hashed_id(f"{row.product_code}|{row.usage_type}|{row.operation}", salt="sku", length=16)
+    values["line_item_line_item_description"] = (
+        f"SavingsPlanNegation used by AccountId : {row.account_id} and UsageSku : {sku}"
+    )
+    return values
+
+
 def _commitment_row_frame(
     allocated_rows: Sequence[AllocatedUsageRow],
     fee_rows: Sequence[CommitmentFeeRow],
@@ -4451,6 +4707,7 @@ def _commitment_row_frame(
     fee_tag_index: Mapping[str, int],
     commitments_by_arn: Mapping[str, Commitment] | None = None,
     observed_operations: Mapping[str, str] | None = None,
+    daily: bool = False,
 ) -> pl.DataFrame:
     """Tabulate one window of commitment allocation as CUR 2.0 row columns.
 
@@ -4467,17 +4724,30 @@ def _commitment_row_frame(
         observed_operations: Commitment ARN -> operation observed on that
             commitment's allocated ``DiscountedUsage`` rows in the period, so
             ``RIFee`` rows match their covered usage exactly.
+        daily: Whether the window is rolled up to UTC days, which makes
+            ``SavingsPlanNegation`` rows one per day instead of one per hour.
 
     Returns:
         A frame with every base row column plus every commitment column, sorted
         by :data:`_COMMITMENT_SORT_KEY`.
     """
-    rows = [
-        _allocated_row_dict(row, product_meta_by_interval.get(row.interval_idx, _NO_PRODUCT_META))
-        for row in allocated_rows
-    ]
     commitment_by_arn = commitments_by_arn or {}
     observed_by_arn = observed_operations or {}
+    usage_rows, negations = _aggregate_negations(allocated_rows, daily=daily)
+    rows = [
+        _allocated_row_dict(
+            row,
+            product_meta_by_interval.get(row.interval_idx, _NO_PRODUCT_META),
+            commitment_by_arn.get(row.commitment_arn or ""),
+        )
+        for row in usage_rows
+    ]
+    # An aggregated row still carries its first covered row's interval here,
+    # which is where its product attributes come from.
+    rows.extend(
+        _negation_row_dict(row, product_meta_by_interval.get(row.interval_idx, _NO_PRODUCT_META))
+        for row in negations
+    )
     rows.extend(
         _fee_row_dict(
             fee,
@@ -4958,9 +5228,6 @@ _SPLIT_MERGE_DTYPE: dict[str, Any] = {
 _EFFECTIVE_COST_COLUMN_BY_TYPE: dict[str, str] = {
     "DiscountedUsage": "reservation_effective_cost",
     "SavingsPlanCoveredUsage": "savings_plan_savings_plan_effective_cost",
-    # A negation row exists to cancel its covered row's on-demand charge; its
-    # Savings Plan effective cost is zero, so it contributes nothing.
-    "SavingsPlanNegation": "savings_plan_savings_plan_effective_cost",
 }
 
 #: The ``net_`` twin of each column above. A scenario ``discount`` scales both
@@ -4969,7 +5236,6 @@ _EFFECTIVE_COST_COLUMN_BY_TYPE: dict[str, str] = {
 _NET_COST_COLUMN_BY_TYPE: dict[str, str] = {
     "DiscountedUsage": "reservation_net_effective_cost",
     "SavingsPlanCoveredUsage": "savings_plan_net_savings_plan_effective_cost",
-    "SavingsPlanNegation": "savings_plan_net_savings_plan_effective_cost",
 }
 
 #: Line item types that never enter a host hour's cost basis, whatever resource
@@ -6397,7 +6663,9 @@ class CUR2Observer(Observer):
         # ARN, so the monthly RIFee row matches its DiscountedUsage rows.
         observed_operations: dict[str, str] = {}
 
-        def allocate_rows(window_start: datetime, window_end: datetime) -> pl.DataFrame:
+        def allocate_rows(
+            window_start: datetime, window_end: datetime, *, daily: bool = False
+        ) -> pl.DataFrame:
             """Allocate one window and tabulate its rows."""
             frame = next(
                 _iter_hourly_windows(anchored, window_start, window_end, window_end - window_start),
@@ -6445,6 +6713,7 @@ class CUR2Observer(Observer):
                 fee_tag_index=context.fee_tag_index,
                 commitments_by_arn=context.commitments_by_arn,
                 observed_operations=observed_operations,
+                daily=daily,
             )
             if marketplace_rows is not None and marketplace_rows.height:
                 rows = pl.concat([rows, _as_commitment_rows(marketplace_rows)]).sort(
@@ -6457,7 +6726,7 @@ class CUR2Observer(Observer):
         split = start if cutoff is None or cutoff <= start else min(cutoff, end)
         if split > start:
             for window_start, window_end in iter_day_aligned_windows(start, split, width):
-                hourly = allocate_rows(window_start, window_end)
+                hourly = allocate_rows(window_start, window_end, daily=True)
                 rows = self._merge_split_rows(
                     _daily_commitment_rows(hourly, context.tag_set_of),
                     hourly,

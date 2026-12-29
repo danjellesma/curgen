@@ -118,7 +118,8 @@ strictly after that start (so nothing is written before simulation start and the
 itself is not emitted), a close snapshot at the period end, and a final snapshot `post_close_days`
 after close (colliding times are deduplicated). A usage row appears in a
 non-final snapshot once `line_item_usage_end_date + lag(product_code) <= snapshot time`, with
-daily-aggregated rows using their daily end; period-tail rows (credits, refunds, tax and the
+daily-aggregated rows using their daily end; `Purchase` rows count from one hour after their
+usage start, however long their interval is; period-tail rows (credits, refunds, tax and the
 support plan fee with its discount row) appear only from the close snapshot onward. Non-final
 snapshots have `bill_invoice_id = null`; the final snapshot is the complete normal output, invoice
 IDs and all.
