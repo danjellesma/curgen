@@ -32,7 +32,7 @@ Which resources an action applies to is chosen by its `selector`; see [selectors
 |---|---|---|
 | `create_bedrock_endpoints` | creates | Create a new Bedrock model endpoint / application. |
 | `delete_bedrock_endpoints` | Bedrock | Delete an Amazon Bedrock model endpoint. |
-| `update_bedrock_endpoints` | Bedrock | Update a Bedrock endpoint's model or token throughput. |
+| `update_bedrock_endpoints` | Bedrock | Update a Bedrock endpoint's model, token throughput or caller. |
 
 ## CloudFront
 

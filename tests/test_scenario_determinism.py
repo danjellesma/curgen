@@ -66,6 +66,7 @@ def _run(scenario_path: Path, output_dir: Path) -> dict[str, bytes]:
         "teaching/consolidated_commitments",
         "teaching/spot_instances",
         "teaching/extended_support",
+        "teaching/cost_categories",
         pytest.param("archetypes/saas_startup", marks=pytest.mark.slow),
     ],
 )

@@ -162,6 +162,11 @@ _DISCOUNT_KINDS: dict[str, _DiscountKind] = {
     ),
 }
 
+#: ``line_item_line_item_type`` of the discount line items, one per kind.
+DISCOUNT_LINE_ITEM_TYPES: tuple[str, ...] = tuple(
+    kind.line_item_type for kind in _DISCOUNT_KINDS.values()
+)
+
 
 @dataclass(frozen=True)
 class DiscountPolicy:

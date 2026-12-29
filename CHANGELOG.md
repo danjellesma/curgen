@@ -8,6 +8,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Cost categories, Bedrock callers and internet transfer endpoints in CUR 2.0**
+  ([#26](https://github.com/danjellesma/curgen/issues/26)). Costs and FOCUS
+  are unchanged, and existing scenarios keep the same rows.
+  - A scenario's new [`cost_categories`](docs/scenarios.md#cost_categories) section declares AWS
+    Cost Categories: ordered rules, default values, inherited values and rules on other categories.
+    They fill `cost_category` and add `costCategory/<name>` to `tags` on every line item, including
+    tax, credits and commitment fees.
+  - `iam_principal` on `create_bedrock_endpoints` and `update_bedrock_endpoints` fills
+    `line_item_iam_principal`, and ground truth records each change of caller.
+  - S3 and CloudFront internet transfer rows now fill `product_from_*` and `product_to_*`, as
+    inter-AZ and inter-region rows already did.
+  - `teaching/cost_categories.yaml` shows all three. The columns that stay blank, and why, are
+    listed in [Limitations](docs/limitations.md#out-of-scope-columns).
 - **FOCUS 1.2, as AWS exports it.** `--focus-version 1.2` writes the published schema of AWS Data
   Exports' `FOCUS_1_2_AWS` table: its `x_` columns, doubles and maps, and unsplit host charges. The
   default stays 1.5, and 1.4 and 1.5 files are unchanged. Values AWS does not document are listed

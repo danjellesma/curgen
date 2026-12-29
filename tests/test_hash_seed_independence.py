@@ -58,6 +58,10 @@ def _digests(run_dir: Path) -> dict[str, str]:
             {"DiscountedUsage", "SavingsPlanCoveredUsage", "SavingsPlanNegation"},
             id="commitments",
         ),
+        # Cost category labels and Bedrock callers are looked up by value.
+        pytest.param(
+            "teaching/cost_categories.yaml", [], {"Usage", "Credit", "Tax"}, id="cost-categories"
+        ),
     ],
 )
 def test_output_identical_across_hash_seeds(

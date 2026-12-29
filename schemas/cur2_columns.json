@@ -91,7 +91,7 @@
     "column_name": "cost_category",
     "type": "mapmap<string, string>",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "cost_category",
     "description": "A map column containing key-value pairs of the cost categories and their values for a given line item. These keys and values are populated based on the categorization rules you create in the cost categories feature. A cost category key only appears in the map column if it has a value that applies to the specific line item. The keys of this column can be queried as individual columns using the dot operator. For more information, see Data query."
   },
@@ -171,7 +171,7 @@
     "column_name": "line_item_iam_principal",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "line_item",
     "description": "The IAM ARN of the principal that performed the Amazon Bedrock model inference. This column is populated when you enable IAM principal data in your CUR 2.0 data export. Currently supported for Amazon Bedrock only."
   },

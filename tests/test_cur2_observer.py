@@ -218,7 +218,7 @@ class TestEmittedSchemaConformance:
         assert table.num_rows == 3
 
     def test_out_of_scope_columns_stay_in_schema_and_are_null(self, tmp_path: Path) -> None:
-        """Out-of-scope scalars are null; out-of-scope maps are empty, never null."""
+        """A column CURGen does not model keeps its place and its type, and holds nothing."""
         resource = make_ec2("i-oos")
         world = WorldState(seed=1)
         world.add_resource(resource)
@@ -230,14 +230,10 @@ class TestEmittedSchemaConformance:
         in_scope = set(cur2_in_scope_columns())
         out_of_scope = [name for name in schema.names if name not in in_scope]
         assert out_of_scope
-        map_columns = {name for name in out_of_scope if pa.types.is_map(schema.field(name).type)}
-        assert map_columns == {"cost_category"}
+        # Every map column is in scope: an empty map there means "nothing applies".
+        assert not [name for name in out_of_scope if pa.types.is_map(schema.field(name).type)]
         for name in out_of_scope:
-            if name in map_columns:
-                assert table.column(name).null_count == 0, name
-                assert all(entries == [] for entries in pylist(table, name)), name
-            else:
-                assert table.column(name).null_count == table.num_rows, name
+            assert table.column(name).null_count == table.num_rows, name
         for prefix in ("discount", "capacity_reservation_"):
             assert any(name.startswith(prefix) for name in out_of_scope), prefix
         assert {"product_instancesku", "product_pricing_unit"} <= set(out_of_scope)

@@ -37,6 +37,7 @@ running them, changing a run from the command line, and the most common edits.
 | `demand` | no | A realistic demand curve on every non-EC2 service's metered usage (see below) |
 | `support` | no | An AWS Support plan fee billed monthly on AWS charges (see below) |
 | `tagging_policy` | no | Deterministic, messy projection of canonical resource tags, plus tag ground truth (see below) |
+| `cost_categories` | no | AWS Cost Categories: ordered rules that label every CUR 2.0 line item (see [below](#cost_categories)) |
 | `traffic` | no | Declared [inter-AZ](#inter-az-data-transfer) and [inter-region](#inter-region-data-transfer) data transfer flows |
 | `output` | no | Only `ground_truth_enabled` affects anything (see below) |
 | `scenario_name` | no | Used for the run directory name and the output banner |
@@ -180,6 +181,22 @@ usual. `create_s3_buckets` accepts `data_transfer_gb` (monthly GB sent out to th
 default 0), billed on the S3 `DataTransfer-Out-Bytes` line at AWS's
 [volume tiers](OUTPUT_FORMAT_SPEC.md#monthly-volume-tiers); S3 baseline entries take the same field.
 It does not follow the [`demand`](#demand) curve.
+
+`create_bedrock_endpoints` and `update_bedrock_endpoints` accept `iam_principal`, the ARN of the IAM
+user, role or assumed-role session that calls the model. It fills `line_item_iam_principal` on the
+endpoint's rows, as AWS does when an export includes IAM principal data, and changes no cost. Use a
+principal in the endpoint's own account, since AWS bills the caller's account:
+
+```yaml
+  - hour: 0
+    action: create_bedrock_endpoints
+    account_id: "200000000001"
+    endpoint_name: "assistant"
+    model_id: "Nova 2.0 Lite"
+    hourly_input_tokens: 2000000
+    hourly_output_tokens: 300000
+    iam_principal: "arn:aws:sts::200000000001:assumed-role/assistant-v1/prod"
+```
 
 A name can be used again once the resource that held it is deleted, as on AWS. Both resources
 report the same resource ID, but each keeps its own tags, settings, cost and ground truth history.
@@ -1256,6 +1273,68 @@ key; and a non-zero `key_variant_share` with an empty `key_variants`.
 
 ---
 
+## `cost_categories`
+
+[AWS Cost Categories](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/manage-cost-categories.html)
+group charges by rules instead of by tags alone, so they can also label what no tag reaches: tax,
+credits, fees and untagged usage. Each entry is one category with an ordered list of rules. As in
+AWS, the **first rule that matches** sets the value.
+
+```yaml
+cost_categories:
+  - name: "Team"
+    default_value: "Shared"              # omit it to leave unmatched line items unlabelled
+    rules:
+      - value: "Web"
+        conditions:
+          - {dimension: tag, key: "app", values: ["storefront", "cdn"]}
+      - value: "AI"
+        match: any                       # default is all
+        conditions:
+          - {dimension: account, operator: starts_with, values: ["AI"]}
+          - {dimension: service_code, values: ["AmazonBedrock"]}
+
+  - name: "Owner"
+    rules:
+      - {inherit_from: tag, key: "owner"}   # the tag's own value
+      - {inherit_from: account}             # otherwise the account's name
+```
+
+A rule is one of two kinds:
+
+- **`value` with `conditions`** assigns the value when `all` of the conditions hold, or `any` of
+  them with `match: any`.
+- **`inherit_from`** takes the value from the line item: the value of the tag named by `key`, or
+  the `account` name. A line item without the tag goes on to the next rule.
+
+A condition names a `dimension`, an `operator` (default `is`) and `values`, any one of which
+satisfies it:
+
+| `dimension` | Compares |
+|---|---|
+| `account` | The usage account: its ID for `is` and `is_not`, its name for the other operators |
+| `tag` | The resource tag named by `key`, spelled as in the scenario |
+| `cost_category` | The value of the category named by `key`, declared before or after this one |
+| `charge_type` | `line_item_line_item_type`, for example `Tax` or `SavingsPlanRecurringFee` |
+| `service_code` | `line_item_product_code`, for example `AmazonEC2` |
+| `usage_type` | `line_item_usage_type`, for example `BoxUsage:m5.large` |
+| `region` | `product_region_code`, for example `us-east-1` |
+| `billing_entity` | `AWS` or `AWS Marketplace` |
+
+`is` and `is_not` work on every dimension. `contains`, `starts_with` and `ends_with` are
+case-sensitive and work on `account`, `tag`, `cost_category` and `usage_type`. `absent` takes no
+values and works on `tag`. `is_not` also holds for a line item that has no such tag or category.
+
+Names and values have 1 to 50 letters, digits, spaces, hyphens or underscores, as in AWS. A scenario
+fails to load if a rule names an account, region, charge type or category that does not exist, if
+two categories share a name, or if categories refer to each other in a circle.
+
+Categories change no cost and draw nothing from the random seed. Where they appear is in
+[Cost categories](OUTPUT_FORMAT_SPEC.md#cost-categories), and what is not modelled in
+[Limitations](limitations.md#cost-model). `teaching/cost_categories.yaml` is a runnable example.
+
+---
+
 ## `output`
 
 ```yaml
@@ -1357,6 +1436,10 @@ the offending path:
 - a `tagging_policy` with an extra key, a share or rate outside `[0, 1]`, a negative
   `activation_days`, a protected key, a colliding key variant, an activation key not in
   `required_tags`, or a non-zero `key_variant_share` with no `key_variants`
+- a `cost_categories` entry with a duplicate name, a name or value AWS would not accept, a rule
+  with neither conditions nor `inherit_from`, an operator its dimension does not take, a reference
+  to an undeclared account or category, or a circular reference
+- an `iam_principal` that is not the ARN of an IAM user, role or assumed-role session
 - a `restated_bill` setting out of range: `snapshot_interval_hours` outside 1–744, a
   `late_arrival_lag_hours` or `service_lag_hours` value outside 0–8760, `post_close_days` outside
   0–14, or an unknown key under `restated_bill`
@@ -1402,6 +1485,7 @@ not examples.
 | `teaching/spot_instances.yaml` | On-demand baseline with a Savings Plan, a Spot fleet with daily price variation, and an interruption plus replacement launch |
 | `teaching/commitment_anomalies.yaml` | Three labelled commitment anomalies: RI expiry, underutilised RI after rightsizing, instance-family drift missing an EC2 Instance SP |
 | `teaching/support_plans.yaml` | Enterprise support on a payer family, with a 5% EDP that nets the support line but not the fee base |
+| `teaching/cost_categories.yaml` | Four cost categories over usage, a Savings Plan, a credit and tax, plus Bedrock callers and internet transfer endpoints |
 | `archetypes/saas_startup.yaml` | Baseline + waste + patterns + anomalies + stochastic, all together |
 | `archetypes/mid_size_saas.yaml` | The same, wider service mix |
 | `scale/1k_resources.yaml` | Fastest non-trivial smoke test |
