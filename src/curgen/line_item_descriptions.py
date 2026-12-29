@@ -638,27 +638,38 @@ def _s3_data_transfer(row: _Row) -> str | None:
     return f"{format_rate(row.rate)} per GB data transfer out to the internet - {row.region_name}"
 
 
+def _dynamodb_base(row: _Row) -> tuple[str, str]:
+    """Return a DynamoDB usage type without its table-class prefix, and the class wording."""
+    base = row.base.removeprefix("IA-")
+    return base, "IA " if base != row.base else ""
+
+
 def _dynamodb_capacity(row: _Row) -> str | None:
     """DynamoDB provisioned capacity units, billed per hour."""
-    direction = _DYNAMODB_CAPACITY.get(row.base)
+    base, table_class = _dynamodb_base(row)
+    direction = _DYNAMODB_CAPACITY.get(base)
     if direction is None:
         return None
-    return f"{format_rate(row.rate)} per hour for a provisioned {direction} capacity unit"
+    return (
+        f"{format_rate(row.rate)} per hour for a provisioned {table_class}{direction} capacity unit"
+    )
 
 
 def _dynamodb_requests(row: _Row) -> str | None:
     """DynamoDB on-demand request units, priced per million."""
-    direction = _DYNAMODB_REQUESTS.get(row.base)
+    base, table_class = _dynamodb_base(row)
+    direction = _DYNAMODB_REQUESTS.get(base)
     if direction is None:
         return None
-    return f"{format_rate(row.rate, 1_000_000)} per million {direction} request units"
+    return f"{format_rate(row.rate, 1_000_000)} per million {table_class}{direction} request units"
 
 
 def _dynamodb_storage(row: _Row) -> str | None:
     """DynamoDB table storage."""
-    if row.base != "TimedStorage-ByteHrs":
+    base, table_class = _dynamodb_base(row)
+    if base != "TimedStorage-ByteHrs":
         return None
-    return f"{format_rate(row.rate)} per GB-Month of table storage"
+    return f"{format_rate(row.rate)} per GB-Month of {table_class}table storage"
 
 
 def _cloudwatch_data_processing(row: _Row) -> str | None:

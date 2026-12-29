@@ -461,14 +461,18 @@ def get_interval_cur_metadata(
         rcu = int(key[4]) if len(key) > 4 else 5
         wcu = int(key[5]) if len(key) > 5 else 5
         storage_gb = float(key[6]) if len(key) > 6 else 1.0
+        table_class = str(key[7]) if len(key) > 7 else "STANDARD"
         rate = pricing_loader.get_dynamodb_hourly_price(
             billing_mode=billing_mode,
             read_capacity_units=rcu,
             write_capacity_units=wcu,
             storage_gb=storage_gb,
             region=interval.region,
+            table_class=table_class,
         )
         usage_type = "ReadCapacityUnit-Hrs" if billing_mode == "PROVISIONED" else "ReadRequestUnits"
+        if table_class == "STANDARD_IA":
+            usage_type = f"IA-{usage_type}"
         return _IntervalCURMetadata(
             product_code="AmazonDynamoDB",
             usage_type=usage_type,
@@ -1115,6 +1119,8 @@ def _priced_interval_line_items(
             write_capacity_units=wcu,
             storage_gb=storage_gb,
             region=interval.region,
+            # Slot 7 is present only for a table outside the Standard table class.
+            table_class=str(key[7]) if len(key) > 7 else "STANDARD",
         )
 
     if svc in ("eks_cluster", "eks"):
