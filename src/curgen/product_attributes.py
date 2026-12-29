@@ -29,11 +29,11 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Final, NamedTuple
 
-from curgen.focus_metadata import REGION_DISPLAY_NAMES
-
-#: The ``product`` map region AWS writes on a Savings Plan recurring fee, which
-#: applies to no region.
-SAVINGS_PLAN_GLOBAL_REGION: Final = "global"
+from curgen.focus_metadata import (
+    REGION_DISPLAY_NAMES,
+    SAVINGS_PLAN_GLOBAL_LOCATION,
+    SAVINGS_PLAN_GLOBAL_REGION,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2616,7 +2616,7 @@ def product_attributes(
     # row; product_from_*/product_to_* carry the two endpoints instead.
     location = _location_name(region) if region and servicecode != "AWSDataTransfer" else None
     if code == "ComputeSavingsPlans" and region == SAVINGS_PLAN_GLOBAL_REGION:
-        location = "Any"
+        location = SAVINGS_PLAN_GLOBAL_LOCATION
     location_type = "AWS Region" if location is not None else None
     entries = tuple(
         sorted(

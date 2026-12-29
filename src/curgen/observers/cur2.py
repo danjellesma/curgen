@@ -159,6 +159,7 @@ from curgen.discounts import (
 )
 from curgen.exact_sum import EXACT_SCALE, exact_sum
 from curgen.expansion import get_interval_cur_metadata, get_interval_line_items
+from curgen.focus_metadata import SAVINGS_PLAN_GLOBAL_REGION
 from curgen.hourly import (
     anchor_intervals,
     anchored_intervals,
@@ -177,11 +178,7 @@ from curgen.marketplace import (
 from curgen.observers.base import Observer
 from curgen.parallel import ordered_map, resolve_jobs
 from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, settings_for_compression, write_batches
-from curgen.product_attributes import (
-    SAVINGS_PLAN_GLOBAL_REGION,
-    ProductAttributes,
-    product_attributes,
-)
+from curgen.product_attributes import ProductAttributes, product_attributes
 from curgen.restated_bill import (
     build_period_manifest,
     snapshot_data_path,
@@ -3713,18 +3710,8 @@ def _build_adjustment_table(
     blank_rates = [
         record.category in (AdjustmentCategory.TAX, AdjustmentCategory.REFUND) for record in records
     ]
-    cur_usage_starts = [
-        period_start
-        if record.category in (AdjustmentCategory.TAX, AdjustmentCategory.REFUND)
-        else _ensure_utc(record.usage_start)
-        for record in records
-    ]
-    cur_usage_ends = [
-        period_end
-        if record.category in (AdjustmentCategory.TAX, AdjustmentCategory.REFUND)
-        else _ensure_utc(record.usage_end)
-        for record in records
-    ]
+    cur_usage_starts = [_ensure_utc(record.charge_period[0]) for record in records]
+    cur_usage_ends = [_ensure_utc(record.charge_period[1]) for record in records]
     descriptions = [
         f"Tax for product code {record.product_code}"
         if record.category is AdjustmentCategory.TAX
@@ -4954,7 +4941,9 @@ def _marketplace_usage_items(
     windows = (
         [(subscription.start_time, subscription.end_time)]
         if subscription.line_item_type == "Usage"
-        else [(charge.start, charge.end) for charge in subscription.charges()]
+        else [
+            (charge.start, charge.start + timedelta(hours=1)) for charge in subscription.charges()
+        ]
     )
     return [
         _IntervalUsage(

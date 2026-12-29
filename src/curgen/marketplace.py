@@ -124,7 +124,8 @@ class MarketplaceCharge:
     Attributes:
         subscription: The subscription charged.
         start: Charge start (aware UTC, on the hour).
-        end: Charge end, one hour after ``start``.
+        end: Exclusive charge end: one hour after ``start`` for ``Usage``, the start of
+            the next calendar month for a monthly ``Fee``.
         amount: USD charged.
     """
 
@@ -209,7 +210,12 @@ class MarketplaceSubscription:
     def charges(self) -> Iterator[MarketplaceCharge]:
         """Every line item this subscription bills during the run, in time order."""
         for start in self.charge_times():
-            yield MarketplaceCharge(self, start, start + _HOUR, self.fee)
+            end = (
+                start + _HOUR
+                if self.pricing is MarketplacePricing.HOURLY
+                else _next_month_start(start)
+            )
+            yield MarketplaceCharge(self, start, end, self.fee)
 
 
 def _utc(value: datetime) -> datetime:

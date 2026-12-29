@@ -790,8 +790,8 @@ refunds:
     resource_id: "i-0123..."       # optional; must be a resource this account billed
 ```
 
-A refund becomes one `Refund` line item, one hour long on its date in FOCUS and ground truth and
-spanning the whole calendar billing period in CUR 2.0, and it lowers that key's tax base.
+A refund becomes one `Refund` line item. It spans the whole calendar billing period in CUR 2.0 and
+FOCUS, ground truth dates it to the day you give, and it lowers that key's tax base.
 `resource_id` is checked against the run: naming a resource that account never billed under that
 product code fails the run with an error rather than inventing a row. It is still recorded in FOCUS
 and ground truth, while CUR 2.0 leaves the row's resource ID blank.
