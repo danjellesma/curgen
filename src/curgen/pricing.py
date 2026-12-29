@@ -1493,13 +1493,13 @@ class PricingLoader:
                 capacity=provisioned,
             )
             logger.debug(
-                "DynamoDB hourly cost (%s, %s) in %s: read=%s @ $%s, write=%s @ $%s, "
+                "DynamoDB hourly cost in %s: %s=%s @ $%s, %s=%s @ $%s, "
                 "storage=%.2fGB @ $%s per GB-month",
-                billing_mode,
-                table_class,
                 region,
+                items[0].usage_type,
                 read_units,
                 items[0].rate,
+                items[1].usage_type,
                 write_units,
                 items[1].rate,
                 storage_gb,
