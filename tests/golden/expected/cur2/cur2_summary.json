@@ -107,6 +107,10 @@
       "non_null_rows": 693
     },
     {
+      "column": "cost_category",
+      "non_null_rows": 693
+    },
+    {
       "column": "discount",
       "non_null_rows": 693
     },
@@ -133,6 +137,10 @@
     {
       "column": "line_item_currency_code",
       "non_null_rows": 693
+    },
+    {
+      "column": "line_item_iam_principal",
+      "non_null_rows": 0
     },
     {
       "column": "line_item_legal_entity",
