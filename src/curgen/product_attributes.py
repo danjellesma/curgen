@@ -31,6 +31,10 @@ from typing import Final, NamedTuple
 
 from curgen.focus_metadata import REGION_DISPLAY_NAMES
 
+#: The ``product`` map region AWS writes on a Savings Plan recurring fee, which
+#: applies to no region.
+SAVINGS_PLAN_GLOBAL_REGION: Final = "global"
+
 
 @dataclass(frozen=True, slots=True)
 class ProductAttributes:
@@ -183,6 +187,7 @@ _ATTRIBUTE_KEYS: Final[frozenset[str]] = frozenset(
         "group_description",
         "instance_type_family",
         "license_model",
+        "marketoption",
         "memory",
         "network_performance",
         "operating_system",
@@ -1871,6 +1876,7 @@ def _apply_ec2_instance(
         _put(attributes, "capacitystatus", "AllocatedCapacityReservation")
     elif base.startswith(("BoxUsage", "SpotUsage", "DedicatedUsage", "HostBoxUsage")):
         _put(attributes, "capacitystatus", "Used")
+        _put(attributes, "marketoption", "Spot" if base.startswith("SpotUsage") else "OnDemand")
 
     record = _EC2_FAMILIES.get(family)
     if record is None:
@@ -2601,12 +2607,16 @@ def product_attributes(
             _put(attributes, "transfer_type", _transfer_type(base))
     elif code == "ComputeSavingsPlans":
         product_family = "Savings Plan"
+        if region == SAVINGS_PLAN_GLOBAL_REGION:
+            product_family = "ComputeSavingsPlans"
     elif code.startswith("AWSSupport"):
         product_family = "Support"
 
     # AWS leaves product_location/location_type blank on every data-transfer
     # row; product_from_*/product_to_* carry the two endpoints instead.
     location = _location_name(region) if region and servicecode != "AWSDataTransfer" else None
+    if code == "ComputeSavingsPlans" and region == SAVINGS_PLAN_GLOBAL_REGION:
+        location = "Any"
     location_type = "AWS Region" if location is not None else None
     entries = tuple(
         sorted(

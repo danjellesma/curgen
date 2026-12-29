@@ -263,7 +263,16 @@ class TestCUR2:
         )
         assert rows == [
             ("Acme Monitoring, Inc.", "Usage", "MP:SoftwareUsage-Hrs", "Hrs", 72, 54.0, 1, True),
-            ("Example Security LLC", "Fee", "MP:MonthlySubscription", "Mo", 2, 2400.0, 1, True),
+            (
+                "Example Security LLC",
+                "Fee",
+                "MP:MonthlySubscription",
+                "Months",
+                2,
+                2400.0,
+                1,
+                True,
+            ),
         ]
 
     def test_aws_rows_keep_the_aws_identity(self, run_dir: Path) -> None:
@@ -281,7 +290,8 @@ class TestCUR2:
             "line_item_product_code FROM cur WHERE bill_billing_entity = 'AWS Marketplace' "
             "ORDER BY 1",
         )
-        assert rows == [(OBSERVABILITY, True), (SCANNER, True)]
+        # The monthly Fee row leaves product_servicecode blank; hourly usage keeps it.
+        assert rows == [(OBSERVABILITY, True), (SCANNER, None)]
         # Every AWS row carries its AWS service name, never a listing title.
         assert _cur(
             run_dir,
@@ -328,13 +338,16 @@ class TestCUR2:
         assert unused[0][0] > 0
         rows = _cur(
             run_dir,
-            "SELECT count(*), bool_and(savings_plan_savings_plan_a_r_n IS NULL), "
+            "SELECT line_item_line_item_type, count(*), "
+            "bool_and(savings_plan_savings_plan_a_r_n IS NULL), "
             "bool_and(reservation_reservation_a_r_n IS NULL), "
-            "bool_and(pricing_public_on_demand_cost = line_item_unblended_cost), "
-            "bool_and(pricing_term = 'On-Demand') "
-            "FROM cur WHERE bill_billing_entity = 'AWS Marketplace'",
+            "bool_and(CASE WHEN line_item_line_item_type = 'Usage' "
+            "THEN pricing_public_on_demand_cost = line_item_unblended_cost "
+            "ELSE pricing_public_on_demand_cost = 0 END), "
+            "bool_and(pricing_term = 'OnDemand') "
+            "FROM cur WHERE bill_billing_entity = 'AWS Marketplace' GROUP BY 1 ORDER BY 1",
         )
-        assert rows == [(74, True, True, True, True)]
+        assert rows == [("Fee", 2, True, True, True, True), ("Usage", 72, True, True, True, True)]
 
     def test_identity_ids_are_valid_and_unique_per_interval(self, run_dir: Path) -> None:
         rows = _cur(
@@ -393,7 +406,7 @@ class TestCUR2:
             "round(sum(line_item_unblended_cost), 6) FROM cur "
             "WHERE bill_billing_entity = 'AWS Marketplace' GROUP BY 1 ORDER BY 1",
         )
-        assert rows[0] == ("Fee", 2, 2.0, 2400.0)
+        assert rows[0] == ("Fee", 2, 0.0, 2400.0)
         usage_type, usage_rows, hours, cost = rows[1]
         assert (usage_type, hours, cost) == ("Usage", 72.0, 54.0)
         # Three whole days roll up; the last day keeps its six active hours.

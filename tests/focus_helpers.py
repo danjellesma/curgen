@@ -17,7 +17,7 @@ import pyarrow as pa
 from curgen.focus_files import focus_parquet_files, read_focus_table
 
 PROJECT_ROOT = Path(__file__).parent.parent
-FOCUS_FILENAME = "curgen-focus-v1_5.parquet"
+FOCUS_FILENAME = "curgen-focus-v1_5.zstd.parquet"
 
 FULL_LIFECYCLE_SCENARIO = PROJECT_ROOT / "scenarios" / "teaching" / "full_lifecycle_test.yaml"
 CONSOLIDATED_BILLING_SCENARIO = (

@@ -30,9 +30,14 @@ from curgen.billing_periods import invoice_id_for
 from curgen.cur2_files import cur2_parquet_files, read_cur2_table
 from curgen.parquet_writer import ParquetWriteSettings
 from curgen.restated_bill import (
+    CUR2_BUCKET_URI,
     RestatedSnapshot,
+    data_file_uri,
     execution_id,
+    execution_uuid,
+    export_arn,
     filter_snapshot_table,
+    manifest_columns,
     snapshot_schedule,
     write_restated_versions,
 )
@@ -47,7 +52,14 @@ MAR = datetime(2024, 3, 1, tzinfo=UTC)
 SEED = 11
 DATA_FILE = "curgen-cur2-00001.zstd.parquet"
 MANIFEST_FILE = "curgen-cur2-Manifest.json"
-MANIFEST_KEYS = {"exportName", "billingPeriod", "dataFiles", "rowCount", "columns"}
+MANIFEST_KEYS = {
+    "executionId",
+    "exportArn",
+    "columns",
+    "dataFiles",
+    "additionalOutputFiles",
+    "additionalInfo",
+}
 
 #: Four days across a month end, with every kind of period-tail row.
 SCENARIO: dict[str, Any] = {
@@ -341,6 +353,7 @@ class TestWriter:
             late_arrival_lag_hours=6,
             service_lag_hours={},
             settings=ParquetWriteSettings(row_group_size=30_000),
+            payer_account_id=ACCOUNT,
         )
         return sorted(p for p in (cur2 / "data").glob("*/*/*.parquet") if p != final)
 
@@ -371,7 +384,9 @@ class TestWriter:
         groups = [metadata.row_group(n).num_rows for n in range(metadata.num_row_groups)]
         assert groups == [30_000] * 4 + [len(everything) - 120_000]
         manifest = tmp_path / "metadata" / close.parent.relative_to(tmp_path / "data")
-        assert json.loads((manifest / MANIFEST_FILE).read_text())["rowCount"] == len(everything)
+        assert json.loads((manifest / MANIFEST_FILE).read_text())["additionalInfo"][
+            "rowCount"
+        ] == len(everything)
 
     def test_execution_before_any_row_is_visible_is_an_empty_file(self, tmp_path: Path) -> None:
         """AWS delivers an empty report; a missing file would break readers of the manifest."""
@@ -415,38 +430,47 @@ class TestRestatedRun:
                 expected = []
                 for row in bill:
                     lag = RESTATED["service_lag_hours"].get(row["line_item_product_code"], 6)
-                    arrival = row["line_item_usage_end_date"] + timedelta(hours=lag)
+                    arrival = row["line_item_usage_end_date"].replace(tzinfo=UTC) + timedelta(
+                        hours=lag
+                    )
                     if time >= (CLOSE[month] if _is_tail(row) else arrival):
                         expected.append({**row, "bill_invoice_id": None})
                 assert _read(data / folder / DATA_FILE).to_pylist() == expected
                 partial += 0 < len(expected) < len(bill)
             assert _read(data / folders[-1] / DATA_FILE).to_pylist() == bill
-            assert {row["bill_invoice_id"] for row in bill} == {invoice_id_for(SEED, start)}
+            expected_invoices = {invoice_id_for(SEED, start)}
+            if any(row["line_item_line_item_type"] == "Refund" for row in bill):
+                expected_invoices.add(invoice_id_for(SEED, start, bill_type="Refund"))
+            assert {row["bill_invoice_id"] for row in bill} == expected_invoices
         assert partial, "no execution held only part of the bill"
 
     def test_manifests_describe_their_execution_and_the_latest_is_the_final_one(
         self, runs: tuple[Path, Path]
     ) -> None:
         cur2 = runs[0] / "cur2"
-        columns = [{"name": field.name, "type": str(field.type)} for field in cur2_schema()]
-        ends = {"2024-01": "2024-02-01T00:00:00Z", "2024-02": "2024-03-01T00:00:00Z"}
+        columns = manifest_columns(cur2_schema())
         for month, times in EXECUTIONS.items():
+            start = datetime.fromisoformat(f"{month}-01T00:00:00+00:00")
             metadata = cur2 / "metadata" / f"BILLING_PERIOD={month}"
             folders = sorted(path for path in metadata.iterdir() if path.is_dir())
-            for time, folder in zip(times, folders, strict=True):
+            for index, (time, folder) in enumerate(zip(times, folders, strict=True)):
                 data_file = cur2 / "data" / metadata.name / folder.name / DATA_FILE
                 final = time == times[-1]
-                assert json.loads((folder / MANIFEST_FILE).read_text()) == {
-                    "exportName": "curgen-cur2",
-                    "billingPeriod": {"start": f"{month}-01T00:00:00Z", "end": ends[month]},
-                    "dataFiles": [data_file.relative_to(cur2).as_posix()],
-                    "rowCount": _read(data_file).num_rows,
+                manifest = json.loads((folder / MANIFEST_FILE).read_text())
+                assert manifest == {
+                    "executionId": execution_uuid(SEED, start, snapshot_index=index),
+                    "exportArn": export_arn(SEED, ACCOUNT),
                     "columns": columns,
-                    "executionId": folder.name.split("-")[1],
+                    "dataFiles": [data_file_uri(data_file.relative_to(cur2).as_posix())],
+                    "additionalOutputFiles": [],
+                    "additionalInfo": {"rowCount": _read(data_file).num_rows},
                     "snapshotTime": f"{time:%Y-%m-%dT%H:%M:%SZ}",
                     "final": final,
                     "invoiced": final,
                 }
+                assert manifest["dataFiles"] == [
+                    f"{CUR2_BUCKET_URI}/{data_file.relative_to(cur2).as_posix()}"
+                ]
             latest = (metadata / MANIFEST_FILE).read_bytes()
             assert latest == (folders[-1] / MANIFEST_FILE).read_bytes()
 

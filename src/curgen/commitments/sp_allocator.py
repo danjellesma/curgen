@@ -55,6 +55,8 @@ from curgen.commitments.pricing import (
     get_sp_commitment_split,
 )
 from curgen.commitments.records import (
+    PRICING_TERM_ON_DEMAND,
+    PRICING_TERM_RESERVED,
     AllocatedUsageRow,
     CommitmentFeeRow,
     HourlyUsageRow,
@@ -383,7 +385,7 @@ def _allocated_usage_row(
         interval_idx=row.interval_idx,
         usage_component=usage_component,
         line_item_type=line_item_type,
-        pricing_term="SavingsPlan",
+        pricing_term=PRICING_TERM_ON_DEMAND,
         quantity=quantity,
         unblended_rate=unblended_rate,
         unblended_cost=unblended_cost,
@@ -517,7 +519,7 @@ def _fee_row(
         service=SAVINGS_PLAN_FEE_SERVICE,
         product_code="ComputeSavingsPlans",
         line_item_type=line_item_type,
-        pricing_term="SavingsPlan",
+        pricing_term=PRICING_TERM_RESERVED,
         unblended_cost=unblended_cost,
         commitment_id=sp.commitment_id,
         commitment_arn=sp.arn,

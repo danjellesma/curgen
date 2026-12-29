@@ -2,7 +2,7 @@
 
 Layout::
 
-    focus/data/BILLING_PERIOD=YYYY-MM/curgen-focus-v1_5.parquet
+    focus/data/BILLING_PERIOD=YYYY-MM/curgen-focus-v1_5.zstd.parquet
     focus/metadata/BILLING_PERIOD=YYYY-MM/curgen-focus-Manifest-v1_5.json
     focus/README.md
 
@@ -26,6 +26,7 @@ from pathlib import Path
 import pyarrow.parquet as pq
 import pytest
 
+from curgen.billing_periods import invoice_id_for
 from curgen.cur2_files import read_cur2_table
 from curgen.focus_files import (
     focus_filename,
@@ -178,11 +179,11 @@ class TestInvoiceIdentity:
     """InvoiceId changes per month; InvoiceDetailId is unique within one invoice."""
 
     def test_detail_ids_number_each_months_rows_from_one(self, month_crossing_run: Path) -> None:
-        for path, month in zip(
-            focus_parquet_files(month_crossing_run), ("202401", "202402"), strict=True
+        for path, month_start in zip(
+            focus_parquet_files(month_crossing_run), (JAN, FEB), strict=True
         ):
             table = pq.read_table(path, partitioning=None)
-            invoice = f"curgen-42-{month}"
+            invoice = invoice_id_for(42, month_start)
             assert set(table.column("InvoiceId").to_pylist()) == {invoice}
             assert table.column("InvoiceDetailId").to_pylist() == [
                 f"{invoice}-{ordinal:08d}" for ordinal in range(1, table.num_rows + 1)

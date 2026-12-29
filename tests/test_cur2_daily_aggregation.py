@@ -150,7 +150,7 @@ def _irregular_interval_frame(hours: int = 24 * 10, resources: int = 6) -> pl.Da
                     lb_type="",
                     interval_idx=resource,
                     line_item_type="Usage",
-                    pricing_term="On-Demand",
+                    pricing_term="OnDemand",
                     public_on_demand_cost=quantity * 0.0042,
                     public_on_demand_rate=0.0042,
                 )
@@ -371,7 +371,7 @@ class TestAggregatedMatchesFull:
 _SIM_START = datetime(2024, 1, 1, tzinfo=UTC)
 _SIM_END = _SIM_START + timedelta(hours=72)
 #: Midnight of the last simulated day: usage starting at or after it is hourly.
-_CUTOFF = hourly_cutoff(_SIM_END, 1)
+_CUTOFF = hourly_cutoff(_SIM_END, 1).replace(tzinfo=None)
 
 
 def _aggregation_scenario() -> ScenarioConfig:
@@ -462,6 +462,8 @@ def _rollup_key(row: dict[str, Any]) -> tuple[Any, ...]:
     return (
         row["line_item_line_item_type"],
         row["line_item_resource_id"],
+        # A negation names no resource; its zone tells two apart.
+        row["line_item_availability_zone"],
         row["line_item_usage_type"],
         row["line_item_usage_start_date"].date(),
         row["reservation_reservation_a_r_n"],

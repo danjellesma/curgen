@@ -12,6 +12,89 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Exports' `FOCUS_1_2_AWS` table: its `x_` columns, doubles and maps, and unsplit host charges. The
   default stays 1.5, and 1.4 and 1.5 files are unchanged. Values AWS does not document are listed
   as [assumptions](docs/OUTPUT_FORMAT_SPEC.md#focus-12-the-aws-export-table).
+- **`output.focus.compression` selects the FOCUS Parquet codec**
+  ([#43](https://github.com/danjellesma/curgen/issues/43)), with the same choices as
+  `output.cur.compression` and the same default, `zstd`. `manifest.json` records it when the run
+  writes FOCUS.
+
+### Changed
+
+- **Breaking: CUR 2.0 Reserved Instance and Savings Plan rows changed.** Costs per billing period,
+  account and line item type are unchanged; row counts and queries on these columns may need
+  updating.
+  - `SavingsPlanNegation` is aggregated to one row per hour (per day in a daily rollup), account,
+    plan, SKU, Availability Zone and rate, with no resource ID or tags. It no longer pairs one to
+    one with `SavingsPlanCoveredUsage`.
+  - The upfront reservation `Fee` is a `Purchase` with its own invoice ID (also on the FOCUS
+    purchase row), spans the whole term, carries the reservation count and term hours, and leaves
+    rates and pricing strings blank. `RIFee` ends at 23:59:59 and is marked `Original`.
+  - Commitment start and end times carry milliseconds and end one second before the term does.
+    `DiscountedUsage` leaves them blank and takes AWS's `... reserved instance applied`
+    description.
+  - Savings Plan usage rows leave the `pricing_*` purchase columns blank, Compute plans report
+    `savings_plan_region` `Any`, `SavingsPlanRecurringFee` carries AWS's global product columns,
+    and `reservation_subscription_id` is blank outside reservation rows.
+  - RDS reservation ARNs are `...:ri:<id>` and OpenSearch's use the `es` service, in CUR 2.0,
+    FOCUS and ground truth.
+  - A restated bill still shows `Purchase` rows from one hour after their usage start (plus the
+    arrival lag), not after their longer interval ends.
+- **Breaking: CUR 2.0 adjustment, Support, Marketplace-fee and invoice conventions changed.** Costs,
+  totals, row counts, non-adjustment FOCUS rows and ground truth are unchanged; queries on these
+  columns may need updating.
+  - Tax and refund rows span the whole calendar billing period. Credits and refunds bill usage
+    amount `0` and `pricing_term` `OnDemand`; tax rows leave rates, pricing strings and flat
+    product columns blank, keep only `product_name` in the `product` map, and describe themselves
+    as `Tax for product code <line_item_product_code>`. Credits and refunds leave rate identifiers
+    blank and no adjustment row carries a resource ID (a scenario's refund `resource_id` is still
+    validated and kept in FOCUS and ground truth).
+  - The AWS Support `Usage` row spans the whole calendar month ending at `23:59:59` on its last
+    day, with `line_item_operation` and `product_operation` blank; its discount row shares the
+    interval.
+  - Marketplace monthly `Fee` rows are `Purchase` rows with usage amount `0`, unit `Months`, blank
+    rates and rate code, `pricing_public_on_demand_cost` `0`, blank region/location/servicecode/
+    usagetype/family product columns (the `product` map keeps `product_name`), and an interval
+    from the charge to the next calendar month start. Hourly Marketplace usage is unchanged.
+  - Invoices are per billing period, bill type, billing entity and seller: refunds, Marketplace
+    usage, Marketplace fees and Marketplace tax each get their own stable 10-digit invoice ID in
+    CUR 2.0 and FOCUS, while the plain monthly AWS bill keeps its ID and `InvoiceDetailId` stays
+    unique.
+  - `split_line_item_net_split_cost` and `split_line_item_net_unused_cost` are null unless the
+    scenario declares a `discount`, like every other `*_net_*` column.
+- **Breaking: CUR 2.0 column conventions, identifiers, timestamps and manifests changed.** Costs,
+  row counts, FOCUS output (apart from its invoice ID) and ground truth are unchanged; saved
+  queries, schema assertions, timestamp parsing and manifest readers may need updating.
+  - Columns are in alphabetical order and `product_instanceSKU` is renamed `product_instancesku`.
+  - Timestamps are Parquet `INT64` microsecond timestamps with no timezone annotation, holding the
+    UTC wall-clock value; FOCUS timestamps remain timezone-aware UTC.
+  - The 36 columns marked `nullable: false` in `schemas/cur2_columns.json` are non-nullable:
+    inapplicable numbers are `0.0`, the five reservation strings are `""` when blank. Every other
+    string column writes blank as null, and every map column is an empty map rather than null.
+  - `product_instancesku` and `product_pricing_unit` are null on every row and out of scope.
+  - Every `line_item_net_*`, `reservation_net_*` and `savings_plan_net_*` column is null unless
+    the scenario declares a `discount`; with one they behave as before.
+  - `pricing_rate_code` is `<product_sku>.<offer term code>.<rate code>` (16.10.10 characters of
+    `[A-Z0-9]`; `JRTCKXETXF` for `OnDemand`) and `pricing_rate_id` is a 12-digit number with no
+    leading zero. `bill_invoice_id` is a 10-digit number with no leading zero derived from the seed
+    and billing period; FOCUS `InvoiceId` uses the same value.
+  - `bill_invoicing_entity` is `Amazon Web Services, Inc.` on every row.
+  - The per-period `curgen-cur2-Manifest.json` has exactly `executionId` (UUID), `exportArn`,
+    `columns` (`string`, `double`, `timestamp` or `map`), `dataFiles` (full
+    `s3://curgen-example-bucket/curgen-cur2/...` URIs), `additionalOutputFiles` and
+    `additionalInfo` (`{"rowCount": n}`); there is no `billingPeriod` key. Restated-bill manifests
+    have the same keys plus `snapshotTime`, `final` and `invoiced` and execution-folder URI paths.
+- **Breaking: CUR 2.0 pricing terms, Spot rows and two resource ID formats changed**
+  ([#160](https://github.com/danjellesma/curgen/issues/160)). Demand variation is seeded by the
+  resource ID, so load balancer capacity units and DynamoDB usage shift slightly in runs that use
+  it. Other usage costs are unchanged.
+  - `pricing_term` is `OnDemand`, `Reserved` or `Spot`, never `On-Demand` or `SavingsPlan`. Savings
+    Plan covered usage and negation are `OnDemand`; the plan's fees are `Reserved`.
+  - EC2 Spot rows have a null unblended, blended and net rate. Divide cost by usage amount for the
+    hourly price. The `product` map gains `marketoption`, and `equivalentondemandsku` on Spot rows.
+  - DynamoDB tables and load balancers are identified by ARN, in CUR 2.0, FOCUS and ground truth.
+- **Breaking: FOCUS data files name their codec**, as CUR 2.0 files do. A default run now writes
+  `curgen-focus-v1_5.zstd.parquet` instead of `curgen-focus-v1_5.parquet`; its contents are
+  unchanged. Update anything that pins the old name, or read the paths from `focus_files` in
+  `manifest.json`. `curgen query` still reads runs written with the old names.
 
 ## [0.10.0] - 2026-12-27
 

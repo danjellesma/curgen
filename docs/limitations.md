@@ -27,13 +27,9 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   list price, but still marks Fargate Spot as `Standard`.
   **Not modelled:** random interruptions, AWS's partial-hour billing for interruptions, Spot Fleet,
   and Spot capacity for EKS node groups or ECS.
-- **Some Spot column values are CURGen's best reading.** AWS documents no Spot value for
-  `pricing_term` or `pricing_purchase_option`, so CURGen leaves them as `On-Demand` and null. Find
-  Spot by `line_item_usage_type LIKE '%SpotUsage%'`, as AWS's own
-  [CUR queries](https://catalog.workshops.aws/cur-query-library/en-US/queries/cost-optimization)
-  and [Cloud Intelligence Dashboards](https://github.com/aws-solutions-library-samples/cloud-intelligence-dashboards-framework/blob/main/cid/builtin/core/data/queries/kpi/kpi_instance_all_view.sql)
-  do. The operation's [`:SVnnn` suffix](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/billing-info-fields.html)
-  is numbered from the Availability Zone letter, which is approximate.
+- **The Spot zone suffix is approximate.** The operation's
+  [`:SVnnn` suffix](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/billing-info-fields.html)
+  is numbered from the Availability Zone letter, which AWS does not guarantee.
 - **AWS's Cloud Intelligence Dashboards queries are tested, in DuckDB rather than Athena.** A test
   runs 14 of AWS's dashboard views on CURGen output and fails on blank columns or wrong totals. It
   does not deploy a dashboard. The EBS snapshot view stays empty because CURGen generates no
@@ -45,7 +41,8 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   as its own negative line item; FOCUS reflects it as reduced pricing inside the charge, so
   `BilledCost`, `ContractedCost` and `EffectiveCost` are net of the rate while `ListCost` stays the
   public price. Both renderers' totals agree; per-row `BilledCost` vs `line_item_unblended_cost` does
-  not. Credits, refunds and tax declared alongside a discount apply to the after-discount charge,
+  not. Without a declared `discount`, every `line_item_net_*`, `reservation_net_*`,
+  `savings_plan_net_*` and `split_line_item_net_*` column is null. Credits, refunds and tax declared alongside a discount apply to the after-discount charge,
   and so does split cost allocation: a split host hour's `net_` figures are net of the rate while its
   gross figures are not.
   Ground truth's hourly checkpoints stay at the public rate, as they do before credits and tax;
@@ -74,6 +71,10 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   purchases, credits, refunds and tax. See
   [Split cost allocation charges](OUTPUT_FORMAT_SPEC.md#split-cost-allocation-charges).
 
+- **Commitment dates on CUR rows show the full term.** A commitment ended early (by
+  `expire_commitment` or `duration_hours`) stops covering usage at that point, but
+  `reservation_end_time` / `savings_plan_end_time` and the upfront `Fee` row's interval still run to
+  the start plus the term.
 - **Restated bill delivery is a deterministic calendar replay.** With
   `output.cur.restated_bill` (or `--restated-bill`) CUR 2.0 writes dated executions of each billing
   period in the create-new delivery layout, but it is not driven by real AWS delivery events: the
@@ -90,7 +91,10 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   seller as legal entity and never covered by a commitment. Each one is a single fixed fee:
   usage-metered dimensions, annual or multi-year contracts, proration, private offers, free trials
   and Marketplace AMI software charges tied to an EC2 instance are not modelled. Their default usage
-  types and product codes are CURGen's own spellings. See
+  types and product codes are CURGen's own spellings. CUR 2.0 bills a monthly `Fee` row as a
+  `Purchase` spanning the charge start to the next calendar month start, with blank rates and
+  product detail and its own per-seller invoice; hourly usage keeps its hourly row and
+  per-seller Marketplace invoice. See
   [AWS Marketplace line items](OUTPUT_FORMAT_SPEC.md#aws-marketplace-line-items).
 - **Credits, refunds and tax are declared, not generated.** A scenario lists them under
   `credits:`, `refunds:` and `tax:`, and they render as `Credit`, `Refund` and `Tax` line items
@@ -101,15 +105,19 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   a net base per account, product code and billing entity. With a
   [`discount`](scenarios.md#discount) declared, that eligible amount and that tax base are the
   charge after the discount, though a discount on an upfront fee never lowers the credit-eligible
-  amount. See [Credits, refunds and tax](OUTPUT_FORMAT_SPEC.md#credit-refund-and-tax-line-items).
+  amount. In CUR 2.0, tax and refund rows span the whole calendar billing period, credit and refund
+  rows bill usage amount `0`, tax rows carry no rates or flat product detail, and no adjustment row
+  carries a resource ID. See [Credits, refunds and tax](OUTPUT_FORMAT_SPEC.md#credit-refund-and-tax-line-items).
 - **Amazon Bedrock prompt caching uses one cache price per model.** Each model, tier and region carries at most one cache-read and one cache-write rate in the snapshot, so a separate 1-hour cache price is not modelled; cache writes use the snapshot's cache-write rate. Cache tokens with no published price for that model, tier and region are not billed: the row is omitted and the run reports a pricing fallback (which `--strict` rejects) instead of dropping them silently. `hourly_input_tokens` means tokens neither read from nor written to the prompt cache (AWS's `inputTokens`), so uncached input, cache reads and cache writes never count the same token twice.
 - **AWS Support fees are opt-in and monthly.** A scenario can declare a `support:` plan (see
   [Scenarios](scenarios.md#support)); CUR 2.0 then gains one plan-fee `Usage` row per billing
   period. The fee is the greater of the plan minimum or the tiered percentage of the period's gross
   AWS charges, is not prorated for a partial month, excludes Marketplace unless
-  `include_marketplace` opts in, and is outside the credit/refund/tax bases. FOCUS renders it as
-  one `Usage` row per billing period (gross in `ListCost`, net of a discount in `BilledCost`), and
-  hourly ground-truth checkpoints exclude it; the `support_charge` record is the answer key.
+  `include_marketplace` opts in, and is outside the credit/refund/tax bases. The CUR 2.0 row
+  spans the whole calendar month ending 23:59:59 on its last day with blank operation columns.
+  FOCUS renders it as one `Usage` row per billing period (gross in `ListCost`, net of a discount
+  in `BilledCost`), and hourly ground-truth checkpoints exclude it; the `support_charge` record
+  is the answer key.
 - **`line_item_line_item_type` is `Usage` for on-demand and Spot usage, plus the commitment and
   adjustment line-item types.** That covers `Fee`, `RIFee`, `DiscountedUsage`, the
   `SavingsPlan*` rows, and `Credit`, `Refund` and `Tax` when declared.
@@ -128,8 +136,9 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   its traffic to the one geography its region maps to; a mix of viewer geographies is not modelled.
 - **Some columns are out of scope, not merely null.** The remaining always-null columns are
   `discount_bundled_discount`, the `capacity_reservation_*` columns,
-  `line_item_user_identifier`, `line_item_iam_principal`, `cost_category`, `product_comment` and
-  the `product_fee_*` family. `schemas/cur2_columns.json` marks those columns `in_scope: false`;
+  `line_item_user_identifier`, `line_item_iam_principal`, `product_comment`, the `product_fee_*`
+  family, `product_instancesku` and `product_pricing_unit`; `cost_category` is out of scope too
+  and carries an empty map. `schemas/cur2_columns.json` marks those columns `in_scope: false`;
   the [schema reference](reference/schema.md) lists what is in scope. Two families are in scope but
   are only ever populated conditionally: the eleven `split_line_item_*` columns appear on opt-in
   split cost rows, and the six `product_from_*` / `product_to_*` columns only on scenario-declared
@@ -153,14 +162,19 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   of final canonical tags, not a time series: scripts that modify tags mid-run mean
   `canonical_tags` reflects each resource's final tags, while `projected` describes the
   steady-state projection and bill rows are time-gated by `activation`.
-- **SKUs and rate IDs are synthetic.** `product_sku`, `product_instanceSKU`, `pricing_rate_code`
-  and `pricing_rate_id` are stable hashes of the fields AWS documents, not AWS's own identifiers.
-  The `product` map, `product_product_family`, `product_location` and `product_instance_family`
-  follow the AWS price list where it publishes a value; unknown products, usage kinds and
-  instance families get fewer map keys or blank columns rather than guessed values.
-- **Some resource IDs are unverified against real CUR data.** S3 resource IDs are bare bucket
-  names, as in AWS's data. DynamoDB table IDs and load balancer IDs are CURGen's own spellings
-  and have not been checked against a real CUR export.
+- **SKUs and rate IDs are synthetic identifiers in AWS's shape.** `product_sku` is a stable
+  16-character identifier of the fields AWS documents (a SKU is `ProductCode + UsageType +
+  Operation`). `pricing_rate_code` is `<product_sku>.<offer term code>.<rate code>` (16, 10 and 10
+  characters of `[A-Z0-9]`, with `JRTCKXETXF` for `OnDemand` and a stable 10-character code derived
+  from any other term); `pricing_rate_id` is a stable 12-digit number with no leading zero derived
+  from the same inputs. `bill_invoice_id` is a stable 10-digit number with no leading zero derived
+  from the seed and billing period, and FOCUS `InvoiceId` carries the same value.
+  `product_instancesku` and `product_pricing_unit` are null on every row. The `product` map,
+  `product_product_family`, `product_location` and `product_instance_family` follow the AWS price
+  list where it publishes a value; unknown products, usage kinds and instance families get fewer
+  map keys or blank columns rather than guessed values.
+- **S3 resource IDs are bare bucket names**, as in AWS's data, while DynamoDB tables and load
+  balancers are identified by their ARN.
 - **Inter-region traffic is billed only when a scenario declares it, and only as EC2 transfer.**
   [`traffic.inter_region`](scenarios.md#inter-region-data-transfer) flows bill under `AmazonEC2`
   between zonal resources. Transfer that AWS bills under another product, such as S3 replication or

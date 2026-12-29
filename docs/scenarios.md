@@ -670,15 +670,16 @@ Two kinds:
 
 - **`reserved_instance`** reserves EC2 capacity at a discounted rate: a family or exact instance
   type, a region (or one Availability Zone for zonal scope), a term and a payment option. Covered
-  usage renders as `DiscountedUsage`; the fee side is a one-time `Fee` and a monthly `RIFee`.
+  usage renders as `DiscountedUsage`; the fee side is a one-time `Fee` (a `Purchase` spanning the
+  term, on its own invoice) and a monthly `RIFee`.
   A zonal RI covers only usage of its instance type in its own zone, so pin the baseline group or
   launch events it is meant to cover with `availability_zone` (see
   [Placement: Availability Zone](#placement-availability-zone)) — otherwise the covered instances
   may bill in another zone and the reservation shows as unused.
 - **`savings_plan`** commits to an hourly spend rather than to instances. `ComputeSavingsPlans`
   covers EC2, ECS Fargate and Lambda; `EC2InstanceSavingsPlans` is narrowed to one region and one
-  instance family. Covered usage renders as `SavingsPlanCoveredUsage` plus a cancelling
-  `SavingsPlanNegation`, with `SavingsPlanRecurringFee` rows alongside.
+  instance family. Covered usage renders as `SavingsPlanCoveredUsage`, offset by aggregated
+  `SavingsPlanNegation` rows, with `SavingsPlanRecurringFee` rows alongside.
 
 Precedence is AWS's: zonal RI, then regional RI, then EC2 Instance SP, then Compute SP, with
 whatever remains billed as on-demand `Usage`.
@@ -732,7 +733,9 @@ Set exactly one of `hourly_fee` and `monthly_fee`:
 - **`hourly_fee`** bills one `Usage` line item for every hour from `start_hour` (default 0) up to
   `end_hour`.
 - **`monthly_fee`** bills a `Fee` line item when the subscription starts and another at 00:00 UTC
-  on the first of every later month it is active. Fees are not prorated.
+  on the first of every later month it is active. Fees are not prorated. In CUR 2.0 each fee is a
+  `Purchase` row spanning the charge start to the next calendar month start, with its own
+  per-seller invoice.
 
 `product_code` defaults to a stable code derived from the seller and product name, and
 `usage_type` to a CURGen spelling; set either to match what your tooling expects. A product code
@@ -787,9 +790,11 @@ refunds:
     resource_id: "i-0123..."       # optional; must be a resource this account billed
 ```
 
-A refund becomes one `Refund` line item, one hour long on its date, and it lowers that key's tax
-base. `resource_id` is checked against the run: naming a resource that account never billed under
-that product code fails the run with an error rather than inventing a row.
+A refund becomes one `Refund` line item, one hour long on its date in FOCUS and ground truth and
+spanning the whole calendar billing period in CUR 2.0, and it lowers that key's tax base.
+`resource_id` is checked against the run: naming a resource that account never billed under that
+product code fails the run with an error rather than inventing a row. It is still recorded in FOCUS
+and ground truth, while CUR 2.0 leaves the row's resource ID blank.
 
 ## `tax`
 
@@ -810,7 +815,9 @@ Each tax entry taxes the same base independently, so two entries do not compound
 base is zero or negative gets no `Tax` row. Marketplace charges are a separate base from AWS's own:
 they are taxed only by an entry naming the Marketplace entity, and AWS credits and refunds never
 reduce it. A declared [`discount`](#discount) is already applied: tax is charged on the
-after-discount charge, after credits and refunds, in CUR 2.0, FOCUS and ground truth alike.
+after-discount charge, after credits and refunds, in CUR 2.0, FOCUS and ground truth alike. In CUR
+2.0 a `Tax` row spans the whole calendar billing period and describes itself as `Tax for product
+code <code>`.
 
 How the rows appear in CUR 2.0, FOCUS and ground truth is in the
 [Output Format Spec](OUTPUT_FORMAT_SPEC.md#credit-refund-and-tax-line-items).
@@ -1157,11 +1164,12 @@ month still pays a whole month's plan fee.
 
 A declared discount nets the rendered support line like any other charge — the row keeps its gross
 plan fee, a negative `EdpDiscount`/`PrivateRateDiscount` row offsets it, and its net columns are the
-discounted amount — but the tier is chosen from the undiscounted base, so the discount never moves
-the fee into a lower band. Support charges are outside the credit, refund and tax bases. FOCUS
+discounted amount (without a declared discount the net columns are null) — but the tier is chosen
+from the undiscounted base, so the discount never moves the fee into a lower band. Support charges are outside the credit, refund and tax bases. FOCUS
 renders one `Usage` row per billing period carrying the same fee.
 
-The column-by-column row shape is in
+In CUR 2.0 the row spans the whole calendar billing period, ending `23:59:59` on its last day,
+with its operation columns blank. The column-by-column row shape is in
 [AWS Support line items](OUTPUT_FORMAT_SPEC.md#aws-support-line-items).
 `teaching/support_plans.yaml` is the worked example: an Enterprise plan across a payer family, with
 a 5% EDP that nets the support line but not the fee base.
@@ -1274,9 +1282,8 @@ output:
   the benchmark-chosen default — smallest here, and as fast to scan as `snappy`. `snappy` is for
   consumer tooling that expects AWS's codec or globs `*.snappy.parquet`; it writes faster but is
   several times larger, so it is a compatibility choice rather than a size one — the
-  [measurement](benchmarks.md#snappy-vs-zstd-measured-2026-12-10) has the figures. FOCUS output
-  (any spec version) is unaffected and always writes zstd-7
-  ([#43](https://github.com/danjellesma/curgen/issues/43)).
+  [measurement](benchmarks.md#snappy-vs-zstd-measured-2026-12-10) has the figures. FOCUS files
+  have their own setting, `focus.compression`.
 - **`focus_enabled`** (default `false`) — write FOCUS Parquet under `focus/` as well. `--focus` /
   `--no-focus` override it. FOCUS is rendered from the same ledger as CUR, so turning it on never
   changes a CUR byte.
@@ -1286,6 +1293,10 @@ output:
   charge period up to its UTC day; one-off and longer rows are unchanged. It is independent of
   `cur.aggregation_enabled`: neither setting changes the other's output. `--focus-granularity`
   overrides it and implies `--focus`.
+- **`focus.compression`** (default `zstd`) — the Parquet codec for the FOCUS data files, with the
+  same choices and trade-offs as `cur.compression`. The codec appears in each file's name:
+  `curgen-focus-v1_5.<codec>.parquet`. The two settings are independent, so set both to give a
+  run one codec throughout. It does not turn FOCUS output on.
 - **`split_cost_allocation`** (default `false`) — write CUR 2.0 split cost allocation rows for
   container hosts: one zero-cost `AmazonEKS` row per pod per vCPU and GB hour on an EKS node
   group, and one zero-cost `AmazonECS` row per task per vCPU and GB hour on an EC2 instance whose

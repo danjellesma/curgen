@@ -107,3 +107,18 @@ def test_table_name_selector(tmp_path: Path) -> None:
     target = director.create_table("orders", "PROVISIONED", ACCOUNT, REGION)
     director.create_table("orders-archive", "PROVISIONED", ACCOUNT, REGION)
     assert [r.id for r in select_resources(director.world, "table_name=orders", 10)] == [target]
+
+
+def test_table_id_is_its_arn_even_when_a_name_repeats(tmp_path: Path) -> None:
+    """Generated names are random draws, so a large run can draw one twice."""
+    director = make_director(tmp_path)
+    ids = [
+        director.create_table("orders", "PROVISIONED", ACCOUNT, REGION, tags={}) for _ in range(3)
+    ]
+    prefix = f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/"
+    assert ids == [f"{prefix}orders", f"{prefix}orders-2", f"{prefix}orders-3"]
+    for table_id in ids:
+        table = director.world.get_resource(table_id)
+        assert isinstance(table, DynamoDBResource)
+        assert table.table_arn == table.aws_id == table_id
+        assert table_id == f"{prefix}{table.table_name}"

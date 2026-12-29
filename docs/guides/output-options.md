@@ -56,8 +56,10 @@ What you get in CUR 2.0, per host hour:
   what ties an instance to a cluster, and the instance's own `i-…` ID is the parent. A Fargate
   service's tasks already bill as their own rows, so they are not split.
 
-Every split row is an `AmazonEKS` or `AmazonECS` `Usage` line item with all cost and rate columns
-zero, operation `EKSPod-EC2` (EKS pod) or `ECSTask-EC2` (ECS task), and the eleven
+Every split row is an `AmazonEKS` or `AmazonECS` `Usage` line item with all gross cost and gross
+rate columns zero (its line-item net columns are null unless a discount is declared, and its split
+`net_` pair follows the host basis), operation `EKSPod-EC2` (EKS pod) or `ECSTask-EC2` (ECS task),
+and the eleven
 `split_line_item_*` columns filled in: the parent resource, the reserved,
 actual and split usage, the split ratio, and the split and unused cost for the unblended, net and
 public on-demand bases. `Σ(split_cost + unused_cost)` for one host hour equals that host hour's
@@ -91,7 +93,7 @@ implies and what is deliberately not modelled.
 
 AWS rewrites an open billing period many times before it closes, and can keep updating it for a
 while afterwards. Late usage rows arrive, period-level credits, refunds, tax and support fees only
-show up at the close, and `bill_invoice_id` stays empty until the final version — so a pipeline
+show up at the close, and `bill_invoice_id` is null until the final version — so a pipeline
 that assumes one immutable file per month breaks when the same partition changes. CUR 2.0 can
 replay that lifecycle as an opt-in **restated bill**:
 
@@ -116,7 +118,8 @@ strictly after that start (so nothing is written before simulation start and the
 itself is not emitted), a close snapshot at the period end, and a final snapshot `post_close_days`
 after close (colliding times are deduplicated). A usage row appears in a
 non-final snapshot once `line_item_usage_end_date + lag(product_code) <= snapshot time`, with
-daily-aggregated rows using their daily end; period-tail rows (credits, refunds, tax and the
+daily-aggregated rows using their daily end; `Purchase` rows count from one hour after their
+usage start, however long their interval is; period-tail rows (credits, refunds, tax and the
 support plan fee with its discount row) appear only from the close snapshot onward. Non-final
 snapshots have `bill_invoice_id = null`; the final snapshot is the complete normal output, invoice
 IDs and all.
@@ -124,7 +127,9 @@ IDs and all.
 The data and manifest of each execution live in their own folder,
 `cur2/data/BILLING_PERIOD=YYYY-MM/<YYYYMMDDTHHMMSSZ>-<execution_id>/curgen-cur2-00001.<codec>.parquet`
 and the matching `cur2/metadata/BILLING_PERIOD=YYYY-MM/<YYYYMMDDTHHMMSSZ>-<execution_id>/curgen-cur2-Manifest.json`;
-each manifest adds `executionId`, `snapshotTime`, `final` and `invoiced`. The top-level manifest at
+each manifest uses the standard CUR 2.0 manifest keys (with `dataFiles` full URIs pointing into the
+execution folder and `executionId` a deterministic UUID) plus `snapshotTime`, `final` and `invoiced`.
+The top-level manifest at
 the old path stays a **latest pointer** to the final execution, and there is no bare data file at
 the old path. `cur2_parquet_files` decides per billing period: a restated period uses only the
 files listed in its latest pointer `cur2/metadata/BILLING_PERIOD=.../curgen-cur2-Manifest.json`
@@ -190,7 +195,7 @@ including commitment-covered, unused-commitment and hourly recurring rows; a one
 monthly fee stays as it is. Totals are unchanged: sum either file and you get the same costs and
 quantities.
 
-This adds a `focus/` directory with `curgen-focus-v1_5.parquet` (or the file of
+This adds a `focus/` directory with `curgen-focus-v1_5.zstd.parquet` (or the file of
 the version you chose) in each monthly partition, and a `focus` view for `curgen query`:
 
 ```bash
@@ -202,6 +207,9 @@ curgen query <run_dir> \
 The `focus` view points at the highest version present; `focus_v1_2`, `focus_v1_4` and
 `focus_v1_5` pin one explicitly when several files exist.
 
+To write another codec, set `output.focus.compression` in the scenario; the codec in the
+filename follows it. See [`output`](../scenarios.md#output).
+
 The FOCUS columns are in the [schema reference](../reference/schema.md).
 
 Both formats come from the same internal ledger, so their costs agree, and turning FOCUS on never
@@ -210,7 +218,7 @@ changes a CUR byte.
 ### FOCUS limits
 
 - **It is partitioned by month and streams like CUR.** Output is written one calendar month at a
-  time to `focus/data/BILLING_PERIOD=YYYY-MM/curgen-focus-v1_5.parquet` (default), with a
+  time to `focus/data/BILLING_PERIOD=YYYY-MM/curgen-focus-v1_5.zstd.parquet` (default), with a
   per-month manifest under `focus/metadata/`, and `curgen query` exposes each version's
   partitions as a versioned view plus a `focus` view over the highest. The renderer expands a window of hours at a time, so peak memory no longer scales with
   the whole run; [Benchmarks](../benchmarks.md#focus-cost) has a measurement. The remaining cost

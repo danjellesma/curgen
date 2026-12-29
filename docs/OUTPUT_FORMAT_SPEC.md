@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.43
+**Version:** 3.48
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,11 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.48 | 2026-12-28 | **Output format change.** CUR 2.0 writes AWS's Reserved Instance and Savings Plan conventions. `SavingsPlanNegation` is aggregated (one row per hour, account, plan, SKU, Availability Zone and rate, with no resource ID or tags) instead of one row per covered resource. The upfront reservation `Fee` is a `Purchase` with its own invoice, spans the whole term and carries the reservation count and term hours, with blank rates and pricing strings; `RIFee` ends at 23:59:59 and is marked `Original`. Commitment start and end times carry milliseconds and end one second before the term does; `DiscountedUsage` leaves them blank and gets AWS's description. Savings Plan usage rows leave the `pricing_*` purchase columns blank, Compute plans report `savings_plan_region` `Any`, `SavingsPlanRecurringFee` carries AWS's global product columns, and `reservation_subscription_id` is blank outside reservation rows. RDS reservation ARNs are `arn:aws:rds:<region>:<account>:ri:<id>` and OpenSearch's use `es`, in CUR 2.0, FOCUS and ground truth; FOCUS `InvoiceId` follows the new purchase invoice. Costs per billing period, account and line item type are unchanged. See [Commitment line items](#commitment-line-items). |
+| 3.47 | 2026-12-28 | **Output format change.** CUR 2.0 writes AWS's adjustment, Support, Marketplace-fee and invoice conventions, and the split cost net columns follow the other net columns. Tax and refund rows span the whole calendar billing period; credit and refund rows bill usage amount 0 and `pricing_term` `OnDemand`; tax rows leave rates, pricing strings and flat product columns blank, keep only `product_name` in the `product` map, and describe themselves as `Tax for product code <line_item_product_code>`; credits and refunds leave rate identifiers blank and no adjustment row carries a resource ID. The Support `Usage` row spans the whole calendar month ending 23:59:59 on its last day with blank operation columns, and its discount row shares the interval. Marketplace monthly `Fee` rows bill as `Purchase`, usage amount 0, unit `Months`, blank rates and rate code, `pricing_public_on_demand_cost` 0, blank region/location/servicecode/usagetype/family product columns, and an interval from the charge to the next calendar month start; hourly Marketplace usage is unchanged. Invoices are per billing period, bill type, billing entity and seller, used for refunds, Marketplace usage, Marketplace fees and Marketplace tax in CUR 2.0 and FOCUS while the plain monthly AWS invoice keeps its ID and `InvoiceDetailId` stays unique. `split_line_item_net_split_cost` and `split_line_item_net_unused_cost` are null unless a `discount` is declared. Costs and totals, FOCUS rows (apart from invoice IDs), ground truth and row counts are unchanged. |
+| 3.46 | 2026-12-28 | **Output format change.** CUR 2.0 follows AWS's column conventions: columns are in alphabetical order and `product_instanceSKU` is renamed `product_instancesku`; timestamps are Parquet `INT64` microsecond timestamps with no timezone annotation, holding the UTC wall-clock value; 36 columns are non-nullable (`nullable: false` in `schemas/cur2_columns.json`) with `0.0` for an inapplicable number and `""` for the five non-nullable reservation strings; every other string column writes blank as null; every map column is never null and writes an empty map when empty; `product_instancesku` and `product_pricing_unit` are null on every row and out of scope; every `line_item_net_*`, `reservation_net_*` and `savings_plan_net_*` column is null unless the scenario declares a `discount` (with a discount they behave as before); `pricing_rate_code` is `<product_sku>.<offer term code>.<rate code>` (16.10.10 characters of `[A-Z0-9]`, `JRTCKXETXF` for OnDemand) and `pricing_rate_id` is a 12-digit number with no leading zero; `bill_invoice_id` is a 10-digit number with no leading zero derived from the seed and billing period (FOCUS uses the same invoice ID); `bill_invoicing_entity` is `Amazon Web Services, Inc.` on every row; and `curgen-cur2-Manifest.json` has exactly `executionId` (UUID), `exportArn`, `columns` (`string`/`double`/`timestamp`/`map`), `dataFiles` (full `s3://curgen-example-bucket/curgen-cur2/...` URIs), `additionalOutputFiles` and `additionalInfo` (`{"rowCount": n}`), with no `billingPeriod` key. Restated-bill manifests use the same keys plus `snapshotTime`, `final` and `invoiced`, with execution-folder data URIs. Costs, row counts and ground truth are unchanged. |
+| 3.45 | 2026-12-28 | **Output format change.** `pricing_term` is `OnDemand`, `Reserved` or `Spot`; `On-Demand` and `SavingsPlan` are no longer written. Savings Plan covered usage and its negation are `OnDemand`, and the plan's fee rows are `Reserved`. EC2 Spot rows are `Spot` and leave `line_item_unblended_rate`, `line_item_blended_rate` and `line_item_net_unblended_rate` null; their costs are unchanged. The `product` map gains `marketoption` (`OnDemand` or `Spot`) on EC2 instance usage and `equivalentondemandsku` on Spot rows. DynamoDB tables and load balancers use their ARN as the resource ID in CUR 2.0, FOCUS and ground truth, which also changes those rows' `identity_line_item_id`. Demand variation is seeded by the resource ID, so load balancer capacity units and DynamoDB usage shift slightly in runs that use it; every other usage charge is unchanged. |
+| 3.44 | 2026-12-28 | **Output format change.** FOCUS data files name the codec actually written, as CUR 2.0 files do: `curgen-focus-v1_5.<codec>.parquet`, so a default run writes `curgen-focus-v1_5.zstd.parquet` instead of `curgen-focus-v1_5.parquet`. The codec is selected by the new `output.focus.compression`; `zstd` at level 7 remains the default, so file contents are unchanged. `manifest.json` records `output.focus.compression` when the run writes FOCUS. FOCUS manifest names, CUR 2.0 and ground truth are unchanged. |
 | 3.43 | 2026-12-27 | FOCUS output adds spec version 1.2, written as AWS Data Exports' `FOCUS_1_2_AWS` table: 60 columns, including `x_Discounts`, `x_Operation` and `x_ServiceCode`, with double costs and quantities, map-typed `Tags` and `SkuPriceDetails`, and unsplit host charges. Select it with `--focus-version 1.2` / `output.focus_versions`. The default stays 1.5, and the 1.4 and 1.5 files, CUR 2.0 and ground truth are unchanged. See [FOCUS 1.2: the AWS export table](#focus-12-the-aws-export-table). |
 | 3.42 | 2026-12-26 | **Output format change.** FOCUS renders the optional AWS Support plan fee as one `Usage` row per billing period (the CUR Support `Usage` row): `ChargeFrequency="Usage-Based"`, `PricingCategory="Standard"`, quantity `1` `Months`, `ListCost` at the gross plan fee and, when a discount is declared, `BilledCost`, `ContractedCost` and `EffectiveCost` net of it. `SUM(BilledCost)` and `SUM(ListCost)` therefore equal CUR 2.0's `SUM(line_item_unblended_cost)` and `SUM(pricing_public_on_demand_cost)` on support runs. The service identity is `Management and Governance` / `Support`, named after the plan's CUR product name. Runs without a `support:` block are unchanged, as are CUR 2.0 and ground truth. |
 | 3.41 | 2026-12-26 | **Output format change.** FOCUS `ListUnitPrice`, `ListCost` and `PricingCurrencyListUnitPrice` on EC2 Spot rows are the public On-Demand price instead of the Spot rate, so `SUM(ListCost)` equals CUR 2.0's `SUM(pricing_public_on_demand_cost)` on Spot runs. Contracted, billed and effective figures, `SkuPriceId`, CUR 2.0 and ground truth are unchanged. |
@@ -76,9 +81,9 @@ so successive runs accumulate side by side. Every path in this document, and the
 │       └── curgen-cur2-Manifest.json
 ├── focus/                             # only with --focus (§1b)
 │   ├── data/BILLING_PERIOD={YYYY-MM}/
-│   │   ├── curgen-focus-v1_2.parquet   # only when 1.2 is requested
-│   │   ├── curgen-focus-v1_4.parquet   # only when 1.4 is requested
-│   │   └── curgen-focus-v1_5.parquet   # the default; one file per version per month
+│   │   ├── curgen-focus-v1_2.<codec>.parquet   # only when 1.2 is requested
+│   │   ├── curgen-focus-v1_4.<codec>.parquet   # only when 1.4 is requested
+│   │   └── curgen-focus-v1_5.<codec>.parquet   # the default; one file per version per month; codec from output.focus.compression
 │   ├── metadata/BILLING_PERIOD={YYYY-MM}/
 │   │   ├── curgen-focus-Manifest-v1_2.json
 │   │   ├── curgen-focus-Manifest-v1_4.json
@@ -117,22 +122,24 @@ The layout follows the [AWS CUR 2.0 export](https://docs.aws.amazon.com/cur/late
 AWS bills by calendar month, and so does CURGen:
 
 - **Partitions.** There is one partition per calendar month that the simulation window `[start, end)` overlaps. Every such month gets a data file and a manifest, even if no usage falls in it. A run that ends exactly at a month boundary does not create the next month. A run with no billable usage still writes a schema-only file for its first month.
-- **Row placement.** A row belongs to the month its `line_item_usage_start_date` falls in. Rows are hourly and months start on the hour, so no row spans two months.
+- **Row placement.** A row belongs to the month its `line_item_usage_start_date` falls in. Usage rows are hourly or daily and months start on the hour, so no usage row spans two months. The upfront reservation `Fee` is the exception: its interval is the whole term, and it belongs to the month of the purchase.
 - **`bill_billing_period_start_date` / `bill_billing_period_end_date`.** These are the full calendar month (first of the month 00:00 UTC to the first of the next month), even when the run covers only part of it.
-- **`bill_invoice_id`.** This is `curgen-<seed>-<YYYYMM>`, one invoice per month.
+- **`bill_invoice_id`.** A stable 10-digit number with no leading zero, derived from the scenario seed, the billing period's month and the invoice's identity. A period has one invoice for the plain monthly AWS bill (`Anniversary`, `AWS`, no seller), one for refunds (`Refund`), one for AWS purchases (the upfront reservation `Fee` and its discount row, `Purchase`), and one per seller for Marketplace usage, Marketplace fees (`Purchase`) and Marketplace tax; the plain AWS bill keeps the ID it always had. FOCUS `InvoiceId` carries the same value as the matching CUR row, and `InvoiceDetailId` is unique across the period.
+- **`bill_invoicing_entity`.** `Amazon Web Services, Inc.` on every row.
 - **`identity_line_item_id`.** A 52-character lowercase base32 SHA-256 of the charge's canonical identity: line item type, billing entity, payer account, usage account, product code, usage type, operation, resource ID, Availability Zone, commitment ARN, split parent resource ID, rate (omitted for Spot), and description only when there is no resource ID. The hash does not include the time interval, so a charge keeps its ID across hours, billing periods and restated-bill snapshots. `(identity_line_item_id, identity_time_interval)` is unique within a billing period; the ID alone is not. Two identical charges in the same interval get different IDs from an occurrence number appended to the identity before hashing.
 
-Each `curgen-cur2-Manifest.json` holds:
+Each `curgen-cur2-Manifest.json` holds exactly these keys:
 
 | Field | Meaning |
 |---|---|
-| `exportName` | `"curgen-cur2"` |
-| `billingPeriod` | `{"start", "end"}`: the month's bounds, ISO 8601 UTC |
-| `dataFiles` | that month's data files, relative to `cur2/` |
-| `rowCount` | the total rows in `dataFiles` |
-| `columns` | `[{"name", "type"}]` for every column, in pinned order |
+| `executionId` | A UUID derived deterministically from the seed and billing period |
+| `exportArn` | `arn:aws:bcm-data-exports:us-east-1:<payer account of the first declared account>:export/curgen-cur2-<uuid>`, deterministic from the seed |
+| `columns` | `[{"name", "type"}]` for every column in file order; `type` is one of `string`, `double`, `timestamp` or `map` |
+| `dataFiles` | That month's data files as full URIs, `s3://curgen-example-bucket/curgen-cur2/data/BILLING_PERIOD=YYYY-MM/<file>` |
+| `additionalOutputFiles` | `[]` |
+| `additionalInfo` | `{"rowCount": n}`, the total rows in `dataFiles` |
 
-AWS documents what its manifest contains but not the exact field names, so these names are CURGen's own. Read `dataFiles` rather than globbing, as AWS recommends.
+There is no `billingPeriod` key: the period is the folder name. The part of a data-file URI after `curgen-cur2/` is the path under the run's `cur2/` directory, so `s3://curgen-example-bucket/curgen-cur2/data/BILLING_PERIOD=2024-01/curgen-cur2-00001.zstd.parquet` maps to `<run>/cur2/data/BILLING_PERIOD=2024-01/curgen-cur2-00001.zstd.parquet`. Read `dataFiles` rather than globbing, as AWS recommends.
 
 **Reading a partitioned directory.** pyarrow, Polars and DuckDB read a `BILLING_PERIOD=` directory as a hive partition by default, which adds a `BILLING_PERIOD` column that isn't in the pinned schema. Turn that off if you need exactly the pinned schema: pyarrow `partitioning=None`, DuckDB `hive_partitioning=false`. `curgen query` already does.
 
@@ -148,7 +155,7 @@ Off by default (`--fidelity full`). Turn it on with `--fidelity aggregated` or w
 - **`line_item_usage_start_date` / `_end_date`** (and `identity_time_interval`) cover the hours actually billed that day, not the whole day. A run starting at 20:00 gives `20:00 → 00:00`. No row starts before the simulation, and none crosses a month.
 - **Order.** Daily rows come first in each billing period's file, then the hourly rows. Both are sorted by usage start, with tie-breakers that make the row order, and with it duplicate-identity occurrence numbering, deterministic.
 
-**Commitments under aggregation.** Commitment coverage is still decided hour by hour over the whole period; `--fidelity aggregated` only changes rendering. Pre-cutoff rows roll up day-aligned across every non-additive dimension plus the tag set, so a day of steady usage and coverage collapses to one row for that combination. `Fee` and `SavingsPlanUpfrontFee` are point events and pass through unaggregated, and `RIFee` stays one monthly row per reservation. A summed column stays null when every hourly value behind it is null. Reservation tallies and `RIFee` amounts are identical at every fidelity.
+**Commitments under aggregation.** Commitment coverage is still decided hour by hour over the whole period; `--fidelity aggregated` only changes rendering. Pre-cutoff rows roll up day-aligned across every non-additive dimension plus the tag set, so a day of steady usage and coverage collapses to one row for that combination; `SavingsPlanNegation` rows, already aggregated by SKU, roll up per day the same way. `Fee` and `SavingsPlanUpfrontFee` are point events and pass through unaggregated, and `RIFee` stays one monthly row per reservation. A summed nullable column stays null when every hourly value behind it is null. Reservation tallies and `RIFee` amounts are identical at every fidelity.
 
 **This is a CURGen extension.** An AWS CUR 2.0 export has a single time granularity: hourly, daily or monthly. `--fidelity aggregated` mixes daily and hourly rows in one file; a consumer that assumes every row is one hour long will misread it. For one granularity throughout, use `full` or `--cur-granularity daily`.
 
@@ -160,7 +167,7 @@ Off by default (`--fidelity full`). Turn it on with `--fidelity aggregated` or w
 - **The same daily row shape as aggregation.** Resource usage, commitment-covered usage, unused commitment and hourly recurring fees roll up to one row per UTC day per distinct combination of resource, account, region, product, usage type, operation, rate, pricing unit, product attributes, line item type, pricing term, discount rate and tag set. A mid-day tag, rate or commitment change stays separate rows within that day, each clamped to its own hours. Days never cross; a row's `line_item_usage_start_date`/`_end_date` cover only the hours billed that day.
 - **Split cost allocation rows roll up too.** With `output.split_cost_allocation` on, the zero-cost `AmazonEKS`/`AmazonECS` rows are rolled to the same UTC day as their host's rows. Their additive usage and cost columns are summed exactly and `split_line_item_split_usage_ratio` is recomputed for the day (the day's split usage over the host dimension's capacity for the hours that had rows), so a day of split rows still reconciles against the host day's amortized cost.
 - **Non-hourly rows pass through.** `Fee`, `SavingsPlanUpfrontFee`, `RIFee`, credits, refunds, tax, support and monthly Marketplace fees are already one-off or longer rows and are not merged. Discount line items are generated for the rolled-up charges, so they share their charge's interval.
-- **Totals reconcile with hourly.** For each line-item type, account, product, usage type, resource and UTC day, the summed costs and quantities equal the hourly run's to float tolerance, and a column is null exactly when every hourly row in the group was null. Order, and with it duplicate-identity occurrence numbering, remain deterministic.
+- **Totals reconcile with hourly.** For each line-item type, account, product, usage type, resource and UTC day, the summed costs and quantities equal the hourly run's to float tolerance, and a nullable column is null exactly when every hourly row in the group was null. Order, and with it duplicate-identity occurrence numbering, remain deterministic.
 - **Restated bills compose.** A restated-bill execution filters daily rows by their daily `line_item_usage_end_date`, and the final execution is row-for-row the same as a daily run without restatement.
 - **`manifest.json`** gains `output.cur.granularity: "daily"` only when the run used daily granularity; the default hourly run's manifest is unchanged.
 
@@ -170,15 +177,23 @@ Off by default (`--fidelity full`). Turn it on with `--fidelity aggregated` or w
 
 ### Schema
 
-The schema is **pinned as committed data** in `schemas/cur2_columns.json` and built by `curgen.schemas.cur2_schema()` — it is never hand-derived in code, so that file is the source of truth, not this document. Every column is written to the file, in pinned order; columns CURGen doesn't populate are still present, typed, and `null` (CUR 2.0 consumers expect the full data dictionary, not a subset).
+The schema is **pinned as committed data** in `schemas/cur2_columns.json` and built by `curgen.schemas.cur2_schema()` — it is never hand-derived in code, so that file is the source of truth, not this document. Every column is written to the file, in pinned order, which is alphabetical by column name (plain ASCII sort). Columns CURGen doesn't populate are still present and typed (CUR 2.0 consumers expect the full data dictionary, not a subset).
 
-Which columns CURGen populates, and how many, is generated from that pinned file into the [schema reference](reference/schema.md): it lists every column with its type, its scope and its description, so a scope change shows up there rather than in a hand-maintained table here. In outline: cost, rate, usage, resource, pricing, commitment, discount and tag columns are populated; capacity reservations, cost categories, the bundled discount and the `product_fee_*` family are not, and stay typed nulls. The six `product_from_*` / `product_to_*` columns are in scope but carry values only on scenario-declared [inter-AZ transfer](scenarios.md#inter-az-data-transfer) rows. The eleven `split_line_item_*` columns are in scope but carry values only on the opt-in split cost rows, so a default run leaves them null (see [Split cost allocation](#split-cost-allocation-opt-in)).
+**Column conventions.** These follow `schemas/cur2_columns.json`:
+
+- Columns are ordered alphabetically by name.
+- Timestamps are Parquet `INT64` microsecond timestamps without a timezone annotation, holding the UTC wall-clock value.
+- Columns marked `nullable: false` are never null: an inapplicable number is `0.0` and the five non-nullable reservation string columns are `""` when blank. The generated [schema reference](reference/schema.md) shows each column's nullability.
+- Every other string column writes a blank as null, never `""`.
+- Every map column (`cost_category`, `product`, `resource_tags`, `tags`, `discount`) is never null: a row with nothing to say carries an empty map.
+
+Which columns CURGen populates, and how many, is generated from that pinned file into the [schema reference](reference/schema.md): it lists every column with its type, nullability, scope and description, so a scope change shows up there rather than in a hand-maintained table here. In outline: cost, rate, usage, resource, pricing, commitment, discount and tag columns are populated; capacity reservations, the bundled discount, the `product_fee_*` family, `product_instancesku` and `product_pricing_unit` are not populated and stay typed nulls; `cost_category` is out of scope and carries an empty map. The six `product_from_*` / `product_to_*` columns are in scope but carry values only on scenario-declared [inter-AZ transfer](scenarios.md#inter-az-data-transfer) rows. The eleven `split_line_item_*` columns are in scope but carry values only on the opt-in split cost rows, so a default run leaves them null (see [Split cost allocation](#split-cost-allocation-opt-in)).
 
 ### EC2 Spot usage
 
-Spot instances use `line_item_usage_type` `SpotUsage:<instance-type>` (with the usual region prefix outside us-east-1) and `line_item_line_item_type` `Usage`. The operation carries AWS's documented `:SVnnn` suffix after the platform code, for example `RunInstances:0010:SV006`; the number is approximate, derived from the Availability Zone letter (`a` = 1). `line_item_unblended_cost` and `line_item_unblended_rate` are at the Spot rate; `pricing_public_on_demand_cost` and `pricing_public_on_demand_rate` stay at the on-demand rate for the same type, OS and tenancy. The description follows AWS's Spot wording (`$0.034 per Spot Linux m5.large Instance Hour`). A daily Spot price change closes one interval at each UTC midnight and opens the next, so CUR rows carry one rate per day and a daily rollup splits on that rate.
+Spot instances use `line_item_usage_type` `SpotUsage:<instance-type>` (with the usual region prefix outside us-east-1) and `line_item_line_item_type` `Usage`. The operation carries AWS's documented `:SVnnn` suffix after the platform code, for example `RunInstances:0010:SV006`; the number is approximate, derived from the Availability Zone letter (`a` = 1). `line_item_unblended_cost` is at the Spot rate, and `line_item_unblended_rate`, `line_item_blended_rate` and `line_item_net_unblended_rate` are null; `pricing_public_on_demand_cost` and `pricing_public_on_demand_rate` stay at the on-demand rate for the same type, OS and tenancy. The description follows AWS's Spot wording (`$0.034 per Spot Linux m5.large Instance Hour`). A daily Spot price change closes one interval at each UTC midnight and opens the next, so CUR rows carry one rate per day and a daily rollup splits on that rate.
 
-`pricing_term` remains `On-Demand`, `pricing_purchase_option` remains null and no product market option is added. AWS's published CUR queries identify Spot from `line_item_usage_type` (`%SpotUsage%` or `%Spot%`), `line_item_product_code = 'AmazonEC2'` and `line_item_line_item_type = 'Usage'`, and compute savings from `pricing_public_on_demand_cost`; none reads `pricing_term`, `pricing_purchase_option` or a product market option for Spot. AWS's documentation does not confirm a Spot value for those fields (see [Limitations](limitations.md#cost-model)). Spot rows are never covered by a Reserved Instance or Savings Plan.
+`pricing_term` is `Spot` and `pricing_purchase_option` is null. The `product` map carries `marketoption` = `Spot` and `equivalentondemandsku`, the `product_sku` an On-Demand row of the same type, region and platform has. Rate × quantity therefore does not apply to a Spot row: divide `line_item_unblended_cost` by `line_item_usage_amount` for the hourly price. AWS's published CUR queries find Spot by `line_item_usage_type` (`%SpotUsage%`) and compute savings from `pricing_public_on_demand_cost`, which both still work. Spot rows are never covered by a Reserved Instance or Savings Plan.
 
 ### Monthly volume tiers
 
@@ -209,15 +224,44 @@ The rates and boundaries are in the [pricing reference](reference/pricing.md). S
 | Line item type | What the row carries |
 |---|---|
 | `Usage` | Usage billed at the public On-Demand rate — everything the commitments did not cover |
-| `DiscountedUsage` | Instance usage covered by a Reserved Instance, with `reservation_effective_cost` (the amortized cost), the reservation's ARN/term/payment option and its unused-quantity fields |
-| `SavingsPlanCoveredUsage` | Usage covered by a Savings Plan; the row carries the public On-Demand cost before the Plan discount, plus the `savings_plan_*` identity, term and rate fields |
-| `SavingsPlanNegation` | The offsetting negative row for a `SavingsPlanCoveredUsage` row, equal and opposite |
-| `RIFee` | The reservation's recurring fee for the billing period (and the amortized-upfront fee), including the portion no instance used. Carries the covered product's operation, `line_item_unblended_rate` = cost / `line_item_usage_amount` (zero on an all-upfront reservation), its normalization factor and normalized usage amount, and an AWS-style description such as `USD 0.026 hourly fee per Linux/UNIX (Amazon VPC), c5.large instance` |
-| `Fee` | A one-time upfront reservation payment, rate `0` and description `Upfront fee for Reserved Instance <instance-type>` |
+| `DiscountedUsage` | Instance usage covered by a Reserved Instance, with `reservation_effective_cost` (the amortized cost), the reservation's ARN/term/payment option and its unused-quantity fields. `reservation_start_time`, `reservation_end_time` and `reservation_modification_status` are blank. Description `<service description>, <instance type> reserved instance applied` |
+| `SavingsPlanCoveredUsage` | Usage covered by a Savings Plan, one row per resource; the row carries the public On-Demand cost before the Plan discount, plus the `savings_plan_*` identity, term and rate fields |
+| `SavingsPlanNegation` | The offset to the covered usage, [aggregated](#savings-plan-negation) rather than one row per resource |
+| `RIFee` | The reservation's recurring fee for the billing period (and the amortized-upfront fee), including the portion no instance used. Carries the covered product's operation, `line_item_unblended_rate` = cost / `line_item_usage_amount` (zero on an all-upfront reservation), its normalization factor and normalized usage amount, `reservation_modification_status` `Original`, an interval ending 23:59:59 on the last day of the billing period (or one second before the reservation ends or the run stops), and an AWS-style description such as `USD 0.026 hourly fee per Linux/UNIX (Amazon VPC), c5.large instance` |
+| `Fee` | A one-time [upfront reservation payment](#upfront-reservation-fee), description `Upfront fee for Reserved Instance <instance-type>` |
 | `SavingsPlanRecurringFee` | The Savings Plan's recurring charge for the hour: quantity `1` `Hrs` and `line_item_unblended_rate` = the hourly recurring fee, so rate × quantity = cost (rate 0 on an All Upfront plan). Usage type `ComputeSP:<term><payment-option>` for a Compute plan (no region prefix), or `<region-prefix>-EC2SP:<family>.<term><payment-option>` for an EC2 Instance plan; description such as `1 year Partial Upfront Compute Savings Plan` |
 | `SavingsPlanUpfrontFee` | A one-time upfront Savings Plan payment: quantity `1` `Quantity`, rate = cost, the same usage-type form, and description such as `USD $43.80 one-time fee for 1 year Partial Upfront Compute Savings Plan` (two decimals, no thousands separator) |
 
-**Savings Plan fee shape is CURGen's reading.** AWS's [Savings Plans page](https://docs.aws.amazon.com/cur/latest/userguide/cur-sp.html) shows the usage-type and description spelling (`ComputeSP:1yrPartialUpfront`, `USE2-EC2SP:t3.1yrPartialUpfront`, `1 year Partial Upfront Compute Savings Plan`) but not the usage amount or rate. CURGen writes quantity `1` and the hourly recurring fee as rate and cost on `SavingsPlanRecurringFee`, and rate = cost on `SavingsPlanUpfrontFee`, following AWS's definition that unblended cost is rate × quantity.
+**Savings Plan fee shape.** `SavingsPlanRecurringFee` has quantity `1`, unit `Hrs`, and the hourly recurring fee as both rate and cost. The one-time `SavingsPlanUpfrontFee` row is CURGen's reading: AWS's [Savings Plans page](https://docs.aws.amazon.com/cur/latest/userguide/cur-sp.html) shows its usage-type and description spelling but not its quantity, unit or rate, and ends its example description with the plan ID, which CURGen leaves out. CURGen writes quantity `1`, unit `Quantity` and rate = cost there. A rate of `0` on an All Upfront plan's recurring row is likewise CURGen's reading.
+
+#### Upfront reservation fee
+
+The `Fee` row for an upfront reservation payment is a purchase, not an hour of usage:
+
+- `bill_bill_type` is `Purchase`, with its own `bill_invoice_id`; the matching FOCUS purchase row carries the same `InvoiceId`.
+- The interval is the whole term, from the purchase to the start plus the term. It belongs to the billing period of the purchase.
+- `line_item_usage_amount` is the number of reservations, `reservation_units_per_reservation` the hours in the term (8760 for one year) and `reservation_total_reserved_units` the product of the two.
+- `line_item_unblended_rate`, `line_item_blended_rate`, `line_item_net_unblended_rate`, `pricing_term`, `pricing_unit`, `pricing_rate_code`, `pricing_rate_id`, `pricing_public_on_demand_rate`, `product_servicecode`, `product_usagetype` and `product_product_family` are blank.
+- A declared [`discount`](#discounts)'s line item for the fee has the same interval, bill type, invoice and blank columns.
+
+#### Savings Plan negation
+
+`SavingsPlanCoveredUsage` is one row per resource. `SavingsPlanNegation` is one row per hour (per day in a daily rollup) for each combination of usage account, plan ARN, `product_sku` (product code, usage type and operation), Availability Zone, On-Demand rate and discount rate.
+
+- `line_item_resource_id`, `resource_tags`, `tags` and `pricing_rate_code` are blank.
+- `line_item_unblended_rate` is the negated On-Demand rate and `line_item_usage_amount` the summed covered quantity. `pricing_public_on_demand_rate` is the On-Demand rate, while `pricing_public_on_demand_cost`, `savings_plan_savings_plan_rate` and `savings_plan_savings_plan_effective_cost` are `0`.
+- The description is `SavingsPlanNegation used by AccountId : <account id> and UsageSku : <product_sku>`.
+
+#### Commitment identifiers, times and product columns
+
+- `reservation_start_time`, `reservation_end_time`, `savings_plan_start_time` and `savings_plan_end_time` are text with milliseconds, for example `2025-01-15T09:30:00.000Z`. The end time is the start plus the term minus one second, including for a commitment that stops applying earlier.
+- A reservation ARN is `arn:aws:rds:<region>:<account>:ri:<id>` for RDS and `arn:aws:<service>:<region>:<account>:reserved-instances/<id>` otherwise, where OpenSearch's service segment is `es`. FOCUS and ground truth carry the same ARN.
+- `reservation_subscription_id` is filled on reservation rows and blank on every Savings Plan row type and on `Tax`.
+- On `SavingsPlanCoveredUsage` and `SavingsPlanNegation`, `pricing_purchase_option`, `pricing_offering_class` and `pricing_lease_contract_length` are blank; the `savings_plan_*` columns carry the plan's option and term.
+- `savings_plan_region` is `Any` for a Compute Savings Plan and the region code for an EC2 Instance Savings Plan, on every Savings Plan row type.
+- `SavingsPlanRecurringFee` has `pricing_offering_class` `standard`, a blank operation and region code, `product_location` `Any`, `product_location_type` `AWS Region`, `region` `global` in the `product` map and `product_product_family` `ComputeSavingsPlans`.
+
+**Pricing term.** `pricing_term` is `OnDemand` on `Usage`, `SavingsPlanCoveredUsage` and `SavingsPlanNegation` rows, `Reserved` on `DiscountedUsage`, `RIFee` and Savings Plan fee rows, blank on the upfront reservation `Fee`, and `Spot` on EC2 Spot usage. There is no Savings Plan term: find those rows by `line_item_line_item_type` or `savings_plan_savings_plan_a_r_n`.
 
 **Precedence.** Within each UTC hour, usage is matched to at most one commitment, in this order: zonal Reserved Instance → regional size-flexible Reserved Instance → EC2 Instance Savings Plan → Compute Savings Plan → public On-Demand. Each tier sees only what the earlier tiers left uncovered, so a row is never split between two commitments.
 
@@ -225,11 +269,11 @@ The rates and boundaries are in the [pricing reference](reference/pricing.md). S
 
 **Conservation.** Three identities hold in every run:
 
-- A covered Savings Plan usage row plus its `SavingsPlanNegation` row sums to zero.
+- For each hour, usage account, `product_sku` and operation, the `SavingsPlanNegation` total is exactly minus the `SavingsPlanCoveredUsage` total.
 - The hour's used commitment plus its unused remainder equals the plan's hourly commitment; used commitment is `savings_plan_used_commitment`, and the unused remainder is the hourly commitment minus it.
 - Across a billing period, the sum of `DiscountedUsage.reservation_effective_cost` plus `RIFee`'s unused recurring and unused amortized-upfront amounts equals that period's `RIFee` recurring plus amortized-upfront fee.
 
-**Normalization.** Uncovered `Usage` rows for EC2 `BoxUsage` instance hours and RDS instance hours (`pricing_unit` `Hrs`) carry `line_item_normalization_factor` and `line_item_normalized_usage_amount` = factor × `line_item_usage_amount`; RDS Multi-AZ rows double the factor. Spot rows and non-instance rows leave both null, and a type with no published factor leaves both null. Commitment-covered `DiscountedUsage` rows keep the normalization the allocator assigned, and `RIFee` rows carry the factor and normalized amount for their reservation's instance type.
+**Normalization.** Uncovered `Usage` rows for EC2 `BoxUsage` instance hours and RDS instance hours (`pricing_unit` `Hrs`) carry `line_item_normalization_factor` and `line_item_normalized_usage_amount` = factor × `line_item_usage_amount`; RDS Multi-AZ rows double the factor. Spot rows, non-instance rows and a type with no published factor carry `0.0` for both (they are non-nullable). Commitment-covered `DiscountedUsage` rows keep the normalization the allocator assigned, and `RIFee` rows carry the factor and normalized amount for their reservation's instance type.
 
 **No commitments.** A run with an empty commitment ledger keeps every row `Usage` and is byte-identical to a run produced before commitment simulation existed.
 
@@ -246,7 +290,7 @@ Two host shapes are split, both from the same interval ledger as the rest of CUR
 
 Each split row is `line_item_line_item_type = Usage` under product code `AmazonEKS` or `AmazonECS`, with a region-prefixed usage type (`EKS-EC2-vCPU-Hours`, `EKS-EC2-GB-Hours`, `ECS-EC2-vCPU-Hours`, `ECS-EC2-GB-Hours`), the pod or task ARN as `line_item_resource_id`, and `line_item_usage_amount` = the split usage. Account, region, Availability Zone, billing period and payer account are copied from the parent host row; the operation is `EKSPod-EC2` for an EKS pod and `ECSTask-EC2` for an ECS task rather than the host's operation. `line_item_line_item_description` reads `$0.00 per EKS split vCPU-hour` (and so on) because the row costs nothing. `resource_tags` / `tags` carry the parent's customer tags merged with the workload's own labels (`aws:eks:namespace`, `aws:eks:workload-name`, `aws:ecs:serviceName`, ...), customer tags with the usual key prefixes. In `resource_tags` the AWS-generated labels are keyed the CUR 2.0 way, in snake case under `aws_` (`aws_eks_namespace`, `aws_ecs_service_name`); in `tags` they keep the `resourceTags/aws:...` form.
 
-The eleven `split_line_item_*` columns report the allocation of the host's own cost: `parent_resource_id`, the reserved and actual usage of the dimension, `split_usage`, `split_usage_ratio`, and the `split_cost` / `unused_cost` pairs on three bases. For a host hour that has rows, `Σ(split_cost + unused_cost)` across them equals that hour's **amortized (effective) cost**, summed over the host's own rows: `line_item_unblended_cost` on `Usage` rows, `reservation_effective_cost` on `DiscountedUsage` rows and `savings_plan_savings_plan_effective_cost` on `SavingsPlanCoveredUsage` rows (a `SavingsPlanNegation` row contributes zero). The `net_` pair is the same sum on the net variants (`reservation_net_effective_cost`, `savings_plan_net_savings_plan_effective_cost`), falling back to the gross figure where a row carries no net value, and so it is net of a declared [`discount`](#discounts) as well; the `public_on_demand_` pair sums `pricing_public_on_demand_cost`. So a host hour covered by a Reserved Instance or Savings Plan is split at what the coverage actually cost, not at its list price, and its `net_` pair is what the account actually pays for it.
+The eleven `split_line_item_*` columns report the allocation of the host's own cost: `parent_resource_id`, the reserved and actual usage of the dimension, `split_usage`, `split_usage_ratio`, and the `split_cost` / `unused_cost` pairs on three bases. For a host hour that has rows, `Σ(split_cost + unused_cost)` across them equals that hour's **amortized (effective) cost**, summed over the host's own rows: `line_item_unblended_cost` on `Usage` rows, `reservation_effective_cost` on `DiscountedUsage` rows and `savings_plan_savings_plan_effective_cost` on `SavingsPlanCoveredUsage` rows (a `SavingsPlanNegation` row contributes zero). The `net_` pair (`split_line_item_net_split_cost`, `split_line_item_net_unused_cost`) is the same sum on the net variants (`reservation_net_effective_cost`, `savings_plan_net_savings_plan_effective_cost`), falling back to the gross figure where a row carries no net value, and so it is net of a declared [`discount`](#discounts) as well; without a declared discount both `net_` split columns are null on every row, like every other `*_net_*` column. The `public_on_demand_` pair sums `pricing_public_on_demand_cost`. So a host hour covered by a Reserved Instance or Savings Plan is split at what the coverage actually cost, not at its list price, and its `net_` pair is what the account actually pays for it.
 
 What is deliberately not modelled:
 
@@ -274,7 +318,7 @@ The other settings are scenario-only (no CLI flags):
 
 **Schedule.** Snapshot times are derived purely from the simulated calendar, never the wall clock. For each billing period, the schedule starts at `max(period_start, sim_start)`, so no snapshot is written before simulation start. Intra-period snapshots are taken at `clamped_start + k × snapshot_interval_hours`, where `clamped_start = max(period_start, sim_start)`, for `k = 1, 2, ...` while strictly before the period's end; the first snapshot is therefore strictly after the schedule start, and the start instant itself is not emitted. Then a close snapshot is taken at the period's end, then a final snapshot at `period_end + post_close_days`. `period_end` is the end of the calendar month, or simulation end for the last partial period; the close and final snapshots are unchanged. The times are sorted and deduplicated, so a collision (such as `post_close_days: 0` with a snapshot at the close) yields one final snapshot.
 
-**Visibility.** A usage row appears in a non-final snapshot at time `T` when `line_item_usage_end_date + lag(product_code) <= T`, where `lag(product_code)` is the matching `service_lag_hours` entry or `late_arrival_lag_hours`. Daily rows under `--fidelity aggregated` or `--cur-granularity daily` follow the same rule using their daily end. Period-tail rows — `Credit`, `Refund`, `Tax`, and the AWS Support plan-fee row with its discount row — appear only from the close snapshot onward. Non-final snapshots carry `bill_invoice_id = null`; the final snapshot sets invoice IDs exactly as default output does. The final snapshot is exactly the normal output, row-for-row (the same `identity_line_item_id` values).
+**Visibility.** A usage row appears in a non-final snapshot at time `T` when `line_item_usage_end_date + lag(product_code) <= T`, where `lag(product_code)` is the matching `service_lag_hours` entry or `late_arrival_lag_hours`. Daily rows under `--fidelity aggregated` or `--cur-granularity daily` follow the same rule using their daily end. `Purchase` rows — the upfront reservation `Fee`, a monthly Marketplace `Fee` and their discount rows — span more than the charge's hour, so they appear once `line_item_usage_start_date + 1 hour + lag(product_code) <= T`. Period-tail rows — `Credit`, `Refund`, `Tax`, and the AWS Support plan-fee row with its discount row — appear only from the close snapshot onward. Non-final snapshots carry `bill_invoice_id = null`; the final snapshot sets invoice IDs exactly as default output does. The final snapshot is exactly the normal output, row-for-row (the same `identity_line_item_id` values).
 
 **Layout.** When enabled, each snapshot's data and manifest live in their own execution folder, and the top-level manifest is a latest pointer:
 
@@ -284,14 +328,15 @@ cur2/metadata/BILLING_PERIOD=YYYY-MM/<YYYYMMDDTHHMMSSZ>-<execution_id>/curgen-cu
 cur2/metadata/BILLING_PERIOD=YYYY-MM/curgen-cur2-Manifest.json   # latest pointer
 ```
 
-The execution folder name is the snapshot time in UTC (`YYYYMMDDTHHMMSSZ`) and an `execution_id`, a deterministic short hash of the scenario seed, the billing period and the snapshot index. Each execution manifest carries the default manifest keys plus:
+The execution folder name is the snapshot time in UTC (`YYYYMMDDTHHMMSSZ`) and an `execution_id`, a deterministic short hash of the scenario seed, the billing period and the snapshot index. Each execution manifest carries the default manifest keys — with `dataFiles` full URIs that include the execution folder — plus:
 
 | Field | Meaning |
 |---|---|
-| `executionId` | The snapshot's deterministic execution ID |
 | `snapshotTime` | The snapshot time, ISO 8601 UTC |
 | `final` | Whether this is the final snapshot |
 | `invoiced` | Whether the snapshot carries invoice IDs (`false` on non-final snapshots, `true` on the final one) |
+
+Its `executionId` is a UUID derived deterministically from the scenario seed, billing period and snapshot index.
 
 The final version also lives in its own execution folder. The top-level `cur2/metadata/BILLING_PERIOD=YYYY-MM/curgen-cur2-Manifest.json` is a latest pointer whose `dataFiles` point at the final execution's files and which mirrors the final snapshot manifest, including its `executionId`. There is no bare data file at the default path when enabled. Each snapshot's data is written before its manifest, and the latest pointer is written last.
 
@@ -307,14 +352,19 @@ A scenario's `marketplace_subscriptions` (see [Scenarios](scenarios.md#marketpla
 |---|---|
 | `bill_billing_entity` | `AWS Marketplace` (every other row is `AWS`) |
 | `line_item_legal_entity` | The seller of record, for example `Acme Monitoring, Inc.` |
-| `line_item_product_code`, `product_servicecode` | The listing's product code: the scenario's `product_code`, or a stable 25-character code derived from the seller and product name |
-| `product` map | Carries `product_name` (the listing's title) and `region`; AWS usage rows carry `product_name` as the AWS service's name |
+| `line_item_product_code` | The listing's product code: the scenario's `product_code`, or a stable 25-character code derived from the seller and product name |
+| `product_servicecode` | The same product code on hourly usage rows; null on a monthly fee |
+| `product` map | Hourly usage carries `product_name` (the listing's title) and `region`; a monthly fee carries only `product_name` |
+| `bill_bill_type` | `Anniversary` for hourly usage; `Purchase` for a monthly fee |
 | `line_item_line_item_type` | `Usage` for an hourly subscription (one row per active hour); `Fee` for a monthly subscription (one row when it starts, then one at 00:00 UTC on the first of every later month it is active) |
 | `line_item_usage_type` | `MP:SoftwareUsage-Hrs` (hourly) or `MP:MonthlySubscription` (monthly) unless the scenario overrides it. These spellings are CURGen's; real listings name their own dimensions |
-| `pricing_unit` | `Hrs` or `Mo` |
+| `line_item_usage_amount` | `1` for hourly usage; `0` for a monthly fee |
+| `pricing_unit` | `Hrs` for hourly usage; `Months` for a monthly fee |
+| `pricing_term` | `OnDemand` |
 | `line_item_resource_id` | Null |
+| `bill_invoice_id` | One invoice per seller for hourly Marketplace usage, and a separate `Purchase` invoice per seller for monthly fees |
 
-A monthly `Fee` row spans the hour it is charged in and belongs to that hour's billing period. No Reserved Instance or Savings Plan ever covers a Marketplace row, even when a plan has unused commitment in that hour: the rows are never offered to the allocator, so they stay `Usage` or `Fee` at their full price, with `pricing_public_on_demand_cost` equal to `line_item_unblended_cost` and every `reservation_*` and `savings_plan_*` column null. Under `--fidelity aggregated`, hourly Marketplace usage rolls up to daily rows like any other `Usage`; `Fee` rows are never merged.
+A monthly `Fee` row's interval runs from the charge's start to the start of the next calendar month and belongs to its start month's billing period. It bills the fee in `line_item_unblended_cost` and `line_item_blended_cost`, leaves `line_item_unblended_rate`, `line_item_blended_rate`, `line_item_net_unblended_rate`, `pricing_public_on_demand_rate` and `pricing_rate_code` null, and sets `pricing_public_on_demand_cost` to `0`. Its flat region (`product_region_code`), location (`product_location`, `product_location_type`), service code (`product_servicecode`), usage type (`product_usagetype`) and family (`product_product_family`, `product_instance_family`) product columns are null, while the `product` map keeps `product_name`. Hourly Marketplace usage rows keep their hourly interval, rate columns, `product_servicecode`, region/location and `product` map as before; only their invoice ID changes. No Reserved Instance or Savings Plan ever covers a Marketplace row, even when a plan has unused commitment: the rows are never offered to the allocator, so they stay `Usage` or `Fee` at their full price, with every `reservation_*` and `savings_plan_*` column null. Under `--fidelity aggregated`, hourly Marketplace usage rolls up to daily rows like any other `Usage`; `Fee` rows are never merged.
 
 Pinned `type` strings map to pyarrow types as follows (see `src/curgen/schemas.py` module docstring):
 
@@ -322,7 +372,9 @@ Pinned `type` strings map to pyarrow types as follows (see `src/curgen/schemas.p
 |---|---|
 | `string` / `String` | `pa.string()` |
 | `double` | `pa.float64()` |
-| `timestamp` / `Date/Time` | `pa.timestamp("us", tz="UTC")` |
+| `timestamp` | `pa.timestamp("us")` (no timezone; UTC wall-clock) |
+| `Date/Time` | `pa.timestamp("us", tz="UTC")` |
+| `timestamp_milliseconds` | `pa.timestamp("ms", tz="UTC")` |
 | `Decimal` | `pa.decimal128(20, 10)` |
 | `JSON` | `pa.string()` |
 | `mapmap<string, string>` | `pa.map_(pa.string(), pa.string())` |
@@ -332,27 +384,31 @@ Pinned `type` strings map to pyarrow types as follows (see `src/curgen/schemas.p
 
 **Tag map keys.** CUR 2.0 prefixes tag keys by source. `resource_tags` uses `user_` and [normalizes the name](https://docs.aws.amazon.com/cur/latest/userguide/dataexports-migrate.html): an underscore before each uppercase letter, lowercase, any other character an underscore, and no repeated, leading or trailing underscores. So `Environment` is `user_environment`, `CostCenter` and `cost-center` are both `user_cost_center`, and `app.kubernetes.io/name` is `user_app_kubernetes_io_name`. If two keys on a row normalize to the same name, only one value is kept, as in AWS; CURGen keeps the first key in sorted order. The combined `tags` column is not normalized: it keeps `resourceTags/Environment`. Underscore-prefixed simulator tags are filtered out of both. `cost_category` is out of scope, so `resource_tags` and `tags` are the only tag-shaped columns.
 
-**Derived identifiers and product attributes.** `product_sku`, `product_instanceSKU`, `pricing_rate_code` and `pricing_rate_id` are stable hashes of the fields AWS documents (a SKU is `ProductCode + UsageType + Operation`), not AWS's own identifiers. The other `product_*` columns follow AWS's price list for the row's product and usage. `product_location` is the price list's display name, for example `US East (N. Virginia)`, and is blank on data transfer rows, where `product_location_type` is blank too; elsewhere `product_location_type` is `AWS Region`. `product_servicecode` is `AWSDataTransfer` on data transfer rows and the product code otherwise; `product_product_family` is the price list's product family, for example `Compute Instance`, `Database Instance`, `Cache Instance`, `Serverless`, `Storage` or `Data Transfer`; and `product_instance_family` is the family's wording, for example `General purpose`, on rows with an instance type. The `product` map holds the price list's legacy attributes for the row as sorted snake_case keys, with empty values omitted and no key repeating a top-level `product_*` column: for example `region`, `product_name`, `operating_system`, `instance_type_family`, `volume_type`, `storage_class`, `transfer_type`, `group`, `vcpu` and `memory`. `region` and `product_name` are present on every AWS usage row, where `product_name` is the AWS service's name; Marketplace rows carry the listing's title instead (see [AWS Marketplace line items](#aws-marketplace-line-items)).
+**Derived identifiers and product attributes.** `product_sku` is a stable 16-character identifier of the fields AWS documents (a SKU is `ProductCode + UsageType + Operation`), not AWS's own identifier. `pricing_rate_code` has the form `<product_sku>.<offer term code>.<rate code>`: 16, 10 and 10 characters of `[A-Z0-9]`, starting with the row's `product_sku`. The offer term code is `JRTCKXETXF` for `OnDemand` and a stable 10-character code derived from the term otherwise. The rate code is a stable hash of the rate inputs. `pricing_rate_id` is a stable 12-digit number with no leading zero derived from the same inputs as the rate code. `product_instancesku` and `product_pricing_unit` are null on every row (the unit is in `pricing_unit`), and are out of scope. The other `product_*` columns follow AWS's price list for the row's product and usage. `product_location` is the price list's display name, for example `US East (N. Virginia)`, and is null on data transfer rows, where `product_location_type` is null too; elsewhere `product_location_type` is `AWS Region`. `product_servicecode` is `AWSDataTransfer` on data transfer rows and the product code otherwise; `product_product_family` is the price list's product family, for example `Compute Instance`, `Database Instance`, `Cache Instance`, `Serverless`, `Storage` or `Data Transfer`; and `product_instance_family` is the family's wording, for example `General purpose`, on rows with an instance type. The `product` map holds the price list's legacy attributes for the row as sorted snake_case keys, with empty values omitted and no key repeating a top-level `product_*` column: for example `region`, `product_name`, `operating_system`, `instance_type_family`, `volume_type`, `storage_class`, `transfer_type`, `group`, `vcpu` and `memory`. `region` and `product_name` are present on every AWS usage row, where `product_name` is the AWS service's name; Marketplace rows carry the listing's title instead (see [AWS Marketplace line items](#aws-marketplace-line-items)).
 
 **Resource IDs.** An S3 bucket's resource ID is its bucket name in CUR 2.0, FOCUS, ground truth and tag truth, not an ARN, so all outputs still join.
 
-`line_item_availability_zone` is populated only for zonal products (EC2 including NAT Gateway, EBS, RDS, ElastiCache, OpenSearch and Redshift) and is a real zone of the row's region, derived from the resource ID, so fixed by the seed and spread across the region's zones, or pinned per resource group by the scenario; regional and global products leave it null. Scenario-declared [inter-AZ transfer](scenarios.md#inter-az-data-transfer) rows are `AmazonEC2` `DataTransfer-Regional-Bytes` usage, and `line_item_availability_zone` carries the source zone on the sender row and the destination zone on its receiver row. Scenario-declared [inter-region transfer](scenarios.md#inter-region-data-transfer) rows are `AmazonEC2` too: `USE1-USE2-AWS-Out-Bytes` in the sending region and a free `USE2-USE1-AWS-In-Bytes` in the receiving one, each in its own resource's zone, with an empty `line_item_operation`. Transfer rows are the only ones that populate the six `product_from_location`, `product_from_location_type`, `product_from_region_code`, `product_to_location`, `product_to_location_type` and `product_to_region_code` columns. An inter-AZ row names the two zones, source first. An inter-region row names the two regions by their AWS price list names (`US East (N. Virginia)`, type `AWS Region`), and like the price list puts the billed region in `product_from_*` on both rows; its `product` map adds `transfer_type` (`InterRegion Outbound` or `InterRegion Inbound`). FOCUS carries the same values in `SkuPriceDetails` as `x_TransferType`, `x_FromRegionCode` and `x_ToRegionCode`. The instance fields (`product_instance_type`, `product_instance_family`, `product_instanceSKU`) are likewise populated only where the product has an instance type.
+`line_item_availability_zone` is populated only for zonal products (EC2 including NAT Gateway, EBS, RDS, ElastiCache, OpenSearch and Redshift) and is a real zone of the row's region, derived from the resource ID, so fixed by the seed and spread across the region's zones, or pinned per resource group by the scenario; regional and global products leave it null. Scenario-declared [inter-AZ transfer](scenarios.md#inter-az-data-transfer) rows are `AmazonEC2` `DataTransfer-Regional-Bytes` usage, and `line_item_availability_zone` carries the source zone on the sender row and the destination zone on its receiver row. Scenario-declared [inter-region transfer](scenarios.md#inter-region-data-transfer) rows are `AmazonEC2` too: `USE1-USE2-AWS-Out-Bytes` in the sending region and a free `USE2-USE1-AWS-In-Bytes` in the receiving one, each in its own resource's zone, with an empty `line_item_operation`. Transfer rows are the only ones that populate the six `product_from_location`, `product_from_location_type`, `product_from_region_code`, `product_to_location`, `product_to_location_type` and `product_to_region_code` columns. An inter-AZ row names the two zones, source first. An inter-region row names the two regions by their AWS price list names (`US East (N. Virginia)`, type `AWS Region`), and like the price list puts the billed region in `product_from_*` on both rows; its `product` map adds `transfer_type` (`InterRegion Outbound` or `InterRegion Inbound`). FOCUS carries the same values in `SkuPriceDetails` as `x_TransferType`, `x_FromRegionCode` and `x_ToRegionCode`. The instance fields (`product_instance_type`, `product_instance_family`) are populated only where the product has an instance type.
 
 ### Credit, refund and tax line items
 
 A scenario's `credits`, `refunds` and `tax` (see [Scenarios](scenarios.md#credits)) add three more `line_item_line_item_type` values, written after the billing period's usage, commitment and Marketplace rows:
 
-| Type | `line_item_tax_type` | `bill_bill_type` | Charge period | `line_item_unblended_cost` |
-|---|---|---|---|---|
-| `Credit` | null | `Anniversary` | The billing period clipped to the run | Negative: the credit applied to that account and product code in the period |
-| `Refund` | null | `Refund` | One hour on the refund's date | Negative: the refunded amount |
-| `Tax` | The declared tax type (`VAT`, `USSalesTax`, `GST`, ...) | `Anniversary` | The billing period clipped to the run | Positive: `rate` times the period's net base |
+| Type | `line_item_tax_type` | `bill_bill_type` | Charge period | `line_item_usage_amount` | `line_item_unblended_cost` |
+|---|---|---|---|---|---|
+| `Credit` | null | `Anniversary` | The billing period clipped to the run | `0` | Negative: the credit applied to that account and product code in the period |
+| `Refund` | null | `Refund` | The whole calendar billing period, start to exclusive end | `0` | Negative: the refunded amount |
+| `Tax` | The declared tax type (`VAT`, `USSalesTax`, `GST`, ...) | `Anniversary` | The whole calendar billing period, start to exclusive end | `1` | Positive: `rate` times the period's net base |
 
-Every cost column (`line_item_unblended_cost`, `line_item_blended_cost`, `line_item_net_unblended_cost`) holds the same signed amount, with the matching `*_rate` columns formatted like any other row and `line_item_usage_amount` `1`. `pricing_public_on_demand_cost` is `0`: nothing was consumed at list price. `pricing_term` and `pricing_unit` are null. `line_item_line_item_description` is the credit or refund name, or `<tax_type> on <billing entity> charges` for tax. `line_item_product_code`/`product_servicecode` is the product code the adjustment belongs to, and `bill_billing_entity` matches the entity taxed, so a tax row on Marketplace charges keeps the listing's seller as `line_item_legal_entity`. A refund that declares `resource_id` carries it as `line_item_resource_id`; all other adjustment rows leave it null. Adjustment rows hash their own charge identity and share the period's occurrence state with the usage rows, so duplicate identities are numbered continuously across every row of the period.
+`line_item_unblended_cost` and `line_item_blended_cost` hold the same signed amount, with `line_item_usage_amount` `1` only on tax rows. A credit's `line_item_unblended_rate` and `line_item_blended_rate` are the same negative amount as formatted text; a refund and a tax row leave those rate columns null. Without a declared discount every `*_net_*` column on the row is null; with one, `line_item_net_unblended_cost` holds the same signed amount, a credit's `line_item_net_unblended_rate` matches its rate, and refund and tax rows still leave the net rate null. `pricing_public_on_demand_cost` is `0` on every adjustment row and `pricing_public_on_demand_rate` is null: nothing was consumed at list price. `pricing_rate_code` and `pricing_rate_id` are null on every adjustment row. `pricing_term` is `OnDemand` on credit and refund rows and null on tax rows; `pricing_unit` is null on all three. `pricing_currency` is `USD` on credit and refund rows and null on tax rows.
+
+`line_item_line_item_description` is the credit or refund name, or `Tax for product code <line_item_product_code>` for tax. `line_item_product_code` is the product code the adjustment belongs to, and `bill_billing_entity` matches the entity taxed, so a tax row on Marketplace charges keeps the listing's seller as `line_item_legal_entity`. A credit or refund keeps its product columns as before, with `product_servicecode` equal to the product code; a tax row leaves every flat `product_*` column null, and its `product` map holds only `product_name` (the product's service name, or the listing's title on Marketplace). No adjustment row carries a `line_item_resource_id`: a refund's declared `resource_id` is still validated and still recorded in FOCUS and ground truth, but CUR has no resource on the row. A refund bills under the `Refund` invoice; a tax row on Marketplace charges bills under that seller's Marketplace invoice; credits and AWS tax rows bill under the plain monthly AWS invoice (see [Billing periods](#billing-periods)).
+
+Adjustment rows hash their own charge identity and share the period's occurrence state with the usage rows, so duplicate identities are numbered continuously across every row of the period. Several tax entries on the same `(account, product code, billing entity)` each get their own row, told apart by `line_item_tax_type`; the tax type is part of the charge identity, so their `identity_line_item_id` values stay unique within the interval.
 
 Credits are applied to *credit-eligible* charges only: AWS-entity usage and recurring-fee rows. Upfront fees and every Marketplace row are ineligible, and two credits never use the same charge. Tax is computed per `(account, product code, billing entity)` on the period's charges after credits and refunds; a key whose net base is zero or negative gets no tax row, and several tax entries tax the same base independently.
 
-Both bases are the charge **after** a declared [`discount`](scenarios.md#discount), identically in CUR 2.0, FOCUS and ground truth. In CUR 2.0 that means the period's `EdpDiscount` / `PrivateRateDiscount` line items are part of the base, so a credit or tax row is computed from gross minus discount; the one exception is the discount on an upfront `Fee` / `SavingsPlanUpfrontFee`, which lowers the tax base but never the credit-eligible amount, because a fee was never eligible. Adjustment rows are never discounted themselves: their `discount`, `discount_total_discount` and net columns behave exactly as they do on a run without a discount, and `line_item_net_unblended_cost` equals `line_item_unblended_cost`.
+Both bases are the charge **after** a declared [`discount`](scenarios.md#discount), identically in CUR 2.0, FOCUS and ground truth. In CUR 2.0 that means the period's `EdpDiscount` / `PrivateRateDiscount` line items are part of the base, so a credit or tax row is computed from gross minus discount; the one exception is the discount on an upfront `Fee` / `SavingsPlanUpfrontFee`, which lowers the tax base but never the credit-eligible amount, because a fee was never eligible. Adjustment rows are never discounted themselves: their `discount` map is empty and `discount_total_discount` is null. Without a declared discount every `*_net_*` column on them is null (the general rule); with one, they behave as before and `line_item_net_unblended_cost` equals `line_item_unblended_cost`.
 
 ### AWS Support line items
 
@@ -364,14 +420,15 @@ One `Usage` row is written per billing period, billed to the plan's `billing_acc
 |---|---|
 | `line_item_product_code`, `product_servicecode` | `AWSSupportDeveloper`, `AWSSupportBusiness` or `AWSSupportEnterprise` |
 | `line_item_usage_type` | `Dollar` |
-| `line_item_operation` | `Support` |
+| `line_item_operation`, `product_operation` | Null |
 | `line_item_line_item_description` | `AWS Support (Developer)`, `AWS Support (Business)`, `AWS Support (Enterprise)` or `AWS Enterprise On Ramp` |
 | `line_item_usage_amount` | `1` |
 | `pricing_unit` | `Dollar` |
 | `line_item_unblended_cost`, `line_item_unblended_rate`, `pricing_public_on_demand_cost` | The period's plan fee |
 | `product_product_family` | `Support` |
+| `bill_invoice_id` | The plain monthly AWS invoice |
 
-The row carries no `line_item_resource_id`. The charge period is the simulated part of the calendar month — `max(month start, run start)` to `min(next month, run end)` — while `bill_billing_period_start_date` / `_end_date` stay the full calendar month, as on every other row of the period. No new columns: the pinned schema is unchanged.
+The row carries no `line_item_resource_id`. The charge period spans the whole calendar billing period, start to `23:59:59` on its last day (one second before the period's exclusive end), even when the run covers only part of the month; `bill_billing_period_start_date` / `_end_date` are the full calendar month, as on every other row of the period. No new columns: the pinned schema is unchanged. Without a declared discount its `*_net_*` columns are null, as on every row.
 
 The fee is the greater of the plan's monthly minimum and its marginal tiered percentage of the period's **gross** AWS charges. The schedules are AWS's legacy 2026 list prices; `SUPPORT_SCHEDULES` in `src/curgen/support.py` is their source of truth.
 
@@ -382,9 +439,9 @@ The fee is the greater of the plan's monthly minimum and its marginal tiered per
 | `enterprise_on_ramp` | `AWSSupportEnterprise` | Payer family | $5,500 | 10% of all charges |
 | `enterprise` | `AWSSupportEnterprise` | Payer family | $15,000 | 10% to $150K, 7% to $500K, 5% to $1M, 3% above |
 
-The base is the period's gross charges before the scenario [`discount`](#discounts) and before credits. It always excludes support itself, so the fee cannot compound; excludes Marketplace unless `include_marketplace: true`; and is net of credits only when `include_credits: true`, never below zero. Developer and Business use the billing account's own charges, while Enterprise On-Ramp and Enterprise aggregate every account under the same payer and bill the one charge to the billing account. The fee is a **monthly** figure and is not prorated, even when the charge period covers only part of a month.
+The base is the period's gross charges before the scenario [`discount`](#discounts) and before credits. It always excludes support itself, so the fee cannot compound; excludes Marketplace unless `include_marketplace: true`; and is net of credits only when `include_credits: true`, never below zero. Developer and Business use the billing account's own charges, while Enterprise On-Ramp and Enterprise aggregate every account under the same payer and bill the one charge to the billing account. The fee is a **monthly** figure and is not prorated, even when the run covers only part of the month.
 
-A declared discount nets the support line like any other charge: gross `line_item_unblended_cost` stays the plan fee, every `*_net_*` column is scaled by `1 - rate`, `discount_total_discount` and the `discount` map are filled, and one negative `EdpDiscount` / `PrivateRateDiscount` row follows it. The fee base itself stays gross, so the discount never moves which tier the fee lands in.
+A declared discount nets the support line like any other charge: gross `line_item_unblended_cost` stays the plan fee, every `*_net_*` column is scaled by `1 - rate`, `discount_total_discount` and the `discount` map are filled, and one negative `EdpDiscount` / `PrivateRateDiscount` row follows it with the same charge period. The fee base itself stays gross, so the discount never moves which tier the fee lands in.
 
 Support rows are outside the [credit, refund and tax](#credit-refund-and-tax-line-items) bases: a credit never pays for a support fee and a tax entry never taxes one. Hourly ground-truth checkpoints exclude the charge as well; its `support_charge` record (§2) is the answer key. FOCUS renders the same fee as one `Usage` row per billing period (see [AWS Support charges](#aws-support-charges)); on a FOCUS run with a support plan, `SUM(BilledCost)` and `SUM(ListCost)` include it and equal CUR 2.0's totals.
 
@@ -392,7 +449,7 @@ Support rows are outside the [credit, refund and tax](#credit-refund-and-tax-lin
 
 From `src/curgen/parquet_writer.py` (`DEFAULT_COMPRESSION`, `DEFAULT_ZSTD_LEVEL`, `DEFAULT_ROW_GROUP_SIZE`):
 
-- **Compression:** zstd, level 7 by default (benchmark-chosen; the pyarrow/library default is level 3). The codec is configurable via `output.cur.compression`; zstd-7 remains the default, and codecs that do not support a level are written without one
+- **Compression:** zstd, level 7 by default (benchmark-chosen; the pyarrow/library default is level 3). The codec is configurable via `output.cur.compression` for CUR 2.0 and, separately, `output.focus.compression` for [FOCUS](#1b-focus-v12-v14-v15-opt-in-focus); zstd-7 remains the default for both, and codecs that do not support a level are written without one
 - **Row group size:** 262,144 rows
 - **Dictionary encoding:** every string-typed top-level column by default (not a curated subset) — pyarrow falls back to plain encoding per chunk if a dictionary would exceed the page-size limit, so near-unique columns aren't pessimized
 
@@ -554,9 +611,9 @@ CURGen also renders FOCUS through `FocusObserver` (`src/curgen/observers/focus.p
 
 | Version | Columns | In scope | Present-but-null | Data file | Manifest |
 |---|---|---|---|---|---|
-| 1.2 | 60 | 57 | 3 | `curgen-focus-v1_2.parquet` | `curgen-focus-Manifest-v1_2.json` |
-| 1.4 | 65 | 60 | 5 | `curgen-focus-v1_4.parquet` | `curgen-focus-Manifest-v1_4.json` |
-| 1.5 | 69 | 61 | 8 | `curgen-focus-v1_5.parquet` | `curgen-focus-Manifest-v1_5.json` |
+| 1.2 | 60 | 57 | 3 | `curgen-focus-v1_2.<codec>.parquet` | `curgen-focus-Manifest-v1_2.json` |
+| 1.4 | 65 | 60 | 5 | `curgen-focus-v1_4.<codec>.parquet` | `curgen-focus-Manifest-v1_4.json` |
+| 1.5 | 69 | 61 | 8 | `curgen-focus-v1_5.<codec>.parquet` | `curgen-focus-Manifest-v1_5.json` |
 
 v1.5 is v1.4 plus four `Conditional` columns: `AllocatedServiceName`, which CURGen fills when [split cost allocation](#split-cost-allocation-charges) is on, and `CredentialId`, `PrincipalId` and `RequesterDetails`, which it never populates. There is no official changelog for the 1.5 column list yet, so the delta was established by diffing the published v1.4 and v1.5 column lists. v1.2 is the version AWS exports, so CURGen writes AWS's table for it; the rest of this section describes v1.4 and v1.5, and [FOCUS 1.2: the AWS export table](#focus-12-the-aws-export-table) says where v1.2 differs.
 
@@ -566,7 +623,7 @@ It is **off by default**. Turn it on with `curgen run --focus` or with `output.f
 
 - **CUR is unaffected.** Turning FOCUS on never changes a CUR byte.
 - **Costs agree.** FOCUS renders from the same ledger as CUR 2.0, and each cost basis (`BilledCost`, `EffectiveCost`, `ListCost`) reconciles to the corresponding CUR total over a billing period (see Commitment charges).
-- **Billing periods agree.** `BillingPeriodStart` / `BillingPeriodEnd` / `InvoiceId` are the calendar month and per-month invoice of the CUR row (§Billing periods).
+- **Billing periods agree.** `BillingPeriodStart` / `BillingPeriodEnd` are the calendar month of the CUR row, and `InvoiceId` is the same invoice ID as the matching CUR row's `bill_invoice_id` (§Billing periods).
 
 One difference from CUR remains:
 
@@ -640,7 +697,7 @@ Each CUR 2.0 [Marketplace line item](#aws-marketplace-line-items) has one FOCUS 
 | Hourly | `Usage` | `Usage-Based` | `Hours` | `1` |
 | Monthly | `Purchase` | `Recurring` | `Months` | null |
 
-`ServiceProviderName` is the seller and `ServiceName` the listing's product name, with `ServiceCategory` `Other` and `ServiceSubcategory` `Other (Other)`. `InvoiceIssuerName` stays `Amazon Web Services, Inc.`, because AWS invoices Marketplace purchases. `HostProviderName` is null, since CURGen does not know where a seller runs its product. No commitment applies, so `BilledCost`, `EffectiveCost`, `ListCost` and `ContractedCost` are all the charged amount. A discount reaches a Marketplace row only when the scenario sets `include_marketplace: true`, and then those four metrics are the seller's price net of the rate while `ListCost` stays the listing price. Unlike a commitment purchase, a Marketplace `Purchase` row is not amortized, so its `EffectiveCost` is not zero. A run with subscriptions appends an AWS Marketplace section to the FOCUS README.
+`ServiceProviderName` is the seller and `ServiceName` the listing's product name, with `ServiceCategory` `Other` and `ServiceSubcategory` `Other (Other)`. `InvoiceIssuerName` stays `Amazon Web Services, Inc.`, because AWS invoices Marketplace purchases. `HostProviderName` is null, since CURGen does not know where a seller runs its product. `InvoiceId` is the same seller invoice as the matching CUR row: the Marketplace usage invoice for an hourly `Usage` row, and the seller's `Purchase` invoice for a monthly fee. No commitment applies, so `BilledCost`, `EffectiveCost`, `ListCost` and `ContractedCost` are all the charged amount. A discount reaches a Marketplace row only when the scenario sets `include_marketplace: true`, and then those four metrics are the seller's price net of the rate while `ListCost` stays the listing price. Unlike a commitment purchase, a Marketplace `Purchase` row is not amortized, so its `EffectiveCost` is not zero. A run with subscriptions appends an AWS Marketplace section to the FOCUS README.
 
 ### Credit, refund and tax charges
 
@@ -652,7 +709,7 @@ A run that declares adjustments writes one FOCUS row per credit, refund or tax r
 | `Refund` | `Adjustment` | `One-Time` | One hour on the refund's date |
 | `Tax` | `Tax` | `One-Time` | The billing period clipped to the run |
 
-`BilledCost`, `EffectiveCost`, `ListCost`, `ContractedCost` and `PricingCurrencyEffectiveCost` are all the signed amount; unit prices, quantities and the `Sku*` columns are null. `ChargeClass` stays null: an adjustment is not a correction to a closed period. `ServiceName`/`ServiceCategory`/`ServiceSubcategory` come from the CUR product code, exactly as on a usage row, and a Marketplace adjustment keeps the listing's name, category and seller. Daily granularity passes these rows through unchanged: they are already one row per period or per refund hour. The amounts themselves are the after-discount ones: a credit or tax row is computed from the charge net of a declared [`discount`](scenarios.md#discount), so the same scenario yields smaller adjustments with a discount than without.
+`BilledCost`, `EffectiveCost`, `ListCost`, `ContractedCost` and `PricingCurrencyEffectiveCost` are all the signed amount; unit prices, quantities and the `Sku*` columns are null. `ChargeClass` stays null: an adjustment is not a correction to a closed period. `ChargeDescription` stays `<tax_type> on <billing entity> charges` for tax and the credit or refund name otherwise, and the charge periods above are FOCUS's own (CUR tax and refund rows span the whole calendar month). `InvoiceId` matches the matching CUR row: the plain monthly AWS invoice for credits and AWS tax, the refund invoice for a refund, and the seller's Marketplace invoice for a tax row on Marketplace charges. `ServiceName`/`ServiceCategory`/`ServiceSubcategory` come from the CUR product code, exactly as on a usage row, and a Marketplace adjustment keeps the listing's name, category and seller. Daily granularity passes these rows through unchanged: they are already one row per period or per refund hour. The amounts themselves are the after-discount ones: a credit or tax row is computed from the charge net of a declared [`discount`](scenarios.md#discount), so the same scenario yields smaller adjustments with a discount than without.
 
 ### AWS Support charges
 
@@ -752,9 +809,9 @@ FOCUS is partitioned by calendar month in the same shape as CUR 2.0:
 ```
 focus/
 ├── data/BILLING_PERIOD={YYYY-MM}/
-│   ├── curgen-focus-v1_2.parquet      # only when 1.2 is requested
-│   ├── curgen-focus-v1_4.parquet      # only when 1.4 is requested
-│   └── curgen-focus-v1_5.parquet      # only when 1.5 is requested (the default)
+│   ├── curgen-focus-v1_2.<codec>.parquet      # only when 1.2 is requested
+│   ├── curgen-focus-v1_4.<codec>.parquet      # only when 1.4 is requested
+│   └── curgen-focus-v1_5.<codec>.parquet      # only when 1.5 is requested (the default)
 ├── metadata/BILLING_PERIOD={YYYY-MM}/
 │   ├── curgen-focus-Manifest-v1_2.json
 │   ├── curgen-focus-Manifest-v1_4.json
@@ -762,7 +819,9 @@ focus/
 └── README.md                          # names the version(s) written
 ```
 
-There is one partition per calendar month that the simulation window `[start, end)` overlaps, even if no usage falls in it, and one data file plus one manifest per requested version inside that partition. A row belongs to the month its `ChargePeriodStart` falls in. Hourly rows start on the hour, so they never cross a month; a daily row is a UTC day or less and never crosses one either. The only rows that span further are the pass-through monthly commitment fees, whose `ChargePeriodEnd` may be the first instant of the next month. `BillingPeriodStart` / `BillingPeriodEnd` are the full calendar month (first of the month 00:00 UTC to the first of the next month), even when the run covers only part of it. `InvoiceId` is `curgen-<seed>-<YYYYMM>`, one invoice per month, and `InvoiceDetailId` is unique within an invoice.
+`<codec>` is the run's `output.focus.compression`, `zstd` by default. It is independent of `output.cur.compression`, and the [write settings](#write-settings) are otherwise the same as CUR 2.0's. Files written before spec 3.44 have no codec in their name; `curgen query` reads both.
+
+There is one partition per calendar month that the simulation window `[start, end)` overlaps, even if no usage falls in it, and one data file plus one manifest per requested version inside that partition. A row belongs to the month its `ChargePeriodStart` falls in. Hourly rows start on the hour, so they never cross a month; a daily row is a UTC day or less and never crosses one either. The only rows that span further are the pass-through monthly commitment fees, whose `ChargePeriodEnd` may be the first instant of the next month. `BillingPeriodStart` / `BillingPeriodEnd` are the full calendar month (first of the month 00:00 UTC to the first of the next month), even when the run covers only part of it. `InvoiceId` is the same 10-digit invoice ID as CUR 2.0's `bill_invoice_id` for the matching row — the plain monthly AWS invoice, or the refund, Marketplace usage, Marketplace `Purchase` or Marketplace tax invoice — and `InvoiceDetailId` is unique across the period.
 
 Each `curgen-focus-Manifest-v<version>.json` holds:
 
@@ -1571,6 +1630,7 @@ Generated by `FluxDirector._generate_manifest()` (`src/curgen/director/core.py`)
 | `output.cur.restated_bill.service_lag_hours` | object | Per-product-code lag overrides in hours, keys sorted; `{}` by default |
 | `output.cur.restated_bill.post_close_days` | integer | Effective days after period close for the final snapshot (default `3`) |
 | `output.focus_enabled` | boolean | Whether the run wrote FOCUS output |
+| `output.focus.compression` | string | Parquet codec used for the FOCUS data files. The `output.focus` object is present **only when** the run wrote FOCUS output |
 | `output.focus_versions` | array | FOCUS spec versions written, in canonical order (oldest first); empty when FOCUS is off, even though the scenario config may still name `["1.5"]` |
 | `output.focus_granularity` | string or null | Effective FOCUS row granularity, `hourly` or `daily`; `null` when FOCUS is off, even though the scenario config still carries its default |
 | `output.split_cost_allocation` | boolean | Whether CUR 2.0 output carried split cost allocation rows (`--split-cost-allocation`); `false` unless the scenario or the flag turned it on |
@@ -1619,12 +1679,14 @@ CURGen has one time zone rule: **it reads UTC and writes UTC**. This section is 
 
 **Outputs**
 
-Every timestamp is UTC and marked as such, whatever the machine's time zone. Date-only values stay
+Every timestamp is UTC, whatever the machine's time zone: CUR 2.0 writes the UTC wall-clock value
+in a timestamp without time zone, while FOCUS tags its timestamps as UTC. Date-only values stay
 `YYYY-MM-DD`.
 
 | Location | Format | Example |
 |----------|--------|---------|
-| CUR 2.0 and FOCUS Parquet columns | Timestamp with time zone UTC | `2024-01-15 00:00:00+00:00` |
+| CUR 2.0 Parquet columns | Timestamp without time zone, UTC wall-clock (INT64 microseconds) | `2024-01-15 00:00:00` |
+| FOCUS Parquet columns | Timestamp with time zone UTC | `2024-01-15 00:00:00+00:00` |
 | CUR 2.0 and FOCUS strings and manifests | ISO 8601 UTC with Z | `2024-01-15T00:00:00Z` |
 | `manifest.json` times | ISO 8601 UTC with Z | `2024-01-01T00:00:00Z` |
 | Ground truth (every `.jsonl` record and `.json` document) | ISO 8601 UTC with Z, or null | `2024-01-15T12:00:00Z` |
@@ -1634,8 +1696,9 @@ Before spec 3.32, `manifest.json`, ground truth records and `tag_truth.json` `ac
 `Z`. Read such a value as UTC; `curgen score` does.
 
 **DuckDB** displays timestamps with a time zone in the machine's local zone, so a row near midnight
-can appear on another day or month. This applies to the Parquet columns and to ground truth read
-with `read_json_auto`. Set the session to UTC first (`curgen query` already does):
+can appear on another day or month. This applies to FOCUS's timezone-tagged Parquet columns and to
+ground truth read with `read_json_auto`; CUR 2.0's timezone-naive columns display as written. Set
+the session to UTC first (`curgen query` already does):
 
 ```sql
 SET TimeZone='UTC';
@@ -1658,7 +1721,8 @@ A valid CURGen output directory must have:
 - [ ] `manifest.json` exists and is valid JSON
 - [ ] `cur2/` has the default layout — `cur2/data/BILLING_PERIOD=YYYY-MM/curgen-cur2-00001.<codec>.parquet` exists and is valid Parquet for every calendar month the run overlaps, where `<codec>` is the run's `output.cur.compression` (default `zstd`), with a matching `cur2/metadata/BILLING_PERIOD=YYYY-MM/curgen-cur2-Manifest.json` (the only CUR output; always present) — or, when the restated bill is enabled, the alternate create-new layout: there is **no** bare data file at the default path above, each execution folder `cur2/data/BILLING_PERIOD=YYYY-MM/<YYYYMMDDTHHMMSSZ>-<execution_id>/` holds its valid `curgen-cur2-00001.<codec>.parquet` with a matching manifest under `cur2/metadata/BILLING_PERIOD=YYYY-MM/<YYYYMMDDTHHMMSSZ>-<execution_id>/curgen-cur2-Manifest.json`, and the latest pointer at the old manifest path `cur2/metadata/BILLING_PERIOD=YYYY-MM/curgen-cur2-Manifest.json` points at the final execution's files
 - [ ] `ground_truth/ground_truth_*.jsonl` exists (always present); `ground_truth/anomalies.json` if the scenario defines `anomalies`, with an `observed` object on every entry whose `status` is `fired`, `not_fired` or `unattributed`, sorted list fields, and UTC `Z` or null timestamps; `ground_truth/tag_truth.json` when the scenario declares `tagging_policy`; `ground_truth/contract_truth.json` when the run has a discount, credits, refunds, tax, support, Marketplace subscriptions or a commitment
-- [ ] each CUR data file conforms to `schemas/cur2_columns.json` (131 columns, in pinned order)
+- [ ] when `output.focus_enabled` is `true` in `manifest.json`, `focus/data/BILLING_PERIOD=YYYY-MM/curgen-focus-v<version>.<codec>.parquet` exists and is valid Parquet for every calendar month the run overlaps and every version in `output.focus_versions`, where `<version>` is written with an underscore (`1_5`) and `<codec>` is the run's `output.focus.compression` (default `zstd`), with a matching `focus/metadata/BILLING_PERIOD=YYYY-MM/curgen-focus-Manifest-v<version>.json`
+- [ ] each CUR data file conforms to `schemas/cur2_columns.json` (131 columns, alphabetical order, with its pinned types, nullability and map conventions)
 
 ---
 

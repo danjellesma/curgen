@@ -180,7 +180,13 @@ from curgen.marketplace import (
 )
 from curgen.observers.base import Observer
 from curgen.parallel import ordered_map, resolve_jobs
-from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, ParquetTarget, write_batches_many
+from curgen.parquet_writer import (
+    DEFAULT_ROW_GROUP_SIZE,
+    ParquetTarget,
+    ParquetWriteSettings,
+    settings_for_compression,
+    write_batches_many,
+)
 from curgen.scenario import ACCOUNT_TYPE_STANDALONE, normalize_focus_versions, resolve_accounts
 from curgen.schemas import SUPPORTED_FOCUS_VERSIONS, focus_schema
 from curgen.split_hosts import build_split_context
@@ -1669,7 +1675,8 @@ def _renumber_invoice_details(
 
     Args:
         tables: The period's rolled tables, in row order.
-        invoice_id: The period's deterministic invoice ID.
+        invoice_id: The period's deterministic ID for the plain monthly AWS
+            bill, used if a table lacks its own ``InvoiceId`` column.
 
     Yields:
         The same tables with the column replaced.
@@ -1681,10 +1688,17 @@ def _renumber_invoice_details(
         if count:
             index = table.schema.get_field_index("InvoiceDetailId")
             field = table.schema.field(index)
+            invoice_ids = (
+                table.column("InvoiceId").to_pylist()
+                if "InvoiceId" in table.column_names
+                else [invoice_id] * count
+            )
             detail_ids = pa.array(
                 [
-                    f"{invoice_id}-{ordinal:08d}"
-                    for ordinal in range(offset + 1, offset + count + 1)
+                    f"{row_invoice}-{ordinal:08d}"
+                    for row_invoice, ordinal in zip(
+                        invoice_ids, range(offset + 1, offset + count + 1), strict=True
+                    )
                 ],
                 type=field.type,
             )
@@ -1709,6 +1723,7 @@ def _write_period_tables(
     partition: str,
     tables: Iterable[_RenderedTable],
     versions: Sequence[str],
+    settings: ParquetWriteSettings,
     *,
     discount_key: str | None = None,
 ) -> dict[str, tuple[Path, int]]:
@@ -1719,6 +1734,7 @@ def _write_period_tables(
         partition: The billing period partition name (``BILLING_PERIOD=YYYY-MM``).
         tables: Rendered chunks in row order. Consumed exactly once.
         versions: FOCUS spec versions to write.
+        settings: Parquet write settings; the codec also names the files.
         discount_key: The ``x_Discounts`` key of the run's discount, if any.
 
     Returns:
@@ -1726,7 +1742,7 @@ def _write_period_tables(
     """
     targets = {
         version: ParquetTarget(
-            path=focus_dir / "data" / partition / focus_filename(version),
+            path=focus_dir / "data" / partition / focus_filename(version, settings.compression),
             schema=focus_schema(version),
         )
         for version in versions
@@ -1740,7 +1756,7 @@ def _write_period_tables(
         }
         for rendered in tables
     )
-    write_batches_many(projected, targets, mkdir=True)
+    write_batches_many(projected, targets, settings=settings, mkdir=True)
 
     written: dict[str, tuple[Path, int]] = {}
     for version, target in targets.items():
@@ -1975,6 +1991,8 @@ class _CommitmentRenderContext:
             allocation input rows window by window.
         discount: The scenario's resolved discount, or ``None`` when it declares
             none.
+        seed: The scenario seed, for the invoice ID of an upfront reservation
+            purchase.
     """
 
     pricing_provider: CommitmentPricingProvider
@@ -1983,6 +2001,7 @@ class _CommitmentRenderContext:
     sku_index: _SkuIndex
     line_items: Sequence[IntervalLineItem]
     discount: DiscountPolicy | None = None
+    seed: int = 0
 
     def sku_identity(
         self, interval_idx: int, usage_key: str, pricing_unit: str, rate: Decimal
@@ -2771,19 +2790,24 @@ def _window_rows(
             quantity = (fee.sp_total_commitment_to_date or _ZERO_COST) * Decimal(
                 CommitmentTerm(fee.lease_contract_length).hours
             )
-        rows.append(
-            _discounted(
-                _purchase_row_values(
-                    fee,
-                    commitment,
-                    charge_frequency=_FREQUENCY_ONE_TIME,
-                    quantity=quantity,
-                    accounts=accounts,
-                ),
-                context.discount,
-                service=_commitment_discount_service(commitment),
-            )
+        values = _discounted(
+            _purchase_row_values(
+                fee,
+                commitment,
+                charge_frequency=_FREQUENCY_ONE_TIME,
+                quantity=quantity,
+                accounts=accounts,
+            ),
+            context.discount,
+            service=_commitment_discount_service(commitment),
         )
+        if fee.line_item_type == "Fee":
+            # An upfront reservation payment bills under its own invoice, as in
+            # CUR 2.0.
+            values["InvoiceId"] = invoice_id_for(
+                context.seed, fee.usage_start, bill_type="Purchase"
+            )
+        rows.append(values)
 
     return rows
 
@@ -2838,7 +2862,7 @@ def _monthly_ri_purchase_rows(
 
 
 def _marketplace_row_values(
-    charge: MarketplaceCharge, *, accounts: Mapping[str, ResolvedAccount]
+    charge: MarketplaceCharge, *, accounts: Mapping[str, ResolvedAccount], invoice_id: str
 ) -> dict[str, Any]:
     """Render one AWS Marketplace charge as a FOCUS row.
 
@@ -2851,6 +2875,7 @@ def _marketplace_row_values(
     Args:
         charge: One hour of an hourly subscription, or one monthly fee.
         accounts: Resolved scenario accounts.
+        invoice_id: The Marketplace invoice ID for this subscription and charge.
 
     Returns:
         The row's FOCUS column values.
@@ -2898,6 +2923,7 @@ def _marketplace_row_values(
         "ChargeFrequency": _FREQUENCY_USAGE_BASED if hourly else _FREQUENCY_RECURRING,
         "ChargePeriodStart": charge.start,
         "ChargePeriodEnd": charge.end,
+        "InvoiceId": invoice_id,
         "PricingCategory": _DEFAULT_PRICING_CATEGORY,
         "PricingUnit": unit,
         "PricingQuantity": quantity,
@@ -2922,6 +2948,7 @@ def _adjustment_row_values(
     *,
     accounts: Mapping[str, ResolvedAccount],
     marketplace: Mapping[str, tuple[str, str]],
+    invoice_id: str,
 ) -> dict[str, Any]:
     """Render one adjustment record as FOCUS columns.
 
@@ -2936,6 +2963,7 @@ def _adjustment_row_values(
         accounts: Resolved scenario accounts.
         marketplace: Marketplace product code -> ``(seller, product name)``, so
             a Marketplace row keeps the listing's identity.
+        invoice_id: The invoice this row bills under.
 
     Returns:
         The row's FOCUS column values.
@@ -2969,6 +2997,7 @@ def _adjustment_row_values(
         "ChargeFrequency": _FREQUENCY_ONE_TIME,
         "ChargePeriodStart": record.usage_start,
         "ChargePeriodEnd": record.usage_end,
+        "InvoiceId": invoice_id,
         "BilledCost": amount,
         "EffectiveCost": amount,
         "ListCost": amount,
@@ -3371,10 +3400,15 @@ def _build_commitment_focus_table(
 ) -> pa.Table:
     """Tabulate FOCUS column dicts into one table with the full pinned schema.
 
+    A row may carry its own ``InvoiceId`` (a refund, Marketplace or Marketplace
+    tax row bills under its own invoice); otherwise it takes ``invoice_id``,
+    the plain monthly AWS invoice. ``InvoiceDetailId`` is unique across the
+    period's file and uses the row's own invoice ID.
+
     Args:
         rows: Rendered FOCUS column dicts for this block.
         billing_period: The calendar month's ``(start, exclusive end)``.
-        invoice_id: Deterministic invoice ID for this billing period.
+        invoice_id: Deterministic invoice ID for the plain monthly AWS bill.
         row_offset: Rows already emitted earlier in this period's file, so
             ``InvoiceDetailId`` keeps counting across blocks.
 
@@ -3393,9 +3427,13 @@ def _build_commitment_focus_table(
         )
     data["BillingPeriodStart"] = [period_start] * n
     data["BillingPeriodEnd"] = [period_end] * n
-    data["InvoiceId"] = [invoice_id] * n
+    invoice_ids = [row.get("InvoiceId") or invoice_id for row in rows]
+    data["InvoiceId"] = invoice_ids
     data["InvoiceDetailId"] = [
-        f"{invoice_id}-{ordinal:08d}" for ordinal in range(row_offset + 1, row_offset + n + 1)
+        f"{row_invoice}-{ordinal:08d}"
+        for row_invoice, ordinal in zip(
+            invoice_ids, range(row_offset + 1, row_offset + n + 1), strict=True
+        )
     ]
     return pa.Table.from_pydict(data, schema=schema)
 
@@ -3495,6 +3533,9 @@ class FocusObserver(Observer):
                 f"supported: {', '.join(_FOCUS_GRANULARITIES)}"
             )
         self.granularity: str = requested_granularity
+        #: Codec and level for this run's FOCUS data files, from
+        #: ``output.focus.compression`` (zstd-7 by default).
+        self._write_settings = settings_for_compression(scenario.output.focus.compression)
         self._seed = scenario.seed
         self._split_cost_allocation = scenario.output.split_cost_allocation
         sim_start = _ensure_utc(scenario.simulation.start_date)
@@ -3532,15 +3573,46 @@ class FocusObserver(Observer):
         self._support: SupportPolicy | None = resolve_support(scenario)
 
     def invoice_id(self, period_start: datetime) -> str:
-        """Deterministic invoice ID for one billing period, the same one CUR 2.0 uses.
+        """Deterministic invoice ID for the plain monthly AWS bill.
 
         Args:
             period_start: Start of the billing period (first of the month).
 
         Returns:
-            ``curgen-<seed>-<YYYYMM>``.
+            The period's stable 10-digit invoice ID.
         """
         return invoice_id_for(self._seed, period_start)
+
+    def _marketplace_invoice_id(
+        self, period_start: datetime, subscription: MarketplaceSubscription
+    ) -> str:
+        """Invoice ID for a Marketplace charge, matching CUR 2.0's row.
+
+        Monthly fees bill under the ``Purchase`` invoice for the seller; hourly
+        usage bills under the default ``Anniversary`` Marketplace invoice.
+        """
+        return invoice_id_for(
+            self._seed,
+            period_start,
+            bill_type="Purchase" if subscription.pricing is MarketplacePricing.MONTHLY else None,
+            billing_entity=MARKETPLACE_BILLING_ENTITY,
+            seller=subscription.seller,
+        )
+
+    def _adjustment_invoice_id(self, period_start: datetime, record: AdjustmentRecord) -> str:
+        """Invoice ID for an adjustment row, matching CUR 2.0's row."""
+        if record.category is AdjustmentCategory.REFUND:
+            return invoice_id_for(self._seed, period_start, bill_type="Refund")
+        if record.billing_entity == MARKETPLACE_BILLING_ENTITY:
+            listing = self._marketplace_products.get(record.product_code)
+            seller = listing[0] if listing is not None else None
+            return invoice_id_for(
+                self._seed,
+                period_start,
+                billing_entity=MARKETPLACE_BILLING_ENTITY,
+                seller=seller,
+            )
+        return self.invoice_id(period_start)
 
     def on_state_change(
         self,
@@ -3933,6 +4005,7 @@ class FocusObserver(Observer):
                         record,
                         accounts=self._accounts,
                         marketplace=self._marketplace_products,
+                        invoice_id=self._adjustment_invoice_id(period[0], record),
                     )
                     for record in period_records
                 ]
@@ -4084,7 +4157,11 @@ class FocusObserver(Observer):
             ):
                 rows = [
                     _discounted(
-                        _marketplace_row_values(charge, accounts=self._accounts),
+                        _marketplace_row_values(
+                            charge,
+                            accounts=self._accounts,
+                            invoice_id=self._marketplace_invoice_id(period[0], charge.subscription),
+                        ),
                         self._discount,
                         service=MARKETPLACE_SERVICE,
                         marketplace=True,
@@ -4105,7 +4182,11 @@ class FocusObserver(Observer):
             return
         rows = [
             _discounted(
-                _marketplace_row_values(charge, accounts=self._accounts),
+                _marketplace_row_values(
+                    charge,
+                    accounts=self._accounts,
+                    invoice_id=self._marketplace_invoice_id(period[0], charge.subscription),
+                ),
                 self._discount,
                 service=MARKETPLACE_SERVICE,
                 marketplace=True,
@@ -4145,6 +4226,7 @@ class FocusObserver(Observer):
             sku_index=_build_sku_index(items, self.pricing_loader),
             line_items=items,
             discount=self._discount,
+            seed=self._seed,
         )
 
     def _commitment_period_tables(
@@ -4272,10 +4354,10 @@ class FocusObserver(Observer):
 
         Routes through :func:`curgen.parquet_writer.write_batches_many` so the
         pinned schemas (including their timestamp types) are written exactly,
-        the benchmarked settings apply, and every version is fed from the same
-        pass over ``tables``. ``tables`` is consumed lazily, so at most one
-        rendered chunk plus one pending row group per version is resident at a
-        time.
+        the write settings built from ``output.focus.compression`` apply, and
+        every version is fed from the same pass over ``tables``. ``tables`` is
+        consumed lazily, so at most one rendered chunk plus one pending row
+        group per version is resident at a time.
 
         Args:
             period: The billing period's ``(start, exclusive end)``.
@@ -4291,6 +4373,7 @@ class FocusObserver(Observer):
             partition,
             tables,
             self.versions,
+            self._write_settings,
             discount_key=self._discount.map_key if self._discount is not None else None,
         )
 

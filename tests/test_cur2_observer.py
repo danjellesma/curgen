@@ -17,6 +17,7 @@ import pyarrow as pa  # type: ignore[import-untyped]
 import pytest
 
 from curgen.billing_interval import BillingInterval, IntervalLedger
+from curgen.billing_periods import invoice_id_for
 from curgen.cur2_files import read_cur2_table
 from curgen.discounts import DiscountPolicy
 from curgen.models import EC2Resource, ResourceState
@@ -138,7 +139,7 @@ def make_usage(
     public_on_demand_cost: float | None = None,
     public_on_demand_rate: float | None = None,
     line_item_type: str = "Usage",
-    pricing_term: str = "On-Demand",
+    pricing_term: str = "OnDemand",
     start: datetime = T0,
     end: datetime = T0 + timedelta(hours=2),
 ) -> _IntervalUsage:
@@ -217,7 +218,7 @@ class TestEmittedSchemaConformance:
         assert table.num_rows == 3
 
     def test_out_of_scope_columns_stay_in_schema_and_are_null(self, tmp_path: Path) -> None:
-        """Every out-of-scope pinned column is present but entirely null."""
+        """Out-of-scope scalars are null; out-of-scope maps are empty, never null."""
         resource = make_ec2("i-oos")
         world = WorldState(seed=1)
         world.add_resource(resource)
@@ -225,13 +226,21 @@ class TestEmittedSchemaConformance:
         make_observer(tmp_path, ledger, world).finalize()
 
         table = read_cur2(tmp_path)
+        schema = cur2_schema()
         in_scope = set(cur2_in_scope_columns())
-        out_of_scope = [name for name in cur2_schema().names if name not in in_scope]
+        out_of_scope = [name for name in schema.names if name not in in_scope]
         assert out_of_scope
+        map_columns = {name for name in out_of_scope if pa.types.is_map(schema.field(name).type)}
+        assert map_columns == {"cost_category"}
         for name in out_of_scope:
-            assert table.column(name).null_count == table.num_rows, name
+            if name in map_columns:
+                assert table.column(name).null_count == 0, name
+                assert all(entries == [] for entries in pylist(table, name)), name
+            else:
+                assert table.column(name).null_count == table.num_rows, name
         for prefix in ("discount", "capacity_reservation_"):
             assert any(name.startswith(prefix) for name in out_of_scope), prefix
+        assert {"product_instancesku", "product_pricing_unit"} <= set(out_of_scope)
 
     def test_derived_product_columns_are_populated(self, tmp_path: Path) -> None:
         """The AWS-populated product and pricing columns are derived, not null."""
@@ -248,7 +257,7 @@ class TestEmittedSchemaConformance:
                 "product_sku",
                 "pricing_rate_code",
                 "pricing_rate_id",
-                "product_instanceSKU",
+                "product_instancesku",
                 "product_instance_family",
                 "product_location",
                 "product_location_type",
@@ -262,12 +271,12 @@ class TestEmittedSchemaConformance:
         assert row["product_sku"] and len(row["product_sku"]) == 16
         assert row["product_sku"] == row["product_sku"].upper()
         assert row["pricing_rate_code"] and row["pricing_rate_id"]
-        assert row["product_instanceSKU"]
+        assert row["product_instancesku"] is None
         assert row["product_instance_family"] == "General purpose"
         assert row["product_location"] == "US East (N. Virginia)"
         assert row["product_location_type"] == "AWS Region"
         assert row["product_operation"] == "RunInstances"
-        assert row["product_pricing_unit"] == "Hrs"
+        assert row["product_pricing_unit"] is None
         assert row["product_product_family"] == "Compute Instance"
         assert row["line_item_availability_zone"] == resolve_availability_zone(
             "i-derived", REGION, None
@@ -444,8 +453,8 @@ class TestResourceTags:
                 "resourceTags/env": "prod",
             }
 
-    def test_untagged_resource_has_null_resource_tags(self, tmp_path: Path) -> None:
-        """A resource with no customer tags yields null resource_tags."""
+    def test_untagged_resource_has_empty_resource_tags(self, tmp_path: Path) -> None:
+        """A resource with no customer tags yields empty tag maps, never null."""
         resource = make_ec2("i-notag", tags={"_cpu": "4"})
         world = WorldState(seed=1)
         world.add_resource(resource)
@@ -453,8 +462,8 @@ class TestResourceTags:
         make_observer(tmp_path, ledger, world).finalize()
 
         table = read_cur2(tmp_path)
-        assert pylist(table, "resource_tags") == [None]
-        assert pylist(table, "tags") == [None]
+        assert pylist(table, "resource_tags") == [[]]
+        assert pylist(table, "tags") == [[]]
 
 
 class TestBillAndIdentityColumns:
@@ -471,15 +480,15 @@ class TestBillAndIdentityColumns:
 
         table = read_cur2(tmp_path)
         assert table.num_rows == 2
-        assert pylist(table, "bill_billing_period_start_date") == [T0_UTC, T0_UTC]
-        assert (
-            pylist(table, "bill_billing_period_end_date") == [datetime(2026, 2, 1, tzinfo=UTC)] * 2
-        )
+        assert pylist(table, "bill_billing_period_start_date") == [T0, T0]
+        assert pylist(table, "bill_billing_period_end_date") == [datetime(2026, 2, 1)] * 2
         assert pylist(table, "bill_payer_account_id") == [ACCOUNT_ID] * 2
         assert pylist(table, "bill_payer_account_name") == [ACCOUNT_NAME] * 2
-        assert pylist(table, "bill_invoice_id") == ["curgen-42-202601"] * 2
+        expected_invoice = invoice_id_for(42, T0_UTC)
+        assert re.fullmatch(r"[1-9][0-9]{9}", expected_invoice)
+        assert pylist(table, "bill_invoice_id") == [expected_invoice] * 2
         assert pylist(table, "bill_billing_entity") == ["AWS"] * 2
-        assert pylist(table, "bill_invoicing_entity") == ["AWS"] * 2
+        assert pylist(table, "bill_invoicing_entity") == ["Amazon Web Services, Inc."] * 2
         assert pylist(table, "bill_bill_type") == ["Anniversary"] * 2
         assert pylist(table, "line_item_line_item_type") == ["Usage"] * 2
         assert pylist(table, "line_item_currency_code") == ["USD"] * 2
@@ -526,9 +535,9 @@ class TestUsageHoursC1Semantics:
         starts = pylist(table, "line_item_usage_start_date")
         ends = pylist(table, "line_item_usage_end_date")
         for i, (start, end) in enumerate(zip(starts, ends, strict=True)):
-            assert start == T0_UTC + timedelta(hours=i)
+            assert start == T0 + timedelta(hours=i)
             assert end == start + timedelta(hours=1)
-        assert max(ends) == T0_UTC + timedelta(hours=5)
+        assert max(ends) == T0 + timedelta(hours=5)
 
         costs = pylist(table, "line_item_unblended_cost")
         assert sum(costs) == pytest.approx(5 * rate)
@@ -589,7 +598,7 @@ class TestPerRowLineItemTypes:
                     interval_idx=1,
                     resource_id="i-usage",
                     line_item_type="Usage",
-                    pricing_term="On-Demand",
+                    pricing_term="OnDemand",
                     end=T0 + timedelta(hours=1),
                 ),
             ]
@@ -599,19 +608,19 @@ class TestPerRowLineItemTypes:
 
         # Sorted by (usage_start, resource_id): the committed row comes first.
         assert pylist(table, "line_item_line_item_type") == ["DiscountedUsage", "Usage"]
-        assert pylist(table, "pricing_term") == ["Reserved", "On-Demand"]
+        assert pylist(table, "pricing_term") == ["Reserved", "OnDemand"]
         for column in (
             "line_item_unblended_cost",
-            "line_item_net_unblended_cost",
             "line_item_blended_cost",
         ):
             assert pylist(table, column) == [0.0, pytest.approx(0.096)], column
+        for column in ("line_item_net_unblended_cost", "line_item_net_unblended_rate"):
+            assert pylist(table, column) == [None, None], column
         assert pylist(table, "pricing_public_on_demand_cost") == [
             pytest.approx(0.096),
             pytest.approx(0.096),
         ]
-        for column in ("line_item_unblended_rate", "line_item_net_unblended_rate"):
-            assert pylist(table, column) == ["0.0000000000", "0.0960000000"], column
+        assert pylist(table, "line_item_unblended_rate") == ["0.0000000000", "0.0960000000"]
         assert pylist(table, "pricing_public_on_demand_rate") == [
             "0.0960000000",
             "0.0960000000",
@@ -721,7 +730,7 @@ class TestDailyRowsPerLineItemType:
 
         on_demand = rows["Usage"]
         committed = rows["DiscountedUsage"]
-        assert on_demand["pricing_term"] == "On-Demand"
+        assert on_demand["pricing_term"] == "OnDemand"
         assert committed["pricing_term"] == "Reserved"
         assert on_demand["quantity"] == pytest.approx(3.0)
         assert on_demand["hourly_cost"] == pytest.approx(0.3)

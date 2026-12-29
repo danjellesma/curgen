@@ -33,17 +33,6 @@ logger = logging.getLogger(__name__)
 class DynamoDBDirectorMixin(DirectorCoreMixin):
     # ========== DynamoDB Table Methods ==========
 
-    def _generate_table_id(self) -> str:
-        """Generate a unique DynamoDB table ID.
-
-        Uses the seeded random generator to ensure deterministic IDs.
-
-        Returns:
-            A unique table ID in UUID format.
-        """
-        hex_chars = self.world.random.randbytes(16).hex()
-        return f"{hex_chars[:8]}-{hex_chars[8:12]}-{hex_chars[12:16]}-{hex_chars[16:20]}-{hex_chars[20:32]}"
-
     def _generate_table_arn(self, table_name: str, account_id: str, region: str) -> str:
         """Generate an ARN for a DynamoDB table.
 
@@ -71,6 +60,28 @@ class DynamoDBDirectorMixin(DirectorCoreMixin):
             return f"{base_name}-{suffix}"
         return f"table-{suffix}"
 
+    def _available_table_name(self, table_name: str, account_id: str, region: str) -> str:
+        """Return ``table_name``, or a numbered variant when the run already used it.
+
+        A table's ARN is its resource ID, and table names are random draws that
+        can repeat in a large run. Numbering a repeat needs no further draw, so
+        it never changes the resources created after it.
+
+        Args:
+            table_name: The name wanted.
+            account_id: The AWS account ID.
+            region: The AWS region.
+
+        Returns:
+            A name no table of this account and region has had in this run.
+        """
+        candidate = table_name
+        attempt = 1
+        while self._generate_table_arn(candidate, account_id, region) in self.world.resources:
+            attempt += 1
+            candidate = f"{table_name}-{attempt}"
+        return candidate
+
     def create_table(
         self,
         table_name: str,
@@ -89,7 +100,8 @@ class DynamoDBDirectorMixin(DirectorCoreMixin):
         notifies observers, and schedules the transition to ACTIVE state.
 
         Args:
-            table_name: Name of the DynamoDB table.
+            table_name: Name of the DynamoDB table. A name this account and region
+                already used in the run gets a numeric suffix.
             billing_mode: "PROVISIONED" or "PAY_PER_REQUEST".
             account_id: AWS account ID for the table.
             region: AWS region for the table.
@@ -100,10 +112,13 @@ class DynamoDBDirectorMixin(DirectorCoreMixin):
             storage_gb: Initial storage in GB.
 
         Returns:
-            The resource ID of the newly created table.
+            The resource ID of the newly created table, which is its ARN.
         """
-        resource_id = self._generate_table_id()
+        # Unused draw: it keeps every later random value of a seeded run in place.
+        self.world.random.randbytes(16)
+        table_name = self._available_table_name(table_name, account_id, region)
         table_arn = self._generate_table_arn(table_name, account_id, region)
+        resource_id = table_arn
         current_time = self._get_simulation_time()
 
         # Parse billing mode and table class

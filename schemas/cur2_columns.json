@@ -2,7 +2,7 @@
   {
     "column_name": "bill_bill_type",
     "type": "string",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "bill",
     "description": "The type of bill that this report covers. There are three bill types:+ **Anniversary:** Line items for services that you used during the month. + **Purchase:** Line items for upfront service fees. + **Refund:** Line items for refunds."
@@ -10,7 +10,7 @@
   {
     "column_name": "bill_billing_entity",
     "type": "string",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "bill",
     "description": "Helps you identify whether your invoices or transactions are for AWS Marketplace or for purchases of other AWS services."
@@ -18,7 +18,7 @@
   {
     "column_name": "bill_billing_period_end_date",
     "type": "timestamp",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "bill",
     "description": "The end date of the billing period that is covered by this report, in UTC. The format is `YYYY-MM-DDTHH:mm:ssZ`."
@@ -26,7 +26,7 @@
   {
     "column_name": "bill_billing_period_start_date",
     "type": "timestamp",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "bill",
     "description": "The start date of the billing period that is covered by this report, in UTC. The format is `YYYY-MM-DDTHH:mm:ssZ`."
@@ -42,7 +42,7 @@
   {
     "column_name": "bill_invoicing_entity",
     "type": "string",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "bill",
     "description": "The AWS entity that issues the invoice."
@@ -62,6 +62,30 @@
     "in_scope": true,
     "group": "bill",
     "description": "The account name of the paying account. For an organization in AWS Organizations, this is the name of the management account."
+  },
+  {
+    "column_name": "capacity_reservation_capacity_reservation_arn",
+    "type": "string",
+    "nullable": true,
+    "in_scope": false,
+    "group": "capacity_reservation",
+    "description": "**Table configuration:** Added by: INCLUDE CAPACITY RESERVATION DATA The capacity reservation ARN represents the unique identifier of the capacity reservation"
+  },
+  {
+    "column_name": "capacity_reservation_capacity_reservation_status",
+    "type": "string",
+    "nullable": true,
+    "in_scope": false,
+    "group": "capacity_reservation",
+    "description": "**Table configuration:** Added by: INCLUDE CAPACITY RESERVATION DATA Indicates whether the line item represents either the consumption or the cancellation (in the case of Future-dated Capacity reservation) of the capacity reservation identified in the capacity\\_reservation\\_capacity\\_reservation\\_arn column or when the capacity reservation is unused or when the capacity reservation is reserved."
+  },
+  {
+    "column_name": "capacity_reservation_capacity_reservation_type",
+    "type": "string",
+    "nullable": true,
+    "in_scope": false,
+    "group": "capacity_reservation",
+    "description": "**Table configuration:** Added by: INCLUDE CAPACITY RESERVATION DATA The capacity reservation type field represents the type of capacity reservation purchased. Currently, there are 2 types ODCR and EC2 Capacity Blocks for ML"
   },
   {
     "column_name": "cost_category",
@@ -106,18 +130,10 @@
   {
     "column_name": "identity_time_interval",
     "type": "string",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "identity",
     "description": "The time interval that this line item applies to, in the following format: `YYYY-MM-DDTHH:mm:ssZ/YYYY-MM-DDTHH:mm:ssZ`. The time interval is in UTC and can either be daily or hourly, depending on the report granularity."
-  },
-  {
-    "column_name": "line_item_usage_account_name",
-    "type": "string",
-    "nullable": true,
-    "in_scope": true,
-    "group": "line_item",
-    "description": "The name of the account that used this line item. For organizations, this can be either the management account or a member account. You can use this field to track costs or usage by account."
   },
   {
     "column_name": "line_item_availability_zone",
@@ -130,7 +146,7 @@
   {
     "column_name": "line_item_blended_cost",
     "type": "double",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "line_item",
     "description": "The `BlendedRate` multiplied by the `UsageAmount`. **BlendedCost** is blank for line items that have a **LineItemType** of **Discount**. Discounts are calculated using only the unblended cost of a member account, aggregated by member account and SKU. As a result, **BlendedCost** is not available for discounts."
@@ -146,7 +162,7 @@
   {
     "column_name": "line_item_currency_code",
     "type": "string",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "line_item",
     "description": "The currency that this line item is shown in. All AWS customers are billed in US dollars by default. To change your billing currency, see Changing which currency you use to pay your bill in the *AWS Billing User Guide*."
@@ -178,7 +194,7 @@
   {
     "column_name": "line_item_line_item_type",
     "type": "string",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "line_item",
     "description": "The type of charge covered by this line item. The possible types are as follows:+ **BundledDiscount**: A usage-based discount that provides free or discounted usage of a service or feature based on the usage of another service or feature. + **Credit**: Any credits that AWS applied to your bill. See the **Description** column for details. AWS might update reports after they've been finalized, if AWS applies a credit to your account for the month after finalizing your bill. + **Discount**: Any discounts that AWS applied to your usage. This specific line item name may vary and require parsing based on the discount. For more information, refer to the **lineItem/LineItemDescription** column. + **DiscountedUsage**: The rate of any instances for which you had Reserved Instance (RI) benefits. + **Fee**: Any upfront annual fee that you paid for subscriptions. For example, the upfront fee that you paid for an **All Upfront RI** or a **Partial Upfront RI**. + **Refund**: The negative charges that AWS refunded money for. Review the **Description** column for details. AWS might update reports after they've been finalized, if AWS applies a refund to your account for the month after finalizing your bill. + **RIFee**: The monthly recurring fee for subscriptions. For example, the recurring fee for **Partial Upfront RIs**, **No Upfront RIs**, and **All Upfronts** that you pay every month. Although the RIFee might be $0 for all upfront reservations, this line is still populated for those reservation types to provide other columns such as **reservation/AmortizedUpfrontFeeForBillingPeriod** and **reservation/ReservationARN**. + **Tax**: Any taxes that AWS applied to your bill. For example, VAT or US sales tax. + **Usage**: Any usage that is charged at On-Demand Instance rates. + **SavingsPlanUpfrontFee**: Any one-time upfront fee from your purchase of an All Upfront or Partial Upfront Savings Plan. + **SavingsPlanRecurringFee**: Any recurring hourly charges that correspond with your No Upfront or Partial Upfront Savings Plan. The Savings Plan recurring fee is initially added to your bill on the day that you purchase a No Upfront or Partial Upfront Savings Plan. After the initial purchase, AWS adds the recurring fee to the first day of each billing period thereafter. + **SavingsPlanCoveredUsage**: Any On-Demand cost that is covered by your Savings Plan. Savings Plan covered usage line items are offset by the corresponding Savings Plan negation items. + **SavingsPlanNegation** – Any offset cost through your Savings Plan benefit that’s associated with the corresponding Savings Plan covered usage item. + **FlateRateSubscription** - Any hourly subscription fee AWS applied to your bill for services with subscription fee. For example, Kiro Enterprise."
@@ -202,7 +218,7 @@
   {
     "column_name": "line_item_normalization_factor",
     "type": "double",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "line_item",
     "description": "As long as the instance has shared tenancy, AWS can apply all Regional Linux or Unix Amazon EC2 and Amazon RDS RI discounts to all instance sizes in an instance family and AWS Region. This also applies to RI discounts for member accounts in an organization. All new and existing Amazon EC2 and Amazon RDS size-flexible RIs are sized according to a normalization factor, based on the instance size."
@@ -210,7 +226,7 @@
   {
     "column_name": "line_item_normalized_usage_amount",
     "type": "double",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "line_item",
     "description": "The amount of usage that you incurred, in normalized units, for size-flexible RIs. The **NormalizedUsageAmount** is equal to **UsageAmount** multiplied by **NormalizationFactor**."
@@ -250,7 +266,7 @@
   {
     "column_name": "line_item_unblended_cost",
     "type": "double",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "line_item",
     "description": "The UnblendedCost is the UnblendedRate multiplied by the UsageAmount."
@@ -272,9 +288,17 @@
     "description": "The account ID of the account that used this line item. For organizations, this can be either the management account or a member account. You can use this field to track costs or usage by account."
   },
   {
+    "column_name": "line_item_usage_account_name",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "group": "line_item",
+    "description": "The name of the account that used this line item. For organizations, this can be either the management account or a member account. You can use this field to track costs or usage by account."
+  },
+  {
     "column_name": "line_item_usage_amount",
     "type": "double",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "line_item",
     "description": "The amount of usage that you incurred during the specified time period. For size-flexible Reserved Instances, use the **reservation/TotalReservedUnits** column instead. Certain subscription charges will have a **UsageAmount** of `0`."
@@ -282,7 +306,7 @@
   {
     "column_name": "line_item_usage_end_date",
     "type": "timestamp",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "line_item",
     "description": "The end date and time for the corresponding line item in UTC, exclusive. The format is YYYY-MM-DDTHH:mm:ssZ."
@@ -290,7 +314,7 @@
   {
     "column_name": "line_item_usage_start_date",
     "type": "timestamp",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "line_item",
     "description": "The start date and time for the line item in UTC, inclusive. The format is YYYY-MM-DDTHH:mm:ssZ."
@@ -338,7 +362,7 @@
   {
     "column_name": "pricing_public_on_demand_cost",
     "type": "double",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "pricing",
     "description": "The total cost for the line item based on public On-Demand Instance rates. If you have SKUs with multiple On-Demand public costs, the equivalent cost for the highest tier is displayed. For example, services offering free-tiers or tiered pricing."
@@ -448,14 +472,6 @@
     "description": "Describes the source Region code for the AWS service."
   },
   {
-    "column_name": "product_instanceSKU",
-    "type": "string",
-    "nullable": true,
-    "in_scope": true,
-    "group": "product",
-    "description": "The SKU of the product instance"
-  },
-  {
     "column_name": "product_instance_family",
     "type": "string",
     "nullable": true,
@@ -470,6 +486,14 @@
     "in_scope": true,
     "group": "product",
     "description": "Describes the instance type, size, and family, which define the CPU, networking, and storage capacity of your instance."
+  },
+  {
+    "column_name": "product_instancesku",
+    "type": "string",
+    "nullable": true,
+    "in_scope": false,
+    "group": "product",
+    "description": "The SKU of the product instance"
   },
   {
     "column_name": "product_location",
@@ -499,7 +523,7 @@
     "column_name": "product_pricing_unit",
     "type": "string",
     "nullable": true,
-    "in_scope": true,
+    "in_scope": false,
     "group": "product",
     "description": "The smallest billing unit for an AWS service. For example, 0.01c per API call."
   },
@@ -520,14 +544,6 @@
     "description": "A Region is a physical location around the world where data centers are clustered. AWS calls each group of logical data centers an Availability Zone (AZ). Each AWS Region consists of multiple, isolated, and physically separate AZs within a geographical area. The Region code attribute has the same name as an AWS Region, and specifies where the AWS service is available."
   },
   {
-    "column_name": "product_sku",
-    "type": "string",
-    "nullable": true,
-    "in_scope": true,
-    "group": "product",
-    "description": "A unique code for a product. The SKU is created by combining the `ProductCode`, `UsageType`, and `Operation`. For size-flexible RIs, the SKU uses the instance that was used. For example, if you used a `t2.micro` instance and AWS applied a `t2.small` RI discount to the usage, the line item SKU is created with the `t2.micro`."
-  },
-  {
     "column_name": "product_servicecode",
     "type": "string",
     "nullable": true,
@@ -536,12 +552,12 @@
     "description": "This identifies the specific AWS service to the customer as a unique short abbreviation."
   },
   {
-    "column_name": "product_to_location_type",
+    "column_name": "product_sku",
     "type": "string",
     "nullable": true,
     "in_scope": true,
     "group": "product",
-    "description": "Describes the destination location of the service usage."
+    "description": "A unique code for a product. The SKU is created by combining the `ProductCode`, `UsageType`, and `Operation`. For size-flexible RIs, the SKU uses the instance that was used. For example, if you used a `t2.micro` instance and AWS applied a `t2.small` RI discount to the usage, the line item SKU is created with the `t2.micro`."
   },
   {
     "column_name": "product_to_location",
@@ -550,6 +566,14 @@
     "in_scope": true,
     "group": "product",
     "description": "Describes the location usage destination."
+  },
+  {
+    "column_name": "product_to_location_type",
+    "type": "string",
+    "nullable": true,
+    "in_scope": true,
+    "group": "product",
+    "description": "Describes the destination location of the service usage."
   },
   {
     "column_name": "product_to_region_code",
@@ -570,7 +594,7 @@
   {
     "column_name": "reservation_amortized_upfront_cost_for_usage",
     "type": "double",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "reservation",
     "description": "The initial upfront payment for all upfront RIs and partial upfront RIs amortized for usage time. The value is equal to: RIAmortizedUpfrontFeeForBillingPeriod \\* The normalized usage amount for DiscountedUsage line items / The normalized usage amount for the RIFee. Because there are no upfront payments for no upfront RIs, the value for a no upfront RI is 0. We don't provide this value for Dedicated Host reservations at this time. The change will be made in a future update."
@@ -578,7 +602,7 @@
   {
     "column_name": "reservation_amortized_upfront_fee_for_billing_period",
     "type": "double",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "reservation",
     "description": "Describes how much of the upfront fee for this reservation is costing you for the billing period. The initial upfront payment for all upfront RIs and partial upfront RIs, amortized over this month. Because there are no upfront fees for no upfront RIs, the value for no upfront RIs is `0`. We don't provide this value for Dedicated Host reservations at this time. The change will be made in a future update."
@@ -594,7 +618,7 @@
   {
     "column_name": "reservation_effective_cost",
     "type": "double",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "reservation",
     "description": "The sum of both the upfront and hourly rate of your RI, averaged into an effective hourly rate. EffectiveCost is calculated by taking the amortizedUpfrontCostForUsage and adding it to the recurringFeeForUsage."
@@ -674,7 +698,7 @@
   {
     "column_name": "reservation_normalized_units_per_reservation",
     "type": "string",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "reservation",
     "description": "The number of normalized units for each instance of a reservation subscription."
@@ -682,7 +706,7 @@
   {
     "column_name": "reservation_number_of_reservations",
     "type": "string",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "reservation",
     "description": "The number of reservations that are covered by this subscription. For example, one RI subscription might have four associated RI reservations."
@@ -690,7 +714,7 @@
   {
     "column_name": "reservation_recurring_fee_for_usage",
     "type": "double",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "reservation",
     "description": "The recurring fee amortized for usage time, for partial upfront RIs and no upfront RIs. The value is equal to: The unblended cost of the RIFee \\* The sum of the normalized usage amount of Usage line items / The normalized usage amount of the RIFee for size flexible Reserved Instances. Because all upfront RIs don't have recurring fee payments greater than 0, the value for all upfront RIs is 0."
@@ -722,7 +746,7 @@
   {
     "column_name": "reservation_total_reserved_normalized_units",
     "type": "string",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "reservation",
     "description": "The total number of reserved normalized units for all instances for a reservation subscription. AWS computes total normalized units by multiplying the reservation/NormalizedUnitsPerReservation with reservation/NumberOfReservations."
@@ -730,7 +754,7 @@
   {
     "column_name": "reservation_total_reserved_units",
     "type": "string",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "reservation",
     "description": "TotalReservedUnits populates for both Fee and RIFee line items with distinct values."
@@ -738,7 +762,7 @@
   {
     "column_name": "reservation_units_per_reservation",
     "type": "string",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "reservation",
     "description": "UnitsPerReservation populates for both Fee and RIFee line items with distinct values."
@@ -746,7 +770,7 @@
   {
     "column_name": "reservation_unused_amortized_upfront_fee_for_billing_period",
     "type": "double",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "reservation",
     "description": "The amortized-upfront-fee-for-billing-period-column amortized portion of the initial upfront fee for all upfront RIs and partial upfront RIs. Because there are no upfront payments for no upfront RIs, the value for no upfront RIs is `0`. We don't provide this value for Dedicated Host reservations at this time. The change will be made in a future update."
@@ -754,7 +778,7 @@
   {
     "column_name": "reservation_unused_normalized_unit_quantity",
     "type": "double",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "reservation",
     "description": "The number of unused normalized units for a size-flexible Regional RI that you didn't use during this billing period."
@@ -762,7 +786,7 @@
   {
     "column_name": "reservation_unused_quantity",
     "type": "double",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "reservation",
     "description": "The number of RI hours that you didn't use during this billing period."
@@ -770,7 +794,7 @@
   {
     "column_name": "reservation_unused_recurring_fee",
     "type": "double",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "reservation",
     "description": "The recurring fees associated with your unused reservation hours for partial upfront and no upfront RIs. Because all upfront RIs don't have recurring fees greater than `0`, the value for All Upfront RIs is `0`."
@@ -778,7 +802,7 @@
   {
     "column_name": "reservation_upfront_value",
     "type": "double",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "reservation",
     "description": "The upfront price paid for your AWS Reserved Instance. For no upfront RIs, this value is `0`."
@@ -794,7 +818,7 @@
   {
     "column_name": "savings_plan_amortized_upfront_commitment_for_billing_period",
     "type": "double",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "savings_plan",
     "description": "The amount of upfront fee a Savings Plan subscription is costing you for the billing period. The initial upfront payment for **All Upfront Savings Plan** and **Partial Upfront Savings Plan** amortized over the current month. For **No Upfront Savings Plan**, the value is `0`."
@@ -866,7 +890,7 @@
   {
     "column_name": "savings_plan_recurring_commitment_for_billing_period",
     "type": "double",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "savings_plan",
     "description": "The monthly recurring fee for your Savings Plan subscriptions. For example, the recurring monthly fee for a **Partial Upfront Savings Plan** or **No Upfront Savings Plan**."
@@ -890,7 +914,7 @@
   {
     "column_name": "savings_plan_savings_plan_effective_cost",
     "type": "double",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "savings_plan",
     "description": "The proportion of the Savings Plan monthly commitment amount (upfront and recurring) that is allocated to each usage line."
@@ -898,7 +922,7 @@
   {
     "column_name": "savings_plan_savings_plan_rate",
     "type": "double",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "savings_plan",
     "description": "The Savings Plan rate for the usage."
@@ -914,7 +938,7 @@
   {
     "column_name": "savings_plan_total_commitment_to_date",
     "type": "double",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "savings_plan",
     "description": "The total amortized upfront commitment and recurring commitment to date, for that hour."
@@ -922,7 +946,7 @@
   {
     "column_name": "savings_plan_used_commitment",
     "type": "double",
-    "nullable": true,
+    "nullable": false,
     "in_scope": true,
     "group": "savings_plan",
     "description": "The total dollar amount of the Savings Plan commitment used. (SavingsPlanRate multiplied by usage)"
@@ -1022,29 +1046,5 @@
     "in_scope": true,
     "group": "tags",
     "description": "A map column containing key-value pairs of all tags and their values for a given line item. The values in this column are all of data type \"string\". Tag keys only appear in this column if they've been enabled as cost allocation tags in the Billing console. After being enabled, a particular key only appears in the map column if it has a value that applies to the specific line item. The keys of this column can be queried as individual columns using the dot operator. For more information, see Data query."
-  },
-  {
-    "column_name": "capacity_reservation_capacity_reservation_arn",
-    "type": "string",
-    "nullable": true,
-    "in_scope": false,
-    "group": "capacity_reservation",
-    "description": "**Table configuration:** Added by: INCLUDE CAPACITY RESERVATION DATA The capacity reservation ARN represents the unique identifier of the capacity reservation"
-  },
-  {
-    "column_name": "capacity_reservation_capacity_reservation_status",
-    "type": "string",
-    "nullable": true,
-    "in_scope": false,
-    "group": "capacity_reservation",
-    "description": "**Table configuration:** Added by: INCLUDE CAPACITY RESERVATION DATA Indicates whether the line item represents either the consumption or the cancellation (in the case of Future-dated Capacity reservation) of the capacity reservation identified in the capacity\\_reservation\\_capacity\\_reservation\\_arn column or when the capacity reservation is unused or when the capacity reservation is reserved."
-  },
-  {
-    "column_name": "capacity_reservation_capacity_reservation_type",
-    "type": "string",
-    "nullable": true,
-    "in_scope": false,
-    "group": "capacity_reservation",
-    "description": "**Table configuration:** Added by: INCLUDE CAPACITY RESERVATION DATA The capacity reservation type field represents the type of capacity reservation purchased. Currently, there are 2 types ODCR and EC2 Capacity Blocks for ML"
   }
 ]

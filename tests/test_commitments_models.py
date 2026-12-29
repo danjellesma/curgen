@@ -232,7 +232,15 @@ def test_build_arns() -> None:
     )
     assert (
         build_ri_arn("rds", "eu-west-1", "999999999999", "ri-xyz")
-        == "arn:aws:rds:eu-west-1:999999999999:reserved-instances/ri-xyz"
+        == "arn:aws:rds:eu-west-1:999999999999:ri:ri-xyz"
+    )
+    assert (
+        build_ri_arn("opensearch", "eu-west-1", "999999999999", "ri-xyz")
+        == "arn:aws:es:eu-west-1:999999999999:reserved-instances/ri-xyz"
+    )
+    assert (
+        build_ri_arn("elasticache", "eu-west-1", "999999999999", "ri-xyz")
+        == "arn:aws:elasticache:eu-west-1:999999999999:reserved-instances/ri-xyz"
     )
     assert (
         build_sp_arn("123456789012", "sp-abc123")

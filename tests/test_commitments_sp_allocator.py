@@ -613,7 +613,7 @@ def test_upfront_fee_only_for_non_baseline_purchases_in_the_hour() -> None:
     ]
     for upfront in result.upfront_fee_rows:
         assert upfront.line_item_type == "SavingsPlanUpfrontFee"
-        assert upfront.pricing_term == "SavingsPlan"
+        assert upfront.pricing_term == "Reserved"
     assert [fee.unblended_cost for fee in result.upfront_fee_rows] == [
         Decimal("1") * Decimal("8760"),
         Decimal("0.5") * Decimal("8760"),
@@ -653,7 +653,7 @@ def test_recurring_fee_row_carries_plan_metadata() -> None:
     assert fee.availability_zone is None
     assert fee.service == "savingsplans"
     assert fee.product_code == "ComputeSavingsPlans"
-    assert fee.pricing_term == "SavingsPlan"
+    assert fee.pricing_term == "Reserved"
     assert fee.commitment_arn == sp.arn
     assert fee.commitment_family == "savings_plan"
     assert fee.offering_type == "EC2InstanceSavingsPlans"

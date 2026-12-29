@@ -14,12 +14,15 @@ from pathlib import Path
 from typing import Any
 
 import pyarrow as pa  # type: ignore[import-untyped]
+import pyarrow.parquet as pq  # type: ignore[import-untyped]
 import pytest
 
 from curgen.billing_interval import IntervalLedger
+from curgen.billing_periods import invoice_id_for
 from curgen.focus_files import (
     focus_filename,
     focus_parquet_files,
+    focus_versions_present,
     manifest_filename,
     read_focus_table,
 )
@@ -34,8 +37,15 @@ from curgen.observers.focus import (
     _FOCUS_README_FILENAME,
     FocusObserver,
 )
+from curgen.parquet_writer import ParquetCompression
 from curgen.pricing import PricingLoader
-from curgen.scenario import AccountConfig, ScenarioConfig, SimulationConfig
+from curgen.scenario import (
+    AccountConfig,
+    FocusOutputConfig,
+    OutputConfig,
+    ScenarioConfig,
+    SimulationConfig,
+)
 from curgen.schemas import SUPPORTED_FOCUS_VERSIONS, focus_schema
 from curgen.world import WorldState
 from curgen.zones import resolve_availability_zone
@@ -47,6 +57,7 @@ ACCOUNT_NAME = "Test Account"
 REGION = "us-east-1"
 INSTANCE_TYPE = "m5.large"
 DEFAULT_FOCUS_VERSION = "1.5"
+OUTPUT_SPEC = Path(__file__).parent.parent / "docs" / "OUTPUT_FORMAT_SPEC.md"
 
 
 def make_ec2(
@@ -121,8 +132,9 @@ def written_versions(tmp_path: Path) -> list[str]:
 
 def test_focus_filename_pins_the_on_disk_names() -> None:
     """The filename helper is the documented on-disk contract for both versions."""
-    assert focus_filename("1.4") == "curgen-focus-v1_4.parquet"
-    assert focus_filename("1.5") == "curgen-focus-v1_5.parquet"
+    assert focus_filename("1.4") == "curgen-focus-v1_4.zstd.parquet"
+    assert focus_filename("1.5") == "curgen-focus-v1_5.zstd.parquet"
+    assert focus_filename("1.5", "snappy") == "curgen-focus-v1_5.snappy.parquet"
     assert manifest_filename("1.4") == "curgen-focus-Manifest-v1_4.json"
     assert manifest_filename("1.5") == "curgen-focus-Manifest-v1_5.json"
 
@@ -159,6 +171,77 @@ class TestEmittedSchemaConformance:
         assert required
         for name in required:
             assert table.column(name).null_count == 0, name
+
+
+class TestChosenCompression:
+    """``output.focus.compression`` reaches the writer and the data-file name."""
+
+    def _run(self, output_dir: Path, compression: ParquetCompression | None) -> Path:
+        """Write FOCUS 1.4 and 1.5 for one instance; ``None`` keeps the default codec."""
+        resource = make_ec2("i-codec")
+        world = WorldState(seed=1)
+        world.add_resource(resource)
+        ledger = ledger_running_window(resource, T0, T0 + timedelta(hours=4))
+        scenario = make_scenario()
+        if compression is not None:
+            scenario.output = OutputConfig(focus=FocusOutputConfig(compression=compression))
+        make_observer(output_dir, ledger, world, scenario, versions=["1.4", "1.5"]).finalize()
+        return output_dir
+
+    @pytest.mark.parametrize(
+        ("compression", "token", "written"),
+        [
+            (None, "zstd", "ZSTD"),
+            ("snappy", "snappy", "SNAPPY"),
+            ("gzip", "gzip", "GZIP"),
+            ("uncompressed", "uncompressed", "UNCOMPRESSED"),
+        ],
+    )
+    def test_codec_is_written_named_and_documented(
+        self, tmp_path: Path, compression: ParquetCompression | None, token: str, written: str
+    ) -> None:
+        """Parquet metadata, file name, manifest and the documented checklist all agree."""
+        run = self._run(tmp_path, compression)
+        checklist = OUTPUT_SPEC.read_text(encoding="utf-8").split("## Validation Checklist")[1]
+        documented = "focus/data/BILLING_PERIOD=YYYY-MM/curgen-focus-v<version>.<codec>.parquet"
+        assert f"`{documented}`" in checklist
+        assert "`<codec>` is the run's `output.focus.compression` (default `zstd`)" in checklist
+
+        for version in ("1.4", "1.5"):
+            (data_file,) = focus_parquet_files(run, version)
+            expected = (
+                documented.replace("YYYY-MM", "2026-01")
+                .replace("<version>", version.replace(".", "_"))
+                .replace("<codec>", token)
+            )
+            assert data_file.relative_to(run).as_posix() == expected
+
+            manifest_path = (
+                run / "focus/metadata/BILLING_PERIOD=2026-01" / manifest_filename(version)
+            )
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            assert manifest["dataFiles"] == [expected.removeprefix("focus/")]
+
+            metadata = pq.ParquetFile(data_file).metadata
+            row_group = metadata.row_group(0)
+            codecs = {row_group.column(i).compression for i in range(metadata.num_columns)}
+            assert codecs == {written}
+
+    def test_codec_does_not_change_the_data(self, tmp_path: Path) -> None:
+        """A snappy run holds exactly the rows of the default run."""
+        zstd = read_focus(self._run(tmp_path / "zstd", None))
+        snappy = read_focus(self._run(tmp_path / "snappy", "snappy"))
+        assert zstd.num_rows == 4
+        assert snappy.equals(zstd)
+
+    def test_files_named_without_a_codec_are_still_found(self, tmp_path: Path) -> None:
+        """Runs written before the codec was in the name stay readable."""
+        run = self._run(tmp_path, None)
+        (data_file,) = focus_parquet_files(run, "1.5")
+        old_file = data_file.rename(data_file.with_name("curgen-focus-v1_5.parquet"))
+        assert focus_parquet_files(run, "1.5") == [old_file]
+        assert focus_versions_present(run) == ["1.4", "1.5"]
+        assert read_focus(run).num_rows == 4
 
 
 class TestFocusThinnessInvariants:
@@ -205,7 +288,7 @@ class TestBillAndChargeColumns:
         assert pylist(table, "BillingPeriodStart") == [T0_UTC, T0_UTC]
         # Calendar month, as in CUR 2.0 (T0 is 2026-01-01).
         assert pylist(table, "BillingPeriodEnd") == [datetime(2026, 2, 1, tzinfo=UTC)] * 2
-        assert pylist(table, "InvoiceId") == ["curgen-42-202601"] * 2
+        assert pylist(table, "InvoiceId") == [invoice_id_for(42, T0_UTC)] * 2
         assert pylist(table, "BillingAccountId") == [ACCOUNT_ID] * 2
         assert pylist(table, "BillingCurrency") == ["USD"] * 2
         assert pylist(table, "PricingCurrency") == ["USD"] * 2
@@ -547,7 +630,7 @@ class TestChunkedRendering:
         table = read_focus(tmp_path)
         assert table.num_rows == 6
         invoice_ids = set(pylist(table, "InvoiceId"))
-        assert invoice_ids == {"curgen-42-202601"}
+        assert invoice_ids == {invoice_id_for(42, T0_UTC)}
         invoice_id = invoice_ids.pop()
         assert pylist(table, "InvoiceDetailId") == [
             f"{invoice_id}-{ordinal:08d}" for ordinal in range(1, 7)

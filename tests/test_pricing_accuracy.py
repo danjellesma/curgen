@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +23,8 @@ from curgen.scenario import load_scenario
 
 REPO_ROOT = Path(__file__).parent.parent
 SCENARIO_PATH = REPO_ROOT / "scenarios" / "teaching" / "cost_change_detection.yaml"
-START = datetime(2024, 1, 1, tzinfo=UTC)
+# CUR 2.0 timestamps are UTC with no time zone attached.
+START = datetime(2024, 1, 1)
 HOURS = 72
 
 pytestmark = pytest.mark.slow

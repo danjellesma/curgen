@@ -23,11 +23,12 @@ Pinned type string             pyarrow type
 =============================  =========================================
 ``string`` / ``String``        ``pa.string()``
 ``double``                     ``pa.float64()``
-``timestamp`` / ``Date/Time``  ``pa.timestamp("us", tz="UTC")``
+``timestamp``                  ``pa.timestamp("us")``
 ``mapmap<string, string>``     ``pa.map_(pa.string(), pa.string())``
 ``mapmap<string, double>``     ``pa.map_(pa.string(), pa.float64())``
 ``Decimal``                    ``pa.decimal128(20, 10)``
 ``JSON``                       ``pa.string()``
+``Date/Time``                  ``pa.timestamp("us", tz="UTC")``
 ``timestamp_milliseconds``     ``pa.timestamp("ms", tz="UTC")``
 ``map <string, string>``       ``pa.map_(pa.string(), pa.string())``
 ``map <string, double>``       ``pa.map_(pa.string(), pa.float64())``
@@ -41,8 +42,10 @@ Rationale:
   their conformance is pinned by ``tests/test_schema_conformance.py``.
   ``mapmap<string, double>`` occurs once, on an out-of-scope column whose
   prose describes heterogeneous values; the pinned type wins per D-B.
-- ``timestamp`` / ``Date/Time`` columns are UTC in both specifications; unit
-  and tz follow the existing Parquet writer convention in this repo.
+- ``timestamp`` is CUR 2.0's type string only: CUR 2.0 writes Parquet
+  ``INT64`` microsecond timestamps without a timezone annotation, holding the
+  UTC wall-clock value. FOCUS's ``Date/Time`` and ``timestamp_milliseconds``
+  columns keep the UTC timezone.
 - FOCUS v1.2 is pinned from AWS's ``FOCUS_1_2_AWS`` export table rather than the
   specification (see :mod:`curgen.focus_aws`), so its type strings are AWS's own.
 - FOCUS leaves ``Decimal`` precision to the data generator; the repo money
@@ -95,7 +98,7 @@ _REQUIRED_KEYS: tuple[str, ...] = (
 _PINNED_TYPE_MAP: dict[str, pa.DataType] = {
     "string": pa.string(),
     "double": pa.float64(),
-    "timestamp": pa.timestamp("us", tz="UTC"),
+    "timestamp": pa.timestamp("us"),
     "mapmap<string, string>": pa.map_(pa.string(), pa.string()),
     "mapmap<string, double>": pa.map_(pa.string(), pa.float64()),
     "String": pa.string(),

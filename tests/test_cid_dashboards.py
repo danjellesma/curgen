@@ -485,8 +485,10 @@ def _split_cost_problems(conn: duckdb.DuckDBPyConnection) -> list[str]:
           END AS platform,
           sum(split_line_item_split_cost),
           sum(split_line_item_unused_cost),
-          sum(split_line_item_net_split_cost),
-          sum(split_line_item_net_unused_cost),
+          sum(CASE WHEN COALESCE(split_line_item_net_split_cost, 0) > 0
+                   THEN split_line_item_net_split_cost ELSE split_line_item_split_cost END),
+          sum(CASE WHEN COALESCE(split_line_item_net_unused_cost, 0) > 0
+                   THEN split_line_item_net_unused_cost ELSE split_line_item_unused_cost END),
           sum(split_line_item_public_on_demand_split_cost),
           sum(split_line_item_public_on_demand_unused_cost)
         FROM cur2
