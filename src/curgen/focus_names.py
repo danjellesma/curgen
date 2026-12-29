@@ -85,7 +85,6 @@ _ARN_NAME_SERVICES: dict[str, str] = {
 
 _DEFAULT_SERVICE_NAME = "AWS"
 _DEFAULT_METER = "Usage"
-_DEFAULT_REGION_NAME = "Unknown Region"
 
 
 def resource_display_name(
@@ -148,8 +147,8 @@ def charge_description(
 ) -> str:
     """Build a short, human-readable FOCUS ``ChargeDescription``.
 
-    The summary names the service, the vendor-neutral meter, and the region,
-    and adds the resource's display name when one exists. It never includes
+    The summary names the service and the vendor-neutral meter, and adds the
+    resource's display name and the region when they exist. It never includes
     AWS ``usage_type`` or ``operation`` vocabulary, per decision D0.
 
     Args:
@@ -157,7 +156,8 @@ def charge_description(
             Compute Cloud"``).
         meter: Vendor-neutral meter label (for example ``"Compute Usage"``).
         region_name: Human-readable region name (for example ``"US East
-            (N. Virginia)"``), not the region code.
+            (N. Virginia)"``), not the region code. Blank for a charge that
+            belongs to no region; the description then names none.
         resource_name: Optional FOCUS ``ResourceName`` for resource-specific
             descriptions.
 
@@ -167,14 +167,15 @@ def charge_description(
     """
     service = service_name.strip() or _DEFAULT_SERVICE_NAME
     meter_label = meter.strip() or _DEFAULT_METER
-    region = region_name.strip() or _DEFAULT_REGION_NAME
+    name = (resource_name or "").strip()
+    region = region_name.strip()
 
     summary = f"{service} {meter_label}"
-    if resource_name is not None:
-        name = resource_name.strip()
-        if name:
-            return f"{summary} for {name} in {region}"
-    return f"{summary} in {region}"
+    if name:
+        summary += f" for {name}"
+    if region:
+        summary += f" in {region}"
+    return summary
 
 
 def _resource_type_of(resource: Resource | None, resource_type: str) -> str:

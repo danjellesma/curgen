@@ -16,7 +16,12 @@ from pathlib import Path
 
 import pytest
 
-from curgen.product_attributes import ProductAttributes, product_attributes
+from curgen.pricing import _CLOUDFRONT_EDGE_PREFIX_BY_REGION
+from curgen.product_attributes import (
+    _EDGE_GEOGRAPHY_NAMES,
+    ProductAttributes,
+    product_attributes,
+)
 
 _SCHEMA_PATH = Path(__file__).resolve().parents[1] / "schemas" / "cur2_columns.json"
 _TOP_LEVEL_PRODUCT_COLUMNS: frozenset[str] = frozenset(
@@ -1019,3 +1024,77 @@ def test_rds_missing_engine_and_unknown_region_are_safe() -> None:
     assert "database_engine" not in attrs
     assert "engine_code" not in attrs
     assert attrs["volume_type"] == "General Purpose-GP3"
+
+
+@pytest.mark.parametrize(
+    ("product_code", "usage_type", "region", "source"),
+    [
+        (
+            "AmazonS3",
+            "DataTransfer-Out-Bytes",
+            "us-east-1",
+            ("US East (N. Virginia)", "AWS Region", "us-east-1"),
+        ),
+        (
+            "AmazonS3",
+            "EU-DataTransfer-Out-Bytes",
+            "eu-west-1",
+            ("EU (Ireland)", "AWS Region", "eu-west-1"),
+        ),
+        *(
+            (
+                "AmazonCloudFront",
+                f"{prefix}-DataTransfer-Out-Bytes",
+                "us-east-1",
+                (geography, "AWS Edge Location", None),
+            )
+            for prefix, geography in (
+                ("AP", "Asia Pacific"),
+                ("AU", "Australia"),
+                ("CA", "Canada"),
+                ("EU", "Europe"),
+                ("IN", "India"),
+                ("JP", "Japan"),
+                ("ME", "Middle East"),
+                ("SA", "South America"),
+                ("US", "United States"),
+                ("ZA", "South Africa"),
+            )
+        ),
+    ],
+)
+def test_internet_egress_endpoints(
+    product_code: str, usage_type: str, region: str, source: tuple[str, str, str | None]
+) -> None:
+    """Internet transfer goes from a region, or a CloudFront edge geography, to External."""
+    result = product_attributes(
+        product_code=product_code, usage_type=usage_type, operation="", region=region
+    )
+    assert result.internet_egress == (*source, "External", "Other", None)
+
+
+def test_every_cloudfront_geography_has_an_egress_location() -> None:
+    """A geography CURGen can bill must have a price-list name, or its rows lose their source."""
+    assert {"US", *_CLOUDFRONT_EDGE_PREFIX_BY_REGION.values()} <= set(_EDGE_GEOGRAPHY_NAMES)
+
+
+@pytest.mark.parametrize(
+    ("product_code", "usage_type", "region"),
+    [
+        ("AmazonEC2", "DataTransfer-Regional-Bytes", "us-east-1"),
+        ("AmazonEC2", "USE1-USE2-AWS-Out-Bytes", "us-east-1"),
+        ("AmazonEC2", "USE2-USE1-AWS-In-Bytes", "us-east-2"),
+        ("AmazonS3", "TimedStorage-ByteHrs", "us-east-1"),
+        ("AmazonCloudFront", "US-Requests-Tier2-HTTPS", "us-east-1"),
+        # An unknown geography or a missing region is left blank rather than guessed.
+        ("AmazonCloudFront", "XX-DataTransfer-Out-Bytes", "us-east-1"),
+        ("AmazonS3", "DataTransfer-Out-Bytes", ""),
+    ],
+)
+def test_other_usage_has_no_internet_endpoints(
+    product_code: str, usage_type: str, region: str
+) -> None:
+    result = product_attributes(
+        product_code=product_code, usage_type=usage_type, operation="", region=region
+    )
+    assert result.internet_egress is None

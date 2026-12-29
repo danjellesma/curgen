@@ -39,6 +39,7 @@ from curgen.commitments.models import (
     reserved_capacity_error,
 )
 from curgen.commitments.normalization import parse_instance_family_and_size
+from curgen.cost_categories import CostCategoryConfig, resolve_cost_categories
 from curgen.data import data_root
 from curgen.demand import (
     DEMAND_VARIABLE_SERVICES,
@@ -60,6 +61,12 @@ from curgen.timestamps import as_utc
 from curgen.usage_types import REGION_PREFIX
 
 logger = logging.getLogger(__name__)
+
+#: The three principal ARNs AWS documents for ``line_item_iam_principal``.
+IAM_PRINCIPAL_PATTERN = (
+    r"^arn:aws(-cn|-us-gov)?:"
+    r"(iam::\d{12}:(user|role)/\S+|sts::\d{12}:assumed-role/[^/\s]+/\S+)$"
+)
 
 #: ``load_scenario`` suppresses the per-event unknown-field warning while it
 #: validates, because the director reports ignored fields once per distinct
@@ -540,6 +547,13 @@ class ScriptedEvent(BaseModel):
     )
     hourly_cache_write_tokens: int | None = Field(
         default=None, ge=0, description="Bedrock hourly cache write tokens"
+    )
+    iam_principal: str | None = Field(
+        default=None,
+        pattern=IAM_PRINCIPAL_PATTERN,
+        description=(
+            "ARN of the IAM user, role or assumed-role session that calls the Bedrock endpoint"
+        ),
     )
     # Commitment-specific fields
     service: str | None = Field(default=None, description="Covered AWS service for a commitment")
@@ -3044,6 +3058,8 @@ class ScenarioConfig(BaseModel):
             :mod:`curgen.support`).
         baseline: Optional pre-existing resources at simulation start.
         tagging_policy: Optional tagging compliance configuration.
+        cost_categories: AWS Cost Categories that label every CUR 2.0 line item (see
+            :mod:`curgen.cost_categories`).
         output: Output format configuration.
     """
 
@@ -3119,6 +3135,10 @@ class ScenarioConfig(BaseModel):
     )
     tagging_policy: TaggingPolicyConfig | None = Field(
         default=None, description="Tag-based allocation realism policy"
+    )
+    cost_categories: list[CostCategoryConfig] = Field(
+        default_factory=list,
+        description="AWS Cost Categories: ordered rules that label every CUR 2.0 line item",
     )
     output: OutputConfig = Field(
         default_factory=OutputConfig, description="Output format configuration"
@@ -3332,6 +3352,16 @@ class ScenarioConfig(BaseModel):
         or activation gate fails at load time instead of mid-run.
         """
         resolve_tagging_policy(self)
+        return self
+
+    @model_validator(mode="after")
+    def validate_cost_categories(self) -> ScenarioConfig:
+        """Reject cost categories whose names or references do not resolve.
+
+        Delegates to :func:`curgen.cost_categories.resolve_cost_categories`, the same
+        resolver the CUR 2.0 renderer uses.
+        """
+        resolve_cost_categories(self)
         return self
 
     @model_validator(mode="after")

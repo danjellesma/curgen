@@ -77,6 +77,7 @@ class BedrockDirectorMixin(DirectorCoreMixin):
         hourly_cache_read_tokens: int = 0,
         hourly_cache_write_tokens: int = 0,
         tags: dict[str, str] | None = None,
+        iam_principal: str | None = None,
     ) -> str:
         """Create a new Bedrock model endpoint / application.
 
@@ -97,6 +98,7 @@ class BedrockDirectorMixin(DirectorCoreMixin):
             hourly_cache_read_tokens: Estimated hourly prompt cache read tokens.
             hourly_cache_write_tokens: Estimated hourly prompt cache write tokens.
             tags: Optional resource tags.
+            iam_principal: ARN of the IAM principal that calls the model.
 
         Returns:
             The resource ID (ARN) of the newly created Bedrock endpoint.
@@ -122,6 +124,7 @@ class BedrockDirectorMixin(DirectorCoreMixin):
             hourly_output_tokens=hourly_output_tokens,
             hourly_cache_read_tokens=hourly_cache_read_tokens,
             hourly_cache_write_tokens=hourly_cache_write_tokens,
+            iam_principal=iam_principal,
             bedrock_state=BedrockState.CREATING,
         )
 
@@ -254,8 +257,9 @@ class BedrockDirectorMixin(DirectorCoreMixin):
         hourly_output_tokens: int | None = None,
         hourly_cache_read_tokens: int | None = None,
         hourly_cache_write_tokens: int | None = None,
+        iam_principal: str | None = None,
     ) -> bool:
-        """Update a Bedrock endpoint's model or token throughput.
+        """Update a Bedrock endpoint's model, token throughput or caller.
 
         Supports model swapping (e.g. from Claude 3.5 Sonnet to Haiku or Nova)
         as well as traffic volume scaling (input/output tokens per hour).
@@ -270,6 +274,7 @@ class BedrockDirectorMixin(DirectorCoreMixin):
             hourly_output_tokens: Optional new output token rate.
             hourly_cache_read_tokens: Optional new cache read token rate.
             hourly_cache_write_tokens: Optional new cache write token rate.
+            iam_principal: Optional new calling principal's ARN.
 
         Returns:
             True if the update was applied, False otherwise.
@@ -298,6 +303,8 @@ class BedrockDirectorMixin(DirectorCoreMixin):
             resource.model_id = model_id
         if tier is not None:
             resource.tier = tier
+        if iam_principal is not None:
+            resource.iam_principal = iam_principal
         rebased: list[str] = []
         if hourly_input_tokens is not None:
             resource.hourly_input_tokens = hourly_input_tokens

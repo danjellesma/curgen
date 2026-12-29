@@ -428,6 +428,9 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             resource.hourly_output_tokens,
             resource.hourly_cache_read_tokens,
             resource.hourly_cache_write_tokens,
+            # The caller sets no price, but a new one starts a new interval, so each
+            # row names whoever was calling at the time.
+            *(() if resource.iam_principal is None else (resource.iam_principal,)),
         )
 
     # Fallback for unknown / generic resources
@@ -1032,6 +1035,24 @@ class BillingInterval:
     def duration_hours(self) -> float:
         """Return the interval duration in hours."""
         return (self.end_time - self.start_time).total_seconds() / 3600.0
+
+
+#: Slot of the optional calling principal in a Bedrock billing key.
+_BEDROCK_PRINCIPAL_SLOT = 11
+
+
+def iam_principal(interval: BillingInterval) -> str | None:
+    """Return the ARN of the principal that called Bedrock during an interval.
+
+    Args:
+        interval: Any closed billing interval.
+
+    Returns:
+        The ARN, or ``None`` for another service or a scenario that names no caller.
+    """
+    if interval.resource_type != "bedrock" or len(interval.key) <= _BEDROCK_PRINCIPAL_SLOT:
+        return None
+    return str(interval.key[_BEDROCK_PRINCIPAL_SLOT])
 
 
 @dataclass(frozen=True, slots=True)

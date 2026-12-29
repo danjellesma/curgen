@@ -330,8 +330,10 @@ class TestCrossColumnRules:
         regions = {(row["RegionId"], row["RegionName"]) for row in rows}
         assert ("us-east-1", "US East (N. Virginia)") in regions
         for region_id, region_name in regions:
-            # A row without a region (an account-wide plan's fee) has neither column.
-            expected = None if region_id is None else REGION_DISPLAY_NAMES[region_id]
+            # An account-level charge has neither column; a Savings Plan's own fee
+            # is global.
+            names = {**REGION_DISPLAY_NAMES, None: None, "global": "Any"}
+            expected = names[region_id]
             assert region_name == expected
 
     def test_units_use_focus_spelling(self, rows: list[dict[str, Any]]) -> None:

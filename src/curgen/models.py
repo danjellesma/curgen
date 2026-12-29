@@ -1995,6 +1995,8 @@ class BedrockResource(Resource):
         hourly_output_tokens: Hourly rate of completion / output tokens.
         hourly_cache_read_tokens: Hourly rate of prompt cache read tokens.
         hourly_cache_write_tokens: Hourly rate of prompt cache write tokens.
+        iam_principal: ARN of the IAM principal that calls the model, or ``None``
+            when the scenario names no caller.
         bedrock_state: Current state of the Bedrock endpoint.
         state_transitions: History of state transitions.
     """
@@ -2026,6 +2028,10 @@ class BedrockResource(Resource):
         default=0,
         ge=0,
         description="Hourly prompt cache write tokens",
+    )
+    iam_principal: str | None = Field(
+        default=None,
+        description="ARN of the IAM principal that calls the model",
     )
     bedrock_state: BedrockState = Field(
         default=BedrockState.CREATING,

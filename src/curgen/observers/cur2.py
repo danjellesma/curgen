@@ -124,6 +124,7 @@ from curgen.billing_interval import (
     IntervalLedger,
     capacity_reservation_arn,
     filter_customer_tags,
+    iam_principal,
 )
 from curgen.billing_periods import (
     ISO_FORMAT,
@@ -157,6 +158,7 @@ from curgen.commitments.records import (
 )
 from curgen.commitments.ri_allocator import PeriodRIAccumulator
 from curgen.commitments.sp_allocator import SAVINGS_PLAN_FEE_SERVICE
+from curgen.cost_categories import CostCategoryPolicy, resolve_cost_categories
 from curgen.cur2_files import CUR2_DIRNAME
 from curgen.discounts import (
     DISCOUNT_EXEMPT_LINE_ITEM_TYPES,
@@ -165,6 +167,7 @@ from curgen.discounts import (
 )
 from curgen.exact_sum import EXACT_SCALE, exact_sum
 from curgen.expansion import get_interval_cur_metadata, get_interval_line_items
+from curgen.focus_metadata import SAVINGS_PLAN_GLOBAL_REGION
 from curgen.hourly import (
     anchor_intervals,
     anchored_intervals,
@@ -183,11 +186,7 @@ from curgen.marketplace import (
 from curgen.observers.base import Observer
 from curgen.parallel import ordered_map, resolve_jobs
 from curgen.parquet_writer import DEFAULT_ROW_GROUP_SIZE, settings_for_compression, write_batches
-from curgen.product_attributes import (
-    SAVINGS_PLAN_GLOBAL_REGION,
-    ProductAttributes,
-    product_attributes,
-)
+from curgen.product_attributes import ProductAttributes, product_attributes
 from curgen.restated_bill import (
     build_period_manifest,
     snapshot_data_path,
@@ -223,6 +222,7 @@ from curgen.support import (
     credit_total_for_period,
     resolve_support,
 )
+from curgen.tagging import normalized_key_name
 from curgen.usage_tiers import apply_usage_tiers
 from curgen.usage_types import (
     RESERVATION_USAGE,
@@ -772,7 +772,9 @@ def _interval_usage_items(
 #: hourly frame it reads; a quarter of a row group keeps that transient small
 #: (measured on ``scale/10k_resources``: peak RSS 1.21 GB rendering whole
 #: 262,144-row groups vs 0.72 GB at 65,536). It divides the row-group size, so
-#: the writer still emits full row groups (see :func:`_rechunk`).
+#: the writer still emits full row groups (see :func:`_rechunk`). Expansion
+#: windows aim for the same size, so the identity keys prepared for a window
+#: cover about one chunk of rows, not a row group.
 _RENDER_CHUNK_ROWS = DEFAULT_ROW_GROUP_SIZE // 4
 
 #: Longest window the split cost pass renders at once, when the flag is on.
@@ -1300,25 +1302,6 @@ type _IntervalArrays = tuple[pa.Array[Any], pa.Array[Any], pa.Array[Any] | None]
 _TAG_SENTINEL_OFFSET = 1
 
 
-def _normalized_tag_name(key: str) -> str:
-    """Spell a tag key the way AWS normalizes names in ``resource_tags``.
-
-    AWS documents that CUR 2.0 normalizes resource tag names, with the rules it
-    uses for Athena column names: an underscore before each uppercase letter,
-    lowercase, every other character an underscore, and no repeated, leading or
-    trailing underscores. So ``CostCenter`` and ``cost-center`` are both
-    ``cost_center``, and ``app.kubernetes.io/name`` is ``app_kubernetes_io_name``.
-
-    Args:
-        key: The tag key as recorded on the resource.
-
-    Returns:
-        The normalized key, without a source prefix.
-    """
-    spaced = re.sub(r"([A-Z])", r"_\1", key).lower()
-    return re.sub(r"[\W_]+", "_", spaced).strip("_")
-
-
 @cache
 def _tag_column_key(prefix: str, key: str) -> str:
     """Render one tag key for a tag column.
@@ -1338,8 +1321,8 @@ def _tag_column_key(prefix: str, key: str) -> str:
     if prefix != "user_":
         return f"{prefix}{key}"
     if key.startswith("aws:"):
-        return f"aws_{_normalized_tag_name(key.removeprefix('aws:'))}"
-    return f"{prefix}{_normalized_tag_name(key)}"
+        return f"aws_{normalized_key_name(key.removeprefix('aws:'))}"
+    return f"{prefix}{normalized_key_name(key)}"
 
 
 def _tag_column_entries(prefix: str, tags: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -1873,6 +1856,11 @@ def _resolve_product_attributes(values: Sequence[Any]) -> ProductAttributes:
     )
 
 
+#: Internal columns holding an internet data transfer row's two ends, in
+#: :data:`_TRANSFER_COLUMNS` order. Null on every other row.
+_EGRESS_COLUMNS: tuple[str, ...] = tuple(f"__egress_{name}" for name in _TRANSFER_COLUMNS)
+
+
 def _with_product_attributes(frame: pl.DataFrame) -> pl.DataFrame:
     """Attach the CUR 2.0 product columns and map entries for every row.
 
@@ -1887,7 +1875,8 @@ def _with_product_attributes(frame: pl.DataFrame) -> pl.DataFrame:
     Returns:
         The frame with ``product_product_family``, ``product_servicecode``,
         ``product_location``, ``product_location_type``,
-        ``product_instance_family`` and the two internal attribute-list columns
+        ``product_instance_family``, the endpoints of internet data transfer
+        rows (:data:`_EGRESS_COLUMNS`) and the two internal attribute-list columns
         used by :func:`_product_map_column` added.
     """
     output_columns: dict[str, Any] = {
@@ -1896,6 +1885,7 @@ def _with_product_attributes(frame: pl.DataFrame) -> pl.DataFrame:
         "product_location": pl.String,
         "product_location_type": pl.String,
         "product_instance_family": pl.String,
+        **dict.fromkeys(_EGRESS_COLUMNS, pl.String),
         "__product_attr_keys": pl.List(pl.String),
         "__product_attr_values": pl.List(pl.String),
     }
@@ -1937,6 +1927,7 @@ def _with_product_attributes(frame: pl.DataFrame) -> pl.DataFrame:
                 "product_location": result.location,
                 "product_location_type": result.location_type,
                 "product_instance_family": result.instance_family,
+                **dict(zip(_EGRESS_COLUMNS, result.internet_egress or (), strict=False)),
                 "__product_attr_keys": [key for key, _ in attributes],
                 "__product_attr_values": [value for _, value in attributes],
             }
@@ -2452,38 +2443,16 @@ def _with_derived_product_columns(
         # AmazonECS are regional products, and the pod or task ARN's own bytes
         # would derive a different (wrong) zone.
         availability_zone = pl.coalesce([availability_zone, pl.col("_split_availability_zone")])
+    # A flow between zones or regions carries its own two ends; internet egress has
+    # the ones its usage type implies.
     enriched = enriched.with_columns(
+        *(
+            (pl.coalesce(name, egress) if name in enriched.columns else pl.col(egress)).alias(
+                f"product_{name}"
+            )
+            for name, egress in zip(_TRANSFER_COLUMNS, _EGRESS_COLUMNS, strict=True)
+        ),
         product_operation=pl.col("operation"),
-        product_from_location=(
-            pl.col("from_location")
-            if "from_location" in enriched.columns
-            else pl.lit(None, dtype=pl.String)
-        ),
-        product_from_location_type=(
-            pl.col("from_location_type")
-            if "from_location_type" in enriched.columns
-            else pl.lit(None, dtype=pl.String)
-        ),
-        product_from_region_code=(
-            pl.col("from_region_code")
-            if "from_region_code" in enriched.columns
-            else pl.lit(None, dtype=pl.String)
-        ),
-        product_to_location=(
-            pl.col("to_location")
-            if "to_location" in enriched.columns
-            else pl.lit(None, dtype=pl.String)
-        ),
-        product_to_location_type=(
-            pl.col("to_location_type")
-            if "to_location_type" in enriched.columns
-            else pl.lit(None, dtype=pl.String)
-        ),
-        product_to_region_code=(
-            pl.col("to_region_code")
-            if "to_region_code" in enriched.columns
-            else pl.lit(None, dtype=pl.String)
-        ),
         product_storage_class=_product_storage_class_expression(),
         line_item_availability_zone=availability_zone,
         rate_str=cast("pl.Series", pl.from_arrow(formatted_rates)).alias("rate_str"),
@@ -2771,7 +2740,9 @@ def _contains_empty_string(array: pa.Array[Any]) -> bool:
     return bool(smallest.is_valid and smallest.as_py() == "")
 
 
-def _finish_cur2_table(table: pa.Table) -> pa.Table:
+def _finish_cur2_table(
+    table: pa.Table, cost_categories: CostCategoryPolicy | None = None
+) -> pa.Table:
     """Apply the CUR 2.0 column conventions driven by the pinned schema.
 
     One vectorized pass over the chunk:
@@ -2787,6 +2758,8 @@ def _finish_cur2_table(table: pa.Table) -> pa.Table:
     Args:
         table: A chunk assembled with the pinned CUR 2.0 column names and
             types.
+        cost_categories: The scenario's cost categories. They read the finished
+            columns, so every kind of row is labelled here, by the same rules.
 
     Returns:
         The chunk with every CUR 2.0 column convention applied.
@@ -2834,7 +2807,8 @@ def _finish_cur2_table(table: pa.Table) -> pa.Table:
                 ),
             )
         finished.append(array)
-    return pa.Table.from_arrays(finished, schema=schema)
+    finished_table = pa.Table.from_arrays(finished, schema=schema)
+    return finished_table if cost_categories is None else cost_categories.apply(finished_table)
 
 
 def _next_month_start_expr(start: pl.Expr) -> pl.Expr:
@@ -2900,6 +2874,8 @@ def _build_cur2_table(
     marketplace_products: Mapping[str, tuple[str, str]] | None = None,
     discount: DiscountPolicy | None = None,
     seed: int | None = None,
+    cost_categories: CostCategoryPolicy | None = None,
+    iam_principals: pa.Array[Any] | None = None,
 ) -> pa.Table:
     """Assemble a slice of hourly rows into a pyarrow table with the pinned schema.
 
@@ -2941,6 +2917,10 @@ def _build_cur2_table(
             charges with no net amount, usage or rates.
         seed: Scenario seed, used to derive per-seller Marketplace invoice IDs.
             ``None`` leaves every row on ``invoice_id``.
+        cost_categories: The scenario's cost categories, or ``None``.
+        iam_principals: Per-interval calling principals from
+            :func:`_iam_principals_array`, gathered by ``interval_idx`` like the
+            tags, or ``None`` when no interval names one.
 
     Returns:
         A pyarrow table with exactly the pinned CUR 2.0 schema; columns this
@@ -3383,6 +3363,10 @@ def _build_cur2_table(
     }
     if reservations_per_interval is not None:
         data.update(_capacity_reservation_columns(hourly, reservations_per_interval))
+    if iam_principals is not None:
+        data["line_item_iam_principal"] = pc.take(
+            iam_principals, pc.add(hourly["interval_idx"].to_arrow(), _TAG_SENTINEL_OFFSET)
+        )
     if discount is not None and is_discount_row is not None:
         data.update(_discount_columns(hourly, discount, is_discount_row))
     # Arrow arrays are immutable, so every all-null column of a type shares one.
@@ -3406,7 +3390,7 @@ def _build_cur2_table(
             data[name] = column
         else:
             data[name] = all_null(field.type)
-    return _finish_cur2_table(pa.Table.from_pydict(data, schema=schema))
+    return _finish_cur2_table(pa.Table.from_pydict(data, schema=schema), cost_categories)
 
 
 #: CUR 2.0's chunking is the shared one (see :func:`curgen.hourly.rechunk`).
@@ -3428,6 +3412,8 @@ def _iter_cur2_tables(
     jobs: int = 1,
     identity_state: _IdentityState | None = None,
     seed: int | None = None,
+    cost_categories: CostCategoryPolicy | None = None,
+    iam_principals: pa.Array[Any] | None = None,
 ) -> Iterator[pa.Table]:
     """Lazily build one pyarrow table per chunk of hourly rows.
 
@@ -3472,6 +3458,8 @@ def _iter_cur2_tables(
             create one for this call.
         seed: Scenario seed for per-seller Marketplace invoice IDs, or
             ``None`` to leave every row on ``invoice_id``.
+        cost_categories: See :func:`_build_cur2_table`.
+        iam_principals: See :func:`_build_cur2_table`.
 
     Yields:
         One pyarrow table per chunk, in row order. Yields nothing when there
@@ -3504,6 +3492,8 @@ def _iter_cur2_tables(
             marketplace_products=marketplace_products,
             discount=discount,
             seed=seed,
+            cost_categories=cost_categories,
+            iam_principals=iam_principals,
         )
 
     yield from ordered_map(render, _rechunk(prepared_windows(), chunk_size), jobs)
@@ -3594,6 +3584,24 @@ def _capacity_reservation_columns(
         )
     )
     return {name: columns[name].to_arrow().cast(pa.string()) for name in columns.columns}
+
+
+def _iam_principals_array(intervals: Sequence[BillingInterval], size: int) -> pa.Array[Any] | None:
+    """Build a dense, interval-indexed array of the principals that called Bedrock.
+
+    Args:
+        intervals: The billable intervals, in ``interval_idx`` order.
+        size: Number of interval indices in the run, synthetic ones included.
+
+    Returns:
+        A string array indexable by ``interval_idx + 1`` like
+        :func:`_tags_per_interval_array`'s, or ``None`` when no interval names a caller.
+    """
+    principals = [iam_principal(interval) for interval in intervals]
+    if not any(principals):
+        return None
+    padding = [None] * (size - len(principals))
+    return pa.array([None] * _TAG_SENTINEL_OFFSET + principals + padding, type=pa.string())
 
 
 def _record_base_costs(
@@ -3752,6 +3760,7 @@ def _build_adjustment_table(
     invoice_id: str,
     marketplace_products: Mapping[str, tuple[str, str]] | None = None,
     identity_state: _IdentityState | None = None,
+    cost_categories: CostCategoryPolicy | None = None,
     discount: DiscountPolicy | None = None,
     seed: int | None = None,
 ) -> pa.Table:
@@ -3783,6 +3792,7 @@ def _build_adjustment_table(
             and leaves them null when none is.
         seed: Scenario seed for per-invoice adjustment IDs, or ``None`` to keep
             every row on ``invoice_id``.
+        cost_categories: The scenario's cost categories, or ``None``.
 
     Returns:
         A pyarrow table with exactly the pinned CUR 2.0 schema.
@@ -3806,18 +3816,8 @@ def _build_adjustment_table(
     blank_rates = [
         record.category in (AdjustmentCategory.TAX, AdjustmentCategory.REFUND) for record in records
     ]
-    cur_usage_starts = [
-        period_start
-        if record.category in (AdjustmentCategory.TAX, AdjustmentCategory.REFUND)
-        else _ensure_utc(record.usage_start)
-        for record in records
-    ]
-    cur_usage_ends = [
-        period_end
-        if record.category in (AdjustmentCategory.TAX, AdjustmentCategory.REFUND)
-        else _ensure_utc(record.usage_end)
-        for record in records
-    ]
+    cur_usage_starts = [_ensure_utc(record.charge_period[0]) for record in records]
+    cur_usage_ends = [_ensure_utc(record.charge_period[1]) for record in records]
     descriptions = [
         f"Tax for product code {record.product_code}"
         if record.category is AdjustmentCategory.TAX
@@ -3994,7 +3994,7 @@ def _build_adjustment_table(
             data[field.name] = pa.nulls(n, type=field.type)
         elif isinstance(column, list):
             data[field.name] = pa.array(column, type=field.type)
-    return _finish_cur2_table(pa.Table.from_pydict(data, schema=schema))
+    return _finish_cur2_table(pa.Table.from_pydict(data, schema=schema), cost_categories)
 
 
 def _build_support_table(
@@ -4009,6 +4009,7 @@ def _build_support_table(
     usage_start: datetime,
     usage_end: datetime,
     identity_state: _IdentityState | None = None,
+    cost_categories: CostCategoryPolicy | None = None,
 ) -> pa.Table:
     """Assemble one billing period's AWS Support charge into a CUR 2.0 table.
 
@@ -4040,6 +4041,7 @@ def _build_support_table(
         usage_end: Exclusive end of the charge period.
         identity_state: The billing period's occurrence state, shared with the
             period's usage and adjustment rows, or ``None`` to create one.
+        cost_categories: The scenario's cost categories, or ``None``.
 
     Returns:
         A pyarrow table with exactly the pinned CUR 2.0 schema.
@@ -4112,6 +4114,7 @@ def _build_support_table(
         billing_period=billing_period,
         invoice_id=invoice_id,
         discount=discount,
+        cost_categories=cost_categories,
     )
 
 
@@ -4698,13 +4701,10 @@ def _fee_row_dict(
                 "reservation_net_unused_amortized_upfront_fee_for_billing_period",
             )
     else:
-        phrase = _savings_plan_fee_phrase(fee)
         if fee.line_item_type == "SavingsPlanRecurringFee":
-            values["line_item_line_item_description"] = phrase
+            values["line_item_line_item_description"] = _savings_plan_fee_phrase(fee)
         else:
-            values["line_item_line_item_description"] = (
-                f"USD ${fee.unblended_cost:.2f} one-time fee for {phrase}"
-            )
+            values["line_item_line_item_description"] = _savings_plan_upfront_description(fee)
         values["savings_plan_savings_plan_a_r_n"] = fee.commitment_arn
         values["savings_plan_offering_type"] = fee.offering_type
         values["savings_plan_payment_option"] = fee.purchase_option
@@ -4736,10 +4736,10 @@ def _fee_row_dict(
 
 
 def _savings_plan_fee_phrase(fee: CommitmentFeeRow) -> str:
-    """Return AWS's description phrase for a Savings Plan fee row.
+    """Return AWS's description of a ``SavingsPlanRecurringFee`` row.
 
     Args:
-        fee: The Savings Plan fee row.
+        fee: The recurring fee row.
 
     Returns:
         A phrase such as ``1 year Partial Upfront Compute Savings Plan`` or
@@ -4757,6 +4757,36 @@ def _savings_plan_fee_phrase(fee: CommitmentFeeRow) -> str:
     if offering == "ComputeSavingsPlans":
         return f"{term} {fee.purchase_option} Compute Savings Plan"
     return f"{term} {fee.purchase_option} {offering} Savings Plan"
+
+
+def _savings_plan_upfront_description(fee: CommitmentFeeRow) -> str:
+    """Return AWS's description of a ``SavingsPlanUpfrontFee`` row.
+
+    AWS's Savings Plans page words it differently from the recurring fee: it
+    says "Savings Plans", ends with a numeric plan ID, and hyphenates the term
+    of an EC2 Instance plan. Its EC2 example names "Any Region"; an EC2 Instance
+    plan covers one region, so that region is named instead. The plan ID is
+    derived from the ARN, so every run of a scenario gives a plan the same one.
+
+    Args:
+        fee: The upfront fee row.
+
+    Returns:
+        A description such as ``USD $43.80 one-time fee for 1 year All Upfront
+        Compute Savings Plans ID: 70352035``.
+    """
+    years = fee.lease_contract_length.removesuffix("yr")
+    if fee.offering_type == "EC2InstanceSavingsPlans":
+        family = (fee.commitment_instance_family or "").upper()
+        plan = (
+            f"{years}-year {fee.purchase_option} {fee.commitment_region} "
+            f"{family} Instance Type EC2 Savings Plans"
+        )
+    else:
+        offering = (fee.offering_type or "").removesuffix("SavingsPlans")
+        plan = f"{years} year {fee.purchase_option} {offering} Savings Plans"
+    plan_id = _numeric_id(fee.commitment_arn, salt="savings-plan-id", digits=8)
+    return f"USD ${fee.unblended_cost:.2f} one-time fee for {plan} ID: {plan_id}"
 
 
 def _fee_quantity(fee: CommitmentFeeRow) -> float:
@@ -5100,7 +5130,9 @@ def _marketplace_usage_items(
     windows = (
         [(subscription.start_time, subscription.end_time)]
         if subscription.line_item_type == "Usage"
-        else [(charge.start, charge.end) for charge in subscription.charges()]
+        else [
+            (charge.start, charge.start + timedelta(hours=1)) for charge in subscription.charges()
+        ]
     )
     return [
         _IntervalUsage(
@@ -5856,6 +5888,8 @@ class CUR2Observer(Observer):
         #: block (or with ``plan: none``) resolves to ``None`` and its output is
         #: byte-identical to before.
         self._support: SupportPolicy | None = resolve_support(scenario)
+        #: The scenario's AWS Cost Categories, or ``None``. They only label rows.
+        self._cost_categories = resolve_cost_categories(scenario)
         #: Whether CUR 2.0 output carries split cost allocation rows
         #: (``output.split_cost_allocation``, off by default).
         self._split_cost_allocation = scenario.output.split_cost_allocation
@@ -6011,21 +6045,31 @@ class CUR2Observer(Observer):
             for idx, interval in enumerate(intervals)
             if (reservation := capacity_reservation_arn(interval)) is not None
         }
-        # Intervals with equal tags and the same capacity reservation share an ID, so a
-        # daily rollup can merge them (a stop/start leaves both alone) yet split on a
-        # change of either.
-        tag_set_ids: dict[tuple[tuple[tuple[str, str], ...], str | None], int] = {}
+        # Intervals with equal tags, capacity reservation and Bedrock caller share an
+        # ID, so a daily rollup can merge them (a stop/start leaves all three alone)
+        # yet split on a change of any.
+        tag_set_ids: dict[tuple[tuple[tuple[str, str], ...], str | None, str | None], int] = {}
         tag_set_of = {
-            idx: tag_set_ids.setdefault((tags, reservations.get(idx)), len(tag_set_ids))
+            idx: tag_set_ids.setdefault(
+                (
+                    tags,
+                    reservations.get(idx),
+                    iam_principal(intervals[idx]) if idx < len(intervals) else None,
+                ),
+                len(tag_set_ids),
+            )
             for idx, tags in tags_by_interval.items()
         }
         anchored = anchored.with_columns(
             tag_set=pl.col("interval_idx").replace_strict(tag_set_of, return_dtype=pl.Int64)
         )
-        width = _window_width(anchored)
+        # Identity preparation builds several strings per row before rechunking.
+        # Target one render chunk of rows here, leaving the Parquet row groups
+        # and the exact chunk boundaries chosen by _rechunk unchanged.
+        width = _window_width(anchored, target_rows=_RENDER_CHUNK_ROWS)
         if self._split_cost_allocation:
             # Split rows are generated per window, so cap the window even when
-            # the ledger is sparse enough that the row-group sizing would ask
+            # the ledger is sparse enough that the density estimate would ask
             # for a much wider one. Chunking re-cuts every window, so the file
             # is unchanged either way.
             width = min(width, _SPLIT_WINDOW_WIDTH)
@@ -6076,6 +6120,7 @@ class CUR2Observer(Observer):
         # cover every interval, so rebuilding them per period cost
         # O(periods x intervals) and dominated long runs.
         tag_arrays = _cur2_tag_arrays(tags_by_interval, reservations)
+        iam_principals = _iam_principals_array(intervals, max(tags_by_interval, default=-1) + 1)
 
         # Split the worker budget between months and the chunk pool inside each
         # month, so the total stays at ``self._jobs`` threads: a one-month run
@@ -6098,6 +6143,7 @@ class CUR2Observer(Observer):
                     commitment_context=commitment_context,
                     tags_by_interval=tags_by_interval,
                     tag_arrays=tag_arrays,
+                    iam_principals=iam_principals,
                     accumulator=accumulator,
                     support_costs=support_costs,
                     chunk_jobs=chunk_jobs,
@@ -6124,6 +6170,7 @@ class CUR2Observer(Observer):
                     commitment_context=commitment_context,
                     tags_by_interval=tags_by_interval,
                     tag_arrays=tag_arrays,
+                    iam_principals=iam_principals,
                     accumulator=accumulator,
                     support_costs=support_costs,
                     wait_for=tail_done[index - 1] if tail_done and index > 0 else None,
@@ -6144,6 +6191,7 @@ class CUR2Observer(Observer):
         commitment_context: _CommitmentRenderContext | None,
         tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
         tag_arrays: _IntervalArrays,
+        iam_principals: pa.Array[Any] | None,
         accumulator: BaseCostAccumulator | None,
         support_costs: BaseCostAccumulator | None,
         wait_for: threading.Event | None = None,
@@ -6170,6 +6218,7 @@ class CUR2Observer(Observer):
             tags_by_interval: Filtered, sorted customer tags keyed by
                 ``interval_idx``.
             tag_arrays: Pre-built per-interval tag arrays shared by all periods.
+            iam_principals: Per-interval Bedrock callers, or ``None`` for none.
             accumulator: The run-wide adjustment accumulator, or ``None`` when
                 no adjustments are declared.
             support_costs: The run-wide gross-charge accumulator, or ``None``
@@ -6229,6 +6278,8 @@ class CUR2Observer(Observer):
                 jobs=chunk_jobs,
                 identity_state=identity_state,
                 seed=self._seed,
+                cost_categories=self._cost_categories,
+                iam_principals=iam_principals,
             )
             # Populated by _with_period_tail while the writer streams the
             # period; stays None when no tail wrapper runs (no tail rows).
@@ -6388,6 +6439,7 @@ class CUR2Observer(Observer):
                         identity_state=state,
                         discount=self._discount,
                         seed=self._seed,
+                        cost_categories=self._cost_categories,
                     )
                     tail_tables.append(adjustment_table)
             if support_costs is not None:
@@ -6416,6 +6468,7 @@ class CUR2Observer(Observer):
                         usage_start=_ensure_utc(period[0]),
                         usage_end=_ensure_utc(period[1]) - timedelta(seconds=1),
                         identity_state=state,
+                        cost_categories=self._cost_categories,
                     )
                 )
             for table in tail_tables:

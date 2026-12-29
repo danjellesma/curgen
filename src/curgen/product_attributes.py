@@ -29,12 +29,27 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Final, NamedTuple
 
-from curgen.focus_metadata import REGION_DISPLAY_NAMES
+from curgen.focus_metadata import (
+    REGION_DISPLAY_NAMES,
+    SAVINGS_PLAN_GLOBAL_LOCATION,
+    SAVINGS_PLAN_GLOBAL_REGION,
+)
 from curgen.usage_types import RESERVATION_USAGE, UNUSED_RESERVATION_USAGE
 
-#: The ``product`` map region AWS writes on a Savings Plan recurring fee, which
-#: applies to no region.
-SAVINGS_PLAN_GLOBAL_REGION: Final = "global"
+
+class TransferEndpoints(NamedTuple):
+    """The two ends of a data-transfer row, in ``product_from_*`` / ``product_to_*`` terms.
+
+    A region code is ``None`` where AWS publishes none: an edge geography is not
+    a region, and neither is a destination outside AWS.
+    """
+
+    from_location: str
+    from_location_type: str
+    from_region_code: str | None
+    to_location: str
+    to_location_type: str
+    to_region_code: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +70,10 @@ class ProductAttributes:
             ``"Memory optimized"``, ...), or ``None`` when the row has no
             instance family.
         attributes: Sorted ``(key, value)`` entries for the ``product`` map.
+        internet_egress: Where an internet data transfer row starts and ends, or
+            ``None`` for every other row. Transfer between zones or regions is
+            not resolved here: the usage type does not name both ends, so the
+            renderer carries them from the declared flow.
     """
 
     product_family: str | None
@@ -63,6 +82,7 @@ class ProductAttributes:
     location_type: str | None
     instance_family: str | None
     attributes: tuple[tuple[str, str], ...]
+    internet_egress: TransferEndpoints | None = None
 
 
 class _FamilyFacts(NamedTuple):
@@ -249,6 +269,24 @@ _PRICE_LIST_LOCATION_OVERRIDES: Final[dict[str, str]] = {
     "eu-west-3": "EU (Paris)",
     "sa-east-1": "South America (Sao Paulo)",
 }
+
+#: AWS's price-list name for each CloudFront edge geography, by usage-type prefix.
+_EDGE_GEOGRAPHY_NAMES: Final[dict[str, str]] = {
+    "AP": "Asia Pacific",
+    "AU": "Australia",
+    "CA": "Canada",
+    "EU": "Europe",
+    "IN": "India",
+    "JP": "Japan",
+    "ME": "Middle East",
+    "SA": "South America",
+    "US": "United States",
+    "ZA": "South Africa",
+}
+
+#: AWS's name and type for a destination on the internet.
+_INTERNET_LOCATION: Final = "External"
+_INTERNET_LOCATION_TYPE: Final = "Other"
 
 #: Short usage-type prefixes AWS uses for regions and CloudFront geographies.
 #: Listed rather than matched by a loose regex so product prefixes such as
@@ -1705,6 +1743,30 @@ def _is_data_transfer(base: str) -> bool:
     return bool(re.search(r"(?:^|-)AWS-(?:In|Out)-(?:A)?Bytes(?:-|$)", base))
 
 
+def _internet_egress(code: str, raw_usage: str, base: str, region: str) -> TransferEndpoints | None:
+    """Return the endpoints of an internet data-transfer row, or ``None`` for other rows.
+
+    AWS's price list sends ``DataTransfer-Out-Bytes`` from a region to
+    ``External``. CloudFront's meter of the same name starts at the edge
+    geography in its usage-type prefix instead, which has no region code.
+    """
+    if base != "DataTransfer-Out-Bytes":
+        return None
+    source_region: str | None
+    if code == "AmazonCloudFront":
+        geography = _EDGE_GEOGRAPHY_NAMES.get(raw_usage.partition("-")[0])
+        if geography is None:
+            return None
+        location, location_type, source_region = geography, "AWS Edge Location", None
+    elif region:
+        location, location_type, source_region = _location_name(region), "AWS Region", region
+    else:
+        return None
+    return TransferEndpoints(
+        location, location_type, source_region, _INTERNET_LOCATION, _INTERNET_LOCATION_TYPE, None
+    )
+
+
 def _transfer_type(base: str) -> str:
     """Return AWS's ``transferType`` for a data-transfer usage type."""
     if "Regional" in base and base.startswith("DataTransfer"):
@@ -2630,7 +2692,7 @@ def product_attributes(
     # row; product_from_*/product_to_* carry the two endpoints instead.
     location = _location_name(region) if region and servicecode != "AWSDataTransfer" else None
     if code == "ComputeSavingsPlans" and region == SAVINGS_PLAN_GLOBAL_REGION:
-        location = "Any"
+        location = SAVINGS_PLAN_GLOBAL_LOCATION
     location_type = "AWS Region" if location is not None else None
     entries = tuple(
         sorted(
@@ -2644,4 +2706,5 @@ def product_attributes(
         location_type=location_type,
         instance_family=instance_family,
         attributes=entries,
+        internet_egress=_internet_egress(code, raw_usage, base, region),
     )

@@ -155,6 +155,7 @@ from curgen.focus_aws import (
 )
 from curgen.focus_files import FOCUS_DIRNAME, focus_filename, manifest_filename
 from curgen.focus_metadata import (
+    SAVINGS_PLAN_GLOBAL_REGION,
     FocusServiceInfo,
     focus_availability_zone,
     focus_region_name,
@@ -1849,7 +1850,7 @@ the charge *after* any negotiated discount:
   recurring-fee charges. They are never applied to upfront fees or Marketplace
   charges, and the balance carries across billing periods.
 - `Adjustment` rows are refunds: one negative charge on a declared account and
-  product code, dated inside the run.
+  product code, spanning the billing period the refund is dated in.
 - `Tax` rows apply a declared rate to the period's net charges per account,
   product code and billing entity, after credits and refunds. Several tax
   entries tax the same base independently.
@@ -2249,10 +2250,13 @@ def _commitment_discount_unit(commitment: Commitment) -> str:
 
 
 def _commitment_region(commitment: Commitment) -> str | None:
-    """Return the region a commitment's non-usage rows belong to, if any.
+    """Return the region a commitment is bought for, if any.
 
-    A regional or EC2-Instance commitment is tied to one region; a Compute
-    Savings Plan applies anywhere, so its rows carry no region.
+    A reservation or EC2 Instance Savings Plan is tied to one region; a Compute
+    Savings Plan applies anywhere. A plan's recurring fee and unused commitment
+    still report :data:`SAVINGS_PLAN_GLOBAL_REGION` as their ``RegionId``, for
+    either kind of plan. The plan's own region stays in ``SkuPriceId`` and
+    ``ChargeDescription``.
     """
     return commitment.region
 
@@ -2599,7 +2603,7 @@ def _unused_sp_row_values(
     return {
         **_focus_identity_columns(
             account_id=fee.account_id,
-            region=region,
+            region=SAVINGS_PLAN_GLOBAL_REGION,
             availability_zone=None,
             service=service,
             resource_id=fee.commitment_arn,
@@ -2680,7 +2684,11 @@ def _purchase_row_values(
     return {
         **_focus_identity_columns(
             account_id=fee.account_id,
-            region=region,
+            region=(
+                SAVINGS_PLAN_GLOBAL_REGION
+                if fee.line_item_type == "SavingsPlanRecurringFee"
+                else region
+            ),
             availability_zone=(
                 commitment.availability_zone
                 if isinstance(commitment, ReservedInstanceCommitment)
@@ -2834,12 +2842,17 @@ def _window_rows(
 
     for fee in result.upfront_fee_rows:
         commitment = context.commitments_by_id[fee.commitment_id]
+        # A reservation received in an exchange lasts only until the old one would
+        # have ended.
+        term_hours = (
+            commitment.lease_hours
+            if isinstance(commitment, ReservedInstanceCommitment)
+            else CommitmentTerm(fee.lease_contract_length).hours
+        )
         if isinstance(commitment, ReservedInstanceCommitment):
-            quantity = _reserved_normalized_units(commitment, commitment.lease_hours)
+            quantity = _reserved_normalized_units(commitment, term_hours)
         else:
-            quantity = (fee.sp_total_commitment_to_date or _ZERO_COST) * Decimal(
-                CommitmentTerm(fee.lease_contract_length).hours
-            )
+            quantity = (fee.sp_total_commitment_to_date or _ZERO_COST) * Decimal(term_hours)
         values = _discounted(
             _purchase_row_values(
                 fee,
@@ -2852,8 +2865,9 @@ def _window_rows(
             service=_commitment_discount_service(commitment),
         )
         if fee.line_item_type == "Fee":
-            # An upfront reservation payment bills under its own invoice, as in
-            # CUR 2.0.
+            # An upfront reservation payment buys the rest of the term and bills
+            # under its own invoice, as in CUR 2.0.
+            values["ChargePeriodEnd"] = fee.commitment_start_time + timedelta(hours=term_hours)
             values["InvoiceId"] = invoice_id_for(
                 context.seed, fee.usage_start, bill_type="Purchase"
             )
@@ -2917,10 +2931,11 @@ def _marketplace_row_values(
     """Render one AWS Marketplace charge as a FOCUS row.
 
     The seller is the service provider; AWS issues the invoice. An hourly
-    subscription's charge is ``Usage``; a monthly fee is a recurring
-    ``Purchase``. No commitment applies, so every cost metric starts as the
-    charged amount; :func:`_discounted` moves it to the agreed rate when the
-    scenario opts Marketplace into its discount.
+    subscription's charge is ``Usage`` in the subscription's region; a monthly
+    fee is a recurring account-level ``Purchase`` with no region. No commitment
+    applies, so every cost metric starts as the charged amount;
+    :func:`_discounted` moves it to the agreed rate when the scenario opts
+    Marketplace into its discount.
 
     Args:
         charge: One hour of an hourly subscription, or one monthly fee.
@@ -2934,6 +2949,7 @@ def _marketplace_row_values(
     hourly = subscription.pricing is MarketplacePricing.HOURLY
     meter = _METER_MARKETPLACE_USAGE if hourly else _METER_MARKETPLACE_SUBSCRIPTION
     unit = "Hours" if hourly else "Months"
+    region = subscription.region if hourly else None
     service = FocusServiceInfo(
         subscription.product_name,
         _MARKETPLACE_SERVICE_CATEGORY,
@@ -2950,7 +2966,7 @@ def _marketplace_row_values(
     values: dict[str, Any] = {
         **_focus_identity_columns(
             account_id=subscription.account_id,
-            region=subscription.region,
+            region=region,
             availability_zone=None,
             service=service,
             resource_id=None,
@@ -2959,7 +2975,7 @@ def _marketplace_row_values(
             tags=subscription.tags,
             accounts=accounts,
         ),
-        **_sku_columns(identity, region=subscription.region, unit=unit, rate=amount),
+        **_sku_columns(identity, region=region, unit=unit, rate=amount),
         "HostProviderName": None,
         "ServiceProviderName": subscription.seller,
         SERVICE_CODE: subscription.product_code,
@@ -2968,7 +2984,7 @@ def _marketplace_row_values(
         "ChargeDescription": charge_description(
             service_name=service.name,
             meter=meter,
-            region_name=focus_region_name(subscription.region),
+            region_name=focus_region_name(region) if region else "",
         ),
         "ChargeFrequency": _FREQUENCY_USAGE_BASED if hourly else _FREQUENCY_RECURRING,
         "ChargePeriodStart": charge.start,
@@ -3006,7 +3022,7 @@ def _adjustment_row_values(
     ``Credit``, ``Adjustment`` (a refund) and ``Tax``. The record's amount is
     every cost metric: nothing was consumed at a price, so the unit prices,
     quantities and SKU columns stay null, and ``ChargeFrequency`` is
-    ``One-Time`` for all three.
+    ``One-Time`` for all three. The charge period is the one CUR 2.0 writes.
 
     Args:
         record: The computed adjustment record.
@@ -3029,6 +3045,7 @@ def _adjustment_row_values(
             _MARKETPLACE_SERVICE_SUBCATEGORY,
         )
     amount = _quantize(record.amount)
+    charge_start, charge_end = record.charge_period
     values: dict[str, Any] = {
         **_focus_identity_columns(
             account_id=record.account_id,
@@ -3045,8 +3062,8 @@ def _adjustment_row_values(
         "ChargeCategory": _ADJUSTMENT_CHARGE_CATEGORY[record.category],
         "ChargeDescription": record.description,
         "ChargeFrequency": _FREQUENCY_ONE_TIME,
-        "ChargePeriodStart": record.usage_start,
-        "ChargePeriodEnd": record.usage_end,
+        "ChargePeriodStart": charge_start,
+        "ChargePeriodEnd": charge_end,
         "InvoiceId": invoice_id,
         "BilledCost": amount,
         "EffectiveCost": amount,
@@ -3084,7 +3101,7 @@ def _support_row_values(
         policy: The resolved support policy, for account, product and service.
         discount: The scenario's resolved discount, or ``None``.
         accounts: Resolved scenario accounts.
-        usage_start: First hour of the charge period.
+        usage_start: Start of the charge period.
         usage_end: Exclusive end of the charge period.
 
     Returns:
@@ -3989,8 +4006,8 @@ class FocusObserver(Observer):
         runs and its records are rendered, followed by the shared AWS Support
         fee calculation when a plan is declared. The Support row's
         ``InvoiceDetailId`` continues from the rows already emitted in the
-        period, and its charge period is clipped to the simulated month, as
-        CUR 2.0 does.
+        period, and its charge period is the whole calendar month, as in
+        CUR 2.0.
 
         Args:
             period: The billing period's ``(start, exclusive end)``.
@@ -4085,8 +4102,8 @@ class FocusObserver(Observer):
                 self._support,
                 self._discount,
                 accounts=self._accounts,
-                usage_start=start,
-                usage_end=end,
+                usage_start=_ensure_utc(period[0]),
+                usage_end=_ensure_utc(period[1]),
             )
             yield _RenderedTable(
                 _build_commitment_focus_table(

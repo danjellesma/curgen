@@ -1,0 +1,162 @@
+# Cost Categories, Callers and Internet Transfer Teaching Scenario
+#
+# Purpose: show the three allocation signals CUR 2.0 carries beside resource
+# tags: AWS Cost Categories, the IAM principal behind each Amazon Bedrock
+# charge, and the two ends of an internet data transfer.
+#
+# What this scenario teaches:
+#   1. A cost category is a list of rules. AWS writes the value of the first
+#      rule that matches a line item, or the default value when none does.
+#      `Team` maps account and tag rules in that order, so the web tag wins
+#      over the account rule below it.
+#   2. `cost_category` keys are normalized (`Cost Type` is `cost_type`), while
+#      the `tags` column keeps the name (`costCategory/Cost Type`).
+#   3. Categories label every line item, not only tagged usage. `Cost Type`
+#      sorts the tax, the credit, the Savings Plan fee and its negation rows,
+#      none of which has tags.
+#   4. A category can build on another: `Business Unit` groups `Team` values.
+#      `Project` inherits its value from a tag and has no default, so a line
+#      item without the tag has no `project` key at all.
+#   5. `line_item_iam_principal` names who called the model. The assistant is
+#      called by a role, then by a newly deployed role from hour 24.
+#   6. S3 internet transfer runs from an AWS Region and CloudFront's from an
+#      edge location; both go to `External` in the `product_to_*` columns.
+#
+# Expected cost behavior (us-east-1):
+#   Categories and callers are labels: removing them changes no cost, no usage
+#   and no row count. The caller change at hour 24 is a ground truth
+#   state_change whose cost_delta is 0.
+
+scenario_name: "Cost Categories"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-15T00:00:00"
+  duration_hours: 48
+  accounts:
+    - id: "200000000000"
+      name: "Platform Prod"
+      regions:
+        - "us-east-1"
+    - id: "200000000001"
+      name: "AI Prod"
+      payer_account_id: "200000000000"
+      regions:
+        - "us-east-1"
+
+cost_categories:
+  - name: "Team"
+    rules:
+      - value: "Web"
+        conditions:
+          - {dimension: tag, key: "app", values: ["storefront"]}
+      - value: "AI"
+        conditions:
+          - {dimension: account, operator: starts_with, values: ["AI"]}
+      - value: "Platform"
+        conditions:
+          - {dimension: account, values: ["200000000000"]}
+
+  - name: "Cost Type"
+    default_value: "Usage"
+    rules:
+      - value: "Commitment"
+        conditions:
+          - dimension: charge_type
+            values:
+              - "SavingsPlanCoveredUsage"
+              - "SavingsPlanNegation"
+              - "SavingsPlanRecurringFee"
+      - value: "Tax and credits"
+        conditions:
+          - {dimension: charge_type, values: ["Tax", "Credit"]}
+      - value: "Data transfer"
+        conditions:
+          - {dimension: usage_type, operator: contains, values: ["DataTransfer"]}
+
+  - name: "Business Unit"
+    default_value: "Shared"
+    rules:
+      - value: "Product"
+        conditions:
+          - {dimension: cost_category, key: "Team", values: ["Web", "AI"]}
+
+  - name: "Project"
+    rules:
+      - inherit_from: tag
+        key: "project"
+
+commitments:
+  - type: savings_plan
+    name: "sp-compute"
+    offering_type: "ComputeSavingsPlans"
+    hourly_commitment: "0.08"
+    payment_option: "No Upfront"
+    term: "1yr"
+    owner_account_id: "200000000000"
+    discount_rate: "0.28"
+
+credits:
+  - name: "Migration credit"
+    amount: "5.00"
+
+tax:
+  - tax_type: "USSalesTax"
+    rate: "0.05"
+
+scripted_events:
+  - hour: 0
+    action: launch_instances
+    account_id: "200000000000"
+    count: 1
+    instance_type: m5.large
+    tags: {app: "ci"}
+
+  - hour: 0
+    action: create_s3_buckets
+    account_id: "200000000000"
+    count: 1
+    bucket_name: "storefront-downloads"
+    storage_gb: 2000
+    data_transfer_gb: 1500
+    tags: {app: "storefront", project: "checkout"}
+
+  - hour: 0
+    action: create_cloudfront_distributions
+    account_id: "200000000000"
+    count: 1
+    price_class: PriceClass_100
+    data_transfer_gb: 8000
+    monthly_requests: 20000000
+    tags: {app: "storefront", project: "checkout"}
+
+  - hour: 0
+    action: create_bedrock_endpoints
+    account_id: "200000000001"
+    count: 1
+    endpoint_name: "assistant"
+    provider: Amazon
+    model_id: "Nova 2.0 Lite"
+    hourly_input_tokens: 2000000
+    hourly_output_tokens: 300000
+    iam_principal: "arn:aws:sts::200000000001:assumed-role/assistant-v1/prod"
+    tags: {app: "assistant", project: "helpdesk"}
+
+  - hour: 0
+    action: create_bedrock_endpoints
+    account_id: "200000000001"
+    count: 1
+    endpoint_name: "notebooks"
+    provider: Amazon
+    model_id: "Nova 2.0 Pro"
+    hourly_input_tokens: 400000
+    hourly_output_tokens: 90000
+    iam_principal: "arn:aws:iam::200000000001:user/research"
+    tags: {app: "notebooks"}
+
+  - hour: 24
+    action: update_bedrock_endpoints
+    selector: "endpoint_name=assistant"
+    iam_principal: "arn:aws:sts::200000000001:assumed-role/assistant-v2/prod"

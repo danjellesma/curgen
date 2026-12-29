@@ -1846,7 +1846,7 @@ class GroundTruthObserver(Observer):
 
         Byte-for-byte the line :meth:`_record_state_change` writes for the same
         change, for a resource whose record adds no type-specific fields beyond
-        Lambda's and in a run with no anomalies (so no settlement snapshot is
+        Lambda's and Bedrock's and in a run with no anomalies (so no settlement snapshot is
         read). Demand changes are the bulk of ground truth in a business-cadence
         run, and building the nested payload dicts then encoding one small record
         at a time was a large share of its cost.
@@ -1908,12 +1908,14 @@ class GroundTruthObserver(Observer):
         middle, lambda_head, lambda_tail = chunks
         fmt = _json_float
         if isinstance(resource, LambdaResource):
-            lambda_middle = (
+            service_fields = (
                 f"{lambda_head}{resource.invocations_per_hour}"
                 f"{lambda_tail}{resource.avg_duration_ms}"
             )
+        elif isinstance(resource, BedrockResource) and resource.iam_principal is not None:
+            service_fields = f', "iam_principal": {encode_basestring_ascii(resource.iam_principal)}'
         else:
-            lambda_middle = ""
+            service_fields = ""
         if len(attributes) == 1:
             ((attribute_name, (baseline, value)),) = attributes.items()
             rendered_attributes = (
@@ -1926,7 +1928,7 @@ class GroundTruthObserver(Observer):
             )
         line = (
             f'{{"timestamp": "{format_utc(timestamp)}"{middle}{fmt(cost_delta)}'
-            f', "cause": "demand"{lambda_middle}, "demand": {{"factor": {fmt(factor)}'
+            f', "cause": "demand"{service_fields}, "demand": {{"factor": {fmt(factor)}'
             f', "attributes": {{{rendered_attributes}}}'
             f', "baseline_hourly_cost": {fmt(baseline_cost)}'
             f', "hourly_cost": {fmt(hourly_cost)}}}}}\n'
@@ -2044,6 +2046,10 @@ class GroundTruthObserver(Observer):
             record["db_instance_class"] = resource.db_instance_class
             record["engine"] = resource.engine
             record["multi_az"] = resource.multi_az
+
+        # A new caller changes no cost, so without this its record would explain nothing.
+        if isinstance(resource, BedrockResource) and resource.iam_principal is not None:
+            record["iam_principal"] = resource.iam_principal
 
         # Inter-region transfer: the free inbound side has no cost_delta to infer its
         # volume from, so the record states the GB. Unlike the CUR's product columns,

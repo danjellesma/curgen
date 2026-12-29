@@ -563,12 +563,13 @@ def test_lifecycle_run_resolves_names_without_duplicating_ids(
             "Amazon S3 Object Storage for logs in US West (Oregon)",
         ),
         (("Amazon S3", " ", "US West (Oregon)", " "), "Amazon S3 Usage in US West (Oregon)"),
-        (("", "", "", None), "AWS Usage in Unknown Region"),
+        (("Seller", "Subscription", "", "app"), "Seller Subscription for app"),
+        (("", "", "", None), "AWS Usage"),
     ],
-    ids=["unnamed", "named", "blank-meter-and-name", "all-blank"],
+    ids=["unnamed", "named", "blank-meter-and-name", "no-region", "all-blank"],
 )
 def test_charge_description(parts: tuple[str, str, str, str | None], expected: str) -> None:
-    """Blank parts degrade to a readable default instead of leaving a gap."""
+    """A blank name or meter gets a readable default; a blank region is left out."""
     service_name, meter, region_name, resource_name = parts
     assert (
         charge_description(

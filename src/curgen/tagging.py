@@ -23,6 +23,7 @@ tagging policy or changing its knobs cannot shift resource IDs or event timing.
 from __future__ import annotations
 
 import random
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -55,6 +56,25 @@ def is_protected_tag_key(key: str) -> bool:
         True when the key must pass through the projector untouched.
     """
     return key.startswith("_") or key in PROTECTED_TAG_KEYS
+
+
+def normalized_key_name(key: str) -> str:
+    """Spell a tag key or cost category name the way AWS normalizes CUR 2.0 map keys.
+
+    AWS documents that CUR 2.0 normalizes resource tag and cost category names, with
+    the rules it uses for Athena column names: an underscore before each uppercase
+    letter, lowercase, every other character an underscore, and no repeated, leading or
+    trailing underscores. So ``CostCenter`` and ``cost-center`` are both
+    ``cost_center``, and ``app.kubernetes.io/name`` is ``app_kubernetes_io_name``.
+
+    Args:
+        key: The name as the customer wrote it.
+
+    Returns:
+        The normalized name, without a source prefix.
+    """
+    spaced = re.sub(r"([A-Z])", r"_\1", key).lower()
+    return re.sub(r"[\W_]+", "_", spaced).strip("_")
 
 
 class TaggingPolicyConfig(BaseModel):
