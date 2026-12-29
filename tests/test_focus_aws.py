@@ -177,6 +177,18 @@ def test_marketplace_names_aws_as_provider_and_the_seller_as_publisher(tmp_path:
     assert {row["PublisherName"] for row in rows} == sellers | {"Amazon Web Services, Inc."}
 
 
+def test_aws_is_provider_and_its_legal_entity_publishes_its_own_charges(run_dir: Path) -> None:
+    """Every charge type names AWS the way AWS's export does, not only usage."""
+    aws = read_focus_table(run_dir, version="1.2").to_pylist()
+    spec = read_focus_table(run_dir, version="1.5").to_pylist()
+    names = {
+        (row["ProviderName"], row["PublisherName"])
+        for row, spec_row in zip(aws, spec, strict=True)
+        if spec_row["ServiceProviderName"] == "AWS"
+    }
+    assert names == {("AWS", "Amazon Web Services, Inc.")}
+
+
 def test_readme_explains_the_aws_table_only_when_it_is_written(run_dir: Path) -> None:
     text = (run_dir / "focus" / "README.md").read_text()
     assert "v1.2, v1.4 and v1.5" in text

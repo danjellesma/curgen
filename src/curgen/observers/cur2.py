@@ -4541,13 +4541,10 @@ def _fee_row_dict(
                 "reservation_net_unused_amortized_upfront_fee_for_billing_period",
             )
     else:
-        phrase = _savings_plan_fee_phrase(fee)
         if fee.line_item_type == "SavingsPlanRecurringFee":
-            values["line_item_line_item_description"] = phrase
+            values["line_item_line_item_description"] = _savings_plan_fee_phrase(fee)
         else:
-            values["line_item_line_item_description"] = (
-                f"USD ${fee.unblended_cost:.2f} one-time fee for {phrase}"
-            )
+            values["line_item_line_item_description"] = _savings_plan_upfront_description(fee)
         values["savings_plan_savings_plan_a_r_n"] = fee.commitment_arn
         values["savings_plan_offering_type"] = fee.offering_type
         values["savings_plan_payment_option"] = fee.purchase_option
@@ -4579,10 +4576,10 @@ def _fee_row_dict(
 
 
 def _savings_plan_fee_phrase(fee: CommitmentFeeRow) -> str:
-    """Return AWS's description phrase for a Savings Plan fee row.
+    """Return AWS's description of a ``SavingsPlanRecurringFee`` row.
 
     Args:
-        fee: The Savings Plan fee row.
+        fee: The recurring fee row.
 
     Returns:
         A phrase such as ``1 year Partial Upfront Compute Savings Plan`` or
@@ -4600,6 +4597,36 @@ def _savings_plan_fee_phrase(fee: CommitmentFeeRow) -> str:
     if offering == "ComputeSavingsPlans":
         return f"{term} {fee.purchase_option} Compute Savings Plan"
     return f"{term} {fee.purchase_option} {offering} Savings Plan"
+
+
+def _savings_plan_upfront_description(fee: CommitmentFeeRow) -> str:
+    """Return AWS's description of a ``SavingsPlanUpfrontFee`` row.
+
+    AWS's Savings Plans page words it differently from the recurring fee: it
+    says "Savings Plans", ends with a numeric plan ID, and hyphenates the term
+    of an EC2 Instance plan. Its EC2 example names "Any Region"; an EC2 Instance
+    plan covers one region, so that region is named instead. The plan ID is
+    derived from the ARN, so every run of a scenario gives a plan the same one.
+
+    Args:
+        fee: The upfront fee row.
+
+    Returns:
+        A description such as ``USD $43.80 one-time fee for 1 year All Upfront
+        Compute Savings Plans ID: 70352035``.
+    """
+    years = fee.lease_contract_length.removesuffix("yr")
+    if fee.offering_type == "EC2InstanceSavingsPlans":
+        family = (fee.commitment_instance_family or "").upper()
+        plan = (
+            f"{years}-year {fee.purchase_option} {fee.commitment_region} "
+            f"{family} Instance Type EC2 Savings Plans"
+        )
+    else:
+        offering = (fee.offering_type or "").removesuffix("SavingsPlans")
+        plan = f"{years} year {fee.purchase_option} {offering} Savings Plans"
+    plan_id = _numeric_id(fee.commitment_arn, salt="savings-plan-id", digits=8)
+    return f"USD ${fee.unblended_cost:.2f} one-time fee for {plan} ID: {plan_id}"
 
 
 def _fee_quantity(fee: CommitmentFeeRow) -> float:

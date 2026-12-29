@@ -52,7 +52,8 @@ CARRIER_FIELDS: tuple[pa.Field[Any], ...] = (
 )
 
 #: ``ProviderName`` on every row: AWS makes each charge available for purchase,
-#: AWS Marketplace listings included.
+#: AWS Marketplace listings included. AWS's export uses this spelling, not its
+#: legal entity name.
 _PROVIDER_NAME = "AWS"
 _STRING_MAP = pa.map_(pa.string(), pa.string())
 _DISCOUNT_MAP = pa.map_(pa.string(), pa.float64())
