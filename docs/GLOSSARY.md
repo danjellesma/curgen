@@ -234,6 +234,12 @@ key back until its **activation** date. **Required tags** are the cost-allocatio
 writes `ground_truth/tag_truth.json` with each resource's canonical tags, allocation truth and
 projection details; see [Tag truth](OUTPUT_FORMAT_SPEC.md#tag-truth-tag_truthjson).
 
+### Cost category
+A named set of ordered rules that labels line items, as in AWS Cost Categories. The first rule that
+matches a line item sets its value. Declared in a scenario's
+[`cost_categories`](scenarios.md#cost_categories) and shown in CUR 2.0's `cost_category` and `tags`
+columns.
+
 ---
 
 ## Scenario authoring — the inputs
@@ -243,7 +249,7 @@ A YAML file describing a simulated organisation and timeline. Validated by `scen
 `ScenarioConfig`. Top-level keys: `scenario_name`, `version`, `company`, `simulation`, `seed`,
 `scripted_events`, `stochastic_events`, `baseline`, `patterns`, `anomalies`, `commitments`,
 `marketplace_subscriptions`, `discount`, `credits`, `refunds`, `tax`, `support`, `tagging_policy`,
-`output`, plus the two vestigial ones below.
+`cost_categories`, `traffic`, `output`, plus the two vestigial ones below.
 
 ### Scripted event
 An explicit, hand-authored instruction: *"at hour 240, stop these EC2 instances"*. Carries an `hour`,

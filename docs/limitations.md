@@ -134,16 +134,22 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   (the full region name, `us-east-1-KMS-Keys`). CloudFront carries an edge-geography prefix
   instead (`US-DataTransfer-Out-Bytes`, `EU-Requests-Tier2-HTTPS`). Each distribution bills all
   its traffic to the one geography its region maps to; a mix of viewer geographies is not modelled.
-- **Some columns are out of scope, not merely null.** The remaining always-null columns are
-  `discount_bundled_discount`, the `capacity_reservation_*` columns,
-  `line_item_user_identifier`, `line_item_iam_principal`, `product_comment`, the `product_fee_*`
-  family, `product_instancesku` and `product_pricing_unit`; `cost_category` is out of scope too
-  and carries an empty map. `schemas/cur2_columns.json` marks those columns `in_scope: false`;
-  the [schema reference](reference/schema.md) lists what is in scope. Two families are in scope but
-  are only ever populated conditionally: the eleven `split_line_item_*` columns appear on opt-in
-  split cost rows, and the six `product_from_*` / `product_to_*` columns only on scenario-declared
-  [inter-AZ](scenarios.md#inter-az-data-transfer) and
-  [inter-region](scenarios.md#inter-region-data-transfer) transfer rows. A default run leaves both null.
+- **Some columns are out of scope, not merely null.** They are listed with the reason for each
+  under [Out-of-scope columns](#out-of-scope-columns). Others are in scope but filled only when
+  something on the bill needs them: the `split_line_item_*` columns on opt-in split cost rows,
+  the `product_from_*` / `product_to_*` columns on
+  [data transfer rows](OUTPUT_FORMAT_SPEC.md#data-transfer-endpoints), `cost_category` when a
+  scenario declares [`cost_categories`](scenarios.md#cost_categories), and
+  `line_item_iam_principal` when a Bedrock endpoint names its caller.
+- **Cost categories follow AWS's rules, minus three features.** Conditions on the service use the
+  CUR's product code (`service_code`), not Cost Explorer's service name, which no CUR column
+  carries. Conditions on Bedrock product attributes, and split charge rules, are not modelled. When two category names normalize to the same
+  `cost_category` key, AWS keeps one value without saying which; CURGen keeps the first declared.
+  FOCUS output does not carry cost categories.
+- **A Bedrock endpoint has one caller at a time.** `iam_principal` names the single IAM principal
+  behind an endpoint's tokens, and an update can change it. A real endpoint can serve many callers
+  in one hour, each on its own row; declare one endpoint per caller to model that. The tags AWS
+  can attach to a principal (`iamPrincipal/...` in `tags`) are not modelled.
 - **Tag maps use the CUR 2.0 key prefixes.** `resource_tags` keys are `user_`-prefixed and
   normalized (`CostCenter` is `user_cost_center`), and the combined `tags` column keeps the original
   key after `resourceTags/` (`resourceTags/CostCenter`). AWS describes the normalization in general
@@ -200,6 +206,21 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   Instance Hour`), built from the row's rate, unit and product attributes. Tiered rates are not
   named by tier (AWS writes `first 10 TB / month`), and exact AWS phrasing differs for some
   services, so match descriptions by pattern, not by literal string.
+
+### Out-of-scope columns
+
+These CUR 2.0 columns are in the file with the right name and type, and null on every row.
+`schemas/cur2_columns.json` marks them `in_scope: false`, and the
+[schema reference](reference/schema.md) describes each one.
+
+| Column | Why it is not filled |
+|---|---|
+| `capacity_reservation_*` | CURGen models no capacity reservations ([#19](https://github.com/danjellesma/curgen/issues/19)) |
+| `discount_bundled_discount` | CURGen models none of the service pairs AWS bundles, such as Shield Advanced with WAF |
+| `line_item_user_identifier` | AWS fills it for per-user subscriptions assigned through IAM Identity Center; CURGen bills none |
+| `product_fee_code`, `product_fee_description` | AWS's price list sets them on a few S3 meters only, such as early deletion, retrieval and Storage Lens; CURGen bills none of those |
+| `product_comment` | AWS's price list has no comment on any meter CURGen bills |
+| `product_instancesku`, `product_pricing_unit` | Left blank by design; the unit is in `pricing_unit` |
 
 ## Pricing
 

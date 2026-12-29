@@ -31,6 +31,7 @@ import pytest
 from curgen.director import FluxDirector
 from curgen.director.demand import DEMAND_ATTRIBUTES
 from curgen.models import (
+    BedrockResource,
     CloudWatchLogsResource,
     LambdaResource,
     LambdaState,
@@ -561,6 +562,18 @@ class TestDirectDemandRecordEncoding:
             **extra,
         )
         self._assert_matches_generic(tmp_path, resource, {"attribute": (1.0, 2.0)})
+
+    def test_bedrock_caller_direct_record_matches_generic(self, tmp_path: Path) -> None:
+        """A Bedrock endpoint's caller is on demand records whichever path writes them."""
+        resource = BedrockResource.model_construct(
+            id="arn:aws:bedrock:us-east-1:123456789012:endpoint/chat",
+            account_id="123456789012",
+            region="us-east-1",
+            state=ResourceState.ACTIVE,
+            created_at=datetime(2024, 1, 1),
+            iam_principal='arn:aws:iam::123456789012:role/"é"',
+        )
+        self._assert_matches_generic(tmp_path, resource, {"hourly_input_tokens": (2.0, 1.0)})
 
     def test_multi_attribute_direct_record_matches_generic(self, tmp_path: Path) -> None:
         """A service with no extra record fields still matches with two attributes."""

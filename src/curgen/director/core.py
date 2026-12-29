@@ -2217,6 +2217,7 @@ class FluxDirector(
                         hourly_cache_read_tokens=hourly_cr,
                         hourly_cache_write_tokens=hourly_cw,
                         tags=event.tags or {},
+                        iam_principal=getattr(event, "iam_principal", None),
                     )
 
             elif event.action == "delete_bedrock_endpoints":
@@ -2240,6 +2241,7 @@ class FluxDirector(
                         hourly_output_tokens=getattr(event, "hourly_output_tokens", None),
                         hourly_cache_read_tokens=getattr(event, "hourly_cache_read_tokens", None),
                         hourly_cache_write_tokens=getattr(event, "hourly_cache_write_tokens", None),
+                        iam_principal=getattr(event, "iam_principal", None),
                     )
                     self._record_refusal(event, resource, applied)
 
