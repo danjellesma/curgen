@@ -106,6 +106,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `curgen-focus-v1_5.zstd.parquet` instead of `curgen-focus-v1_5.parquet`; its contents are
   unchanged. Update anything that pins the old name, or read the paths from `focus_files` in
   `manifest.json`. `curgen query` still reads runs written with the old names.
+- **CUR 2.0 rendering needs less memory on dense bills**
+  ([#163](https://github.com/danjellesma/curgen/issues/163)). Charge identities are prepared for
+  about one 65,536-row chunk at a time instead of a whole row group. `scale/10k_resources` peaks
+  near 1.9 GiB instead of 2.2 GiB by default, and near 2.1 GiB instead of 2.7 GiB with
+  `--fidelity full`. Output is unchanged. The 10K memory test now runs hourly throughout, because
+  the scenario's three hourly days were too few rows for it to notice a render that had stopped
+  streaming; its ceiling is 2.75 GiB.
 
 ## [0.10.0] - 2026-12-27
 

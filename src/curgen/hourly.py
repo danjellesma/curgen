@@ -10,8 +10,9 @@ renderers cannot drift apart:
 
 1. :func:`anchored_intervals` tabulates resolved per-interval usage records and
    adds the anchor and the number of billed hours.
-2. :func:`window_width` chooses how many hours of the timeline fit in roughly
-   one row group at the ledger's average density.
+2. :func:`window_width` chooses how many hours of the timeline hold roughly a
+   target number of rows (one row group by default) at the ledger's average
+   density.
 3. :func:`iter_hourly_windows` expands the timeline a window of hours at a
    time, returning rows sorted by the caller's sort key.
 4. :func:`rechunk` re-cuts a stream of frames into equal-size chunks so the

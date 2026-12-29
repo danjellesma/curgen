@@ -755,7 +755,9 @@ def _interval_usage_items(
 #: hourly frame it reads; a quarter of a row group keeps that transient small
 #: (measured on ``scale/10k_resources``: peak RSS 1.21 GB rendering whole
 #: 262,144-row groups vs 0.72 GB at 65,536). It divides the row-group size, so
-#: the writer still emits full row groups (see :func:`_rechunk`).
+#: the writer still emits full row groups (see :func:`_rechunk`). Expansion
+#: windows aim for the same size, so the identity keys prepared for a window
+#: cover about one chunk of rows, not a row group.
 _RENDER_CHUNK_ROWS = DEFAULT_ROW_GROUP_SIZE // 4
 
 #: Longest window the split cost pass renders at once, when the flag is on.
@@ -5859,10 +5861,13 @@ class CUR2Observer(Observer):
         anchored = anchored.with_columns(
             tag_set=pl.col("interval_idx").replace_strict(tag_set_of, return_dtype=pl.Int64)
         )
-        width = _window_width(anchored)
+        # Identity preparation builds several strings per row before rechunking.
+        # Target one render chunk of rows here, leaving the Parquet row groups
+        # and the exact chunk boundaries chosen by _rechunk unchanged.
+        width = _window_width(anchored, target_rows=_RENDER_CHUNK_ROWS)
         if self._split_cost_allocation:
             # Split rows are generated per window, so cap the window even when
-            # the ledger is sparse enough that the row-group sizing would ask
+            # the ledger is sparse enough that the density estimate would ask
             # for a much wider one. Chunking re-cuts every window, so the file
             # is unchanged either way.
             width = min(width, _SPLIT_WINDOW_WIDTH)
