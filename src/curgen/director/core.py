@@ -2300,7 +2300,7 @@ class FluxDirector(
                     deployment_option=event.deployment_option,
                     offering_class=event.offering_class or RIOfferingClass.STANDARD,
                     term=event.term or CommitmentTerm.ONE_YEAR,
-                    payment_option=event.payment_option or PaymentOption.NO_UPFRONT,
+                    payment_option=event.payment_option,
                     duration_hours=event.duration_hours,
                     sharing_enabled=event.sharing_enabled
                     if event.sharing_enabled is not None

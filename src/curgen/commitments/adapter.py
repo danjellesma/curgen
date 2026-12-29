@@ -36,7 +36,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from curgen.commitments.models import ReservedInstanceCommitment
+from curgen.commitments.models import DYNAMODB_CAPACITY_UNITS, ReservedInstanceCommitment
 from curgen.commitments.records import HourlyUsageRow
 from curgen.expansion import get_interval_cur_metadata, get_interval_line_items
 from curgen.usage_types import RDS_INSTANCE_USAGE_PREFIXES
@@ -92,15 +92,15 @@ def ri_scope_attributes(interval: BillingInterval) -> tuple[str, bool]:
 
     RDS keys carry the engine at slot 4 and the Multi-AZ flag at slot 9;
     ElastiCache keys carry the cache engine at slot 4 and are never Multi-AZ.
-    Every other service has neither, so it gets neutral defaults. Short or
+    DynamoDB reports a Standard-IA table's class as its engine, because
+    reserved capacity covers only Standard tables. Every other service has neither, so it gets neutral defaults. Short or
     synthetic keys fall back to the defaults too.
 
     Args:
         interval: The billing interval to inspect.
 
     Returns:
-        ``(engine, multi_az)``, with ``engine`` empty for non-RDS/ElastiCache
-        services and ``multi_az`` false unless the key says otherwise.
+        ``(engine, multi_az)``, with ``engine`` empty for other services and ``multi_az`` false unless the key says otherwise.
     """
     key = interval.key
     if interval.resource_type == "rds":
@@ -109,6 +109,9 @@ def ri_scope_attributes(interval: BillingInterval) -> tuple[str, bool]:
         return engine, multi_az
     if interval.resource_type == "elasticache":
         return (str(key[4]) if len(key) > 4 else ""), False
+    if interval.resource_type == "dynamodb":
+        # Slot 7 is present only for a table outside the Standard table class.
+        return (str(key[7]) if len(key) > 7 else ""), False
     return "", False
 
 
@@ -540,4 +543,13 @@ def _ri_on_demand_rate_for(
             region=commitment.region,
         )
         return items[0].rate if items else None
+    if commitment.service == "dynamodb":
+        unit = DYNAMODB_CAPACITY_UNITS[commitment.instance_type]
+        items = pricing_loader.price_dynamodb(
+            billing_mode="PROVISIONED",
+            read_capacity_units=1,
+            write_capacity_units=1,
+            region=commitment.region,
+        )
+        return next((item.rate for item in items if item.unit == unit), None)
     return None

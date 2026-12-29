@@ -35,8 +35,8 @@ place that knows which usage a service's reservation can cover, and it now
 dispatches per service: EC2 (zonal and regional, with Linux/Shared size
 flexibility), RDS (engine-scoped, size-flexible for MySQL/PostgreSQL/MariaDB,
 exact class and deployment option for Oracle and SQL Server), ElastiCache
-(size-flexible within a node family and engine), and exact-node-type matching
-for OpenSearch and Redshift.
+(size-flexible within a node family and engine), exact-node-type matching
+for OpenSearch and Redshift, and provisioned capacity units for DynamoDB.
 """
 
 from __future__ import annotations
@@ -47,6 +47,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from curgen.commitments.models import (
+    DYNAMODB_CAPACITY_UNITS,
     CommitmentFamily,
     PaymentOption,
     ReservedInstanceCommitment,
@@ -85,6 +86,7 @@ _PRODUCT_CODES: dict[str, str] = {
     "elasticache": "AmazonElastiCache",
     "opensearch": "AmazonES",
     "redshift": "AmazonRedshift",
+    "dynamodb": "AmazonDynamoDB",
 }
 
 #: The CUR usage-type prefix every EC2 instance hour carries, EKS nodes included.
@@ -245,6 +247,8 @@ def ri_covers_row(
         return _rds_ri_covers_row(ri, row)
     if ri.service == "elasticache":
         return _elasticache_ri_covers_row(ri, row)
+    if ri.service == "dynamodb":
+        return _dynamodb_ri_covers_row(ri, row)
     return _exact_type_ri_covers_row(ri, row, _RI_USAGE_PREFIXES[ri.service])
 
 
@@ -379,6 +383,27 @@ def _elasticache_ri_covers_row(ri: ReservedInstanceCommitment, row: HourlyUsageR
     if not _engines_match(ri, row):
         return False
     return _family_and_size_resolve(ri, row)
+
+
+def _dynamodb_ri_covers_row(ri: ReservedInstanceCommitment, row: HourlyUsageRow) -> bool:
+    """Apply the DynamoDB reserved capacity matching rules to one usage row.
+
+    Reserved capacity covers provisioned read or write capacity units of
+    Standard tables. On-demand requests bill in another unit, and a Standard-IA
+    table reports its class as the row's engine; neither is covered.
+
+    Args:
+        ri: The DynamoDB reserved capacity being allocated.
+        row: The hourly usage row to test.
+
+    Returns:
+        True when the reserved capacity may cover the row.
+    """
+    return (
+        row.product_code == "AmazonDynamoDB"
+        and row.pricing_unit == DYNAMODB_CAPACITY_UNITS[ri.instance_type]
+        and not row.engine
+    )
 
 
 def _exact_type_ri_covers_row(

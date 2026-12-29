@@ -293,6 +293,8 @@ def reservation_operation(service: str, operating_system: str, engine: str) -> s
         return "ESDomain"
     if service == "redshift":
         return "RunComputeNode:0001"
+    if service == "dynamodb":
+        return "CommittedThroughput"
     return ""
 
 

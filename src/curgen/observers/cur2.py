@@ -133,6 +133,7 @@ from curgen.commitments.adapter import (
 )
 from curgen.commitments.engine import allocate_window
 from curgen.commitments.models import (
+    DYNAMODB_CAPACITY_UNITS,
     CommitmentLedger,
     CommitmentTerm,
     ReservedInstanceCommitment,
@@ -4195,11 +4196,19 @@ def _allocated_row_dict(
             )
         else:
             subject = _ri_subject(row.service, None, None, row.product_code)
-        values["line_item_line_item_description"] = (
-            f"{subject}, {row.instance_type or row.usage_type} reserved instance applied"
-        )
-        values["line_item_normalization_factor"] = _optional_float(row.normalization_factor)
-        values["line_item_normalized_usage_amount"] = _optional_float(row.normalized_usage_amount)
+        if row.service == "dynamodb":
+            # Capacity units have no size, so nothing is normalized.
+            values["line_item_line_item_description"] = (
+                f"{_dynamodb_reserved_capacity(row.pricing_unit)} used this month"
+            )
+        else:
+            values["line_item_line_item_description"] = (
+                f"{subject}, {row.instance_type or row.usage_type} reserved instance applied"
+            )
+            values["line_item_normalization_factor"] = _optional_float(row.normalization_factor)
+            values["line_item_normalized_usage_amount"] = _optional_float(
+                row.normalized_usage_amount
+            )
         values.update(
             pricing_lease_contract_length=row.lease_contract_length,
             pricing_offering_class=row.offering_class,
@@ -4330,6 +4339,12 @@ def _ri_subject(
     return engine or product_code
 
 
+def _dynamodb_reserved_capacity(pricing_unit: str) -> str:
+    """Return the product wording for DynamoDB reserved read or write capacity."""
+    direction = "Read" if pricing_unit.startswith("Read") else "Write"
+    return f"Amazon DynamoDB, Reserved {direction} Capacity"
+
+
 def _ri_fee_description(
     fee: CommitmentFeeRow,
     rate: float,
@@ -4357,6 +4372,9 @@ def _ri_fee_description(
         instance_type = fee.instance_type
         operating_system = None
         engine = None
+    if service == "dynamodb":
+        reserved = _dynamodb_reserved_capacity(DYNAMODB_CAPACITY_UNITS[instance_type])
+        return f"USD {rate_text} hourly fee per {reserved} unit"
     subject = _ri_subject(service, operating_system, engine, fee.product_code)
     return f"USD {rate_text} hourly fee per {subject}, {instance_type} instance"
 
@@ -4386,7 +4404,11 @@ def _fee_row_dict(
     if is_ri_fee:
         usage_type = f"HeavyUsage:{fee.instance_type}"
         # AWS writes no unit on an upfront reservation Fee row.
-        pricing_unit = "Hrs" if fee.line_item_type == "RIFee" else ""
+        pricing_unit = (
+            DYNAMODB_CAPACITY_UNITS.get(fee.instance_type, "Hrs")
+            if fee.line_item_type == "RIFee"
+            else ""
+        )
     else:
         usage_type = savings_plan_usage_type(
             fee.offering_type or "",
@@ -4452,7 +4474,8 @@ def _fee_row_dict(
         "rate": rate,
         "pricing_unit": pricing_unit,
         "hourly_cost": float(fee.unblended_cost),
-        "instance_type": fee.instance_type,
+        # Capacity units are not an instance type.
+        "instance_type": "" if fee.service == "dynamodb" else fee.instance_type,
         "volume_type": "",
         "memory_size": "",
         "billing_mode": engine_value,
@@ -4495,9 +4518,12 @@ def _fee_row_dict(
                 values["line_item_normalization_factor"] = float(factor)
                 values["line_item_normalized_usage_amount"] = float(factor * Decimal(str(quantity)))
         else:
-            values["line_item_line_item_description"] = (
-                f"Upfront fee for Reserved Instance {fee.instance_type}"
+            reserved = (
+                _dynamodb_reserved_capacity(DYNAMODB_CAPACITY_UNITS[fee.instance_type])
+                if fee.service == "dynamodb"
+                else f"Reserved Instance {fee.instance_type}"
             )
+            values["line_item_line_item_description"] = f"Upfront fee for {reserved}"
         values["reservation_reservation_a_r_n"] = fee.commitment_arn
         values["reservation_subscription_id"] = fee.subscription_id
         values["reservation_start_time"], values["reservation_end_time"] = _commitment_term_window(
@@ -4528,17 +4554,18 @@ def _fee_row_dict(
             values["reservation_units_per_reservation"] = _optional_str(
                 fee.ri_units_per_reservation
             )
-            values["reservation_normalized_units_per_reservation"] = _optional_str(
-                fee.ri_normalized_units_per_reservation
-            )
             values["reservation_total_reserved_units"] = _optional_str(fee.ri_total_reserved_units)
-            values["reservation_total_reserved_normalized_units"] = _optional_str(
-                fee.ri_total_reserved_normalized_units
-            )
             values["reservation_unused_quantity"] = _optional_float(fee.ri_unused_quantity)
-            values["reservation_unused_normalized_unit_quantity"] = _optional_float(
-                fee.ri_unused_normalized_unit_quantity
-            )
+            if fee.service != "dynamodb":
+                values["reservation_normalized_units_per_reservation"] = _optional_str(
+                    fee.ri_normalized_units_per_reservation
+                )
+                values["reservation_total_reserved_normalized_units"] = _optional_str(
+                    fee.ri_total_reserved_normalized_units
+                )
+                values["reservation_unused_normalized_unit_quantity"] = _optional_float(
+                    fee.ri_unused_normalized_unit_quantity
+                )
             _with_nets(
                 values,
                 "reservation_unused_recurring_fee",

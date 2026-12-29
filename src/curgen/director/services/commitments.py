@@ -30,6 +30,7 @@ from curgen.commitments.models import (
     SavingsPlanOfferingType,
     build_ri_arn,
     build_sp_arn,
+    default_payment_option,
     generate_ri_id,
     generate_sp_id,
     generate_subscription_id,
@@ -60,7 +61,7 @@ class CommitmentDirectorMixin(DirectorCoreMixin):
         deployment_option: str | None = None,
         offering_class: RIOfferingClass = RIOfferingClass.STANDARD,
         term: CommitmentTerm = CommitmentTerm.ONE_YEAR,
-        payment_option: PaymentOption = PaymentOption.NO_UPFRONT,
+        payment_option: PaymentOption | None = None,
         start_time: datetime | None = None,
         duration_hours: int | None = None,
         sharing_enabled: bool = True,
@@ -74,8 +75,9 @@ class CommitmentDirectorMixin(DirectorCoreMixin):
         Args:
             service: The covered AWS service.
             region: The region the reservation applies to.
-            instance_type: The exact instance type or database class.
-            count: Number of reservations held.
+            instance_type: The exact instance type or database class, or
+                ``dynamodb.read``/``dynamodb.write`` for reserved capacity.
+            count: Number of reservations held; capacity units for DynamoDB.
             owner_account_id: Owning account; defaults to the first declared account.
             name: Optional human-readable name.
             scope: Regional or single Availability Zone.
@@ -86,7 +88,7 @@ class CommitmentDirectorMixin(DirectorCoreMixin):
             deployment_option: RDS ``Single-AZ`` or ``Multi-AZ``.
             offering_class: Standard or convertible.
             term: The lease length.
-            payment_option: The payment schedule.
+            payment_option: The payment schedule; defaults to the service's own.
             start_time: When the reservation starts; defaults to the current
                 simulation time.
             duration_hours: Explicit length in hours; defaults to the term.
@@ -124,7 +126,7 @@ class CommitmentDirectorMixin(DirectorCoreMixin):
             deployment_option=deployment_option,
             offering_class=offering_class,
             term=term,
-            payment_option=payment_option,
+            payment_option=payment_option or default_payment_option(service),
             count=count,
             start_time=start,
             end_time=end,

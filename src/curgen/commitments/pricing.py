@@ -147,7 +147,7 @@ def payment_option_split(
     """
     if payment_option is PaymentOption.ALL_UPFRONT:
         return (effective_hourly, _ZERO, effective_hourly * term.hours)
-    if payment_option is PaymentOption.PARTIAL_UPFRONT:
+    if payment_option in (PaymentOption.PARTIAL_UPFRONT, PaymentOption.HEAVY_UTILIZATION):
         half = effective_hourly / _TWO
         return (half, effective_hourly - half, half * term.hours)
     return (_ZERO, effective_hourly, _ZERO)
@@ -335,7 +335,7 @@ class CommitmentPricingProvider:
             ri.tenancy or "",
             ri.engine or "",
             ri.deployment_option or "",
-            "instance",
+            "capacity_unit" if ri.service == "dynamodb" else "instance",
         )
 
         row = self._index.get(key)

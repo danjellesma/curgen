@@ -2330,6 +2330,11 @@ def _apply_dynamodb(
             "DynamoDB PayPerRequest Replicated Write Request Units",
         ),
     }
+    # A reserved capacity fee is priced under the meter it reserves.
+    core = {
+        "HeavyUsage:dynamodb.read": "ReadCapacityUnit-Hrs",
+        "HeavyUsage:dynamodb.write": "WriteCapacityUnit-Hrs",
+    }.get(core, core)
     spec = rows.get(core)
     if spec is not None:
         family, group, description = spec

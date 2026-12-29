@@ -384,8 +384,8 @@ def with_volume_tiers(
     }
 
 
-def script_commit() -> str:
-    """The commit this script was last changed in, marked dirty if it has local changes.
+def script_commit(script: Path = Path(__file__)) -> str:
+    """The commit ``script`` was last changed in, marked dirty if it has local changes.
 
     An untracked script has no commit history yet, so it reports HEAD; tracked local edits
     still mark the commit dirty.
@@ -393,7 +393,7 @@ def script_commit() -> str:
 
     def git(*args: str) -> str:
         return subprocess.run(
-            ["git", *args, "--", str(Path(__file__).resolve())],
+            ["git", *args, "--", str(script.resolve())],
             cwd=REPO_ROOT,
             check=True,
             capture_output=True,

@@ -23,7 +23,20 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from curgen.commitments.normalization import parse_instance_family_and_size
 
 #: Services that can be covered by a Reserved Instance.
-RI_SERVICES: frozenset[str] = frozenset({"ec2", "rds", "elasticache", "opensearch", "redshift"})
+RI_SERVICES: frozenset[str] = frozenset(
+    {"ec2", "rds", "elasticache", "opensearch", "redshift", "dynamodb"}
+)
+
+#: DynamoDB reserves read or write capacity units rather than instances. The
+#: ``instance_type`` of a DynamoDB commitment is what AWS writes after
+#: ``HeavyUsage:`` in the usage type, mapped here to the unit it reserves.
+DYNAMODB_CAPACITY_UNITS: dict[str, str] = {
+    "dynamodb.read": "ReadCapacityUnit-Hrs",
+    "dynamodb.write": "WriteCapacityUnit-Hrs",
+}
+
+#: AWS sells DynamoDB reserved capacity in blocks of this many capacity units.
+DYNAMODB_CAPACITY_BLOCK = 100
 
 #: ARN service segments that differ from CURGen's service code.
 _ARN_SERVICE_SEGMENT: dict[str, str] = {"opensearch": "es"}
@@ -59,6 +72,16 @@ class PaymentOption(StrEnum):
     ALL_UPFRONT = "All Upfront"
     PARTIAL_UPFRONT = "Partial Upfront"
     NO_UPFRONT = "No Upfront"
+    #: AWS's older name for an upfront fee plus an hourly fee. The price list
+    #: still sells DynamoDB reserved capacity under it, and nothing else CURGen models.
+    HEAVY_UTILIZATION = "Heavy Utilization"
+
+
+def default_payment_option(service: str) -> PaymentOption:
+    """Return the payment option a Reserved Instance has when none is declared."""
+    if service == "dynamodb":
+        return PaymentOption.HEAVY_UTILIZATION
+    return PaymentOption.NO_UPFRONT
 
 
 class RIOfferingClass(StrEnum):
@@ -80,6 +103,54 @@ class SavingsPlanOfferingType(StrEnum):
 
     COMPUTE = "ComputeSavingsPlans"
     EC2_INSTANCE = "EC2InstanceSavingsPlans"
+
+
+def reserved_capacity_error(
+    *,
+    service: str,
+    instance_type: str,
+    count: int,
+    offering_class: RIOfferingClass,
+    payment_option: PaymentOption,
+    zonal: bool,
+) -> str | None:
+    """Return why a reservation breaks AWS's DynamoDB reserved capacity rules.
+
+    Args:
+        service: The covered AWS service.
+        instance_type: The instance type, or ``dynamodb.read``/``dynamodb.write``.
+        count: Number of reservations; capacity units for DynamoDB.
+        offering_class: Standard or convertible.
+        payment_option: The payment schedule.
+        zonal: Whether the reservation is scoped to one Availability Zone.
+
+    Returns:
+        The problem in words, or ``None`` when the combination is one AWS sells.
+    """
+    if service != "dynamodb":
+        if payment_option is PaymentOption.HEAVY_UTILIZATION:
+            return "payment_option 'Heavy Utilization' is only valid for dynamodb commitments"
+        return None
+    if instance_type not in DYNAMODB_CAPACITY_UNITS:
+        return (
+            f"instance_type must be one of {sorted(DYNAMODB_CAPACITY_UNITS)} for dynamodb "
+            f"commitments, got {instance_type!r}"
+        )
+    if count % DYNAMODB_CAPACITY_BLOCK:
+        return (
+            f"count is in capacity units for dynamodb commitments and must be a multiple of "
+            f"{DYNAMODB_CAPACITY_BLOCK}, got {count}"
+        )
+    if offering_class is not RIOfferingClass.STANDARD:
+        return "DynamoDB reserved capacity has no convertible offering"
+    if payment_option not in (PaymentOption.HEAVY_UTILIZATION, PaymentOption.PARTIAL_UPFRONT):
+        return (
+            f"DynamoDB reserved capacity always has an upfront and an hourly fee; payment_option "
+            f"{payment_option.value!r} is not sold"
+        )
+    if zonal:
+        return "DynamoDB reserved capacity is regional; it has no Availability Zone scope"
+    return None
 
 
 def _to_utc(value: datetime) -> datetime:
@@ -154,7 +225,8 @@ class ReservedInstanceCommitment(_CommitmentBase):
         region: The region the commitment applies to.
         scope: Regional or single Availability Zone.
         availability_zone: The Availability Zone for zonal commitments.
-        instance_type: The exact instance type or database class.
+        instance_type: The exact instance type or database class, or
+            ``dynamodb.read``/``dynamodb.write`` for DynamoDB reserved capacity.
         instance_family: The family prefix derived from ``instance_type``.
         operating_system: EC2 operating system; None for other services.
         tenancy: EC2 tenancy; None for other services.
@@ -163,7 +235,7 @@ class ReservedInstanceCommitment(_CommitmentBase):
         offering_class: Standard or convertible.
         term: The lease length.
         payment_option: The payment schedule.
-        count: Number of reservations held.
+        count: Number of reservations held; capacity units for DynamoDB.
     """
 
     commitment_id: str
@@ -220,6 +292,8 @@ class ReservedInstanceCommitment(_CommitmentBase):
                 values["operating_system"] = "Linux"
             if values.get("tenancy") is None:
                 values["tenancy"] = "Shared"
+        if values.get("payment_option") is None:
+            values["payment_option"] = default_payment_option(str(values.get("service")))
 
         return values
 
@@ -249,8 +323,18 @@ class ReservedInstanceCommitment(_CommitmentBase):
                     f"deployment_option must be one of {sorted(RDS_DEPLOYMENT_OPTIONS)}, "
                     f"got {self.deployment_option!r}"
                 )
-        if self.service == "ec2" and self.engine is not None:
-            raise ValueError("engine is not valid for ec2 commitments")
+        if self.service in ("ec2", "dynamodb") and self.engine is not None:
+            raise ValueError(f"engine is not valid for {self.service} commitments")
+        problem = reserved_capacity_error(
+            service=self.service,
+            instance_type=self.instance_type,
+            count=self.count,
+            offering_class=self.offering_class,
+            payment_option=self.payment_option,
+            zonal=self.scope is RIScope.AVAILABILITY_ZONE,
+        )
+        if problem is not None:
+            raise ValueError(problem)
         return self
 
 

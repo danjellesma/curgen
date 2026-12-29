@@ -35,6 +35,8 @@ from curgen.commitments.models import (
     RIOfferingClass,
     RIScope,
     SavingsPlanOfferingType,
+    default_payment_option,
+    reserved_capacity_error,
 )
 from curgen.commitments.normalization import parse_instance_family_and_size
 from curgen.data import data_root
@@ -630,8 +632,20 @@ def _validate_action(v: str) -> str:
         """
         if self.action == "purchase_savings_plan" and self.hourly_commitment is None:
             raise ValueError("purchase_savings_plan requires 'hourly_commitment'")
-        if self.action == "purchase_reserved_instance" and self.instance_type is None:
-            raise ValueError("purchase_reserved_instance requires 'instance_type'")
+        if self.action == "purchase_reserved_instance":
+            if self.instance_type is None:
+                raise ValueError("purchase_reserved_instance requires 'instance_type'")
+            service = self.service or "ec2"
+            problem = reserved_capacity_error(
+                service=service,
+                instance_type=self.instance_type,
+                count=self.count or 1,
+                offering_class=self.offering_class or RIOfferingClass.STANDARD,
+                payment_option=self.payment_option or default_payment_option(service),
+                zonal=self.scope is RIScope.AVAILABILITY_ZONE,
+            )
+            if problem is not None:
+                raise ValueError(problem)
         if self.action == "expire_commitment" and self.commitment_id is None and self.name is None:
             raise ValueError("expire_commitment requires 'commitment_id' or 'name'")
         return self
@@ -2189,15 +2203,18 @@ class ReservedInstanceConfig(BaseModel):
         region: The region the commitment applies to.
         scope: Regional or single Availability Zone.
         availability_zone: Required for, and only valid with, zonal scope.
-        instance_type: The exact instance type or database class.
+        instance_type: The exact instance type or database class. DynamoDB
+            reserved capacity uses ``dynamodb.read`` or ``dynamodb.write``.
         operating_system: EC2 operating system; must be unset for other services.
         tenancy: EC2 tenancy; must be unset for other services.
         engine: Database or cache engine, where applicable.
         deployment_option: RDS ``Single-AZ`` or ``Multi-AZ``.
         offering_class: Standard or convertible.
         term: The lease length.
-        payment_option: The payment schedule.
-        count: Number of reservations held.
+        payment_option: The payment schedule. Defaults to No Upfront, or to
+            Heavy Utilization for DynamoDB, which is sold no other way.
+        count: Number of reservations held. For DynamoDB, the number of
+            capacity units, in multiples of 100.
         start_hour: Simulation hour the commitment starts. ``None`` means it
             predates the simulation; a negative hour also predates the start.
         duration_hours: Explicit length in hours. Defaults to the term's hours.
@@ -2264,8 +2281,8 @@ class ReservedInstanceConfig(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def fill_ec2_platform_defaults(cls, data: Any) -> Any:
-        """Fill the EC2 platform defaults AWS implies, mirroring the commitment model."""
+    def fill_service_defaults(cls, data: Any) -> Any:
+        """Fill the defaults AWS implies per service, mirroring the commitment model."""
         if not isinstance(data, dict):
             return data
         values = dict(data)
@@ -2274,6 +2291,8 @@ class ReservedInstanceConfig(BaseModel):
                 values["operating_system"] = "Linux"
             if values.get("tenancy") is None:
                 values["tenancy"] = "Shared"
+        elif values.get("payment_option") is None:
+            values["payment_option"] = default_payment_option(str(values["service"]))
         return values
 
     @model_validator(mode="after")
@@ -2290,6 +2309,16 @@ class ReservedInstanceConfig(BaseModel):
                 raise ValueError("tenancy is required for ec2 commitments")
         elif self.operating_system is not None or self.tenancy is not None:
             raise ValueError("operating_system and tenancy are only valid for ec2 commitments")
+        problem = reserved_capacity_error(
+            service=self.service,
+            instance_type=self.instance_type,
+            count=self.count,
+            offering_class=self.offering_class,
+            payment_option=self.payment_option,
+            zonal=self.scope is RIScope.AVAILABILITY_ZONE,
+        )
+        if problem is not None:
+            raise ValueError(problem)
         if self.discount_rate is not None and self.effective_rate is not None:
             raise ValueError("discount_rate and effective_rate are mutually exclusive")
         return self

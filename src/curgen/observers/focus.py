@@ -118,6 +118,7 @@ from curgen.commitments.adapter import (
 )
 from curgen.commitments.engine import WindowAllocationResult, allocate_window
 from curgen.commitments.models import (
+    DYNAMODB_CAPACITY_UNITS,
     Commitment,
     CommitmentFamily,
     CommitmentLedger,
@@ -2195,8 +2196,14 @@ def _commitment_discount_category(commitment: Commitment) -> str:
 
 
 def _commitment_discount_unit(commitment: Commitment) -> str:
-    """Return the ``CommitmentDiscountUnit`` for a commitment."""
+    """Return the ``CommitmentDiscountUnit`` for a commitment.
+
+    An instance reservation is measured in normalized units; DynamoDB reserved
+    capacity has no sizes, so it is measured in the capacity units it reserves.
+    """
     if isinstance(commitment, ReservedInstanceCommitment):
+        if commitment.service == "dynamodb":
+            return focus_unit(DYNAMODB_CAPACITY_UNITS[commitment.instance_type])
         return _UNIT_NORMALIZED
     return _UNIT_SPEND
 
@@ -2442,9 +2449,9 @@ def _usage_row_values(
         CommitmentDiscountStatus=_STATUS_USED,
     )
     if isinstance(commitment, ReservedInstanceCommitment):
-        # A reservation discounts a usage quantity: ``Normalized Units``.
+        # A reservation discounts a usage quantity, in normalized or capacity units.
         values["CommitmentDiscountQuantity"] = _quantize(row.normalized_usage_amount or _ZERO_COST)
-        values["CommitmentDiscountUnit"] = _UNIT_NORMALIZED
+        values["CommitmentDiscountUnit"] = _commitment_discount_unit(commitment)
     else:
         # A savings plan discounts spend, so its "quantity" is dollars spent.
         values["CommitmentDiscountQuantity"] = _quantize(row.effective_cost)
@@ -2472,6 +2479,7 @@ def _unused_ri_row_values(
     service = _commitment_service(commitment)
     region = _commitment_region(commitment)
     unused = tally.unused_normalized_units
+    unit = _commitment_discount_unit(commitment)
     return {
         **_focus_identity_columns(
             account_id=tally.owner_account_id,
@@ -2484,7 +2492,7 @@ def _unused_ri_row_values(
             tags=tuple(sorted(commitment.tags.items())),
             accounts=accounts,
         ),
-        **_sku_columns(identity, region=region, unit=_UNIT_NORMALIZED, rate=_ZERO_COST),
+        **_sku_columns(identity, region=region, unit=unit, rate=_ZERO_COST),
         SERVICE_CODE: product_code_for_service(commitment.service),
         OPERATION: _reservation_operation(commitment),
         "ChargeCategory": _CHARGE_CATEGORY_USAGE,
@@ -2498,7 +2506,7 @@ def _unused_ri_row_values(
         "ChargePeriodStart": tally.usage_start,
         "ChargePeriodEnd": tally.usage_end,
         "PricingCategory": _PRICING_CATEGORY_COMMITTED,
-        "PricingUnit": _UNIT_NORMALIZED,
+        "PricingUnit": unit,
         "PricingQuantity": _quantize(unused),
         "ListUnitPrice": _ZERO_COST,
         "PricingCurrencyListUnitPrice": _ZERO_COST,
@@ -2517,7 +2525,7 @@ def _unused_ri_row_values(
         "CommitmentDiscountType": _TYPE_RESERVED_INSTANCE,
         "CommitmentDiscountStatus": _STATUS_UNUSED,
         "CommitmentDiscountQuantity": _quantize(unused),
-        "CommitmentDiscountUnit": _UNIT_NORMALIZED,
+        "CommitmentDiscountUnit": unit,
     }
 
 

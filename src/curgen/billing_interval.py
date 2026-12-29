@@ -30,6 +30,7 @@ from curgen.models import (
     CloudWatchLogsState,
     DataTransferResource,
     DynamoDBResource,
+    DynamoDBTableClass,
     EBSResource,
     EBSState,
     EBSVolumeType,
@@ -169,7 +170,7 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             if hasattr(resource.billing_mode, "value")
             else str(resource.billing_mode)
         )
-        return (
+        dynamodb_key = (
             resource.state,
             resource.account_id,
             resource.region,
@@ -178,6 +179,11 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             resource.write_capacity_units,
             resource.storage_gb,
         )
+        # Reserved capacity covers Standard tables only, so any other class is
+        # part of the key. Standard tables keep the seven-slot key.
+        if resource.table_class is not DynamoDBTableClass.STANDARD:
+            return (*dynamodb_key, resource.table_class.value)
+        return dynamodb_key
 
     if isinstance(resource, RDSResource):
         return (
@@ -896,7 +902,7 @@ def is_billable(
         # No recognized sub-state Enum at key[1]: this key belongs to either
         # a service with no sub-state gate at all -- EC2 (len 6, since
         # operating_system and tenancy were added), ELB (len 5, since
-        # lcu_hours was added), DynamoDB (len 7), or the
+        # lcu_hours was added), DynamoDB (len 7 or 8), or the
         # generic fallback (len 3), all already fully answered by the
         # top-level state check above -- or to EBS / S3, whose
         # resource-based billability additionally requires ebs_state /
