@@ -57,16 +57,17 @@ don't have one, so the first run needs network access.
 
 ```bash
 make all         # lint + typecheck + test
-make ci          # mirrors the pull-request checks, both hash seeds
+make ci          # mirrors the pull-request checks
 ```
 
 GitHub Actions on github.com/danjellesma/curgen is the merge gate: a pull request merges only
 once the `CI OK` check passes. The workflows are in `.github/workflows/`; `ci.yml` explains in its
 header what runs and when. In short, every pull request that touches more than docs runs lint and
-typecheck, the full fast suite under a fixed and a random hash seed on each supported Python
-version, the tests against the oldest allowed dependency versions, and an install-and-run check of
-the built wheel on Linux and Windows. A docs-only change runs the strict docs build. The
-scale tests run weekly.
+typecheck, the fast suite once on the oldest supported Python, and an install-and-run check of the
+built wheel. A docs-only change runs the strict docs build. Newer Pythons, the oldest allowed
+dependency versions and Windows are checked after each merge to main, and on a pull request that
+changes `pyproject.toml`, `uv.lock` or `ci.yml`. A failure there does not block other pull
+requests, but fix it before the next release. The scale tests run weekly.
 
 `make ci` runs the same checks on your machine's Python and operating system. Run it before you
 push.
@@ -82,13 +83,17 @@ Or individually:
 | `make test` | Full suite, in parallel across all CPUs (pytest-xdist) |
 | `make test-fast` | Skips `slow`-marked scale tests — use this while iterating |
 | `make test-serial` | Full suite in one process — for debugging a failure, not for the gate |
-| `make ci` | Lint, typecheck, then the fast suite under `PYTHONHASHSEED=0` and `random`, as the CI jobs do |
+| `make ci` | Lint, typecheck, the fast suite, the wheel check and the docs build, as CI does on a pull request |
 | `make clean` | Remove caches |
 
 Scale tests are marked `slow`. `make test` runs everything in parallel and takes a couple of
 minutes on an 8-core machine; `make test-fast` is under a minute. Running in parallel does not
 weaken the determinism checks: each one runs its scenarios twice inside a single test and
 compares bytes, and every test writes only to its own `tmp_path`.
+
+A module-scoped fixture is built again on every worker that runs one of its tests. If it runs
+several scenarios, run each one when a test first asks for it, as `tests/test_focus_conformance.py`
+does, instead of all of them up front.
 
 ---
 

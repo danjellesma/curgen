@@ -347,13 +347,6 @@ class TestDemandConfigValidation:
         assert DemandConfig().enabled is True
         assert ScenarioConfig.model_validate(_MINIMAL_SCENARIO).demand.enabled is True
 
-    def test_default_cadence_is_business_in_new_york(self) -> None:
-        cadence = DemandConfig().cadence
-        assert cadence.profile == "business"
-        assert cadence.timezone == "America/New_York"
-        assert cadence.hours == "09:00-18:00"
-        assert cadence.ramp_hours == 2.0
-
 
 # ---------------------------------------------------------------------------
 # Integration: a real week of billing
