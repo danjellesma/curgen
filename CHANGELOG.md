@@ -175,6 +175,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   terminations with other services now have the churn they ask for, so their bills change.
 - **Ground truth prices a Reserved Instance bought mid-run from its first hour.** One with a
   `discount_rate` and nothing to cover was recorded at no cost, while CUR 2.0 and FOCUS billed it.
+- **Terminating an EC2 instance detaches its EBS volumes.** They stayed attached to an instance that
+  no longer existed, so `delete_volumes` and `attach_volumes` refused them for the rest of the run.
+  They now become available, keep billing until deleted, and ground truth records the change. A
+  volume can no longer be attached to a terminated instance.
 
 ## [0.10.0] - 2026-12-27
 
