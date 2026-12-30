@@ -155,6 +155,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Selectors match every service that has the field.** `engine`, `node_type` and `engine_version`
+  never matched ElastiCache, `engine_version` never matched RDS, `instance_type` never matched
+  OpenSearch, and `monthly_requests` never matched SQS or CloudFront, although the
+  [selector reference](docs/reference/selectors.md) listed them. An event using one was logged as
+  matching nothing. `tenancy` on capacity reservations, `domain_name` on CloudFront and `kms_key_id`
+  on log groups now match too. The reference also lists the ECS services, ECS tasks and EKS node
+  groups that `cluster_name`, `ecs_state`, `eks_state` and `task_definition` already matched.
 - **DynamoDB Standard-IA tables bill at Standard-IA rates**
   ([#172](https://github.com/danjellesma/curgen/issues/172)). A table with
   `table_class: STANDARD_IA` was priced and labelled as a Standard table. CUR 2.0 and FOCUS now
