@@ -26,15 +26,15 @@ Tag selectors use a separate `tag:<key>=<value>` form and are **not** in this vo
 | `capacity_reservation_id` | Capacity Reservation |
 | `cloudfront_state` | Cloud Front Distribution |
 | `cluster_identifier` | Redshift |
-| `cluster_name` | ECS Cluster, EKS Cluster, EKS Node Group |
+| `cluster_name` | ECS Cluster, ECS Service, ECS Task, EKS Cluster, EKS Node Group |
 | `connectivity_type` | NAT Gateway |
 | `db_instance_class` | RDS |
 | `db_instance_identifier` | RDS |
 | `distribution_id` | Cloud Front Distribution |
 | `domain_name` | Cloud Front Distribution, Open Search |
 | `ebs_state` | EBS |
-| `ecs_state` | ECS Cluster |
-| `eks_state` | EKS Cluster |
+| `ecs_state` | ECS Cluster, ECS Service, ECS Task |
+| `eks_state` | EKS Cluster, EKS Node Group |
 | `enabled` | Cloud Front Distribution |
 | `endpoint_name` | Bedrock |
 | `endpoint_type` | API Gateway |
@@ -88,7 +88,7 @@ Tag selectors use a separate `tag:<key>=<value>` form and are **not** in this vo
 | `subnet_id` | NAT Gateway |
 | `table_class` | Dynamo DB |
 | `table_name` | Dynamo DB |
-| `task_definition` | ECS Service |
+| `task_definition` | ECS Service, ECS Task |
 | `tenancy` | Capacity Reservation, EC2 |
 | `tier` | Bedrock |
 | `topic_name` | SNS Topic |

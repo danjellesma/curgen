@@ -1082,30 +1082,69 @@ def _render_schema() -> pa.Schema:
     return pa.schema([*focus_schema(_RENDER_BASE_VERSION), *CARRIER_FIELDS])
 
 
-def _build_focus_table(
-    hourly: pl.DataFrame,
+#: Position of a row's line item in the anchored frame, which is also its row in the
+#: table :func:`_render_line_items` returns.
+_ITEM_INDEX = "item_idx"
+
+#: FOCUS columns copied unchanged from the hourly frame.
+_COPIED_COLUMNS: dict[str, str] = {
+    "CapacityReservationId": "capacity_reservation_id",
+    "ConsumedUnit": "consumed_unit",
+    "PricingUnit": "pricing_unit",
+    "RegionId": "region",
+    "ResourceId": "resource_id",
+    "ResourceType": "resource_type",
+    "ServiceCategory": "service_category",
+    "ServiceName": "service_name",
+    "ServiceSubcategory": "service_subcategory",
+    "SkuId": "sku_id",
+    "SkuMeter": "sku_meter",
+    "SkuPriceDetails": "sku_details",
+    "SkuPriceId": "sku_price_id",
+    "SubAccountId": "account_id",
+    "ChargePeriodEnd": "usage_end",
+    "ChargePeriodStart": "usage_start",
+    SERVICE_CODE: "product_code",
+}
+
+#: FOCUS columns with one value on every on-demand usage row.
+_CONSTANT_COLUMNS: dict[str, str] = {
+    "BillingCurrency": _DEFAULT_CURRENCY,
+    "ChargeCategory": _DEFAULT_CHARGE_CATEGORY,
+    "ChargeFrequency": _DEFAULT_CHARGE_FREQUENCY,
+    "HostProviderName": _DEFAULT_HOST_PROVIDER,
+    "InvoiceIssuerName": _DEFAULT_INVOICE_ISSUER,
+    "PricingCurrency": _DEFAULT_CURRENCY,
+    "ServiceProviderName": _DEFAULT_SERVICE_PROVIDER,
+    "SubAccountType": _DEFAULT_SUB_ACCOUNT_TYPE,
+}
+
+
+def _render_line_items(
+    anchored: pl.DataFrame,
     *,
     tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
     accounts: Mapping[str, ResolvedAccount],
     resources: Mapping[int, Resource],
-    billing_period: tuple[datetime, datetime],
-    invoice_id: str,
-    row_offset: int = 0,
     discount: DiscountPolicy | None = None,
 ) -> pa.Table:
-    """Assemble one chunk of hourly rows into a pyarrow table.
+    """Compute every on-demand FOCUS value that needs Python, once per line item.
+
+    A line item bills the same amounts under the same names for every hour of its
+    interval, so these columns are computed here, once per run, and
+    :func:`_build_focus_table` gathers them for each hourly row. That keeps the
+    per-row work inside Arrow, which is faster and, because Arrow releases the
+    GIL, lets render threads run at once.
 
     Without a discount every row's ``EffectiveCost``/``ContractedCost``/
-    ``ListCost`` equal ``BilledCost`` and ``ChargeCategory`` is always
-    ``"Usage"``, since no commitments are modeled here. With one, each
-    discounted row bills the reduced price: ``BilledCost``, ``ContractedCost``
-    and ``EffectiveCost`` (and ``ContractedUnitPrice``) are net of the rate,
-    while ``ListCost``/``ListUnitPrice`` keep the public amounts.
+    ``ListCost`` equal ``BilledCost``. With one, each discounted row bills the
+    reduced price: ``BilledCost``, ``ContractedCost`` and ``EffectiveCost`` (and
+    ``ContractedUnitPrice``) are net of the rate, while ``ListCost``/
+    ``ListUnitPrice`` keep the public amounts.
 
     Args:
-        hourly: A (possibly sliced) chunk of the hourly rows produced by
-            :func:`curgen.hourly.iter_hourly_windows`. The frame is expected
-            to already be sorted; this function does not re-sort it.
+        anchored: Anchored intervals from :func:`curgen.hourly.anchored_intervals`,
+            one row per line item.
         tags_by_interval: Filtered, sorted customer tags keyed by
             ``interval_idx`` -- the interval each row was expanded from, so a
             resource's ``Tags`` reflect what was in force during that
@@ -1116,82 +1155,36 @@ def _build_focus_table(
         resources: Live world resources keyed by ``interval_idx``. Used to recover
             user-assigned display names; resources that were pruned fall back
             to the ARN resolver in :mod:`curgen.focus_names`.
-        billing_period: The calendar month's ``(start, exclusive end)``, the
-            same one CUR 2.0 partitions by. Every row in the chunk belongs to
-            this period, so the columns are constant rather than re-derived
-            from ``usage_start``.
-        invoice_id: Deterministic invoice ID for this billing period.
-        row_offset: Rows already emitted earlier in this period's file, so
-            ``InvoiceDetailId`` keeps counting instead of restarting at 1 for
-            each rendered chunk.
-        discount: The scenario's resolved discount, or ``None`` when it declares
-            none -- in which case the chunk renders exactly as it always has.
+        discount: The scenario's resolved discount, or ``None`` when it declares none.
 
     Returns:
-        A pyarrow table with the schema of :func:`_render_schema`; columns this
-        renderer does not populate are null.
+        One row per row of ``anchored``, in its order, with the computed subset of
+        :func:`_render_schema`'s columns.
     """
-    n = hourly.height
-    hourly_costs = hourly["hourly_cost"].to_list()
-    costs = [Decimal(f"{value:.10f}") for value in hourly_costs]
-    list_costs = [Decimal(f"{value:.10f}") for value in hourly["list_cost"].to_list()]
-    quantities = [Decimal(f"{value:.10f}") for value in hourly["quantity"].to_list()]
-    rates = [Decimal(f"{value:.10f}") for value in hourly["rate"].to_list()]
-    list_rates = [Decimal(f"{value:.10f}") for value in hourly["list_rate"].to_list()]
-    raw_pricing_quantities = hourly["pricing_quantity"].to_list()
-    raw_pricing_rates = hourly["pricing_rate"].to_list()
-    raw_list_pricing_rates = hourly["list_pricing_rate"].to_list()
+    costs = [Decimal(f"{value:.10f}") for value in anchored["hourly_cost"].to_list()]
+    list_costs = [Decimal(f"{value:.10f}") for value in anchored["list_cost"].to_list()]
+    quantities = [Decimal(f"{value:.10f}") for value in anchored["quantity"].to_list()]
+    rates = [Decimal(f"{value:.10f}") for value in anchored["rate"].to_list()]
+    list_rates = [Decimal(f"{value:.10f}") for value in anchored["list_rate"].to_list()]
     pricing_quantities = [
         _quantize(Decimal(value)) if value else quantity
-        for value, quantity in zip(raw_pricing_quantities, quantities, strict=True)
+        for value, quantity in zip(anchored["pricing_quantity"].to_list(), quantities, strict=True)
     ]
     unit_prices = [
         _quantize(Decimal(value)) if value else rate
-        for value, rate in zip(raw_pricing_rates, rates, strict=True)
+        for value, rate in zip(anchored["pricing_rate"].to_list(), rates, strict=True)
     ]
     list_unit_prices = [
         _quantize(Decimal(value)) if value else rate
-        for value, rate in zip(raw_list_pricing_rates, list_rates, strict=True)
+        for value, rate in zip(anchored["list_pricing_rate"].to_list(), list_rates, strict=True)
     ]
-    starts = hourly["usage_start"].to_list()
-    ends = hourly["usage_end"].to_list()
-    interval_idxs = hourly["interval_idx"].to_list()
-    account_ids = [str(v) for v in hourly["account_id"].to_list()]
+    interval_idxs = anchored["interval_idx"].to_list()
+    account_ids = anchored["account_id"].to_list()
     resolved_accounts = [_account_or_none(accounts, v) for v in account_ids]
-    billing_account_ids = [
-        resolved.payer_id if resolved is not None else v
-        for v, resolved in zip(account_ids, resolved_accounts, strict=True)
-    ]
-    billing_account_names = [
-        resolved.payer_name if resolved is not None else None for resolved in resolved_accounts
-    ]
-    billing_account_types = [
-        _billing_account_type(accounts, resolved) for resolved in resolved_accounts
-    ]
-    sub_account_names = [
-        resolved.name if resolved is not None else None for resolved in resolved_accounts
-    ]
-    resource_ids = [str(v) for v in hourly["resource_id"].to_list()]
-    resource_types = [str(v) for v in hourly["resource_type"].to_list()]
-    reservation_ids = hourly["capacity_reservation_id"].to_list()
-    region_codes = [str(v) for v in hourly["region"].to_list()]
+    resource_ids = anchored["resource_id"].to_list()
+    resource_types = anchored["resource_type"].to_list()
+    region_codes = anchored["region"].to_list()
     region_names = [focus_region_name(region) for region in region_codes]
-    availability_zone_pins = hourly["availability_zone_pin"].to_list()
-    availability_zones = [
-        focus_availability_zone(resource_type, region, resource_id, pinned)
-        for resource_type, region, resource_id, pinned in zip(
-            resource_types, region_codes, resource_ids, availability_zone_pins, strict=True
-        )
-    ]
-    service_names = [str(v) for v in hourly["service_name"].to_list()]
-    service_categories = [str(v) for v in hourly["service_category"].to_list()]
-    service_subcategories = [str(v) for v in hourly["service_subcategory"].to_list()]
-    consumed_units = [str(v) for v in hourly["consumed_unit"].to_list()]
-    pricing_units = [str(v) for v in hourly["pricing_unit"].to_list()]
-    sku_meters = [str(v) for v in hourly["sku_meter"].to_list()]
-    sku_ids = [str(v) for v in hourly["sku_id"].to_list()]
-    sku_price_ids = [str(v) for v in hourly["sku_price_id"].to_list()]
-    sku_details = [str(v) for v in hourly["sku_details"].to_list()]
     resource_names = [
         resource_display_name(
             resource=resources.get(idx),
@@ -1203,89 +1196,74 @@ def _build_focus_table(
             resource_ids, resource_types, interval_idxs, strict=True
         )
     ]
-    charge_descriptions = [
-        charge_description(
-            service_name=service_name,
-            meter=sku_meter,
-            region_name=region_name,
-            resource_name=resource_name,
-        )
-        for service_name, sku_meter, region_name, resource_name in zip(
-            service_names, sku_meters, region_names, resource_names, strict=True
-        )
-    ]
-    # Billing period and invoice are the calendar month the file covers,
-    # exactly as in CUR 2.0 (``curgen.billing_periods.calendar_billing_periods``).
-    period_start = _ensure_utc(billing_period[0])
-    period_end = _ensure_utc(billing_period[1])
-    detail_ids = [
-        f"{invoice_id}-{ordinal:08d}" for ordinal in range(row_offset + 1, row_offset + n + 1)
-    ]
 
     data: dict[str, Any] = {
-        "AvailabilityZone": availability_zones,
+        "AvailabilityZone": [
+            focus_availability_zone(resource_type, region, resource_id, pinned)
+            for resource_type, region, resource_id, pinned in zip(
+                resource_types,
+                region_codes,
+                resource_ids,
+                anchored["availability_zone_pin"].to_list(),
+                strict=True,
+            )
+        ],
         "BilledCost": costs,
-        "BillingAccountId": billing_account_ids,
-        "BillingAccountName": billing_account_names,
-        "BillingAccountType": billing_account_types,
-        "BillingCurrency": [_DEFAULT_CURRENCY] * n,
-        "BillingPeriodEnd": [period_end] * n,
-        "BillingPeriodStart": [period_start] * n,
-        "CapacityReservationId": reservation_ids,
+        "BillingAccountId": [
+            resolved.payer_id if resolved is not None else v
+            for v, resolved in zip(account_ids, resolved_accounts, strict=True)
+        ],
+        "BillingAccountName": [
+            resolved.payer_name if resolved is not None else None for resolved in resolved_accounts
+        ],
+        "BillingAccountType": [
+            _billing_account_type(accounts, resolved) for resolved in resolved_accounts
+        ],
         "CapacityReservationStatus": [
             _capacity_reservation_status(resource_id, reservation_id)
-            for resource_id, reservation_id in zip(resource_ids, reservation_ids, strict=True)
+            for resource_id, reservation_id in zip(
+                resource_ids, anchored["capacity_reservation_id"].to_list(), strict=True
+            )
         ],
-        "ChargeCategory": [_DEFAULT_CHARGE_CATEGORY] * n,
-        "ChargeDescription": charge_descriptions,
-        "ChargeFrequency": [_DEFAULT_CHARGE_FREQUENCY] * n,
-        "ChargePeriodEnd": ends,
-        "ChargePeriodStart": starts,
+        "ChargeDescription": [
+            charge_description(
+                service_name=service_name,
+                meter=sku_meter,
+                region_name=region_name,
+                resource_name=resource_name,
+            )
+            for service_name, sku_meter, region_name, resource_name in zip(
+                anchored["service_name"].to_list(),
+                anchored["sku_meter"].to_list(),
+                region_names,
+                resource_names,
+                strict=True,
+            )
+        ],
         "ConsumedQuantity": quantities,
-        "ConsumedUnit": consumed_units,
         "ContractedCost": costs,
         "ContractedUnitPrice": unit_prices,
         "EffectiveCost": costs,
-        "HostProviderName": [_DEFAULT_HOST_PROVIDER] * n,
-        "InvoiceDetailId": detail_ids,
-        "InvoiceId": [invoice_id] * n,
-        "InvoiceIssuerName": [_DEFAULT_INVOICE_ISSUER] * n,
         "ListCost": list_costs,
         "ListUnitPrice": list_unit_prices,
         "PricingCategory": [
             _PRICING_CATEGORY_DYNAMIC if is_spot else _DEFAULT_PRICING_CATEGORY
-            for is_spot in hourly["is_spot"].to_list()
+            for is_spot in anchored["is_spot"].to_list()
         ],
-        "PricingCurrency": [_DEFAULT_CURRENCY] * n,
         "PricingCurrencyContractedUnitPrice": unit_prices,
         "PricingCurrencyEffectiveCost": costs,
         "PricingCurrencyListUnitPrice": list_unit_prices,
         "PricingQuantity": pricing_quantities,
-        "PricingUnit": pricing_units,
-        "RegionId": region_codes,
         "RegionName": region_names,
-        "ResourceId": resource_ids,
         "ResourceName": resource_names,
-        "ResourceType": resource_types,
-        "ServiceCategory": service_categories,
-        "ServiceName": service_names,
-        "ServiceProviderName": [_DEFAULT_SERVICE_PROVIDER] * n,
-        "ServiceSubcategory": service_subcategories,
-        "SkuId": sku_ids,
-        "SkuMeter": sku_meters,
-        "SkuPriceDetails": sku_details,
-        "SkuPriceId": sku_price_ids,
-        "SubAccountId": account_ids,
-        "SubAccountName": sub_account_names,
-        "SubAccountType": [_DEFAULT_SUB_ACCOUNT_TYPE] * n,
-        "Tags": [
-            json.dumps(dict(tags_by_interval[idx]), sort_keys=True)
-            if tags_by_interval.get(idx)
-            else None
-            for idx in interval_idxs
+        "SubAccountName": [
+            resolved.name if resolved is not None else None for resolved in resolved_accounts
         ],
-        OPERATION: [str(v) or None for v in hourly["x_operation"].to_list()],
-        SERVICE_CODE: [str(v) for v in hourly["product_code"].to_list()],
+        "Tags": [
+            json.dumps(dict(tags), sort_keys=True) if tags else None
+            for tags in map(tags_by_interval.get, interval_idxs)
+        ],
+        OPERATION: [v or None for v in anchored["x_operation"].to_list()],
     }
 
     # A scenario-level discount is reduced pricing inside the charge: the billed,
@@ -1311,23 +1289,79 @@ def _build_focus_table(
             (net - gross) or None for net, gross in zip(data["BilledCost"], costs, strict=True)
         ]
 
-    schema = _render_schema()
-    for field in schema:
-        if field.name not in data:
-            data[field.name] = pa.nulls(n, type=field.type)
+    schema = pa.schema([field for field in _render_schema() if field.name in data])
     return pa.Table.from_pydict(data, schema=schema)
+
+
+def _build_focus_table(
+    hourly: pl.DataFrame,
+    *,
+    line_items: pa.Table,
+    billing_period: tuple[datetime, datetime],
+    invoice_id: str,
+    row_offset: int = 0,
+) -> pa.Table:
+    """Assemble one chunk of hourly rows into a pyarrow table.
+
+    Each column is copied from the chunk, gathered from ``line_items`` or constant,
+    so nothing here runs once per row in Python.
+
+    Args:
+        hourly: A (possibly sliced) chunk of the hourly rows produced by
+            :func:`curgen.hourly.iter_hourly_windows`, including the
+            :data:`_ITEM_INDEX` column. The frame is expected to already be
+            sorted; this function does not re-sort it.
+        line_items: The run's :func:`_render_line_items` table.
+        billing_period: The calendar month's ``(start, exclusive end)``, the
+            same one CUR 2.0 partitions by. Every row in the chunk belongs to
+            this period, so the columns are constant rather than re-derived
+            from ``usage_start``.
+        invoice_id: Deterministic invoice ID for this billing period.
+        row_offset: Rows already emitted earlier in this period's file, so
+            ``InvoiceDetailId`` keeps counting instead of restarting at 1 for
+            each rendered chunk.
+
+    Returns:
+        A pyarrow table with the schema of :func:`_render_schema`; columns this
+        renderer does not populate are null.
+    """
+    n = hourly.height
+    gathered = line_items.take(hourly[_ITEM_INDEX].to_arrow())
+    ordinals = pl.Series(pl.int_range(row_offset + 1, row_offset + n + 1, eager=True))
+    detail_ids = f"{invoice_id}-" + ordinals.cast(pl.String).str.zfill(8)
+    # Billing period and invoice are the calendar month the file covers,
+    # exactly as in CUR 2.0 (``curgen.billing_periods.calendar_billing_periods``).
+    constants: dict[str, Any] = {
+        **_CONSTANT_COLUMNS,
+        "BillingPeriodEnd": _ensure_utc(billing_period[1]),
+        "BillingPeriodStart": _ensure_utc(billing_period[0]),
+        "InvoiceId": invoice_id,
+    }
+
+    schema = _render_schema()
+    computed = set(gathered.schema.names)
+    arrays: list[Any] = []
+    for field in schema:
+        if field.name in computed:
+            arrays.append(gathered[field.name])
+        elif field.name in _COPIED_COLUMNS:
+            arrays.append(hourly[_COPIED_COLUMNS[field.name]].to_arrow().cast(field.type))
+        elif field.name in constants:
+            arrays.append(pa.repeat(pa.scalar(constants[field.name], type=field.type), n))
+        elif field.name == "InvoiceDetailId":
+            arrays.append(detail_ids.to_arrow().cast(field.type))
+        else:
+            arrays.append(pa.nulls(n, type=field.type))
+    return pa.Table.from_arrays(arrays, schema=schema)
 
 
 def _iter_focus_tables(
     chunks: Iterable[pl.DataFrame],
     *,
-    tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
-    accounts: Mapping[str, ResolvedAccount],
-    resources: Mapping[int, Resource],
+    line_items: pa.Table,
     billing_period: tuple[datetime, datetime],
     invoice_id: str,
     row_offset: int = 0,
-    discount: DiscountPolicy | None = None,
     jobs: int = 1,
 ) -> Iterator[pa.Table]:
     """Lazily build one pyarrow table per rendered chunk of hourly rows.
@@ -1342,14 +1376,10 @@ def _iter_focus_tables(
 
     Args:
         chunks: Consecutive, individually sorted blocks of hourly rows.
-        tags_by_interval: Filtered, sorted customer tags keyed by
-            ``interval_idx``.
-        accounts: Resolved scenario accounts keyed by account ID.
-        resources: Live world resources keyed by ``interval_idx``.
+        line_items: The run's :func:`_render_line_items` table.
         billing_period: The calendar month's ``(start, exclusive end)``.
         invoice_id: Deterministic invoice ID for this billing period.
         row_offset: Rows already emitted earlier in this period's file.
-        discount: The scenario's resolved discount, or ``None``.
         jobs: Worker threads rendering chunks; ``1`` renders on the calling
             thread.
 
@@ -1368,13 +1398,10 @@ def _iter_focus_tables(
         chunk, offset = job
         return _build_focus_table(
             chunk,
-            tags_by_interval=tags_by_interval,
-            accounts=accounts,
-            resources=resources,
+            line_items=line_items,
             billing_period=billing_period,
             invoice_id=invoice_id,
             row_offset=offset,
-            discount=discount,
         )
 
     yield from ordered_map(render, offset_chunks(), jobs)
@@ -3795,14 +3822,21 @@ class FocusObserver(Observer):
             validate_refund_resources(self._adjustments, _billed_resources(anchored))
 
         if self.commitment_ledger.is_empty:
+            line_items = _render_line_items(
+                anchored,
+                tags_by_interval=tags_by_interval,
+                accounts=self._accounts,
+                resources=resources_by_interval,
+                discount=self._discount,
+            )
+            anchored = anchored.with_row_index(_ITEM_INDEX)
             for period in self._billing_periods:
                 if self.granularity == "daily":
                     tables: Iterable[_RenderedTable] = self._daily_usage_tables(
                         period,
                         anchored,
                         width,
-                        tags_by_interval=tags_by_interval,
-                        resources=resources_by_interval,
+                        line_items=line_items,
                         accumulator=accumulator,
                         support_costs=support_costs,
                         allocator=allocator,
@@ -3813,7 +3847,7 @@ class FocusObserver(Observer):
                         period[0],
                         period[1],
                         width,
-                        row_columns=_ROW_COLUMNS,
+                        row_columns=[*_ROW_COLUMNS, _ITEM_INDEX],
                         sort_key=_HOURLY_SORT_KEY,
                     )
                     if accumulator is not None or support_costs is not None:
@@ -3822,13 +3856,10 @@ class FocusObserver(Observer):
                         )
                     rendered = _iter_focus_tables(
                         rechunk(windows, _RENDER_CHUNK_ROWS),
-                        tags_by_interval=tags_by_interval,
-                        accounts=self._accounts,
-                        resources=resources_by_interval,
+                        line_items=line_items,
                         billing_period=period,
                         invoice_id=self.invoice_id(period[0]),
                         row_offset=0,
-                        discount=self._discount,
                         jobs=self._jobs,
                     )
                     tables = self._hourly_usage_tables(rendered, allocator)
@@ -4129,8 +4160,7 @@ class FocusObserver(Observer):
         anchored: pl.DataFrame,
         width: timedelta,
         *,
-        tags_by_interval: Mapping[int, tuple[tuple[str, str], ...]],
-        resources: Mapping[int, Resource],
+        line_items: pa.Table,
         accumulator: BaseCostAccumulator | None = None,
         support_costs: BaseCostAccumulator | None = None,
         allocator: FocusSplitAllocator | None = None,
@@ -4147,8 +4177,7 @@ class FocusObserver(Observer):
             period: The billing period's ``(start, exclusive end)``.
             anchored: Anchored intervals from :func:`curgen.hourly.anchored_intervals`.
             width: Preferred window width.
-            tags_by_interval: Tags in force for each interval.
-            resources: The resource behind each interval, for display names.
+            line_items: The run's :func:`_render_line_items` table.
             accumulator: The run's adjustment accumulator, if any.
             support_costs: The run's gross-charge accumulator, if any.
             allocator: The run's split cost allocator, if any.
@@ -4164,7 +4193,7 @@ class FocusObserver(Observer):
                 window_start,
                 window_end,
                 width,
-                row_columns=_ROW_COLUMNS,
+                row_columns=[*_ROW_COLUMNS, _ITEM_INDEX],
                 sort_key=_HOURLY_SORT_KEY,
             )
             if accumulator is not None or support_costs is not None:
@@ -4174,13 +4203,10 @@ class FocusObserver(Observer):
             chunk = _concat_tables(
                 _iter_focus_tables(
                     rechunk(windows, _RENDER_CHUNK_ROWS),
-                    tags_by_interval=tags_by_interval,
-                    accounts=self._accounts,
-                    resources=resources,
+                    line_items=line_items,
                     billing_period=period,
                     invoice_id=invoice_id,
                     row_offset=0,
-                    discount=self._discount,
                     jobs=self._jobs,
                 )
             )
