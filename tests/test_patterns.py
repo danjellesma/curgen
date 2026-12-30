@@ -8,12 +8,22 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
+from pathlib import Path
+from typing import Any
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
+from curgen import cli
 from curgen.patterns import compile_anomalies, compile_patterns
-from curgen.scenario import AnomalyDefinition, PatternAction, SchedulePattern
+from curgen.scenario import (
+    AnomalyDefinition,
+    PatternAction,
+    ScenarioValidationError,
+    SchedulePattern,
+    load_scenario,
+)
 
 MONDAY = datetime(2024, 1, 1)
 WEDNESDAY = datetime(2024, 1, 3)
@@ -214,6 +224,68 @@ def test_invalid_schedule_is_rejected(schedule: str, message: str) -> None:
 def test_misspelled_action_is_rejected() -> None:
     with pytest.raises(ValidationError, match="Invalid action 'launch_instance'"):
         PatternAction(action="launch_instance")
+
+
+@pytest.mark.parametrize(
+    ("section", "label"),
+    [
+        (
+            {
+                "patterns": [
+                    {
+                        "name": "batch",
+                        "schedule": "daily 08:00-10:00",
+                        "actions_on_start": [{"action": "launch_instances"}],
+                        "actions_on_end": [{"action": "create_volumes", "size_gb": 0}],
+                    }
+                ]
+            },
+            "Pattern 'batch' actions_on_end[0] (create_volumes): size_gb: ",
+        ),
+        (
+            {
+                "anomalies": [
+                    {
+                        "name": "spike",
+                        "day": 0,
+                        "hour": 3,
+                        "description": "d",
+                        "severity": "low",
+                        "events": [
+                            {"action": "launch_instances"},
+                            {"action": "create_volumes", "size_gb": 0},
+                        ],
+                    }
+                ]
+            },
+            "Anomaly 'spike' events[1] (create_volumes): size_gb: ",
+        ),
+    ],
+)
+def test_bad_action_value_is_a_scenario_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], section: dict[str, Any], label: str
+) -> None:
+    """The message names the action, and the CLI prints it without a traceback."""
+    scenario = {
+        "seed": 1,
+        "company": "c",
+        "simulation": {
+            "start_date": "2024-01-01",
+            "duration_hours": 48,
+            "accounts": [{"id": "123456789012", "name": "a", "regions": ["us-east-1"]}],
+        },
+        **section,
+    }
+    path = tmp_path / "scenario.yaml"
+    path.write_text(yaml.safe_dump(scenario))
+
+    with pytest.raises(ScenarioValidationError) as exc_info:
+        load_scenario(str(path))
+    (error,) = exc_info.value.errors
+    assert error.startswith(label)
+
+    assert cli.main(["run", "--scenario", str(path), "--dry-run"]) == 1
+    assert label in capsys.readouterr().err
 
 
 def test_every_action_field_reaches_the_event() -> None:

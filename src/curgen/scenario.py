@@ -3443,6 +3443,16 @@ class ScenarioConfig(BaseModel):
         return self
 
 
+def validation_messages(error: ValidationError) -> list[str]:
+    """Return one ``field: problem`` line per problem in a Pydantic validation error."""
+    messages: list[str] = []
+    for problem in error.errors():
+        location = ".".join(str(part) for part in problem.get("loc", []))
+        message = problem.get("msg", str(problem))
+        messages.append(f"{location}: {message}" if location else message)
+    return messages
+
+
 class ScenarioValidationError(Exception):
     """Raised when a scenario file fails validation.
 
@@ -3573,41 +3583,38 @@ def load_scenario(path: str) -> ScenarioConfig:
         try:
             config = ScenarioConfig.model_validate(raw_data)
         except ValidationError as e:
-            # Extract meaningful error messages from Pydantic validation errors
-            errors: list[str] = []
-            for err in e.errors():
-                loc = ".".join(str(x) for x in err.get("loc", []))
-                msg = err.get("msg", str(err))
-                if loc:
-                    errors.append(f"{loc}: {msg}")
-                else:
-                    errors.append(msg)
-            raise ScenarioValidationError(path, errors) from e
+            raise ScenarioValidationError(path, validation_messages(e)) from e
         except Exception as e:
             raise ScenarioValidationError(path, [str(e)]) from e
 
         # Compile patterns and anomalies into scripted events
         if config.patterns or config.anomalies:
-            from curgen.patterns import compile_anomalies, compile_patterns
+            from curgen.patterns import InvalidActionError, compile_anomalies, compile_patterns
 
             additional_events: list[ScriptedEvent] = []
 
             if config.patterns:
                 for pattern in config.patterns:
-                    pattern_events = compile_patterns(
-                        [pattern],
-                        config.simulation.start_date,
-                        config.simulation.duration_hours,
-                    )
+                    try:
+                        pattern_events = compile_patterns(
+                            [pattern],
+                            config.simulation.start_date,
+                            config.simulation.duration_hours,
+                        )
+                    except InvalidActionError as e:
+                        raise ScenarioValidationError(path, e.errors) from e
                     for event in pattern_events:
                         origins[id(event)] = f"pattern {pattern.name!r}"
                     additional_events.extend(pattern_events)
 
             if config.anomalies:
-                anomaly_events = compile_anomalies(
-                    config.anomalies,
-                    config.simulation.duration_hours,
-                )
+                try:
+                    anomaly_events = compile_anomalies(
+                        config.anomalies,
+                        config.simulation.duration_hours,
+                    )
+                except InvalidActionError as e:
+                    raise ScenarioValidationError(path, e.errors) from e
                 for event in anomaly_events:
                     anomaly_index = event._anomaly_index
                     if anomaly_index is not None:

@@ -177,6 +177,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the scenario, a draw could pick a database or container task instead. Nothing happened, and the
   summary did not count the draw as skipped. Scenarios that mix `stochastic_events.ec2` stops, starts or
   terminations with other services now have the churn they ask for, so their bills change.
+- **A bad value in a pattern or anomaly action is reported like any other scenario error.** `curgen`
+  printed a Python traceback; it now names the pattern or anomaly, the action and the field.
 - **Ground truth prices a Reserved Instance bought mid-run from its first hour.** One with a
   `discount_rate` and nothing to cover was recorded at no cost, while CUR 2.0 and FOCUS billed it.
 - **Terminating an EC2 instance detaches its EBS volumes.** They stayed attached to an instance that
