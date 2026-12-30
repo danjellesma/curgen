@@ -36,7 +36,7 @@ from curgen.director.demand import DEMAND_ATTRIBUTES
 from curgen.director.targets import ACTION_TARGET_TYPES
 from curgen.presets import list_presets
 from curgen.scenario import VALID_ACTIONS
-from curgen.selector import VALID_SELECTOR_KEYS
+from curgen.selector import VALID_SELECTOR_KEYS, selector_applies_to
 from curgen.templates import list_templates
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -431,12 +431,10 @@ _SYNTHETIC_RESOURCE_MODELS: frozenset[str] = frozenset({"DataTransferResource"})
 
 
 def _selector_owners() -> dict[str, list[str]]:
-    """Map each selector key to the resource models that carry a matching field.
+    """Map each selector key to the resource models it can match.
 
-    A key is attributed to a service when the resource model has a field of that
-    name (or `<key>_state`). This is a faithful proxy for `_service_specific_match`,
-    which dispatches on the same field names. Synthetic billing models are
-    excluded so the generated table stays the set of user-selectable services.
+    Synthetic billing models are excluded so the generated table stays the set of
+    user-selectable services.
     """
     resource_models = [
         (name, cls)
@@ -449,9 +447,7 @@ def _selector_owners() -> dict[str, list[str]]:
     owners: dict[str, list[str]] = {}
     for key in sorted(VALID_SELECTOR_KEYS):
         matched = sorted(
-            _humanize(name)
-            for name, cls in resource_models
-            if key in cls.model_fields or f"{key}_state" in cls.model_fields
+            _humanize(name) for name, cls in resource_models if selector_applies_to(key, cls)
         )
         owners[key] = matched
     return owners

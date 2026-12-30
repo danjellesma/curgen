@@ -26,6 +26,7 @@ from curgen.focus_files import (
     manifest_filename,
     read_focus_table,
 )
+from curgen.focus_names import charge_description
 from curgen.models import (
     EBSResource,
     EBSState,
@@ -635,3 +636,25 @@ class TestChunkedRendering:
         assert pylist(table, "InvoiceDetailId") == [
             f"{invoice_id}-{ordinal:08d}" for ordinal in range(1, 7)
         ]
+
+    def test_descriptions_are_computed_once_per_line_item(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Python work follows the number of line items, not the hours they bill."""
+        calls: list[str] = []
+
+        def recording(**kwargs: Any) -> str:
+            calls.append(kwargs["meter"])
+            return charge_description(**kwargs)
+
+        monkeypatch.setattr("curgen.observers.focus.charge_description", recording)
+        world = WorldState(seed=1)
+        ledger = IntervalLedger()
+        for resource in (make_ec2("i-a"), make_ec2("i-b")):
+            world.add_resource(resource)
+            ledger.record_change(resource, T0)
+        ledger.close_all(T0 + timedelta(hours=100))
+        make_observer(tmp_path, ledger, world).finalize()
+
+        assert read_focus(tmp_path).num_rows == 200
+        assert len(calls) == 2

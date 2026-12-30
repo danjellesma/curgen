@@ -13,7 +13,7 @@ import pytest
 
 from curgen.director import FluxDirector
 from curgen.line_item_descriptions import describe_usage
-from curgen.models import EBSResource, EBSState
+from curgen.models import EBSResource, EBSState, ResourceState
 from curgen.pricing import PricingLoader
 from tests.service_helpers import (
     ACCOUNT,
@@ -180,6 +180,61 @@ def test_attach_needs_an_ec2_instance(attachable: tuple[FluxDirector, EBSResourc
     for target in ("i-missing", volume.id):
         assert director.attach_volume(volume.id, target) is False
         assert (volume.ebs_state, volume.attached_instance_id) == (EBSState.AVAILABLE, None)
+
+
+@pytest.mark.parametrize("stop_first", [False, True])
+def test_termination_detaches_volumes(
+    attachable: tuple[FluxDirector, EBSResource, str], stop_first: bool
+) -> None:
+    """Volumes outlive their instance, unattached; stopping it keeps them attached."""
+    director, volume, instance_id = attachable
+    other_id = director.create_volume("gp3", 100, ACCOUNT, REGION)
+    director.env.run(until=2 * SECONDS_PER_HOUR)
+    other = director.world.get_resource(other_id)
+    assert isinstance(other, EBSResource)
+    for volume_id in (volume.id, other_id):
+        assert director.attach_volume(volume_id, instance_id)
+    if stop_first:
+        assert director.stop_instance(instance_id)
+        director.env.run(until=3 * SECONDS_PER_HOUR)
+        assert volume.attached_instance_id == instance_id
+
+    assert director.terminate_instance(instance_id)
+    director.env.run(until=4 * SECONDS_PER_HOUR)
+    for detached in (volume, other):
+        assert detached.state is ResourceState.RUNNING
+        assert (detached.ebs_state, detached.attached_instance_id) == (EBSState.AVAILABLE, None)
+    assert director.attach_volume(volume.id, instance_id) is False
+    assert volume.ebs_state is EBSState.AVAILABLE
+    assert director.delete_volume(volume.id)
+
+
+def test_volume_bills_after_termination_until_it_is_deleted(tmp_path: Path) -> None:
+    """The volume costs the same without its instance, and can then be deleted."""
+    run = run_events(
+        tmp_path,
+        [
+            {"hour": 0, "action": "create_volumes", "count": 1, "volume_type": "gp3"},
+            {"hour": 0, "action": "launch_instances", "count": 1},
+            {"hour": 1, "action": "attach_volumes", "count": 1, "selector": "volume_type=gp3"},
+            {
+                "hour": 3,
+                "action": "terminate_instances",
+                "count": 1,
+                "selector": "resource_type=ec2",
+            },
+            {"hour": 5, "action": "delete_volumes", "count": 1, "selector": "volume_type=gp3"},
+        ],
+        hours=8,
+    )
+    assert run.director.refused_actions == []
+    volume_costs = {
+        row["line_item_usage_start_date"].hour: float(row["line_item_unblended_cost"])
+        for row in run.cur_rows
+        if "VolumeUsage" in row["line_item_usage_type"]
+    }
+    assert volume_costs[4] == volume_costs[2] > 0
+    assert not {6, 7} & volume_costs.keys()
 
 
 def test_modify_changes_only_what_is_given(
