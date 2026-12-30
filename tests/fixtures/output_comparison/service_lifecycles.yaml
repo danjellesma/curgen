@@ -1,0 +1,77 @@
+# Every scripted action the teaching and template scenarios leave out, mostly service updates and
+# deletions. scripts/compare_output.py runs it so a refactor of any action shows up as an output
+# difference; tests/test_compare_output.py fails if an action is missing from the whole set.
+scenario_name: "Service lifecycles"
+version: "1.0"
+seed: 42
+
+company:
+  name: "Comparison Corp"
+  accounts:
+    - id: "123456789012"
+      name: "Production"
+      regions: [us-east-1]
+
+simulation:
+  start_date: "2024-01-30T00:00:00"
+  duration_hours: 72 # crosses into February
+
+scripted_events:
+  - { hour: 1, action: create_api_gateways, count: 2, api_type: REST, monthly_requests: 5000000, tags: { Team: web } }
+  - { hour: 1, action: create_bedrock_endpoints, count: 2, tags: { Team: ml } }
+  - { hour: 1, action: create_capacity_reservations, count: 1, instance_type: m5.large, instance_count: 3, availability_zone: us-east-1a, tags: { Team: core } }
+  - { hour: 1, action: create_cloudfront_distributions, count: 2, data_transfer_gb: 500, monthly_requests: 2000000, tags: { Team: web } }
+  - { hour: 1, action: create_ecs_clusters, count: 1, cluster_name: apps, tags: { Team: core } }
+  - { hour: 1, action: create_eks_clusters, count: 1, cluster_name: k8s, kubernetes_version: "1.29", tags: { Team: core } }
+  - { hour: 1, action: create_elasticache_clusters, count: 2, engine: redis, node_type: cache.t3.micro, num_cache_nodes: 1, tags: { Team: web } }
+  - { hour: 1, action: create_functions, count: 2, memory_mb: 512, invocations_per_hour: 1000, avg_duration_ms: 200, tags: { Team: web } }
+  - { hour: 1, action: create_kms_keys, count: 2, monthly_requests: 50000, tags: { Team: core } }
+  - { hour: 1, action: create_load_balancers, count: 2, lb_type: application, tags: { Team: web } }
+  - { hour: 1, action: create_log_groups, count: 2, ingested_bytes_per_month: 50000000000, stored_bytes: 100000000000, retention_days: 30, tags: { Team: core } }
+  - { hour: 1, action: create_nat_gateways, count: 2, data_transfer_gb: 300, tags: { Team: core } }
+  - { hour: 1, action: create_opensearch_domains, count: 2, instance_type: t3.small.search, instance_count: 2, tags: { Team: web } }
+  - { hour: 1, action: create_redshift_clusters, count: 2, node_type: ra3.xlplus, number_of_nodes: 2, tags: { Team: data } }
+  - { hour: 1, action: create_s3_buckets, count: 2, storage_gb: 1000, storage_class: STANDARD, tags: { Team: data } }
+  - { hour: 1, action: create_secrets, count: 2, monthly_api_calls: 20000, tags: { Team: core } }
+  - { hour: 1, action: create_sns_topics, count: 2, monthly_notifications: 3000000, tags: { Team: web } }
+  - { hour: 1, action: create_sqs_queues, count: 2, monthly_requests: 4000000, tags: { Team: web } }
+  - { hour: 1, action: create_tables, count: 2, billing_mode: PROVISIONED, rcu: 100, wcu: 50, storage_gb: 20, tags: { Team: data } }
+  - { hour: 4, action: create_ecs_services, count: 1, cluster_name: apps, service_name: api, desired_size: 3, launch_type: FARGATE, tags: { Team: core } }
+  - { hour: 4, action: create_eks_nodegroups, count: 1, cluster_name: k8s, nodegroup_name: workers, instance_types: [m5.large], desired_size: 2, min_size: 1, max_size: 4, tags: { Team: core } }
+  - { hour: 4, action: run_ecs_tasks, count: 2, cluster_name: apps, launch_type: FARGATE, tags: { Team: core } }
+
+  - { hour: 20, action: update_api_gateways, count: 1, monthly_requests: 9000000 }
+  - { hour: 20, action: update_eks_cluster_extended_support, count: 1, extended_support: true }
+  - { hour: 20, action: update_load_balancers, count: 1, lcu_hours: 3.0 }
+  - { hour: 20, action: update_log_group_retention, count: 1, retention_days: 90 }
+  - { hour: 20, action: update_nat_gateways, count: 1, data_transfer_gb: 900 }
+  - { hour: 20, action: update_s3_bucket_storage, count: 1, storage_gb: 4000 }
+  - { hour: 20, action: update_secrets, count: 1, monthly_api_calls: 90000 }
+  - { hour: 20, action: update_sns_topics, count: 1, monthly_notifications: 8000000 }
+  - { hour: 20, action: update_sqs_queues, count: 1, monthly_requests: 9000000 }
+  - { hour: 20, action: modify_elasticache_clusters, count: 1, num_cache_nodes: 2 }
+  - { hour: 20, action: pause_redshift_clusters, count: 1 }
+  - { hour: 20, action: disable_cloudfront_distributions, count: 1 }
+  - { hour: 20, action: delete_kms_keys, count: 1, pending_window_days: 7 }
+  - { hour: 23, action: cancel_kms_key_deletions, count: 1, selector: "kms_state=PendingDeletion" } # the 7-day window lasts 7 hours
+  - { hour: 30, action: resume_redshift_clusters, count: 1 }
+
+  - { hour: 50, action: delete_api_gateways, count: 1 }
+  - { hour: 50, action: delete_bedrock_endpoints, count: 1 }
+  - { hour: 50, action: delete_cloudfront_distributions, count: 1 }
+  - { hour: 50, action: delete_elasticache_clusters, count: 1 }
+  - { hour: 50, action: delete_functions, count: 1 }
+  - { hour: 50, action: delete_log_groups, count: 1 }
+  - { hour: 50, action: delete_nat_gateways, count: 1 }
+  - { hour: 50, action: delete_opensearch_domains, count: 1 }
+  - { hour: 50, action: delete_redshift_clusters, count: 1 }
+  - { hour: 50, action: delete_s3_buckets, count: 1 }
+  - { hour: 50, action: delete_secrets, count: 1 }
+  - { hour: 50, action: delete_sns_topics, count: 1 }
+  - { hour: 50, action: delete_sqs_queues, count: 1 }
+  - { hour: 50, action: delete_tables, count: 1 }
+  - { hour: 50, action: stop_ecs_tasks, count: 1 }
+  - { hour: 50, action: delete_ecs_services, count: 1 }
+  - { hour: 50, action: delete_eks_nodegroups, count: 1 }
+  - { hour: 55, action: delete_ecs_clusters, count: 1 }
+  - { hour: 55, action: delete_eks_clusters, count: 1 }
