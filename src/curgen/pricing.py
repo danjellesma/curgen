@@ -2012,7 +2012,13 @@ class PricingLoader:
                         unit="Hrs",
                         quantity=Decimal(node_count),
                         rate=Decimal(str(rate)),
-                        product_attributes={"region": region, "instance_type": instance_type},
+                        # The same attributes as price_ec2, so FOCUS gives a node the SKU
+                        # of the instance it is.
+                        product_attributes={
+                            "instanceType": instance_type,
+                            "region": region,
+                            "service": "ec2",
+                        },
                     )
                 )
 

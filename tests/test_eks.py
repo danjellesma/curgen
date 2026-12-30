@@ -20,6 +20,7 @@ from tests.service_helpers import (
     assert_line_items,
     make_director,
     rates,
+    run_events,
 )
 
 
@@ -91,3 +92,31 @@ def test_cluster_name_selects_the_cluster_and_its_node_groups(tmp_path: Path) ->
         }
     selected = select_resources(director.world, "cluster_name=prod", 10)
     assert {r.id for r in selected} == owned["prod"]
+
+
+def test_a_node_has_the_focus_sku_of_the_same_instance(tmp_path: Path) -> None:
+    """An m5.large node and a plain m5.large instance are the same AWS product."""
+    run = run_events(
+        tmp_path,
+        [
+            {"hour": 0, "action": "create_eks_clusters", "cluster_name": "prod"},
+            {
+                "hour": 1,
+                "action": "create_eks_nodegroups",
+                "cluster_name": "prod",
+                "instance_types": ["m5.large"],
+            },
+            {"hour": 1, "action": "launch_instances", "count": 1, "instance_type": "m5.large"},
+        ],
+        hours=4,
+    )
+    skus = {
+        "nodegroup" in row["ResourceId"]: (
+            row["SkuId"],
+            row["SkuPriceId"],
+            row["SkuPriceDetails"],
+        )
+        for row in run.focus_rows
+        if row["ServiceName"] == "Amazon Elastic Compute Cloud"
+    }
+    assert skus[True] == skus[False]

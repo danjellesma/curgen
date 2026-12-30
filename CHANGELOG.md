@@ -150,6 +150,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **An EKS node has the same FOCUS SKU as the EC2 instance it is.** `SkuId` and `SkuPriceId` change
+  for node groups, and their `SkuPriceDetails` use `InstanceType` instead of `x_InstanceType`.
+  Costs and CUR 2.0 are unchanged.
 - **DynamoDB Standard-IA tables bill at Standard-IA rates**
   ([#172](https://github.com/danjellesma/curgen/issues/172)). A table with
   `table_class: STANDARD_IA` was priced and labelled as a Standard table. CUR 2.0 and FOCUS now
