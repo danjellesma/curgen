@@ -169,6 +169,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   provisioned and on-demand tables in all 36 regions. Costs change for scenarios that use the
   class; Standard tables bill as before. Ground truth records of DynamoDB tables add `table_class`,
   and the pricing snapshot's schema is 2.8.0.
+- **Random EC2 stops, starts and terminations always pick an EC2 instance.** With other services in
+  the scenario, a draw could pick a database or container task instead. Nothing happened, and the
+  summary did not count the draw as skipped. Scenarios that mix `stochastic_events.ec2` stops, starts or
+  terminations with other services now have the churn they ask for, so their bills change.
 - **Ground truth prices a Reserved Instance bought mid-run from its first hour.** One with a
   `discount_rate` and nothing to cover was recorded at no cost, while CUR 2.0 and FOCUS billed it.
 

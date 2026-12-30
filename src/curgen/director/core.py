@@ -2550,7 +2550,12 @@ class FluxDirector(
 
                 elif event.action in ("terminate", "stop", "start"):
                     # Select eligible resources at execution time
-                    candidates = select_resources(self.world, event.selector, count=999)
+                    candidates = select_resources(
+                        self.world,
+                        event.selector,
+                        count=len(self.world.resources),
+                        resource_type=EC2Resource,
+                    )
                     # Filter by min_lifetime_hours
                     if event.min_lifetime_hours > 0:
                         current_time = self._get_simulation_time()
