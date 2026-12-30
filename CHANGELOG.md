@@ -173,6 +173,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   provisioned and on-demand tables in all 36 regions. Costs change for scenarios that use the
   class; Standard tables bill as before. Ground truth records of DynamoDB tables add `table_class`,
   and the pricing snapshot's schema is 2.8.0.
+- **`--days` works when a traffic flow or Marketplace subscription starts after the new end.** The
+  run stopped with a validation error. They are now dropped like later events and anomalies, and
+  the note counts each kind that was dropped.
 - **Random EC2 stops, starts and terminations always pick an EC2 instance.** With other services in
   the scenario, a draw could pick a database or container task instead. Nothing happened, and the
   summary did not count the draw as skipped. Scenarios that mix `stochastic_events.ec2` stops, starts or
