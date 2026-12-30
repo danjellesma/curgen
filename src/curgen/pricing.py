@@ -10,6 +10,7 @@ from __future__ import annotations
 import functools
 import json
 import logging
+import math
 import threading
 from dataclasses import dataclass, field, replace
 from decimal import ROUND_HALF_UP, Decimal
@@ -335,6 +336,14 @@ def _decimal_rate(value: Any) -> Decimal:
     return Decimal(str(float(value)))
 
 
+def _is_price(value: Any) -> bool:
+    """Return whether a pricing file's value can be used as a number."""
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
+
+
 #: EBS volume types that bill provisioned IOPS / throughput above the included baseline.
 _EBS_IOPS_BILLED = frozenset({"gp3", "io1", "io2"})
 _EBS_THROUGHPUT_BILLED = frozenset({"gp3"})
@@ -610,9 +619,10 @@ class PricingLoader:
 
         Returns the raw leaf value unchanged (never coerced to float, so
         callers that need Decimal(str(x)) get the same bit pattern as before
-        this helper existed). If the region is absent, or any key along
-        `path` is absent, records one fallback event (deduplicated on
-        (service, region, dotted-path)) and returns `default` instead.
+        this helper existed). If the region is absent, any key along `path`
+        is absent, or the value is not a number, records one fallback event
+        (deduplicated on (service, region, dotted-path)) and returns
+        `default` instead.
 
         Args:
             service: The AWS service name (e.g., "ebs").
@@ -622,9 +632,11 @@ class PricingLoader:
             default: The value to return, and to record/warn about, on a miss.
 
         Returns:
-            The found value, or `default` if not found.
+            The found value, or `default` if not found or not a number.
         """
         found, reason, node = self._traverse(service, region, *path)
+        if found and not _is_price(node):
+            found, reason = False, f"invalid value: {node!r}"
         if not found:
             self._record_fallback(service, region, ".".join(path), default, reason=reason)
             return default
@@ -4448,8 +4460,25 @@ class PricingLoader:
             found, _, rate = self._traverse("cloudfront", region, key)
             if not found:
                 break
-            tiers.append(VolumeTier(Decimal(above_gb), Decimal(str(rate))))
+            if self._is_tier_rate("cloudfront", region, key, rate):
+                tiers.append(VolumeTier(Decimal(above_gb), Decimal(str(rate))))
         return tuple(tiers)
+
+    def _is_tier_rate(self, service: str, region: str, key_path: str, rate: Any) -> bool:
+        """Return whether a volume tier's rate is a number, recording a fallback if not.
+
+        Without its rate a tier is left out, so its usage bills at the tier before it.
+        """
+        if _is_price(rate):
+            return True
+        self._record_fallback(
+            service,
+            region,
+            key_path,
+            "the previous tier's rate",
+            reason=f"invalid value: {rate!r}",
+        )
+        return False
 
     def _volume_tiers(
         self, service: str, region: str, *path: str, per: int = 1
@@ -4475,6 +4504,7 @@ class PricingLoader:
         return tuple(
             VolumeTier(Decimal(above), Decimal(str(rate)) / per)
             for above, rate in sorted(node.items(), key=lambda entry: int(entry[0]))
+            if self._is_tier_rate(service, region, ".".join((*path, above)), rate)
         )
 
     def get_cloudfront_hourly_price(

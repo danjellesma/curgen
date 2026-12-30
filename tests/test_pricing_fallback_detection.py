@@ -11,6 +11,8 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
+from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +21,7 @@ import pytest
 from curgen.director import FluxDirector
 from curgen.observers.cur2 import CUR2Observer
 from curgen.observers.ground_truth import GroundTruthObserver
-from curgen.pricing import PricingLoader
+from curgen.pricing import LineItem, PricingLoader
 from curgen.scenario import load_scenario
 
 GOLDEN_SCENARIO = (
@@ -230,6 +232,110 @@ def test_unusable_value_bills_the_default(
         node[path[-1]] = value
     assert price(loader) == pytest.approx(expected)
     assert loader.fallbacks == [recorded]
+
+
+#: ``(call, path of one price it reads within the region, position and default rate of the
+#: line item that price is for)``.
+ONE_PRICE_OF_SEVERAL: list[
+    tuple[Callable[[PricingLoader], list[LineItem]], tuple[str, ...], int, str]
+] = [
+    (
+        lambda p: p.price_dynamodb("PAY_PER_REQUEST", 5, 5, 10),
+        ("dynamodb", "on_demand", "write_request_per_million"),
+        1,
+        "0.000000625",
+    ),
+    (
+        lambda p: p.price_kms("SYMMETRIC_DEFAULT", 1000, key_manager="AWS"),
+        ("kms", "requests_per_10000"),
+        0,
+        "0.000003",
+    ),
+    (
+        lambda p: p.price_s3("STANDARD", 100, put_requests=1, get_requests=1, data_transfer_gb=1),
+        ("s3", "requests", "get_per_1000"),
+        2,
+        "0.0000004",
+    ),
+    (
+        lambda p: p.price_rds("mysql", "db.m5.large", 100, "gp3"),
+        ("rds", "storage", "gp3_per_gb_month"),
+        1,
+        "0.115",
+    ),
+    (
+        lambda p: p.price_apigateway("REST", 1000),
+        ("apigateway", "REST", "requests_per_million"),
+        0,
+        "0.0000035",
+    ),
+    (
+        lambda p: p.price_ebs("gp3", 100, 6000, 300),
+        ("ebs", "gp3", "gb_month_price"),
+        0,
+        "0.08",
+    ),
+]
+
+
+@pytest.mark.parametrize("value", ["bad", None, float("nan")])
+@pytest.mark.parametrize(
+    ("price", "path", "position", "default"),
+    ONE_PRICE_OF_SEVERAL,
+    ids=[".".join(path) for _, path, _, _ in ONE_PRICE_OF_SEVERAL],
+)
+def test_an_unusable_price_affects_only_its_own_line_item(
+    price: Callable[[PricingLoader], list[LineItem]],
+    path: tuple[str, ...],
+    position: int,
+    default: str,
+    value: object,
+) -> None:
+    """The item keeps its usage type and quantity, and the fallback names the bad price."""
+    expected = price(PricingLoader())
+    expected[position] = replace(expected[position], rate=Decimal(default))
+
+    loader = PricingLoader()
+    service, *keys = path
+    node: dict[str, Any] = loader.pricing_data["services"][service]["us-east-1"]
+    for key in keys[:-1]:
+        node = node[key]
+    node[keys[-1]] = value
+
+    assert price(loader) == expected
+    assert loader.fallbacks == [(service, "us-east-1", ".".join(keys))]
+
+
+@pytest.mark.parametrize(
+    ("price", "service", "path"),
+    [
+        (
+            lambda p: p.price_cloudfront(1000, 100),
+            "cloudfront",
+            ("data_transfer_next_40tb_per_gb",),
+        ),
+        (
+            lambda p: p.price_s3("STANDARD", 100, data_transfer_gb=1),
+            "s3",
+            ("data_transfer", "out_per_gb_above", "10240"),
+        ),
+    ],
+    ids=["cloudfront", "s3"],
+)
+def test_a_volume_tier_without_a_usable_rate_is_left_out(
+    price: Callable[[PricingLoader], list[LineItem]], service: str, path: tuple[str, ...]
+) -> None:
+    """Its usage bills at the tier before it, and the later tiers still apply."""
+    tiers = price(PricingLoader())[-1].tiers
+
+    loader = PricingLoader()
+    node: dict[str, Any] = loader.pricing_data["services"][service]["us-east-1"]
+    for key in path[:-1]:
+        node = node[key]
+    node[path[-1]] = "bad"
+
+    assert price(loader)[-1].tiers == tiers[1:]
+    assert loader.fallbacks == [(service, "us-east-1", ".".join(path))]
 
 
 @pytest.mark.parametrize("rate", [0, -0.01])
