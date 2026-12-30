@@ -8,6 +8,7 @@ resource types it applies to and what it matches.
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -39,6 +40,8 @@ from curgen.models import (
     EKSClusterState,
     EKSNodeGroupResource,
     EKSNodeGroupState,
+    ElastiCacheResource,
+    ElastiCacheState,
     ELBResource,
     KMSKeyResource,
     KMSKeyState,
@@ -63,8 +66,14 @@ from curgen.models import (
     SQSQueueResource,
     SQSQueueState,
 )
-from curgen.selector import VALID_SELECTOR_KEYS, select_resources, validate_selector_string
+from curgen.selector import (
+    VALID_SELECTOR_KEYS,
+    select_resources,
+    selector_applies_to,
+    validate_selector_string,
+)
 from curgen.world import WorldState
+from tests.service_helpers import make_director
 
 _NOW = datetime(2024, 1, 1)
 _NON_STRING_FIELDS: dict[str, Any] = {
@@ -239,6 +248,16 @@ _case("model_id", BedrockResource, "model-a", "model-b")
 _case("provider", BedrockResource, "amazon", "meta")
 _case("tier", BedrockResource, "standard", "priority")
 _case("bedrock_state", BedrockResource, BedrockState.ACTIVE, BedrockState.CREATING)
+_case("tenancy", CapacityReservationResource, "Shared", "Dedicated")
+_case("instance_type", OpenSearchResource, "m5.large.search", "r5.large.search")
+_case("engine_version", RDSResource, "8.0", "8.0.36")
+_case("engine", ElastiCacheResource, "redis", "memcached")
+_case("engine_version", ElastiCacheResource, "7.0", "7.1")
+_case("node_type", ElastiCacheResource, "cache.t3.micro", "cache.m5.large")
+_case("domain_name", CloudFrontDistributionResource, "a.cloudfront.net", "b.cloudfront.net")
+_case("monthly_requests", CloudFrontDistributionResource, 1000, 10000)
+_case("monthly_requests", SQSQueueResource, 1000, 10000)
+_case("kms_key_id", CloudWatchLogsResource, None, "k-1")
 # ECS services and tasks hold the cluster's ARN rather than its name.
 KEY_CASES += [
     ("cluster_name", cls, "cluster_arn", (_ecs_arn("prod"), "prod"), (_ecs_arn("dev"), "dev"))
@@ -246,12 +265,21 @@ KEY_CASES += [
 ]
 
 
-def test_every_selector_key_has_a_case() -> None:
-    """A new key needs a row saying what it matches and on which resource type.
+def test_every_key_and_resource_type_has_a_case() -> None:
+    """Each service a key applies to needs a row, so none can be advertised but never match.
 
-    ``resource_type`` compares types rather than a field, so it has its own test.
+    ``state`` and ``resource_type`` apply to every service: the first has two rows and the
+    second, which compares types rather than a field, its own test.
     """
-    assert {case[0] for case in KEY_CASES} | {"resource_type"} == VALID_SELECTOR_KEYS
+    shared = {"state", "resource_type"}
+    applicable = {
+        (key, cls)
+        for key in VALID_SELECTOR_KEYS - shared
+        for cls in Resource.__subclasses__()
+        if selector_applies_to(key, cls)
+    }
+    assert {(case[0], case[1]) for case in KEY_CASES if case[0] not in shared} == applicable
+    assert {key for key, _cls in applicable} == VALID_SELECTOR_KEYS - shared
 
 
 @pytest.mark.parametrize(
@@ -271,6 +299,26 @@ def test_key_selects_only_its_own_value_and_type(
 
     assert selected(world, f"{key}={first[1]}") == ["first"]
     assert selected(world, f"{key}={second[1]}") == ["second"]
+
+
+def test_scripted_delete_by_elasticache_engine_takes_effect(tmp_path: Path) -> None:
+    """The scripted path end to end: this selector used to match nothing."""
+    events = [
+        {"hour": 0, "action": "create_elasticache_clusters", "engine": engine}
+        for engine in ("redis", "memcached")
+    ]
+    events.append({"hour": 5, "action": "delete_elasticache_clusters", "selector": "engine=redis"})
+    director = make_director(tmp_path, events, hours=8)
+    director.run()
+
+    assert director.zero_match_events == []
+    states = {
+        r.engine: r.elasticache_state
+        for r in director.world.get_all_resources()
+        if isinstance(r, ElastiCacheResource)
+    }
+    assert states["memcached"] == ElastiCacheState.AVAILABLE
+    assert states["redis"] != ElastiCacheState.AVAILABLE
 
 
 def test_resource_type_selects_by_service() -> None:

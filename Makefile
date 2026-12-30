@@ -1,4 +1,4 @@
-.PHONY: install test test-serial test-parallel test-fast test-lowest package-check lint typecheck format clean all ci help import-pricing import-commitments-pricing docs docs-build run-example focus-check focus-validate
+.PHONY: install test test-serial test-parallel test-fast test-lowest package-check lint typecheck format clean all ci help import-pricing import-commitments-pricing docs docs-build compare-output run-example focus-check focus-validate
 
 help:
 	@echo "CURGen Development Commands"
@@ -15,6 +15,7 @@ help:
 	@echo "  make clean        - Remove build artifacts and cache"
 	@echo "  make all          - Run lint, typecheck, and test"
 	@echo "  make ci           - What GitHub CI runs on a pull request, on this machine's OS and Python"
+	@echo "  make compare-output - Check the output still matches origin/main (or BASE=ref) byte for byte"
 	@echo "  make import-pricing SRC=dir - Validate a pricing artifact and import it into pricing/"
 	@echo "  make import-commitments-pricing SRC=dir - Validate a commitments pricing handoff and import it"
 	@echo "  make docs         - Serve the documentation site locally"
@@ -98,6 +99,13 @@ ci: lint typecheck
 	uv run pytest tests/ -m "not slow" $(PYTEST_PARALLEL) -q
 	$(MAKE) package-check
 	$(MAKE) docs-build
+
+# Run many scenarios with this tree and with BASE, and compare every file they write. For a
+# refactor or a speedup, where any difference is a bug.
+BASE = origin/main
+
+compare-output:
+	uv run python scripts/compare_output.py --base "$(BASE)"
 
 # Development shortcuts
 run-example:
