@@ -155,6 +155,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **An EKS node has the same FOCUS SKU as the EC2 instance it is.** `SkuId` and `SkuPriceId` change
+  for node groups, and their `SkuPriceDetails` use `InstanceType` instead of `x_InstanceType`.
+  Costs and CUR 2.0 are unchanged.
 - **Selectors match every service that has the field.** `engine`, `node_type` and `engine_version`
   never matched ElastiCache, `engine_version` never matched RDS, `instance_type` never matched
   OpenSearch, and `monthly_requests` never matched SQS or CloudFront, although the
