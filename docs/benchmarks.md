@@ -121,11 +121,11 @@ runtime.
 
 ## FOCUS cost
 
-FOCUS is now streamed and partitioned by calendar month like CUR 2.0, so it no longer raises peak
-memory. On `scale/10k_resources --fidelity full --no-ground-truth`, CUR-only took 25.2 s and
-peaked at 1.37 GB (13.8 MB, 1,577,000 rows); CUR + FOCUS took 57.0 s and also peaked at 1.37 GB
-(13.8 MB CUR + 10.4 MB FOCUS, 1,577,000 rows each). Rendering FOCUS adds CPU and output size, not
-memory; the old 4.55 GB figure described the pre-streaming renderer.
+FOCUS is streamed and partitioned by calendar month like CUR 2.0, so it does not raise peak memory.
+On `scale/10k_resources --fidelity full --no-ground-truth`, measured 2026-12-30 on a 10-core Linux
+machine, CUR only took 16.1 s and CUR + FOCUS took 21.7 s. Both peaked near 2.15 GiB and wrote
+1,577,000 rows per format. FOCUS values are computed once per billed line item rather than once per
+hour, so FOCUS costs most when prices or usage change often.
 `tests/test_focus_scale.py` re-runs this scenario and asserts the partition layout and CUR/FOCUS
 reconciliation, not RSS.
 

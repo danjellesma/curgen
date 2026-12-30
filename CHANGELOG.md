@@ -140,6 +140,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `curgen-focus-v1_5.zstd.parquet` instead of `curgen-focus-v1_5.parquet`; its contents are
   unchanged. Update anything that pins the old name, or read the paths from `focus_files` in
   `manifest.json`. `curgen query` still reads runs written with the old names.
+- **FOCUS output is much faster to write.** Each value is computed once per billed line item instead
+  of once per hour, and worker threads now speed FOCUS up instead of slowing it down. With `--focus`,
+  `scale/10k_resources` takes about 20 s instead of 70 s, and `scale/large_multi_service` about 17 s
+  instead of 43 s. Runs with Reserved Instances or Savings Plans render their FOCUS rows as before.
+  Output is unchanged.
 - **CUR 2.0 rendering needs less memory on dense bills**
   ([#163](https://github.com/danjellesma/curgen/issues/163)). Charge identities are prepared for
   about one 65,536-row chunk at a time instead of a whole row group. `scale/10k_resources` peaks
