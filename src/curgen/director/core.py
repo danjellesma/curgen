@@ -227,6 +227,10 @@ class DirectorCoreMixin:
         # instance must match (see curgen.director.services.capacity_reservations).
         self._capacity_pools: dict[tuple[str, str, str | None, str, str], list[str]] = {}
 
+        # Volume IDs attached to each instance, in attachment order, so a termination
+        # finds its volumes without scanning every resource.
+        self._attached_volumes: dict[str, list[str]] = {}
+
         # Suppress observer notifications during baseline initialization
         self._suppress_notifications: bool = False
 
@@ -379,6 +383,9 @@ class DirectorCoreMixin:
     def _settle_instance_capacity(self, instance: EC2Resource) -> list[Resource]:  # noqa: ARG002
         """Match an instance to a capacity reservation; the service mixin overrides this."""
         return []
+
+    def _detach_volumes_from(self, instance_id: str) -> None:  # noqa: B027
+        """Detach a terminated instance's volumes; the EBS mixin overrides this."""
 
     def _notify_capacity_changes(  # noqa: B027
         self, changed: Sequence[Resource], trigger: Resource, timestamp: datetime
