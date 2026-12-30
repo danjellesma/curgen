@@ -206,6 +206,9 @@ patterns and anomalies as well as scripted events and baseline resources. When t
 what a delete's `selector` or `count` picks, the scenario loads, and the run stops with an error
 naming the event if the resource is still there.
 
+`delete_eks_clusters` refuses a cluster that still has node groups, as AWS does. Script
+`delete_eks_nodegroups` first; the same hour is enough.
+
 Every action, with descriptions: [`reference/actions.md`](reference/actions.md).
 Every selector key: [`reference/selectors.md`](reference/selectors.md).
 

@@ -150,6 +150,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **An EKS cluster with node groups can no longer be deleted.** The cluster stopped billing while
+  its nodes kept running and billing without it. As on AWS, `delete_eks_clusters` now refuses the
+  cluster and reports it in `manifest.json`, so `--strict` runs fail. Delete the node groups first;
+  the same hour is enough.
 - **DynamoDB Standard-IA tables bill at Standard-IA rates**
   ([#172](https://github.com/danjellesma/curgen/issues/172)). A table with
   `table_class: STANDARD_IA` was priced and labelled as a Standard table. CUR 2.0 and FOCUS now
