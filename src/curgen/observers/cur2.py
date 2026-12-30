@@ -133,6 +133,7 @@ from curgen.billing_periods import (
     invoice_id_for,
 )
 from curgen.commitments.adapter import (
+    commitment_fee_usage_type,
     instance_type_from_usage_type,
     resolve_ri_on_demand_rates,
     ri_scope_attributes,
@@ -216,6 +217,7 @@ from curgen.split_hosts import (
 )
 from curgen.support import (
     SUPPORT_PRODUCT_CODE_PREFIX,
+    SUPPORT_USAGE_TYPE,
     SupportCharge,
     SupportPolicy,
     compute_period_support,
@@ -231,7 +233,6 @@ from curgen.usage_types import (
     UNUSED_RESERVATION_USAGE,
     regional,
     reservation_operation,
-    savings_plan_usage_type,
 )
 from curgen.zones import resolve_availability_zone
 
@@ -4079,7 +4080,7 @@ def _build_support_table(
                 "start_time": usage_start,
                 "end_time": usage_end,
                 "product_code": policy.product_code,
-                "usage_type": "Dollar",
+                "usage_type": SUPPORT_USAGE_TYPE,
                 "operation": "Support",
                 "quantity": 1.0,
                 "rate": fee,
@@ -4541,7 +4542,6 @@ def _fee_row_dict(
     """
     is_ri_fee = fee.line_item_type in ("Fee", "RIFee")
     if is_ri_fee:
-        usage_type = f"HeavyUsage:{fee.instance_type}"
         # AWS writes no unit on an upfront reservation Fee row.
         pricing_unit = (
             DYNAMODB_CAPACITY_UNITS.get(fee.instance_type, "Hrs")
@@ -4549,13 +4549,6 @@ def _fee_row_dict(
             else ""
         )
     else:
-        usage_type = savings_plan_usage_type(
-            fee.offering_type or "",
-            fee.lease_contract_length,
-            fee.purchase_option,
-            region=fee.commitment_region,
-            instance_type_family=fee.commitment_instance_family,
-        )
         pricing_unit = "Hrs" if fee.line_item_type == "SavingsPlanRecurringFee" else "Quantity"
     quantity = _fee_quantity(fee)
     rate = (
@@ -4607,7 +4600,7 @@ def _fee_row_dict(
         "account_id": fee.account_id,
         "region": region,
         "product_code": fee.product_code,
-        "usage_type": usage_type,
+        "usage_type": commitment_fee_usage_type(fee),
         "operation": operation,
         "quantity": quantity,
         "rate": rate,

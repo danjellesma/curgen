@@ -56,6 +56,9 @@ if TYPE_CHECKING:
     from curgen.adjustments import AdjustmentRecord
     from curgen.scenario import ScenarioConfig
 
+#: Usage type of a support charge.
+SUPPORT_USAGE_TYPE = "Dollar"
+
 #: Product-code prefix every support charge carries. A fee base excludes these defensively, so a
 #: support line already in the costs cannot make AWS Support charge for itself.
 SUPPORT_PRODUCT_CODE_PREFIX = "AWSSupport"

@@ -44,6 +44,8 @@ from curgen.usage_types import (
     RDS_INSTANCE_USAGE_PREFIXES,
     RESERVATION_USAGE,
     UNUSED_RESERVATION_USAGE,
+    reservation_fee_usage_type,
+    savings_plan_usage_type,
 )
 from curgen.zones import resolve_availability_zone
 
@@ -52,7 +54,7 @@ if TYPE_CHECKING:
 
     from curgen.billing_interval import BillingInterval
     from curgen.commitments.models import CommitmentLedger
-    from curgen.commitments.records import AllocatedUsageRow
+    from curgen.commitments.records import AllocatedUsageRow, CommitmentFeeRow
     from curgen.expansion import _IntervalCURMetadata
     from curgen.marketplace import MarketplaceSubscription
     from curgen.pricing import LineItem, PricingLoader
@@ -61,9 +63,11 @@ __all__ = [
     "ZONAL_PRODUCT_CODES",
     "IntervalLineItem",
     "aws_operation",
+    "aws_usage_type",
     "build_hourly_usage_row",
     "build_interval_line_items",
     "build_window_usage_rows",
+    "commitment_fee_usage_type",
     "instance_type_from_usage_type",
     "resolve_ri_on_demand_rates",
     "ri_scope_attributes",
@@ -245,9 +249,9 @@ def usage_join_key(item: LineItem | AllocatedUsageRow) -> str:
 def aws_operation(item: LineItem | AllocatedUsageRow | MarketplaceSubscription) -> str:
     """Return the AWS operation a charge bills, e.g. ``RunInstances``.
 
-    The FOCUS renderer must not read AWS/CUR vocabulary, with one exception: the
-    ``x_Operation`` column of AWS's own FOCUS 1.2 table. This is where it gets
-    that value, which is the one CUR 2.0 writes as ``line_item_operation``.
+    The FOCUS renderer must not read AWS/CUR vocabulary, except for AWS's own
+    FOCUS 1.2 table. This is where it gets that table's ``x_Operation`` value,
+    which is the one CUR 2.0 writes as ``line_item_operation``.
 
     Args:
         item: A priced line item, an allocated row, or a Marketplace subscription.
@@ -256,6 +260,42 @@ def aws_operation(item: LineItem | AllocatedUsageRow | MarketplaceSubscription) 
         The operation, possibly empty.
     """
     return str(item.operation)
+
+
+def aws_usage_type(item: LineItem | AllocatedUsageRow | MarketplaceSubscription) -> str:
+    """Return the AWS usage type a charge bills, e.g. ``BoxUsage:m5.large``.
+
+    AWS's FOCUS 1.2 table writes it as ``SkuMeter``. It is the value CUR 2.0
+    writes as ``line_item_usage_type``.
+
+    Args:
+        item: A priced line item, an allocated row, or a Marketplace subscription.
+
+    Returns:
+        The usage type, possibly empty.
+    """
+    return str(item.usage_type)
+
+
+def commitment_fee_usage_type(fee: CommitmentFeeRow) -> str:
+    """Return the AWS usage type of a reservation's or Savings Plan's own fee.
+
+    Args:
+        fee: An upfront or recurring fee row.
+
+    Returns:
+        ``HeavyUsage:<type>`` for a reservation, else the plan's usage type, e.g.
+        ``ComputeSP:1yrNoUpfront``.
+    """
+    if fee.line_item_type in ("Fee", "RIFee"):
+        return reservation_fee_usage_type(fee.instance_type)
+    return savings_plan_usage_type(
+        fee.offering_type or "",
+        fee.lease_contract_length,
+        fee.purchase_option,
+        region=fee.commitment_region,
+        instance_type_family=fee.commitment_instance_family,
+    )
 
 
 def _first_billed_hour(start: datetime) -> datetime:

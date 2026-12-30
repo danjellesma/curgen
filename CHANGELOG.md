@@ -236,6 +236,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the 1.2 file now includes those amounts, so it no longer equals CUR 2.0's public On-Demand total
   when there is a Savings Plan. Billed and effective costs, FOCUS 1.4 and 1.5, and CUR 2.0 are
   unchanged.
+- **FOCUS 1.2 writes the AWS usage type in `SkuMeter`**
+  ([#179](https://github.com/danjellesma/curgen/issues/179)), as AWS's FOCUS 1.2 export does:
+  `BoxUsage:t3.medium` instead of `Compute Usage`, and `ComputeSP:1yrNoUpfront` instead of
+  `Savings Plan`. It is the value CUR 2.0 has in `line_item_usage_type`. Costs, FOCUS 1.4 and
+  1.5, and CUR 2.0 are unchanged.
 - **An EKS node has the same FOCUS SKU as the EC2 instance it is.** `SkuId` and `SkuPriceId` change
   for node groups, and their `SkuPriceDetails` use `InstanceType` instead of `x_InstanceType`.
   Costs and CUR 2.0 are unchanged.

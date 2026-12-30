@@ -185,20 +185,21 @@ def test_a_daily_savings_plan_row_counts_the_hours_it_adds_up(
 
 
 def test_aws_columns_reconcile_with_cur(run_dir: Path) -> None:
-    """Every product code and operation carries CUR's cost before the discount.
+    """Every product code, operation and usage type carries CUR's cost before the discount.
 
     Savings Plans are left out: CUR writes covered usage and its negation, where
     FOCUS writes one row with no billed cost.
     """
-    cur_costs: dict[tuple[str, str | None], float] = defaultdict(float)
+    cur_costs: dict[tuple[str, str | None, str | None], float] = defaultdict(float)
     cur_discount = 0.0
     cur_columns = [
         "line_item_line_item_type",
         "line_item_product_code",
         "line_item_operation",
+        "line_item_usage_type",
         "line_item_unblended_cost",
     ]
-    for kind, product, operation, cost in zip(
+    for kind, product, operation, usage_type, cost in zip(
         *(read_cur2_table(run_dir, cur_columns).column(name).to_pylist() for name in cur_columns),
         strict=True,
     ):
@@ -208,20 +209,44 @@ def test_aws_columns_reconcile_with_cur(run_dir: Path) -> None:
             # CUR leaves the Support row's operation blank; FOCUS keeps its
             # x_Operation value, so normalize that one product family.
             normalized = operation or ("Support" if str(product).startswith("AWSSupport") else None)
-            cur_costs[product, normalized] += cost
+            cur_costs[product, normalized, usage_type] += cost
 
-    focus_costs: dict[tuple[str, str | None], float] = defaultdict(float)
+    focus_costs: dict[tuple[str, str | None, str | None], float] = defaultdict(float)
     focus_discount = 0.0
     for row in read_focus_table(run_dir, version="1.2").to_pylist():
         discount = sum(amount for _, amount in row["x_Discounts"] or [])
         focus_discount += discount
         if "Savings Plan" not in (row["CommitmentDiscountType"] or ""):
-            focus_costs[row["x_ServiceCode"], row["x_Operation"]] += row["BilledCost"] - discount
+            key = (row["x_ServiceCode"], row["x_Operation"], row["SkuMeter"])
+            focus_costs[key] += row["BilledCost"] - discount
 
     assert set(focus_costs) == set(cur_costs)
     for key, cost in cur_costs.items():
         assert focus_costs[key] == pytest.approx(cost, abs=1e-5), key
     assert focus_discount == pytest.approx(cur_discount, abs=1e-5)
+
+
+@pytest.mark.parametrize("scenario", ["savings_plans", "reserved_instances"])
+def test_sku_meter_is_the_cur_usage_type_for_commitments(
+    scenario: str, granularity: str, every_version: Callable[[Path | None, str], Path]
+) -> None:
+    """Covered usage, fees and unused commitment all use CUR's usage types."""
+    run = every_version(TEACHING_DIR / f"{scenario}.yaml", granularity)
+    cur = read_cur2_table(run, ["line_item_usage_type"]).column(0).to_pylist()
+    aws = read_focus_table(run, version="1.2").to_pylist()
+    assert {row["SkuMeter"] for row in aws} == set(cur)
+
+    prefixes = ("ComputeSP:", "EC2SP:", "HeavyUsage:")
+    for row in aws:
+        own_charge = (
+            row["ChargeCategory"] == "Purchase" or row["CommitmentDiscountStatus"] == "Unused"
+        )
+        assert any(prefix in row["SkuMeter"] for prefix in prefixes) == own_charge
+    assert any(row["CommitmentDiscountStatus"] == "Unused" for row in aws)
+
+    spec_meters = set(read_focus_table(run, version="1.5").column("SkuMeter").to_pylist())
+    assert "Compute Usage" in spec_meters
+    assert spec_meters.isdisjoint(cur)
 
 
 def test_other_versions_do_not_change(

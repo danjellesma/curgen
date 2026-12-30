@@ -436,6 +436,11 @@ _SAVINGS_PLAN_PAYMENT_OPTIONS: dict[str, str] = {
 }
 
 
+def reservation_fee_usage_type(instance_type: str) -> str:
+    """Return the usage type of a reservation's own fees, e.g. ``HeavyUsage:m5.large``."""
+    return f"HeavyUsage:{instance_type}"
+
+
 def savings_plan_usage_type(
     offering_type: str,
     term: str,

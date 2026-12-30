@@ -8,7 +8,7 @@ and AWS's data types, all pinned in ``schemas/focus_v1_2_columns.json``.
 The renderer builds every row once, against the newest specification version. It
 adds the :data:`CARRIER_FIELDS` to that table so the AWS-only values reach this
 module; no other version's projection selects them, so AWS vocabulary never
-reaches a specification column.
+reaches another version's file.
 
 What differs from the newer versions:
 
@@ -20,6 +20,8 @@ What differs from the newer versions:
   hourly fee and unused commitment are priced per hour and carry their own amount
   as list and contracted cost, where the other versions price them in dollars and
   leave both costs at zero (see :func:`_savings_plan_columns`).
+- ``SkuMeter`` is the AWS usage type, where the other versions name the meter in
+  vendor-neutral words.
 - Costs, prices and quantities are ``double``, ``Tags`` and ``SkuPriceDetails``
   are string maps, and timestamps have millisecond precision.
 - Split cost allocation does not exist: the table has no ``Allocated*`` columns
@@ -52,6 +54,8 @@ OPERATION = "x_Operation"
 #: daily row holds the day's amount and hours.
 PLAN_AMOUNT = "x_SavingsPlanAmount"
 PLAN_HOURS = "x_SavingsPlanHours"
+#: Internal column holding the AWS usage type, which this table writes as ``SkuMeter``.
+USAGE_TYPE = "x_UsageType"
 
 #: Internal columns the renderer adds to every rendered table for this module.
 CARRIER_FIELDS: tuple[pa.Field[Any], ...] = (
@@ -60,6 +64,7 @@ CARRIER_FIELDS: tuple[pa.Field[Any], ...] = (
     pa.field(PLAN_AMOUNT, pa.decimal128(20, 10)),
     pa.field(PLAN_HOURS, pa.decimal128(20, 10)),
     pa.field(SERVICE_CODE, pa.string()),
+    pa.field(USAGE_TYPE, pa.string()),
 )
 
 #: ``ProviderName`` on every row: AWS makes each charge available for purchase,
@@ -89,6 +94,7 @@ def to_aws_table(table: pa.Table, *, discount_key: str | None) -> pa.Table:
     columns: dict[str, pa.ChunkedArray[Any] | pa.Array[Any]] = {
         "ProviderName": pa.array([_PROVIDER_NAME]).take(pa.array([0] * rows, type=pa.int32())),
         "PublisherName": _publisher_names(table),
+        "SkuMeter": table.column(USAGE_TYPE),
         "SkuPriceDetails": _string_maps(table.column("SkuPriceDetails")),
         "Tags": _string_maps(table.column("Tags")),
         "x_Discounts": _discount_maps(table.column(DISCOUNT_AMOUNT), discount_key),

@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.62
+**Version:** 3.63
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.63 | 2027-01-01 | **Output format change.** FOCUS 1.2 writes the AWS usage type in `SkuMeter`, the value CUR 2.0 has in `line_item_usage_type`, instead of a vendor-neutral label. FOCUS 1.4 and 1.5, costs, CUR 2.0 and ground truth are unchanged. See [FOCUS 1.2: the AWS export table](#focus-12-the-aws-export-table). |
 | 3.62 | 2026-12-31 | CloudWatch custom metrics, alarms, dashboards and API requests are simulated, under `AmazonCloudWatch` beside CloudWatch Logs. Custom metrics are billed at AWS's [monthly volume tiers](#monthly-volume-tiers). Metric and API request rows leave `line_item_resource_id` and `resource_tags` blank in CUR 2.0, and `ResourceId`, `ResourceName`, `ResourceType` and `Tags` in FOCUS. Dashboard rows have no region. Ground truth records which metric group a charge came from. Scenarios without the new actions are unchanged. |
 | 3.61 | 2026-12-31 | EBS snapshots are simulated. CUR 2.0 and FOCUS add `AmazonEC2` rows with the usage types `EBS:SnapshotUsage`, `EBS:SnapshotArchiveStorage`, `EBS:SnapshotArchiveRetrieval` and `EBS:SnapshotArchiveEarlyDelete`, and the snapshot's ARN as the resource ID. Ground truth adds the resource type `ebs_snapshot` with its own fields. A run without snapshots is unchanged. See [EBS snapshots](#ebs-snapshots). |
 | 3.60 | 2026-12-31 | Aurora MySQL and Aurora PostgreSQL clusters are simulated. CUR 2.0 and FOCUS add `AmazonRDS` rows for instance hours (`InstanceUsage`, `InstanceUsageIOOptimized`), Serverless v2 capacity, cluster storage, I/O requests and backup storage. Ground truth adds the resource types `aurora_cluster` and `aurora_instance`. A run without Aurora is unchanged. |
@@ -951,6 +952,7 @@ A row's share of the host charge is the sum of its `AllocatedRatio`s, and the ra
 v1.2 follows the schema AWS publishes for `FOCUS_1_2_AWS`, the FOCUS 1.2 table of AWS Data Exports: its columns, their order and their types. The rows and amounts are those of v1.4 and v1.5, with these differences:
 
 - **AWS columns.** `x_ServiceCode` and `x_Operation` are the `line_item_product_code` and `line_item_operation` CUR 2.0 writes for the same charge, null where that is blank. On a discounted charge `x_Discounts` is a one-entry map from the discount's CUR key (`edp_discount` or `private_rate_discount`) to the amount taken off, which is negative: `BilledCost` minus that amount is the charge before the discount.
+- **Usage types.** `SkuMeter` is the `line_item_usage_type` CUR 2.0 writes for the same charge, such as `BoxUsage:t3.medium`, and null where that is blank. AWS's [migration guide](https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-focus-1-2-migrating.html) moves `x_UsageType` into this column. An unused reservation or Savings Plan has the usage type of its own fee. v1.4 and v1.5 keep vendor-neutral labels such as `Compute Usage`, and `ChargeDescription` and the `x_Meter` key of `SkuPriceDetails` use those labels in every version.
 - **Provider columns.** `ProviderName` and `PublisherName` take the place of `ServiceProviderName` and `HostProviderName`. `ProviderName` is always `AWS`. `PublisherName` is `Amazon Web Services, Inc.`, or the seller on a Marketplace charge. Both spellings match the FinOps Foundation's public [sample of an AWS FOCUS 1.0 export](https://github.com/FinOps-Open-Cost-and-Usage-Spec/FOCUS-Sample-Data), and AWS's [migration guide](https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-focus-1-2-migrating.html) lists no change to either column in 1.2.
 - **Savings Plan charges.** `ServiceName` is `Savings Plans for AWS Compute usage` on every Savings Plan fee and on unused commitment. The hourly fee and unused commitment have `PricingUnit` `Hours` and `PricingQuantity` `1`. `ListCost` is the fee or the unused amount, `ContractedCost` is the same net of any discount, and the fee has `CommitmentDiscountStatus` `Used`. These values follow the FOCUS 1.0 sample linked below, and the migration guide lists no change to them. A daily row counts the hours it adds up, and its unit prices are the average over those hours.
 - **List cost total.** Because of those rows, `SUM(ListCost)` in v1.2 is CUR 2.0's public On-Demand total plus the Savings Plan's hourly fees and unused commitment. To get the On-Demand total, leave out rows whose `ServiceName` is `Savings Plans for AWS Compute usage`.
