@@ -140,6 +140,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `curgen-focus-v1_5.zstd.parquet` instead of `curgen-focus-v1_5.parquet`; its contents are
   unchanged. Update anything that pins the old name, or read the paths from `focus_files` in
   `manifest.json`. `curgen query` still reads runs written with the old names.
+- **FOCUS output is much faster to write.** Each value is computed once per billed line item instead
+  of once per hour, and worker threads now speed FOCUS up instead of slowing it down. With `--focus`,
+  `scale/10k_resources` takes about 20 s instead of 70 s, and `scale/large_multi_service` about 17 s
+  instead of 43 s. Runs with Reserved Instances or Savings Plans render their FOCUS rows as before.
+  Output is unchanged.
 - **CUR 2.0 rendering needs less memory on dense bills**
   ([#163](https://github.com/danjellesma/curgen/issues/163)). Charge identities are prepared for
   about one 65,536-row chunk at a time instead of a whole row group. `scale/10k_resources` peaks
@@ -153,6 +158,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **An EKS node has the same FOCUS SKU as the EC2 instance it is.** `SkuId` and `SkuPriceId` change
   for node groups, and their `SkuPriceDetails` use `InstanceType` instead of `x_InstanceType`.
   Costs and CUR 2.0 are unchanged.
+- **Selectors match every service that has the field.** `engine`, `node_type` and `engine_version`
+  never matched ElastiCache, `engine_version` never matched RDS, `instance_type` never matched
+  OpenSearch, and `monthly_requests` never matched SQS or CloudFront, although the
+  [selector reference](docs/reference/selectors.md) listed them. An event using one was logged as
+  matching nothing. `tenancy` on capacity reservations, `domain_name` on CloudFront and `kms_key_id`
+  on log groups now match too. The reference also lists the ECS services, ECS tasks and EKS node
+  groups that `cluster_name`, `ecs_state`, `eks_state` and `task_definition` already matched.
 - **DynamoDB Standard-IA tables bill at Standard-IA rates**
   ([#172](https://github.com/danjellesma/curgen/issues/172)). A table with
   `table_class: STANDARD_IA` was priced and labelled as a Standard table. CUR 2.0 and FOCUS now
@@ -160,8 +172,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   provisioned and on-demand tables in all 36 regions. Costs change for scenarios that use the
   class; Standard tables bill as before. Ground truth records of DynamoDB tables add `table_class`,
   and the pricing snapshot's schema is 2.8.0.
+- **Random EC2 stops, starts and terminations always pick an EC2 instance.** With other services in
+  the scenario, a draw could pick a database or container task instead. Nothing happened, and the
+  summary did not count the draw as skipped. Scenarios that mix `stochastic_events.ec2` stops, starts or
+  terminations with other services now have the churn they ask for, so their bills change.
 - **Ground truth prices a Reserved Instance bought mid-run from its first hour.** One with a
   `discount_rate` and nothing to cover was recorded at no cost, while CUR 2.0 and FOCUS billed it.
+- **Terminating an EC2 instance detaches its EBS volumes.** They stayed attached to an instance that
+  no longer existed, so `delete_volumes` and `attach_volumes` refused them for the rest of the run.
+  They now become available, keep billing until deleted, and ground truth records the change. A
+  volume can no longer be attached to a terminated instance.
 
 ## [0.10.0] - 2026-12-27
 

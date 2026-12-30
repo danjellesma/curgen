@@ -469,3 +469,5 @@ class EC2DirectorMixin(DirectorCoreMixin):
 
         self.world.update_resource_state(resource_id, target_state, current_time)
         self._notify_state_change(resource, old_state, target_state, current_time)
+        if target_state == ResourceState.TERMINATED:
+            self._detach_volumes_from(resource_id)
