@@ -157,6 +157,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   provisioned and on-demand tables in all 36 regions. Costs change for scenarios that use the
   class; Standard tables bill as before. Ground truth records of DynamoDB tables add `table_class`,
   and the pricing snapshot's schema is 2.8.0.
+- **A bad value in a pattern or anomaly action is reported like any other scenario error.** `curgen`
+  printed a Python traceback; it now names the pattern or anomaly, the action and the field.
 - **Ground truth prices a Reserved Instance bought mid-run from its first hour.** One with a
   `discount_rate` and nothing to cover was recorded at no cost, while CUR 2.0 and FOCUS billed it.
 
