@@ -162,6 +162,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   matching nothing. `tenancy` on capacity reservations, `domain_name` on CloudFront and `kms_key_id`
   on log groups now match too. The reference also lists the ECS services, ECS tasks and EKS node
   groups that `cluster_name`, `ecs_state`, `eks_state` and `task_definition` already matched.
+- **An EKS cluster with node groups can no longer be deleted.** The cluster stopped billing while
+  its nodes kept running and billing without it. As on AWS, `delete_eks_clusters` now refuses the
+  cluster and reports it in `manifest.json`, so `--strict` runs fail. Delete the node groups first;
+  the same hour is enough.
 - **DynamoDB Standard-IA tables bill at Standard-IA rates**
   ([#172](https://github.com/danjellesma/curgen/issues/172)). A table with
   `table_class: STANDARD_IA` was priced and labelled as a Standard table. CUR 2.0 and FOCUS now

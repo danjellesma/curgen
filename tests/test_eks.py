@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from curgen.models import EKSNodeGroupResource
+from curgen.models import EKSClusterResource, EKSNodeGroupResource, ResourceState
 from curgen.pricing import PricingLoader
 from curgen.selector import select_resources
 from tests.service_helpers import (
@@ -91,3 +91,41 @@ def test_cluster_name_selects_the_cluster_and_its_node_groups(tmp_path: Path) ->
         }
     selected = select_resources(director.world, "cluster_name=prod", 10)
     assert {r.id for r in selected} == owned["prod"]
+
+
+def test_cluster_with_a_node_group_cannot_be_deleted(tmp_path: Path) -> None:
+    """Its own node groups must go first; those of the other cluster do not matter."""
+    director = make_director(tmp_path)
+    cluster_id = director.create_eks_cluster("prod", "1.29", ACCOUNT, REGION)
+    director.create_eks_cluster("other", "1.29", ACCOUNT, REGION)
+    group_ids = [
+        director.create_eks_nodegroup(name, "ng", ["m5.large"], 2, 1, 5, 20, ACCOUNT, REGION)
+        for name in ("prod", "other")
+    ]
+    director.env.run(until=SECONDS_PER_HOUR)
+    cluster = director.world.get_resource(cluster_id)
+    assert isinstance(cluster, EKSClusterResource)
+
+    assert director.delete_eks_cluster(cluster_id) is False
+    assert cluster.state is ResourceState.ACTIVE
+
+    assert director.delete_eks_nodegroup(group_ids[0])
+    assert director.delete_eks_cluster(cluster_id)
+    director.env.run(until=2 * SECONDS_PER_HOUR)
+    assert cluster.state is ResourceState.TERMINATED
+
+
+def test_scripted_cluster_delete_with_a_node_group_is_reported(tmp_path: Path) -> None:
+    """The refusal reaches the diagnostics, and the cluster and its nodes keep running."""
+    director = make_director(
+        tmp_path,
+        [
+            {"hour": 0, "action": "create_eks_clusters", "cluster_name": "prod"},
+            {"hour": 1, "action": "create_eks_nodegroups", "cluster_name": "prod"},
+            {"hour": 2, "action": "delete_eks_clusters", "selector": "cluster_name=prod"},
+        ],
+        hours=4,
+    )
+    director.run()
+    assert [refusal["action"] for refusal in director.refused_actions] == ["delete_eks_clusters"]
+    assert {r.state for r in director.world.resources.values()} == {ResourceState.ACTIVE}

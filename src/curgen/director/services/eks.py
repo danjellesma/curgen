@@ -176,7 +176,8 @@ class EKSDirectorMixin(DirectorCoreMixin):
         """Delete an EKS cluster.
 
         Transitions the cluster from ACTIVE to DELETING to TERMINATED states.
-        Only ACTIVE clusters can be deleted.
+        Only ACTIVE clusters whose node groups are all deleted, or being deleted,
+        can be deleted.
 
         Args:
             resource_id: The ID (ARN) of the cluster to delete.
@@ -197,6 +198,23 @@ class EKSDirectorMixin(DirectorCoreMixin):
                 "delete_eks_cluster: resource %s in state %s, expected ACTIVE",
                 resource_id,
                 resource.eks_state,
+            )
+            return False
+
+        node_groups = [
+            node_group.nodegroup_name
+            for node_group in self.world.resources.values()
+            if isinstance(node_group, EKSNodeGroupResource)
+            and node_group.cluster_name == resource.cluster_name
+            and node_group.account_id == resource.account_id
+            and node_group.region == resource.region
+            and node_group.nodegroup_state != EKSNodeGroupState.DELETING
+        ]
+        if node_groups:
+            logger.warning(
+                "delete_eks_cluster: cluster %s still has node groups: %s",
+                resource.cluster_name,
+                ", ".join(node_groups),
             )
             return False
 
