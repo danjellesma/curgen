@@ -159,6 +159,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and the pricing snapshot's schema is 2.8.0.
 - **Ground truth prices a Reserved Instance bought mid-run from its first hour.** One with a
   `discount_rate` and nothing to cover was recorded at no cost, while CUR 2.0 and FOCUS billed it.
+- **A price that is not a number falls back on its own.** In a custom pricing file, one bad value
+  stopped the run for S3, RDS, API Gateway and CloudFront. For other services it replaced the
+  resource's other prices too, turned on-demand DynamoDB usage into provisioned, or, for an AWS
+  managed KMS key, went unreported. Now only that price uses its default, and `pricing_fallbacks`
+  names it. The bundled prices are unaffected.
 
 ## [0.10.0] - 2026-12-27
 
