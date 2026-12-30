@@ -57,6 +57,17 @@ def test_days_override_applies_to_bundled_scenario() -> None:
 
 
 @pytest.mark.usefixtures("empty_cwd")
+def test_days_override_drops_a_flow_that_starts_on_the_second_day() -> None:
+    scenario, notes = cli.apply_overrides(
+        "scenarios/teaching/inter_region_traffic.yaml", days=1, start=None
+    )
+
+    assert scenario.traffic is not None
+    assert len(scenario.traffic.inter_region) == 2
+    assert notes == ["--days 1 dropped 1 traffic flow starting past the new end"]
+
+
+@pytest.mark.usefixtures("empty_cwd")
 def test_start_override_applies_to_bundled_scenario() -> None:
     scenario, notes = cli.apply_overrides(BUNDLED_SCENARIO, days=None, start="2025-05-05")
 

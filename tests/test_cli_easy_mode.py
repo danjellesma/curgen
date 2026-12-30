@@ -153,7 +153,42 @@ class TestOverrides:
         assert [a.name for a in scenario.anomalies] == ["kept"]
         assert [e.hour for e in scenario.scripted_events] == [0, 57, 65, 72, 81, 89]
         (note,) = notes
-        assert "2 scripted event(s) and 1 anomaly" in note
+        assert note == "--days 4 dropped 2 scripted events, 1 anomaly starting past the new end"
+
+    def test_shorter_run_drops_later_flows_and_subscriptions(self, tmp_path: Path) -> None:
+        """Each kind has one entry in the last hour that fits and one just past it."""
+        starts = {"kept": 95, "dropped": 96}
+        flows = [
+            {
+                "name": f"flow-{name}",
+                "from_selector": "resource_type=ec2",
+                "to_selector": "resource_type=ec2",
+                "gb_per_hour": 1,
+                "start_hour": hour,
+            }
+            for name, hour in starts.items()
+        ]
+        subscriptions = [
+            {
+                "name": name,
+                "product_name": "p",
+                "seller": "s",
+                "hourly_fee": "1",
+                "start_hour": hour,
+            }
+            for name, hour in starts.items()
+        ]
+        path = write_scenario(
+            tmp_path / "scn.yaml",
+            _SCENARIO,
+            traffic={"inter_az": flows},
+            marketplace_subscriptions=subscriptions,
+        )
+        scenario, (note,) = cli.apply_overrides(str(path), days=4, start=None)
+        assert scenario.traffic is not None
+        assert [flow.name for flow in scenario.traffic.inter_az] == ["flow-kept"]
+        assert [s.name for s in scenario.marketplace_subscriptions] == ["kept"]
+        assert "1 traffic flow, 1 Marketplace subscription starting past" in note
 
     def test_longer_run_extends_patterns_to_the_new_end(self, scenario_path: Path) -> None:
         _, notes = cli.apply_overrides(str(scenario_path), days=30, start=None)

@@ -345,6 +345,59 @@ def print_completion(
         print(f"  {query_example(output_dir.absolute())}")
 
 
+def _drop_entries_past(raw: dict[str, Any], limit: int) -> list[str]:
+    """Remove from a raw scenario everything that starts at or after hour ``limit``.
+
+    The loader rejects these entries, because in a scenario as written they are mistakes.
+    An entry with an unreadable hour is kept, so the loader can describe the problem.
+
+    Args:
+        raw: The parsed scenario YAML, changed in place.
+        limit: The first simulation hour past the new end.
+
+    Returns:
+        How many entries of each kind were removed, such as ``"2 anomalies"``. Kinds that
+        lost nothing are left out.
+    """
+
+    def starts_in_time(entry: Any, hour_key: str) -> bool:
+        if not isinstance(entry, dict):
+            return True
+        day, hour = entry.get("day", 0), entry.get(hour_key, 0)
+        if not isinstance(day, int) or not isinstance(hour, int):
+            return True
+        return day * 24 + hour < limit
+
+    traffic = raw.get("traffic")
+    kinds: list[tuple[str, str, str, list[tuple[Any, str]]]] = [
+        ("scripted event", "scripted events", "hour", [(raw, "scripted_events")]),
+        ("anomaly", "anomalies", "hour", [(raw, "anomalies")]),
+        (
+            "traffic flow",
+            "traffic flows",
+            "start_hour",
+            [(traffic, "inter_az"), (traffic, "inter_region")],
+        ),
+        (
+            "Marketplace subscription",
+            "Marketplace subscriptions",
+            "start_hour",
+            [(raw, "marketplace_subscriptions")],
+        ),
+    ]
+    dropped: list[str] = []
+    for singular, plural, hour_key, places in kinds:
+        count = 0
+        for section, key in places:
+            entries = section.get(key) if isinstance(section, dict) else None
+            if isinstance(entries, list):
+                section[key] = [e for e in entries if starts_in_time(e, hour_key)]
+                count += len(entries) - len(section[key])
+        if count:
+            dropped.append(f"{count} {singular if count == 1 else plural}")
+    return dropped
+
+
 def apply_overrides(
     scenario_path: str,
     days: int | None,
@@ -357,8 +410,9 @@ def apply_overrides(
     run with events past its end, or a lengthened one with its patterns cut off at the
     old duration. Instead the YAML is patched first and then loaded normally.
 
-    Scripted events and anomalies that start at or after a shortened end are dropped
-    (and counted in the returned notes) instead of failing validation or billing.
+    Scripted events, anomalies, traffic flows and Marketplace subscriptions that start at
+    or after a shortened end are dropped (and counted in the returned notes) instead of
+    failing validation.
 
     Raises:
         FileNotFoundError, ScenarioValidationError: as :func:`load_scenario`.
@@ -383,23 +437,9 @@ def apply_overrides(
             del sim["duration_days"]
         sim["duration_hours"] = days * 24
         limit = days * 24
-        events = raw.get("scripted_events") or []
-        kept = [e for e in events if not isinstance(e, dict) or e.get("hour", 0) < limit]
-        anomalies = raw.get("anomalies") or []
-        kept_anoms = [
-            a
-            for a in anomalies
-            if not isinstance(a, dict) or a.get("day", 0) * 24 + a.get("hour", 0) < limit
-        ]
-        dropped_e, dropped_a = len(events) - len(kept), len(anomalies) - len(kept_anoms)
-        if dropped_e or dropped_a:
-            raw["scripted_events"] = kept
-            if "anomalies" in raw:
-                raw["anomalies"] = kept_anoms
-            notes.append(
-                f"--days {days} dropped {dropped_e} scripted event(s) and {dropped_a} "
-                "anomaly(ies) scheduled past the new end"
-            )
+        dropped = _drop_entries_past(raw, limit)
+        if dropped:
+            notes.append(f"--days {days} dropped {', '.join(dropped)} starting past the new end")
 
     with tempfile.TemporaryDirectory(prefix="curgen-") as tmp:
         patched = Path(tmp) / path.name

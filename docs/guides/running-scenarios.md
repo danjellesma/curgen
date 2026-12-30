@@ -72,7 +72,7 @@ Shortening a run drops whatever was scheduled after the new end, and the run say
 ```
 $ curgen run --scenario scenarios/teaching/simple_lifecycle.yaml --days 3
   ...
-  Note: --days 3 dropped 1 scripted event(s) and 0 anomaly(ies) scheduled past the new end
+  Note: --days 3 dropped 1 scripted event starting past the new end
 ```
 
 Here the instances that would have been terminated on day 6 run to the end of the shorter

@@ -159,6 +159,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and the pricing snapshot's schema is 2.8.0.
 - **Ground truth prices a Reserved Instance bought mid-run from its first hour.** One with a
   `discount_rate` and nothing to cover was recorded at no cost, while CUR 2.0 and FOCUS billed it.
+- **`--days` works when a traffic flow or Marketplace subscription starts after the new end.** The
+  run stopped with a validation error. They are now dropped like later events and anomalies, and
+  the note counts each kind that was dropped.
 
 ## [0.10.0] - 2026-12-27
 
