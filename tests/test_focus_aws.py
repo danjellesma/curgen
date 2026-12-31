@@ -37,6 +37,16 @@ KUBERNETES = ("--preset", "kubernetes", "--days", "1")
 DISCOUNT_TYPES = ("EdpDiscount", "PrivateRateDiscount")
 
 
+PLAN_SERVICE = "Savings Plans for AWS Compute usage"
+
+
+def _is_hourly_plan_charge(row: dict[str, Any]) -> bool:
+    """Whether a FOCUS 1.2 row is a Savings Plan's hourly fee or unused commitment."""
+    return row["x_ServiceCode"] == "ComputeSavingsPlans" and (
+        row["ChargeFrequency"] == "Recurring" or row["CommitmentDiscountStatus"] == "Unused"
+    )
+
+
 def _version_flags(versions: tuple[str, ...]) -> list[str]:
     return [part for version in versions for part in ("--focus-version", version)]
 
@@ -105,9 +115,73 @@ def test_schema_and_totals_match_the_other_versions(run_dir: Path) -> None:
     spec = read_focus_table(run_dir, version="1.5")
     assert aws.schema.equals(focus_schema("1.2"), check_metadata=False)
     assert aws.num_rows == spec.num_rows > 0
+    aws_rows = aws.to_pylist()
+    # AWS lists and contracts a Savings Plan's own hourly charges; the others leave them at 0.
+    own_charges = [row for row in aws_rows if _is_hourly_plan_charge(row)]
     for column in ("BilledCost", "EffectiveCost", "ListCost", "ContractedCost"):
         exact = float(sum(spec.column(column).to_pylist()))
-        assert sum(aws.column(column).to_pylist()) == pytest.approx(exact, abs=1e-6), column
+        if column in ("ListCost", "ContractedCost"):
+            exact += sum(row[column] for row in own_charges)
+        assert sum(row[column] for row in aws_rows) == pytest.approx(exact, abs=1e-6), column
+
+
+def test_savings_plan_charges_are_priced_per_hour_as_aws_does(run_dir: Path) -> None:
+    """The hourly fee and unused commitment list their own amount, not zero dollars."""
+    aws = read_focus_table(run_dir, version="1.2").to_pylist()
+    spec = read_focus_table(run_dir, version="1.5").to_pylist()
+    plan_rows = [row for row in aws if row["x_ServiceCode"] == "ComputeSavingsPlans"]
+    assert {row["ServiceName"] for row in plan_rows} <= {PLAN_SERVICE}
+    assert not [row for row in aws if row["ServiceName"] == "AWS Savings Plans"]
+    assert not [row for row in spec if row["ServiceName"] == PLAN_SERVICE]
+
+    for row in filter(_is_hourly_plan_charge, aws):
+        unused = row["ChargeCategory"] == "Usage"
+        net = row["EffectiveCost"] if unused else row["BilledCost"]
+        # An unused commitment bills nothing, so only its CommitmentDiscountQuantity,
+        # in dollars, still has the amount before the discount.
+        gross = (
+            row["CommitmentDiscountQuantity"]
+            if unused
+            else net - sum(amount for _, amount in row["x_Discounts"] or [])
+        )
+        assert row["CommitmentDiscountStatus"] == ("Unused" if unused else "Used")
+        assert row["PricingUnit"] == "Hours"
+        assert row["PricingQuantity"] in range(1, 25)
+        assert row["ConsumedQuantity"] is row["ConsumedUnit"] is None
+        assert row["ListCost"] == pytest.approx(gross, abs=1e-9)
+        assert row["ContractedCost"] == pytest.approx(net, abs=1e-9)
+        for price, cost in (
+            ("ListUnitPrice", "ListCost"),
+            ("ContractedUnitPrice", "ContractedCost"),
+        ):
+            assert row[price] * row["PricingQuantity"] == pytest.approx(row[cost], abs=1e-9)
+            assert row[f"PricingCurrency{price}"] == row[price]
+
+
+def test_a_daily_savings_plan_row_counts_the_hours_it_adds_up(
+    every_version: Callable[[Path | None, str], Path],
+) -> None:
+    """Both charge kinds occur, one hour each, and a day's row covers exactly those hours."""
+    source = TEACHING_DIR / "savings_plans.yaml"
+    totals = []
+    for granularity in ("hourly", "daily"):
+        rows = read_focus_table(every_version(source, granularity), version="1.2").to_pylist()
+        charges = [row for row in rows if _is_hourly_plan_charge(row)]
+        if granularity == "hourly":
+            assert {row["PricingQuantity"] for row in charges} == {1.0}
+        else:
+            assert max(row["PricingQuantity"] for row in charges) == 24.0
+        total: dict[tuple[str, str], list[float]] = defaultdict(lambda: [0.0, 0.0])
+        for row in charges:
+            key = (row["ChargeCategory"], row["CommitmentDiscountId"])
+            total[key][0] += row["PricingQuantity"]
+            total[key][1] += row["ListCost"]
+        assert {category for category, _ in total} == {"Purchase", "Usage"}
+        totals.append(total)
+    hourly, daily = totals
+    assert hourly.keys() == daily.keys()
+    for key, expected in hourly.items():
+        assert daily[key] == pytest.approx(expected, abs=1e-6), key
 
 
 def test_aws_columns_reconcile_with_cur(run_dir: Path) -> None:

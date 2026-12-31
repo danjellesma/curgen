@@ -150,6 +150,8 @@ from curgen.focus_aws import (
     CARRIER_FIELDS,
     DISCOUNT_AMOUNT,
     OPERATION,
+    PLAN_AMOUNT,
+    PLAN_HOURS,
     SERVICE_CODE,
     to_aws_table,
 )
@@ -334,6 +336,8 @@ _CONTRACTED_UNIT_PRICE_COLUMNS = (
 #: boundary the on-demand path applies through ``Decimal(f"{value:.10f}")``.
 _MONEY_QUANTUM = Decimal("0.0000000001")
 _ZERO_COST = Decimal("0")
+#: Hours in one hourly Savings Plan charge, for AWS's FOCUS 1.2 table.
+_ONE_HOUR = Decimal("1")
 
 #: Window floor for the commitment path. ``window_width`` sizes a window from
 #: the usage density, and an idle month has no usage to size from: the shared
@@ -359,7 +363,7 @@ _ADDITIVE_COLUMNS: frozenset[str] = frozenset(
     }
 )
 #: The internal columns that are sums too.
-_ADDITIVE_CARRIERS: frozenset[str] = frozenset({DISCOUNT_AMOUNT})
+_ADDITIVE_CARRIERS: frozenset[str] = frozenset({DISCOUNT_AMOUNT, PLAN_AMOUNT, PLAN_HOURS})
 
 #: The longest charge period a daily rollup merges. A one-hour row is exactly
 #: what the hourly renderer emits for usage, unused commitment and hourly
@@ -1935,6 +1939,10 @@ Exports writes, instead of the plain specification:
 - `ProviderName` and `PublisherName` take the place of `ServiceProviderName` and
   `HostProviderName`. `ProviderName` is always `AWS`; on an AWS Marketplace charge
   `PublisherName` is the seller.
+- A Savings Plan's hourly fee and unused commitment are priced per hour, and their
+  `ListCost` and `ContractedCost` are the fee or the unused amount instead of 0. With
+  a Savings Plan, `SUM(ListCost)` is therefore the public on-demand cost plus those
+  amounts, and differs from the other versions and from CUR 2.0.
 - Container host charges are never split, whatever the scenario asks for.
 
 AWS does not document every value it writes. CURGen's output format specification
@@ -2642,6 +2650,8 @@ def _unused_sp_row_values(
         ),
         **_sku_columns(identity, region=region, unit=_UNIT_SPEND, rate=_ZERO_COST),
         SERVICE_CODE: fee.product_code,
+        PLAN_AMOUNT: _quantize(unused),
+        PLAN_HOURS: _ONE_HOUR,
         "ChargeCategory": _CHARGE_CATEGORY_USAGE,
         "ChargeDescription": charge_description(
             service_name=service.name,
@@ -2709,14 +2719,11 @@ def _purchase_row_values(
     service = _commitment_service(commitment)
     region = _commitment_region(commitment)
     unit = _commitment_discount_unit(commitment)
+    is_hourly_plan_fee = fee.line_item_type == "SavingsPlanRecurringFee"
     return {
         **_focus_identity_columns(
             account_id=fee.account_id,
-            region=(
-                SAVINGS_PLAN_GLOBAL_REGION
-                if fee.line_item_type == "SavingsPlanRecurringFee"
-                else region
-            ),
+            region=SAVINGS_PLAN_GLOBAL_REGION if is_hourly_plan_fee else region,
             availability_zone=(
                 commitment.availability_zone
                 if isinstance(commitment, ReservedInstanceCommitment)
@@ -2732,6 +2739,8 @@ def _purchase_row_values(
         **_sku_columns(identity, region=region, unit=unit, rate=_ZERO_COST),
         SERVICE_CODE: fee.product_code,
         OPERATION: x_operation,
+        PLAN_AMOUNT: _quantize(fee.unblended_cost) if is_hourly_plan_fee else None,
+        PLAN_HOURS: _ONE_HOUR if is_hourly_plan_fee else None,
         "ChargeCategory": _CHARGE_CATEGORY_PURCHASE,
         "ChargeDescription": charge_description(
             service_name=service.name,
