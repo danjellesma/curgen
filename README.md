@@ -30,6 +30,10 @@ cost follow from that. Each run also writes a ground-truth answer key recording 
 cost change, for testing cost attribution and anomaly detection. Runs are deterministic and work
 offline.
 
+<p align="center">
+  <img src="https://github.com/danjellesma/curgen/raw/main/docs/assets/curgen-generating.svg" alt="CURGen turning a scenario file into a synthetic AWS Cost and Usage Report" width="100%">
+</p>
+
 ## Quick start
 
 CURGen needs Python 3.12 or newer:

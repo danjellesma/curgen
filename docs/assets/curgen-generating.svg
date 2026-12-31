@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 560" width="1280" height="560" role="img" aria-labelledby="t d">
+  <title id="t">CURGen generating a synthetic AWS Cost and Usage Report</title>
+  <desc id="d">A scenario file feeds the CURGen mark, which streams compute, storage and database line items into a synthetic CUR 2.0 report.</desc>
+  <style>
+    .m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:15px}
+    .s{font-family:"Helvetica Neue",Helvetica,Arial,"Liberation Sans",sans-serif}
+    text{white-space:pre}
+    /* Everything is visible at rest, so viewers without animation get the finished picture. */
+    @media (prefers-reduced-motion:no-preference){
+      .flow{animation:flow 1.4s linear infinite}
+      .row{animation:row 10s ease-out infinite both}
+      .pie{animation:pie 5s cubic-bezier(.6,0,.3,1) infinite;transform-origin:32px 32px}
+      .next{animation:next 1.4s ease-in-out infinite alternate}
+    }
+    @keyframes flow{to{stroke-dashoffset:-28}}
+    @keyframes row{0%{opacity:0;transform:translateX(-14px)}5%,86%{opacity:1;transform:none}92%,100%{opacity:0;transform:none}}
+    @keyframes pie{to{transform:rotate(180deg)}}
+    @keyframes next{from{opacity:.45}to{opacity:1}}
+  </style>
+  <rect width="1280" height="560" rx="20" fill="#0F172A"/>
+
+  <g id="scenario">
+    <rect x="40" y="135" width="272" height="270" rx="10" fill="#1E293B" stroke="#475569"/>
+    <path d="M40 175H312" stroke="#475569"/>
+    <text class="m" x="60" y="161" fill="#F1F5F9">startup.yaml</text>
+    <text class="m" x="60" y="203" fill="#94A3B8" xml:space="preserve">seed:<tspan fill="#F1F5F9"> 102</tspan></text>
+    <text class="m" x="60" y="228.5" fill="#94A3B8" xml:space="preserve">simulation:<tspan fill="#F1F5F9"></tspan></text>
+    <text class="m" x="60" y="254" fill="#94A3B8" xml:space="preserve">  duration_hours:<tspan fill="#F1F5F9"> 720</tspan></text>
+    <text class="m" x="60" y="279.5" fill="#94A3B8" xml:space="preserve">baseline:<tspan fill="#F1F5F9"></tspan></text>
+    <text class="m" x="60" y="305" fill="#94A3B8" xml:space="preserve">  resources:<tspan fill="#F1F5F9"></tspan></text>
+    <text class="m" x="60" y="330.5" fill="#94A3B8" xml:space="preserve">    - service:<tspan fill="#F1F5F9"> ec2</tspan></text>
+    <text class="m" x="60" y="356" fill="#94A3B8" xml:space="preserve">    - service:<tspan fill="#F1F5F9"> rds</tspan></text>
+    <text class="m" x="60" y="381.5" fill="#94A3B8" xml:space="preserve">    - service:<tspan fill="#F1F5F9"> s3</tspan></text>
+  </g>
+  <path class="flow" d="M322 270H352" stroke="#94A3B8" stroke-width="3" stroke-linecap="round" stroke-dasharray="2 12" fill="none"/>
+  <g id="streams" fill="none" stroke-width="3" stroke-linecap="round">
+    <path stroke="#F97316" stroke-opacity=".3" d="M514 242C589 242 569 183 640 183"/><path class="flow" stroke="#F97316" stroke-dasharray="4 24" stroke-dashoffset="0" d="M514 242C589 242 569 183 640 183"/>
+    <path stroke="#F97316" stroke-opacity=".3" d="M514 250C589 250 569 216 640 216"/><path class="flow" stroke="#F97316" stroke-dasharray="4 24" stroke-dashoffset="19" d="M514 250C589 250 569 216 640 216"/>
+    <path stroke="#F97316" stroke-opacity=".3" d="M514 258C589 258 569 249 640 249"/><path class="flow" stroke="#F97316" stroke-dasharray="4 24" stroke-dashoffset="10" d="M514 258C589 258 569 249 640 249"/>
+    <path stroke="#00B894" stroke-opacity=".3" d="M514 266C589 266 569 282 640 282"/><path class="flow" stroke="#00B894" stroke-dasharray="4 24" stroke-dashoffset="1" d="M514 266C589 266 569 282 640 282"/>
+    <path stroke="#00B894" stroke-opacity=".3" d="M514 274C589 274 569 315 640 315"/><path class="flow" stroke="#00B894" stroke-dasharray="4 24" stroke-dashoffset="20" d="M514 274C589 274 569 315 640 315"/>
+    <path stroke="#338CED" stroke-opacity=".3" d="M514 282C589 282 569 348 640 348"/><path class="flow" stroke="#338CED" stroke-dasharray="4 24" stroke-dashoffset="11" d="M514 282C589 282 569 348 640 348"/>
+    <path stroke="#338CED" stroke-opacity=".3" d="M514 290C589 290 569 381 640 381"/><path class="flow" stroke="#338CED" stroke-dasharray="4 24" stroke-dashoffset="2" d="M514 290C589 290 569 381 640 381"/>
+    <path stroke="#338CED" stroke-opacity=".3" d="M514 298C589 298 569 414 640 414"/><path class="flow" stroke="#338CED" stroke-dasharray="4 24" stroke-dashoffset="21" d="M514 298C589 298 569 414 640 414"/>
+  </g>
+  <g id="mark" transform="translate(360 174) scale(3)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke="#F97316" stroke-width="7" d="M4.50 32.00A27.5 27.5 0 0 1 53.07 14.32"/>
+    <path stroke="#00B894" stroke-width="7" d="M23.50 58.15A27.5 27.5 0 0 1 6.50 42.30"/>
+    <path stroke="#338CED" stroke-width="7" d="M53.07 49.68A27.5 27.5 0 0 1 33.92 59.43"/>
+    <circle cx="32" cy="32" r="15.5" fill="#0F172A" stroke="#F1F5F9" stroke-width="3"/>
+    <path class="pie" fill="#F97316" d="M32 32V16.5A15.5 15.5 0 0 1 47.5 32ZM32 32V47.5A15.5 15.5 0 0 1 16.5 32Z"/>
+  </g>
+  <g id="wordmark" transform="translate(376.5 390) scale(.5)" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="8">
+    <path stroke="#F1F5F9" d="M46.39 16.57A24 24 0 1 0 46.39 47.43M62 8V36A20 20 0 0 0 102 36V8M118 56V8H136A12 12 0 0 1 136 32H118M134 32 150 56"/>
+    <path stroke="#F97316" d="M212.39 16.57A24 24 0 1 0 218 32H200M234 40H266A16 16 0 1 0 262.26 50.28M282 56V24M282 40A16 16 0 0 1 314 40V56"/>
+  </g>
+  <g id="report">
+    <rect x="640" y="32" width="600" height="496" rx="10" fill="#FFF"/>
+    <text class="s" x="672" y="78" font-size="24" font-weight="700" fill="#0F172A">Synthetic Cost and Usage Report</text>
+    <text class="s" x="672" y="105" font-size="16" fill="#475569">AWS CUR 2.0 format, October 2026, hourly line items</text>
+    <g class="m" fill="#475569"><text x="672" y="146">product_code</text><text x="850" y="146">usage_type</text><text x="1212" y="146" text-anchor="end">unblended_cost</text></g>
+    <path d="M672 159H1212" stroke="#94A3B8"/>
+    <circle cx="640" cy="183" r="6" fill="#F97316" stroke="#FFF" stroke-width="2"/>
+    <g class="m row" style="animation-delay:0s" fill="#0F172A"><text x="672" y="188">AmazonEC2</text><text x="850" y="188">BoxUsage:m6i.xlarge</text><text x="1212" y="188" text-anchor="end">0.1920</text></g>
+    <circle cx="640" cy="216" r="6" fill="#F97316" stroke="#FFF" stroke-width="2"/>
+    <g class="m row" style="animation-delay:0.45s" fill="#0F172A"><text x="672" y="221">AmazonEC2</text><text x="850" y="221">BoxUsage:c6i.2xlarge</text><text x="1212" y="221" text-anchor="end">0.3400</text></g>
+    <circle cx="640" cy="249" r="6" fill="#F97316" stroke="#FFF" stroke-width="2"/>
+    <g class="m row" style="animation-delay:0.9s" fill="#0F172A"><text x="672" y="254">AmazonEC2</text><text x="850" y="254">BoxUsage:g4dn.xlarge</text><text x="1212" y="254" text-anchor="end">0.5260</text></g>
+    <circle cx="640" cy="282" r="6" fill="#00B894" stroke="#FFF" stroke-width="2"/>
+    <g class="m row" style="animation-delay:1.35s" fill="#0F172A"><text x="672" y="287">AmazonEC2</text><text x="850" y="287">EBS:VolumeUsage.gp3</text><text x="1212" y="287" text-anchor="end">0.0219</text></g>
+    <circle cx="640" cy="315" r="6" fill="#00B894" stroke="#FFF" stroke-width="2"/>
+    <g class="m row" style="animation-delay:1.8s" fill="#0F172A"><text x="672" y="320">AmazonS3</text><text x="850" y="320">TimedStorage-ByteHrs</text><text x="1212" y="320" text-anchor="end">0.7877</text></g>
+    <circle cx="640" cy="348" r="6" fill="#338CED" stroke="#FFF" stroke-width="2"/>
+    <g class="m row" style="animation-delay:2.25s" fill="#0F172A"><text x="672" y="353">AmazonRDS</text><text x="850" y="353">Multi-AZUsage:db.r6g.2xl</text><text x="1212" y="353" text-anchor="end">1.7980</text></g>
+    <circle cx="640" cy="381" r="6" fill="#338CED" stroke="#FFF" stroke-width="2"/>
+    <g class="m row" style="animation-delay:2.7s" fill="#0F172A"><text x="672" y="386">AmazonRDS</text><text x="850" y="386">InstanceUsage:db.r6g.xl</text><text x="1212" y="386" text-anchor="end">0.4500</text></g>
+    <circle cx="640" cy="414" r="6" fill="#338CED" stroke="#FFF" stroke-width="2"/>
+    <g class="m row" style="animation-delay:3.15s" fill="#0F172A"><text x="672" y="419">AmazonElastiCache</text><text x="850" y="419">NodeUsage:cache.r6g.xlarge</text><text x="1212" y="419" text-anchor="end">0.8220</text></g>
+    <g class="next" fill="#CBD5E1"><rect x="672" y="441" width="98" height="11" rx="3"/><rect x="850" y="441" width="164" height="11" rx="3"/><rect x="1158" y="441" width="54" height="11" rx="3"/></g>
+    <path d="M672 474H1212" stroke="#CBD5E1"/>
+    <g class="s" font-size="16" fill="#475569">
+      <circle cx="678" cy="497" r="6" fill="#F97316"/><text x="691" y="502.5">Compute</text>
+      <circle cx="790" cy="497" r="6" fill="#00B894"/><text x="803" y="502.5">Storage</text>
+      <circle cx="892" cy="497" r="6" fill="#338CED"/><text x="905" y="502.5">Database</text>
+      <text x="1212" y="502.5" text-anchor="end">113,168 rows</text>
+    </g>
+  </g>
+</svg>
