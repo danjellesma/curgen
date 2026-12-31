@@ -56,10 +56,8 @@
   </g>
   <g id="report">
     <rect x="640" y="32" width="600" height="496" rx="10" fill="#FFF"/>
-    <text class="s" x="672" y="78" font-size="25" font-weight="700" fill="#0F172A">AWS Cost and Usage Report</text>
-    <text class="s" x="672" y="105" font-size="16" fill="#475569">CUR 2.0, October 2026, hourly line items</text>
-    <rect x="1104" y="54" width="108" height="30" rx="15" fill="#FFEDD5"/>
-    <text class="s" x="1158" y="74.5" font-size="15" font-weight="600" text-anchor="middle" fill="#9A3412">Synthetic</text>
+    <text class="s" x="672" y="78" font-size="24" font-weight="700" fill="#0F172A">Synthetic Cost and Usage Report</text>
+    <text class="s" x="672" y="105" font-size="16" fill="#475569">AWS CUR 2.0 format, October 2026, hourly line items</text>
     <g class="m" fill="#475569"><text x="672" y="146">product_code</text><text x="850" y="146">usage_type</text><text x="1212" y="146" text-anchor="end">unblended_cost</text></g>
     <path d="M672 159H1212" stroke="#94A3B8"/>
     <circle cx="640" cy="183" r="6" fill="#F97316" stroke="#FFF" stroke-width="2"/>
