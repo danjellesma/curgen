@@ -16,6 +16,10 @@ What differs from the newer versions:
   ``HostProviderName``. This is not a rename: FOCUS 1.2 names the *cloud* as the
   provider of a marketplace purchase and the seller as its publisher
   (specification appendix, Origination of Cost Data).
+- A Savings Plan's charges are named ``Savings Plans for AWS Compute usage``. Its
+  hourly fee and unused commitment are priced per hour and carry their own amount
+  as list and contracted cost, where the other versions price them in dollars and
+  leave both costs at zero (see :func:`_savings_plan_columns`).
 - Costs, prices and quantities are ``double``, ``Tags`` and ``SkuPriceDetails``
   are string maps, and timestamps have millisecond precision.
 - Split cost allocation does not exist: the table has no ``Allocated*`` columns
@@ -43,11 +47,18 @@ AWS_FOCUS_VERSION = "1.2"
 DISCOUNT_AMOUNT = "x_DiscountAmount"
 SERVICE_CODE = "x_ServiceCode"
 OPERATION = "x_Operation"
+#: Internal columns set only on a Savings Plan's hourly fee and unused commitment:
+#: the amount before any discount, and the hours it covers. Both are sums, so a
+#: daily row holds the day's amount and hours.
+PLAN_AMOUNT = "x_SavingsPlanAmount"
+PLAN_HOURS = "x_SavingsPlanHours"
 
 #: Internal columns the renderer adds to every rendered table for this module.
 CARRIER_FIELDS: tuple[pa.Field[Any], ...] = (
     pa.field(DISCOUNT_AMOUNT, pa.decimal128(20, 10)),
     pa.field(OPERATION, pa.string()),
+    pa.field(PLAN_AMOUNT, pa.decimal128(20, 10)),
+    pa.field(PLAN_HOURS, pa.decimal128(20, 10)),
     pa.field(SERVICE_CODE, pa.string()),
 )
 
@@ -55,6 +66,9 @@ CARRIER_FIELDS: tuple[pa.Field[Any], ...] = (
 #: AWS Marketplace listings included. AWS's export uses this spelling, not its
 #: legal entity name.
 _PROVIDER_NAME = "AWS"
+#: ``ServiceName`` of every Savings Plan charge, by AWS's product code for them.
+_SAVINGS_PLAN_PRODUCT_CODE = "ComputeSavingsPlans"
+_SAVINGS_PLAN_SERVICE_NAME = "Savings Plans for AWS Compute usage"
 _STRING_MAP = pa.map_(pa.string(), pa.string())
 _DISCOUNT_MAP = pa.map_(pa.string(), pa.float64())
 
@@ -78,6 +92,7 @@ def to_aws_table(table: pa.Table, *, discount_key: str | None) -> pa.Table:
         "SkuPriceDetails": _string_maps(table.column("SkuPriceDetails")),
         "Tags": _string_maps(table.column("Tags")),
         "x_Discounts": _discount_maps(table.column(DISCOUNT_AMOUNT), discount_key),
+        **_savings_plan_columns(table),
     }
     schema = focus_schema(AWS_FOCUS_VERSION)
     arrays = []
@@ -106,6 +121,53 @@ def _publisher_names(table: pa.Table) -> pa.ChunkedArray[Any]:
             provider,
         ),
     )
+
+
+def _savings_plan_columns(table: pa.Table) -> dict[str, pa.ChunkedArray[Any]]:
+    """Return the columns AWS fills differently on a Savings Plan's own charges.
+
+    The hourly fee and the unused commitment are one hour each at that hour's
+    amount. A daily row adds up its hours, so its unit price is their average.
+    Every other row keeps its rendered values.
+    """
+    hours = table.column(PLAN_HOURS)
+    is_hourly = pc.is_valid(hours)
+
+    def on_plan_rows(column: str, value: Any) -> pa.ChunkedArray[Any]:
+        rendered: Any = table.column(column)
+        if pa.types.is_decimal(rendered.type):
+            rendered = _to_double(rendered)
+        return cast("pa.ChunkedArray[Any]", pc.if_else(is_hourly, value, rendered))
+
+    hour_count = _to_double(hours)
+    listed = _to_double(table.column(PLAN_AMOUNT))
+    # The fee is all billed and the unused commitment all effective, so their sum is
+    # either row's amount after the discount.
+    net_amount: Any = pc.add(table.column("BilledCost"), table.column("EffectiveCost"))
+    contracted = _to_double(net_amount)
+    list_price = pc.divide(listed, hour_count)
+    contracted_price = pc.divide(contracted, hour_count)
+    # ``is_in`` is false, not null, on a row without a product code.
+    is_plan = pc.is_in(table.column(SERVICE_CODE), value_set=pa.array([_SAVINGS_PLAN_PRODUCT_CODE]))
+    return {
+        "CommitmentDiscountStatus": on_plan_rows(
+            "CommitmentDiscountStatus",
+            pc.coalesce(table.column("CommitmentDiscountStatus"), pa.scalar("Used")),
+        ),
+        "ContractedCost": on_plan_rows("ContractedCost", contracted),
+        "ContractedUnitPrice": on_plan_rows("ContractedUnitPrice", contracted_price),
+        "ListCost": on_plan_rows("ListCost", listed),
+        "ListUnitPrice": on_plan_rows("ListUnitPrice", list_price),
+        "PricingCurrencyContractedUnitPrice": on_plan_rows(
+            "PricingCurrencyContractedUnitPrice", contracted_price
+        ),
+        "PricingCurrencyListUnitPrice": on_plan_rows("PricingCurrencyListUnitPrice", list_price),
+        "PricingQuantity": on_plan_rows("PricingQuantity", hour_count),
+        "PricingUnit": on_plan_rows("PricingUnit", pa.scalar("Hours")),
+        "ServiceName": pc.if_else(
+            is_plan, pa.scalar(_SAVINGS_PLAN_SERVICE_NAME), table.column("ServiceName")
+        ),
+    }
 
 
 def _map_distinct(

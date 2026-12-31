@@ -155,6 +155,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **FOCUS 1.2 writes Savings Plan charges as AWS's export does**
+  ([#180](https://github.com/danjellesma/curgen/issues/180)). `ServiceName` is
+  `Savings Plans for AWS Compute usage`, and the hourly fee and unused commitment are priced in
+  `Hours` with their own amount in `ListCost` and `ContractedCost` instead of 0. `SUM(ListCost)` in
+  the 1.2 file now includes those amounts, so it no longer equals CUR 2.0's public On-Demand total
+  when there is a Savings Plan. Billed and effective costs, FOCUS 1.4 and 1.5, and CUR 2.0 are
+  unchanged.
 - **An EKS node has the same FOCUS SKU as the EC2 instance it is.** `SkuId` and `SkuPriceId` change
   for node groups, and their `SkuPriceDetails` use `InstanceType` instead of `x_InstanceType`.
   Costs and CUR 2.0 are unchanged.
