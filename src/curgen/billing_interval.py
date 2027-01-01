@@ -66,6 +66,8 @@ from curgen.models import (
     S3BucketResource,
     S3BucketState,
     S3StorageClass,
+    SageMakerResource,
+    SageMakerState,
     SecretsManagerResource,
     SecretsManagerState,
     SNSTopicResource,
@@ -432,6 +434,17 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             *(() if resource.iam_principal is None else (resource.iam_principal,)),
         )
 
+    if isinstance(resource, SageMakerResource):
+        return (
+            resource.state,
+            resource.sagemaker_state,
+            resource.account_id,
+            resource.region,
+            resource.use,
+            resource.instance_type,
+            resource.instance_count,
+        )
+
     # Fallback for unknown / generic resources
     return (resource.state, resource.account_id, resource.region)
 
@@ -484,6 +497,11 @@ def customer_tags_key(tags: Mapping[str, str]) -> tuple[tuple[str, str], ...]:
 _EBS_VOLUME_TYPES: frozenset[str] = frozenset(get_args(EBSVolumeType))
 _ELB_LB_TYPES: frozenset[str] = frozenset({"application", "network", "gateway"})
 _S3_STORAGE_CLASSES: frozenset[str] = frozenset(item.value for item in S3StorageClass)
+
+#: SageMaker states that bill instance hours. Starting up, stopping and being stopped do not.
+_SAGEMAKER_BILLABLE_STATES: frozenset[SageMakerState] = frozenset(
+    {SageMakerState.IN_SERVICE, SageMakerState.UPDATING, SageMakerState.IN_PROGRESS}
+)
 
 #: RDS sub-states whose provisioned storage and IOPS (and any backup storage)
 #: still bill. Instance hours and RDS Extended Support bill only in AVAILABLE,
@@ -614,6 +632,8 @@ def is_billable(
     - KMS: ResourceState.ACTIVE and kms_state == ENABLED
     - Secrets Manager: ResourceState.ACTIVE and secrets_state == ACTIVE
     - API Gateway: ResourceState.ACTIVE and api_state in (ACTIVE, UPDATING)
+    - SageMaker: ResourceState.ACTIVE or UPDATING and sagemaker_state in (IN_SERVICE,
+      UPDATING) for endpoints and notebook instances, or IN_PROGRESS for jobs
 
     An in-place update keeps billing. AWS bills provisioned
     DynamoDB capacity, node-group instances, cache nodes, search domains and API
@@ -802,6 +822,12 @@ def is_billable(
                 "active",
             )
 
+        if isinstance(resource, SageMakerResource):
+            return (
+                resource.state in (ResourceState.ACTIVE, ResourceState.UPDATING)
+                and resource.sagemaker_state in _SAGEMAKER_BILLABLE_STATES
+            )
+
         # Fallback
         return resource.state in (
             ResourceState.ACTIVE,
@@ -824,8 +850,8 @@ def is_billable(
         if _is_rds_key(key):
             return _rds_billable(key[1], state)
 
-        # UPDATING is only ever a top-level state for DynamoDB (an in-place
-        # capacity update, which keeps billing); services
+        # UPDATING is only ever a top-level state for DynamoDB and SageMaker
+        # endpoints (an in-place update, which keeps billing); services
         # with a sub-state are decided by it below.
         if state not in (
             ResourceState.RUNNING,
@@ -922,6 +948,10 @@ def is_billable(
         # Bedrock: (state, bedrock_state, account_id, region, provider, model_id, tier, ...)
         if isinstance(substate, BedrockState):
             return substate == BedrockState.ACTIVE
+
+        # SageMaker: (state, sagemaker_state, account_id, region, use, instance_type, instance_count)
+        if isinstance(substate, SageMakerState):
+            return substate in _SAGEMAKER_BILLABLE_STATES
 
         # SQS: (state, sqs_state, account_id, region, fifo_queue, monthly_requests)
         if isinstance(substate, SQSQueueState):

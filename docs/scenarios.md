@@ -339,6 +339,51 @@ tag.
 Rows and columns are in the [Output Format Spec](OUTPUT_FORMAT_SPEC.md#ec2-capacity-reservations);
 the matching rules AWS leaves open are in [Limitations](limitations.md#cost-model).
 
+### SageMaker
+
+SageMaker bills by the instance hour, at a price that depends on the ML instance type and on what it
+is used for. Three resources cover it, each with its own
+[actions](reference/actions.md#sagemaker):
+
+| Resource | Bills | Ends |
+|---|---|---|
+| Real-time endpoint | every hour it exists, for each of its `instance_count` instances, used or not | when it is deleted |
+| Notebook instance | while it is running | when it is stopped or deleted |
+| Job (`job_type: training`, `processing` or `transform`) | while it runs | on its own, after `duration_hours` |
+
+```yaml
+scripted_events:
+  - hour: 0
+    action: create_sagemaker_endpoints
+    endpoint_name: ranker
+    instance_type: ml.m5.xlarge
+    instance_count: 2
+  - hour: 2
+    action: create_sagemaker_jobs
+    job_name: fit-ranker
+    job_type: training
+    instance_type: ml.g5.xlarge
+    duration_hours: 6
+  - hour: 48
+    action: update_sagemaker_endpoints
+    selector: "endpoint_name=ranker"
+    instance_count: 4
+```
+
+- **A job needs `duration_hours`**, and bills that many hours starting with the hour after it is
+  created, because starting up is free. `stop_sagemaker_jobs` ends one early. AWS has no way to
+  change or delete a job, so there is no such action.
+- **`job_name` is a base name.** AWS never lets a job name be used twice in an account and region,
+  so every job gets a suffix.
+- **A running notebook instance can't be changed or deleted.** As in AWS, stop it first and wait for
+  the next hour; otherwise the event is refused and reported.
+- **Not every type is sold for every use.** When the bundled prices have no rate for a type and use,
+  the run records a pricing fallback instead of using another use's rate. The bundled types and
+  uses are in the [pricing reference](reference/pricing.md).
+
+`teaching/sagemaker_instance_hours.yaml` runs all three beside an idle endpoint and a forgotten
+notebook.
+
 ### Inter-AZ data transfer
 
 Zones only matter for cost once traffic crosses between them. A scenario declares those flows
@@ -499,21 +544,24 @@ That key is how you make a zonal RI's zone line up with the estate it covers —
 `purchase_option: spot` (default `on_demand`; requires the [`spot`](#spot) block and Shared
 tenancy).
 
-### Only 8 of the 21 services can be baseline resources
+### Only 9 of the 22 services can be baseline resources
 
-`ec2`, `ebs`, `elb`, `lambda`, `dynamodb`, `rds`, `elasticache`, `s3`. The other thirteen are
-rejected with a message pointing you at `scripted_events`. Every service is fully usable via
-scripted events; only the baseline path is restricted. `service: capacity_reservation` is accepted
-too, for EC2 [capacity reservations](#capacity-reservations).
+`ec2`, `ebs`, `elb`, `lambda`, `dynamodb`, `rds`, `elasticache`, `s3`, and SageMaker as
+`sagemaker_endpoint` or `sagemaker_notebook`. The other thirteen are rejected with a message
+pointing you at `scripted_events`. Every service is fully usable via scripted events; only the
+baseline path is restricted. `service: capacity_reservation` is accepted too, for EC2
+[capacity reservations](#capacity-reservations). A SageMaker job cannot be a baseline resource: it
+ends on its own, and one that started before the simulation has no stated time left to run.
 
 ### Three things that will surprise you
 
-1. **`state` is only behaviour on EC2 and RDS.** The literal string `stopped` is real there —
+1. **`state` is only behaviour on EC2, RDS and SageMaker notebooks.** The literal string `stopped` is real there —
    for EC2 it creates a stopped instance, and for RDS the instance starts stopped (billing like
    one stopped by `stop_rds_instances`) and can be started later with `start_rds_instances`.
+   A `sagemaker_notebook` starts stopped too, and `start_sagemaker_notebooks` starts it.
    A stopped RDS instance is automatically restarted after seven continuous days; for a baseline
    `state: stopped` entry the seven days count from simulation start, not from `age_days`.
-   On the other six services `stopped` does nothing and is reported as an ignored field. The
+   On every other service `stopped` does nothing and is reported as an ignored field. The
    readability annotations `running`, `active`, `available` and `in-use` are accepted on any
    service without being reported; any other value is a load error listing the valid values. Set
    it for humans, not for behaviour.
@@ -543,9 +591,10 @@ generated names. There are no per-service required fields.
 
 ### Waste
 
-`baseline.waste` adds resources representing common waste patterns. Exactly four types:
-`stopped_instances`, `unattached_ebs`, `unused_alb`, `idle_rds`. (Two others were removed
-because they were accepted here but silently produced nothing.)
+`baseline.waste` adds resources representing common waste patterns. Exactly six types:
+`stopped_instances`, `unattached_ebs`, `unused_alb`, `idle_rds`, `idle_sagemaker_endpoint`,
+`forgotten_sagemaker_notebook`. The two SageMaker types are in service and bill every hour. (Two
+others were removed because they were accepted here but silently produced nothing.)
 
 Waste is **metadata-free**: there is no `waste.json` and no waste records anywhere. Waste
 resources are indistinguishable from ordinary ones in the output except by their tags and state
@@ -1629,6 +1678,7 @@ not examples.
 | `teaching/reserved_instances.yaml` | Regional and zonal EC2 RIs, an upfront `Fee`, monthly `RIFee`, and expiry |
 | `teaching/convertible_exchange.yaml` | A convertible RI exchanged after its workload changed instance type, with a true-up, then merged with a second one |
 | `teaching/capacity_reservations.yaml` | A capacity reservation partly used, full, idle, resized and cancelled, with a regional RI covering unused capacity |
+| `teaching/sagemaker_instance_hours.yaml` | A busy and an idle SageMaker endpoint, a forgotten notebook instance, and nightly processing, training and batch transform jobs, then a clean-up |
 | `teaching/dynamodb_reserved_capacity.yaml` | Reserved read and write capacity shared across a payer family, with a mid-run purchase and unused units |
 | `teaching/dynamodb_table_classes.yaml` | The same DynamoDB workloads in the Standard and Standard-IA table classes, beside a reservation that covers only the Standard ones |
 | `teaching/savings_plans.yaml` | EC2 Instance and Compute SPs, covered/negation pairs, a finite hourly commitment |

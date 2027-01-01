@@ -26,6 +26,7 @@ SERVICE_PRODUCT_CODES: dict[str, str] = {
     "api_gateway": "AmazonApiGateway",
     "secrets_manager": "AWSSecretsManager",
     "bedrock": "AmazonBedrock",
+    "sagemaker": "AmazonSageMaker",
 }
 
 #: Resource types whose name is not already the short service name.
@@ -40,6 +41,9 @@ _RESOURCE_TYPE_SERVICES: dict[str, str] = {
     "ecs_cluster": "ecs",
     "ecs_service": "ecs",
     "ecs_task": "ecs",
+    "sagemaker_endpoint": "sagemaker",
+    "sagemaker_notebook": "sagemaker",
+    "sagemaker_job": "sagemaker",
 }
 
 

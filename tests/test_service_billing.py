@@ -214,6 +214,35 @@ LIFECYCLES: dict[str, Lifecycle] = {
         before=lambda p: p.price_bedrock("Amazon", "Nova 2.0 Lite", "standard", 1_000_000, 100_000),
         after=lambda p: p.price_bedrock("Amazon", "Nova 2.0 Lite", "standard", 3_000_000, 100_000),
     ),
+    "sagemaker_endpoint": Lifecycle(
+        create=("create_sagemaker_endpoints", {"instance_type": "ml.m5.xlarge"}),
+        change=(
+            "update_sagemaker_endpoints",
+            {"instance_type": "ml.g5.xlarge", "instance_count": 3},
+        ),
+        remove="delete_sagemaker_endpoints",
+        product_code="AmazonSageMaker",
+        usage_types={"USE1-Host:ml.m5.xlarge", "USE1-Host:ml.g5.xlarge"},
+        before=lambda p: p.price_sagemaker("ml.m5.xlarge", "inference"),
+        after=lambda p: p.price_sagemaker("ml.g5.xlarge", "inference", 3),
+    ),
+    "sagemaker_notebook": Lifecycle(
+        create=("create_sagemaker_notebooks", {"instance_type": "ml.t3.medium"}),
+        remove="stop_sagemaker_notebooks",
+        product_code="AmazonSageMaker",
+        usage_types={"USE1-Notebk:ml.t3.medium"},
+        before=lambda p: p.price_sagemaker("ml.t3.medium", "notebook"),
+    ),
+    "sagemaker_training_job": Lifecycle(
+        create=(
+            "create_sagemaker_jobs",
+            {"instance_type": "ml.m5.xlarge", "instance_count": 2, "duration_hours": 24},
+        ),
+        remove="stop_sagemaker_jobs",
+        product_code="AmazonSageMaker",
+        usage_types={"USE1-Train:ml.m5.xlarge"},
+        before=lambda p: p.price_sagemaker("ml.m5.xlarge", "training", 2),
+    ),
 }
 
 

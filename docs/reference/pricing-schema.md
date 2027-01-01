@@ -326,12 +326,12 @@ ML instance type -> on-demand instance rate, for a representative set of types. 
 
 | Path | Required | Unit | Bounds |
 |---|---|---|---|
-| `<key>.hourly_price` | no (planned) | USD per instance-hour, every use | 0 < x < 1000 |
-| `<key>.inference_hourly_price` | no (planned) | USD per instance-hour, Host:<type> | 0 < x < 1000 |
-| `<key>.notebook_hourly_price` | no (planned) | USD per instance-hour, Notebk:<type> | 0 < x < 1000 |
-| `<key>.training_hourly_price` | no (planned) | USD per instance-hour, Train:<type> | 0 < x < 1000 |
-| `<key>.processing_hourly_price` | no (planned) | USD per instance-hour, Processing:<type> | 0 < x < 1000 |
-| `<key>.transform_hourly_price` | no (planned) | USD per instance-hour, Tsform:<type> | 0 < x < 1000 |
+| `<key>.hourly_price` | no | USD per instance-hour, every use | 0 < x < 1000 |
+| `<key>.inference_hourly_price` | no | USD per instance-hour, Host:<type> | 0 < x < 1000 |
+| `<key>.notebook_hourly_price` | no | USD per instance-hour, Notebk:<type> | 0 < x < 1000 |
+| `<key>.training_hourly_price` | no | USD per instance-hour, Train:<type> | 0 < x < 1000 |
+| `<key>.processing_hourly_price` | no | USD per instance-hour, Processing:<type> | 0 < x < 1000 |
+| `<key>.transform_hourly_price` | no | USD per instance-hour, Tsform:<type> | 0 < x < 1000 |
 
 ## `secretsmanager`
 

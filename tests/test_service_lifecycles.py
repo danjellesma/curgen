@@ -8,7 +8,7 @@ bills afterwards. These tests hold every service to it.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -121,6 +121,23 @@ _SERVICE_LIFECYCLES: dict[str, list[_Step]] = {
         ("update_bedrock_endpoints", {"hourly_input_tokens": 500000}),
         ("delete_bedrock_endpoints", {}),
     ],
+    "sagemaker_endpoint": [
+        ("create_sagemaker_endpoints", {}),
+        ("update_sagemaker_endpoints", {"instance_count": 3}),
+        ("delete_sagemaker_endpoints", {}),
+    ],
+    "sagemaker_notebook": [
+        ("create_sagemaker_notebooks", {}),
+        ("stop_sagemaker_notebooks", {}),
+        ("start_sagemaker_notebooks", {}),
+        ("stop_sagemaker_notebooks", {}),
+        ("delete_sagemaker_notebooks", {}),
+    ],
+    # A job cannot be deleted, only stopped early.
+    "sagemaker_job": [
+        ("create_sagemaker_jobs", {"duration_hours": 40}),
+        ("stop_sagemaker_jobs", {}),
+    ],
 }
 
 # States each lifecycle must pass through beyond ACTIVE/RUNNING -> TERMINATED, so
@@ -135,6 +152,9 @@ _EXTRA_STATES: dict[str, set[ResourceState]] = {
     "cloudfront": {ResourceState.DELETING},
     "redshift": {_S, _P},
     "bedrock": {ResourceState.DELETING},
+    "sagemaker_endpoint": {ResourceState.UPDATING},
+    "sagemaker_notebook": {_S, _P},
+    "sagemaker_job": {ResourceState.STOPPING},
 }
 
 # Clusters the EKS node group and the ECS service and task live in.
@@ -145,10 +165,18 @@ _PREREQUISITES: list[dict[str, Any]] = [
 
 # Hours in which a lifecycle's resource is stopped, paused or disabled.
 # A resource restarted at hour 12 is still starting on that tick, so 12 is free too.
-_UNBILLED_WINDOWS: dict[str, range] = {
+_UNBILLED_WINDOWS: dict[str, Iterable[int]] = {
     "ec2": range(6, 13),
     "redshift": range(6, 13),
     "cloudfront": range(6, 12),
+    "sagemaker_notebook": (*range(6, 13), *range(18, 24)),
+}
+
+# Services AWS refuses to delete until this action has taken them out of service, which
+# already ends their billing.
+_BEFORE_DELETE: dict[str, str] = {
+    "cloudfront": "disable_cloudfront_distributions",
+    "sagemaker_notebook": "stop_sagemaker_notebooks",
 }
 
 # Services whose resources carry no charge at the settings the lifecycles use.
@@ -267,7 +295,7 @@ def test_lifecycle_ground_truth_agrees_with_its_hourly_totals(lifecycle_run: Ser
 @pytest.fixture(scope="module")
 def repeated_delete_run(tmp_path_factory: pytest.TempPathFactory) -> ServiceRun:
     """Every service deleted twice at hour 3 and once more at hour 4."""
-    events = [_step_event("cloudfront", 2, "disable_cloudfront_distributions", {})]
+    events = [_step_event(label, 2, action, {}) for label, action in _BEFORE_DELETE.items()]
     for label in _SERVICE_LIFECYCLES:
         events.append(_create_event(label))
         events += [_delete_event(label, hour) for hour in (3, 3, 4)]
@@ -284,8 +312,7 @@ def test_repeated_delete_ends_billing_once(repeated_delete_run: ServiceRun, labe
     ineffective = len(_refusals(run, resource.id)) + len(_zero_matches(run, label))
     assert ineffective == 2, "both repeat deletes should be refused or match nothing"
 
-    # A distribution must be disabled before it can be deleted, which already stops billing.
-    billed = {1} if label == "cloudfront" else {1, 2}
+    billed = {1} if label in _BEFORE_DELETE else {1, 2}
     assert set(resource_cost_by_hour(run, resource.id)) == (set() if label in _FREE else billed)
     assert _net_cost_delta(run, resource.id) == pytest.approx(0, abs=1e-9)
 
@@ -426,6 +453,13 @@ _UPDATES: dict[str, _Update] = {
         lambda p: p.get_apigateway_hourly_price("REST", 99_000_000),
         blocks_delete=True,
     ),
+    "sagemaker_endpoint": _Update(
+        "update_sagemaker_endpoints",
+        {"instance_count": 3},
+        lambda p: p.get_sagemaker_hourly_price("ml.m5.xlarge", "inference", 1),
+        lambda p: p.get_sagemaker_hourly_price("ml.m5.xlarge", "inference", 3),
+        blocks_delete=True,
+    ),
 }
 
 
@@ -511,9 +545,13 @@ def test_instance_type_change_needs_a_stop_and_reprices_on_restart(tmp_path: Pat
 
 @pytest.mark.parametrize(
     ("label", "action"),
-    [("rds", "start_rds_instances"), ("redshift", "resume_redshift_clusters")],
+    [
+        ("rds", "start_rds_instances"),
+        ("redshift", "resume_redshift_clusters"),
+        ("sagemaker_notebook", "start_sagemaker_notebooks"),
+    ],
 )
-def test_starting_a_running_database_is_refused(tmp_path: Path, label: str, action: str) -> None:
+def test_starting_a_running_resource_is_refused(tmp_path: Path, label: str, action: str) -> None:
     """A start that was accepted would put it through start-up again and skip billing hours."""
     run = run_events(tmp_path, [_create_event(label), _step_event(label, 3, action, {})], hours=6)
     (resource,) = tagged(run, label)
@@ -579,16 +617,20 @@ def test_operations_reject_missing_and_foreign_resources(tmp_path: Path) -> None
 
 
 # Left out: services whose create event needs a fixed name, so cannot make three, and ECS
-# tasks, whose "stop" defaults to one resource like every other stop action.
+# tasks and SageMaker jobs, whose "stop" defaults to one resource like every other stop action.
 _BULK = [
-    label for label in _SERVICE_LIFECYCLES if label not in {"eks", "ecs", "ecs_service", "ecs_task"}
+    label
+    for label in _SERVICE_LIFECYCLES
+    if label not in {"eks", "ecs", "ecs_service", "ecs_task", "sagemaker_job"}
 ]
 
 
 @pytest.fixture(scope="module")
 def bulk_delete_run(tmp_path_factory: pytest.TempPathFactory) -> ServiceRun:
     """Three resources per service, all deleted by one event that gives no count."""
-    events = [_step_event("cloudfront", 2, "disable_cloudfront_distributions", {"count": 3})]
+    events = [
+        _step_event(label, 2, action, {"count": 3}) for label, action in _BEFORE_DELETE.items()
+    ]
     for label in _BULK:
         events += [_create_event(label, 3), _delete_event(label, 3)]
     return _run_all(tmp_path_factory, events, hours=6)
@@ -623,6 +665,9 @@ _ID_FORMATS: dict[str, str] = {
     "secrets_manager": _ARN.format("secretsmanager", r"secret:[\w-]+-\w{6}"),
     "kms": _ARN.format("kms", r"key/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"),
     "redshift": _ARN.format("redshift", r"cluster:[\w-]+"),
+    "sagemaker_endpoint": _ARN.format("sagemaker", r"endpoint/[\w-]+"),
+    "sagemaker_notebook": _ARN.format("sagemaker", r"notebook-instance/[\w-]+"),
+    "sagemaker_job": _ARN.format("sagemaker", r"training-job/[\w-]+"),
 }
 
 

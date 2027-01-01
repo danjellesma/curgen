@@ -127,6 +127,11 @@ VALID_SELECTOR_KEYS: frozenset[str] = frozenset(
         "provider",
         "tier",
         "bedrock_state",
+        # Amazon SageMaker (endpoints also match endpoint_name above)
+        "notebook_name",
+        "job_name",
+        "job_type",
+        "sagemaker_state",
     }
 )
 

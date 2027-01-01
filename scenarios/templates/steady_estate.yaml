@@ -15,12 +15,14 @@
 #                                                   what attribution tools group by.
 #   3. baseline.resources[].age_days              - backdates the creation date.
 #   4. baseline.waste[]                           - add, remove or resize waste. Only
-#                                                   four types exist: stopped_instances,
-#                                                   unattached_ebs, unused_alb, idle_rds.
+#                                                   six types exist: stopped_instances,
+#                                                   unattached_ebs, unused_alb, idle_rds,
+#                                                   idle_sagemaker_endpoint,
+#                                                   forgotten_sagemaker_notebook.
 #   5. scripted_events                            - add changes if you want drift later.
 #
-# Traps: `state:` does anything only for EC2 and RDS `stopped` (other valid values are
-# readability annotations; `stopped` elsewhere is reported as ignored), and misspelled
+# Traps: `state:` does anything only for EC2, RDS and SageMaker notebook `stopped` (other
+# valid values are readability annotations; `stopped` elsewhere is reported as ignored), and misspelled
 # keys under `baseline:` are load errors. Fields a service never reads appear in
 # diagnostics.ignored_fields and fail --strict. Waste age_days defaults to 30, unlike
 # ordinary baseline resources (0).

@@ -59,6 +59,10 @@ from curgen.models import (
     S3BucketResource,
     S3BucketState,
     S3StorageClass,
+    SageMakerEndpointResource,
+    SageMakerJobResource,
+    SageMakerNotebookResource,
+    SageMakerState,
     SecretsManagerResource,
     SecretsManagerState,
     SNSTopicResource,
@@ -85,6 +89,7 @@ _NON_STRING_FIELDS: dict[str, Any] = {
     "ebs_state": EBSState.AVAILABLE,
     "memory_mb": 128,
     "instance_count": 1,
+    "duration_hours": 1,
 }
 
 
@@ -248,6 +253,13 @@ _case("model_id", BedrockResource, "model-a", "model-b")
 _case("provider", BedrockResource, "amazon", "meta")
 _case("tier", BedrockResource, "standard", "priority")
 _case("bedrock_state", BedrockResource, BedrockState.ACTIVE, BedrockState.CREATING)
+_case("endpoint_name", SageMakerEndpointResource, "ep-a", "ep-b")
+_case("notebook_name", SageMakerNotebookResource, "nb-a", "nb-b")
+_case("job_name", SageMakerJobResource, "job-a", "job-b")
+_case("job_type", SageMakerJobResource, "training", "transform")
+for _sagemaker in (SageMakerEndpointResource, SageMakerNotebookResource, SageMakerJobResource):
+    _case("instance_type", _sagemaker, "ml.m5.xlarge", "ml.g5.xlarge")
+    _case("sagemaker_state", _sagemaker, SageMakerState.IN_SERVICE, SageMakerState.STOPPED)
 _case("tenancy", CapacityReservationResource, "Shared", "Dedicated")
 _case("instance_type", OpenSearchResource, "m5.large.search", "r5.large.search")
 _case("engine_version", RDSResource, "8.0", "8.0.36")

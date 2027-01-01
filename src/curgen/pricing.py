@@ -46,6 +46,8 @@ from curgen.usage_types import (
     regional,
     s3_storage,
     s3_storage_class_attribute,
+    sagemaker_instance,
+    sagemaker_instance_attribute,
     sqs_requests,
 )
 
@@ -491,7 +493,7 @@ class PricingLoader:
         # price-determining input space (region + instance type / sizing
         # attributes) repeats heavily across resources and, after the interval
         # ledger, across intervals. Each lookup is therefore memoized:
-        #   - functools.lru_cache for the 21 services whose cache-key
+        #   - functools.lru_cache for the 22 services whose cache-key
         #     arguments are all hashable;
         #   - an explicit dict memo for price_eks_nodegroup(), whose
         #     instance_types list argument is unhashable.
@@ -555,6 +557,9 @@ class PricingLoader:
             self._price_secretsmanager_uncached
         )
         self._price_bedrock_cache = functools.lru_cache(maxsize=None)(self._price_bedrock_uncached)
+        self._price_sagemaker_cache = functools.lru_cache(maxsize=None)(
+            self._price_sagemaker_uncached
+        )
         self._eks_nodegroup_memo: dict[tuple[tuple[str, ...], int, str], list[LineItem]] = {}
 
         # Fallback detection. Every pricing lookup that would otherwise
@@ -5529,6 +5534,90 @@ class PricingLoader:
                 output_tokens_per_hour=output_tokens_per_hour,
                 cache_read_tokens_per_hour=cache_read_tokens_per_hour,
                 cache_write_tokens_per_hour=cache_write_tokens_per_hour,
+                region=region,
+            )
+        )
+
+    def price_sagemaker(
+        self,
+        instance_type: str,
+        use: str,
+        instance_count: int = 1,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for SageMaker instance hours.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+
+        Args:
+            instance_type: ML instance type (e.g. "ml.m5.xlarge").
+            use: What the hours are for: "inference", "notebook", "training",
+                "processing" or "transform".
+            instance_count: Number of instances running.
+            region: The AWS region.
+        """
+        return list(self._price_sagemaker_cache(instance_type, use, instance_count, region))
+
+    def _price_sagemaker_uncached(
+        self, instance_type: str, use: str, instance_count: int, region: str
+    ) -> list[LineItem]:
+        """Get structured line items for SageMaker instance hours."""
+        return [
+            LineItem(
+                usage_type=sagemaker_instance(use, instance_type, region),
+                operation="RunInstance",
+                unit="Hrs",
+                quantity=Decimal(instance_count),
+                rate=self._sagemaker_rate(instance_type, use, region),
+                product_attributes={
+                    "instanceType": sagemaker_instance_attribute(use, instance_type),
+                    "region": region,
+                },
+                meter="Compute Usage",
+            )
+        ]
+
+    def _sagemaker_rate(self, instance_type: str, use: str, region: str) -> Decimal:
+        """Return the hourly rate of one instance for ``use``.
+
+        A type whose rate depends on the use has one key per use AWS sells;
+        ``hourly_price`` is there only when one rate covers them all. A use with
+        neither key is not sold, or not bundled, and is never priced at another
+        use's rate.
+        """
+        use_key = f"{use}_hourly_price"
+        found, reason, value = self._traverse("sagemaker", region, instance_type, use_key)
+        if not found:
+            shared, _, shared_value = self._traverse(
+                "sagemaker", region, instance_type, "hourly_price"
+            )
+            if shared:
+                found, value = True, shared_value
+        if found and _is_price(value):
+            return _decimal_rate(value)
+        self._record_fallback(
+            "sagemaker",
+            region,
+            f"{instance_type}.{use_key}",
+            DEFAULT_HOURLY_PRICE,
+            reason=f"invalid value: {value!r}" if found else reason,
+        )
+        return Decimal(str(DEFAULT_HOURLY_PRICE))
+
+    def get_sagemaker_hourly_price(
+        self,
+        instance_type: str,
+        use: str,
+        instance_count: int = 1,
+        region: str = "us-east-1",
+    ) -> float:
+        """Get the hourly price for SageMaker instances."""
+        return _sum_line_items(
+            self.price_sagemaker(
+                instance_type=instance_type,
+                use=use,
+                instance_count=instance_count,
                 region=region,
             )
         )

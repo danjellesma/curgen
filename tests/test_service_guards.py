@@ -84,6 +84,18 @@ def _bedrock(d: FluxDirector) -> str:
     return d.create_bedrock_endpoint("rag", ACCOUNT, REGION)
 
 
+def _sagemaker_endpoint(d: FluxDirector) -> str:
+    return d.create_sagemaker_endpoint("rank", ACCOUNT, REGION)
+
+
+def _sagemaker_notebook(d: FluxDirector) -> str:
+    return d.create_sagemaker_notebook("lab", ACCOUNT, REGION)
+
+
+def _sagemaker_job(d: FluxDirector) -> str:
+    return d.create_sagemaker_job("train-1", 5, ACCOUNT, REGION)
+
+
 ACTIONS: dict[str, tuple[_Create, _Action]] = {
     "delete_volume": (_volume, lambda d, r: d.delete_volume(r)),
     "attach_volume": (_volume, lambda d, r: d.attach_volume(r, "i-any")),
@@ -131,6 +143,25 @@ ACTIONS: dict[str, tuple[_Create, _Action]] = {
         _bedrock,
         lambda d, r: d.update_bedrock_endpoint(r, hourly_input_tokens=5),
     ),
+    "delete_sagemaker_endpoint": (
+        _sagemaker_endpoint,
+        lambda d, r: d.delete_sagemaker_endpoint(r),
+    ),
+    "update_sagemaker_endpoint": (
+        _sagemaker_endpoint,
+        lambda d, r: d.update_sagemaker_endpoint(r, instance_count=4),
+    ),
+    "delete_sagemaker_notebook": (
+        _sagemaker_notebook,
+        lambda d, r: d.delete_sagemaker_notebook(r),
+    ),
+    "stop_sagemaker_notebook": (_sagemaker_notebook, lambda d, r: d.stop_sagemaker_notebook(r)),
+    "start_sagemaker_notebook": (_sagemaker_notebook, lambda d, r: d.start_sagemaker_notebook(r)),
+    "update_sagemaker_notebook": (
+        _sagemaker_notebook,
+        lambda d, r: d.update_sagemaker_notebook(r, instance_type="ml.m5.xlarge"),
+    ),
+    "stop_sagemaker_job": (_sagemaker_job, lambda d, r: d.stop_sagemaker_job(r)),
 }
 
 #: ECS services are ACTIVE from creation and a pending task may be stopped, as in AWS.
@@ -254,6 +285,9 @@ def test_refuses_a_resource_still_being_created(name: str, tmp_path: Path) -> No
         (_bedrock, "hourly_output_tokens", 0, -1),
         (_bedrock, "hourly_cache_read_tokens", 0, -1),
         (_bedrock, "hourly_cache_write_tokens", 0, -1),
+        (_sagemaker_endpoint, "instance_count", 1, 0),
+        (_sagemaker_job, "duration_hours", 1, 0),
+        (_sagemaker_job, "job_type", "processing", "labeling"),
     ],
 )
 def test_priced_attributes_are_bounded(

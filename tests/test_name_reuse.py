@@ -185,6 +185,14 @@ _TYPES = [
         "again",
         id="bedrock",
     ),
+    pytest.param(
+        "sagemaker_endpoints",
+        {"endpoint_name": "again"},
+        ({"instance_count": 1}, {"instance_count": 4}),
+        _ARN.format("sagemaker") + "endpoint/again",
+        "again",
+        id="sagemaker-endpoint",
+    ),
 ]
 
 

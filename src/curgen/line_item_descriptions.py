@@ -819,6 +819,59 @@ def _bedrock(row: _Row) -> str | None:
     return f"{format_rate(row.rate, 1_000)} per 1K {direction} tokens for {model}"
 
 
+#: SageMaker usage-type base to AWS's usual wording for the use.
+_SAGEMAKER_WORDINGS: Final[dict[str, str]] = {
+    "Host": "{rate} per Hosting {type} hour in {region}",
+    "Notebk": "{rate} per Notebook {type} hour in {region}",
+    "Train": "{rate} per Training {type} hour in {region}",
+    "Processing": "{rate} per Processing {type} hour in {region}",
+    "Tsform": "{rate} per BatchTransform Job {type} hour in {region}",
+}
+
+#: Instance types and families AWS words differently, by usage-type base.
+_SAGEMAKER_OTHER_WORDINGS: Final[dict[str, tuple[tuple[str, frozenset[str]], ...]]] = {
+    "Host": (
+        ("{rate} for Endpoint {type}", frozenset({"g4dn.xlarge"})),
+        ("{rate} per Hosting hour of {type} in {region}", frozenset({"c7i", "m7i", "r7i"})),
+        ("{rate} per hour for Hosting {type} in {region}", frozenset({"p4d", "p5", "t3"})),
+    ),
+    "Notebk": (("{rate} per hour for Notebook {type} in {region}", frozenset({"p4d", "p5"})),),
+    "Train": (
+        ("{rate} for Training job {type} per hour in {region}", frozenset({"g4dn.xlarge"})),
+        (
+            "{rate} per hour for Training {type} in {region}",
+            frozenset({"c7i", "m7i", "p4d", "p5", "r7i"}),
+        ),
+    ),
+    "Processing": (
+        (
+            "{rate} per hour for Processing {type} in {region}",
+            frozenset({"c6i", "c7i", "g6", "m6i", "m7i", "r7i"}),
+        ),
+    ),
+    "Tsform": (("{rate} per hour for BatchTransform {type} in {region}", frozenset({"g6"})),),
+}
+
+
+def _sagemaker(row: _Row) -> str | None:
+    """SageMaker instance hours.
+
+    AWS's wording differs by use, by instance family and, with no pattern, by region.
+    These are the us-east-1 wordings, used in every region. Two slips in AWS's text are
+    not copied: some rows leave out the dollar sign, and some the space in "N. Virginia".
+    """
+    use, _, instance_type = row.base.partition(":")
+    wording = _SAGEMAKER_WORDINGS.get(use)
+    if wording is None:
+        return None
+    size = instance_type.removeprefix("ml.")
+    for other, types in _SAGEMAKER_OTHER_WORDINGS[use]:
+        if size in types or size.partition(".")[0] in types:
+            wording = other
+            break
+    return wording.format(rate=format_rate(row.rate), type=instance_type, region=row.region_name)
+
+
 #: The ordered description rules per product code. The first rule that recognises
 #: the row's usage type wins.
 _RULES: Final[dict[str, tuple[_Rule, ...]]] = {
@@ -860,6 +913,7 @@ _RULES: Final[dict[str, tuple[_Rule, ...]]] = {
     "AmazonSNS": (_sns,),
     "AmazonApiGateway": (_api_gateway,),
     "AmazonBedrock": (_bedrock,),
+    "AmazonSageMaker": (_sagemaker,),
 }
 
 #: No rules, used for product codes absent from :data:`_RULES`.

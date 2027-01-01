@@ -34,6 +34,8 @@ from curgen.usage_types import (
     opensearch_node_type,
     rds_instance,
     regional,
+    sagemaker_instance,
+    sagemaker_instance_attribute,
 )
 from curgen.zones import resolve_availability_zone
 
@@ -930,6 +932,28 @@ def get_interval_cur_metadata(
             billing_mode=tier,
         )
 
+    if svc == "sagemaker_endpoint" or svc == "sagemaker_notebook" or svc == "sagemaker_job":
+        use = str(key[4])
+        instance_type = str(key[5])
+        rate = pricing_loader.get_sagemaker_hourly_price(
+            instance_type=instance_type,
+            use=use,
+            instance_count=int(key[6]),
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            product_code="AmazonSageMaker",
+            usage_type=sagemaker_instance(use, instance_type, interval.region),
+            base_rate=rate,
+            base_cost=rate,
+            instance_type=sagemaker_instance_attribute(use, instance_type),
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
     if svc == "data_transfer":
         gb_per_hour = float(key[3]) if len(key) > 3 else 0.0
         from_region = str(key[6]) if len(key) > 6 else interval.region
@@ -1314,6 +1338,14 @@ def _priced_interval_line_items(
             output_tokens_per_hour=hourly_out,
             cache_read_tokens_per_hour=hourly_cr,
             cache_write_tokens_per_hour=hourly_cw,
+            region=interval.region,
+        )
+
+    if svc == "sagemaker_endpoint" or svc == "sagemaker_notebook" or svc == "sagemaker_job":
+        return pricing_loader.price_sagemaker(
+            instance_type=str(key[5]),
+            use=str(key[4]),
+            instance_count=int(key[6]),
             region=interval.region,
         )
 

@@ -28,6 +28,8 @@ _CASES = [
     ("create_sns_topics", "topic_name", "alerts", "sns"),
     ("create_opensearch_domains", "domain_name", "search", "opensearch"),
     ("create_bedrock_endpoints", "endpoint_name", "rag", "bedrock"),
+    ("create_sagemaker_endpoints", "endpoint_name", "rank", "sagemaker_endpoint"),
+    ("create_sagemaker_notebooks", "notebook_name", "lab", "sagemaker_notebook"),
 ]
 
 _ATTR = {
@@ -38,6 +40,8 @@ _ATTR = {
     "sns": "topic_name",
     "opensearch": "domain_name",
     "bedrock": "endpoint_name",
+    "sagemaker_endpoint": "endpoint_name",
+    "sagemaker_notebook": "notebook_name",
 }
 
 

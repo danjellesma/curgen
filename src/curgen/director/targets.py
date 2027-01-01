@@ -38,6 +38,9 @@ from curgen.models import (
     RedshiftResource,
     Resource,
     S3BucketResource,
+    SageMakerEndpointResource,
+    SageMakerJobResource,
+    SageMakerNotebookResource,
     SecretsManagerResource,
     SNSTopicResource,
     SQSQueueResource,
@@ -126,4 +129,12 @@ ACTION_TARGET_TYPES: dict[str, type[Resource] | None] = {
     # Amazon Bedrock
     "delete_bedrock_endpoints": BedrockResource,
     "update_bedrock_endpoints": BedrockResource,
+    # Amazon SageMaker
+    "delete_sagemaker_endpoints": SageMakerEndpointResource,
+    "update_sagemaker_endpoints": SageMakerEndpointResource,
+    "delete_sagemaker_notebooks": SageMakerNotebookResource,
+    "stop_sagemaker_notebooks": SageMakerNotebookResource,
+    "start_sagemaker_notebooks": SageMakerNotebookResource,
+    "update_sagemaker_notebooks": SageMakerNotebookResource,
+    "stop_sagemaker_jobs": SageMakerJobResource,
 }

@@ -1,0 +1,126 @@
+# Amazon SageMaker Instance Hours Teaching Scenario
+#
+# Purpose: show what keeps a SageMaker bill running after the work is done.
+#
+# What this scenario teaches:
+#   1. One ML instance type has a usage type for each thing it is used for, and
+#      the prices can differ: `Host` for real-time endpoints, `Notebk` for
+#      notebook instances, `Train`, `Processing` and `Tsform` for jobs.
+#   2. An endpoint bills for every hour it exists, used or not. The ranking
+#      endpoint below serves traffic; the forgotten one costs three times as much
+#      and serves nothing. Only deleting an endpoint stops its charge.
+#   3. A notebook instance bills while it is running, even with nobody logged
+#      in. Stopping it stops the instance charge.
+#   4. Jobs bill only while they run, then end on their own. All seven nights
+#      of training on two GPU instances cost less than half of what the idle
+#      endpoint costs before it is deleted.
+#
+# On-demand references for us-east-1, per instance hour:
+#   ml.m5.xlarge    = $0.23 for an endpoint or any job
+#   ml.g4dn.xlarge  = $0.736
+#   ml.t3.medium    = $0.05 for a notebook
+#
+# Expected cost behavior:
+#   Hour  0:     two endpoints and a notebook already exist: $0.23/hr for the
+#                one in use, $0.736/hr for the idle one and $0.05/hr for the
+#                notebook nobody uses.
+#   Daily:       from 02:00 UTC a 1-hour processing job prepares data, a 3-hour
+#                training job on 2 GPU instances fits the model, and a 1-hour
+#                batch transform job scores it. Each bills from the hour after
+#                it is created, because starting up is free.
+#   Hour  48:    the busy endpoint grows from 1 to 3 instances: $0.69/hr.
+#   Hour  96:    the clean-up. The idle endpoint is deleted and the notebook is
+#                stopped. Both charges end.
+#   Hour  120:   the busy endpoint goes back to 1 instance.
+
+scenario_name: "SageMaker Instance Hours"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 168  # 7 days
+  accounts:
+    - id: "200000000000"
+      name: "ML Platform"
+      regions:
+        - "us-east-1"
+
+baseline:
+  resources:
+    - service: sagemaker_endpoint
+      instance_type: ml.m5.xlarge
+      instance_count: 1
+      age_days: 60
+      tags:
+        Team: "ranking"
+
+  waste:
+    # A demo model's endpoint that nobody calls any more.
+    - type: idle_sagemaker_endpoint
+      instance_type: ml.g4dn.xlarge
+      age_days: 90
+      tags:
+        Team: "research"
+
+    # A notebook instance left running after the analysis was finished.
+    - type: forgotten_sagemaker_notebook
+      instance_type: ml.t3.medium
+      age_days: 120
+      tags:
+        Team: "research"
+
+patterns:
+  - name: "nightly_features"
+    schedule: "daily 02:00-03:00"
+    actions_on_start:
+      - action: create_sagemaker_jobs
+        job_name: "features"
+        job_type: processing
+        instance_type: ml.m5.xlarge
+        duration_hours: 1
+        tags:
+          Team: "ranking"
+
+  - name: "nightly_training"
+    schedule: "daily 04:00-05:00"
+    actions_on_start:
+      - action: create_sagemaker_jobs
+        job_name: "fit-ranker"
+        job_type: training
+        instance_type: ml.g4dn.xlarge
+        instance_count: 2
+        duration_hours: 3
+        tags:
+          Team: "ranking"
+
+  - name: "nightly_scoring"
+    schedule: "daily 08:00-09:00"
+    actions_on_start:
+      - action: create_sagemaker_jobs
+        job_name: "score-catalog"
+        job_type: transform
+        instance_type: ml.m5.xlarge
+        duration_hours: 1
+        tags:
+          Team: "ranking"
+
+scripted_events:
+  - hour: 48
+    action: update_sagemaker_endpoints
+    selector: "tag:Team=ranking"
+    instance_count: 3
+
+  - hour: 96
+    action: delete_sagemaker_endpoints
+    selector: "tag:Team=research"
+
+  - hour: 96
+    action: stop_sagemaker_notebooks
+    selector: "tag:Team=research"
+
+  - hour: 120
+    action: update_sagemaker_endpoints
+    selector: "tag:Team=ranking"
+    instance_count: 1

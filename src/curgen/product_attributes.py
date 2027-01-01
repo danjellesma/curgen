@@ -371,6 +371,7 @@ _SERVICE_NAMES: Final[dict[str, str]] = {
     "AmazonApiGateway": "Amazon API Gateway",
     "AWSSecretsManager": "AWS Secrets Manager",
     "AmazonBedrock": "Amazon Bedrock",
+    "AmazonSageMaker": "Amazon SageMaker",
     "AWSDataTransfer": "AWS Data Transfer",
     "ComputeSavingsPlans": "AWS Compute Savings Plans",
     "AWSSupportDeveloper": "AWS Support",
@@ -2390,6 +2391,28 @@ def _apply_opensearch(
     return "Amazon OpenSearch Service Instance", record.family
 
 
+#: SageMaker families whose price list rows all carry a GPU count. Rows of the others
+#: say ``N/A`` or leave it out for some uses, so they get no ``gpu`` key.
+_SAGEMAKER_GPU_FAMILIES: Final[frozenset[str]] = frozenset({"g5", "g6", "p4d", "p5"})
+
+
+def _apply_sagemaker(attributes: dict[str, str], base: str) -> str:
+    """Resolve an AmazonSageMaker instance row; return its product_family.
+
+    SageMaker instances have the EC2 instance's vCPUs and memory. AWS's price list
+    gives them no instance family.
+    """
+    fam_code, size = _split_type(base.partition(":ml.")[2])
+    _put(attributes, "current_generation", "Yes")
+    _put(attributes, "vcpu", _vcpu_for(fam_code, size) or "")
+    record = _EC2_FAMILIES.get(fam_code)
+    if record is not None:
+        _put(attributes, "memory", _memory_from_unit(record.memory_per_unit, size))
+    if fam_code in _SAGEMAKER_GPU_FAMILIES:
+        _put(attributes, "gpu", _EC2_GPU_COUNTS.get(fam_code, {}).get(size, ""))
+    return "ML Instance"
+
+
 def _apply_redshift(
     attributes: dict[str, str],
     base: str,
@@ -2766,6 +2789,8 @@ def product_attributes(
             _put(attributes, "group", "AWSSecretsManager-Secret")
     elif code == "AmazonBedrock":
         product_family = "Amazon Bedrock"
+    elif code == "AmazonSageMaker":
+        product_family = _apply_sagemaker(attributes, base)
     elif code == "AWSDataTransfer" or (code not in _SERVICE_NAMES and not product_name.strip()):
         if _is_data_transfer(base):
             product_family = "Data Transfer"

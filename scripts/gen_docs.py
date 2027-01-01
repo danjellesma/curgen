@@ -256,6 +256,7 @@ SERVICE_LABELS = {
     "kms": "KMS",
     "api_gateway": "API Gateway",
     "secrets_manager": "Secrets Manager",
+    "sagemaker": "SageMaker",
     "commitments": "Commitments",
 }
 

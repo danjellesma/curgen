@@ -340,6 +340,30 @@ ACTION_FIELDS: dict[str, frozenset[str]] = {
     "delete_redshift_clusters": frozenset(["count", "selector"]),
     "pause_redshift_clusters": frozenset(["count", "selector"]),
     "resume_redshift_clusters": frozenset(["count", "selector"]),
+    "create_sagemaker_endpoints": frozenset(
+        ["count", "endpoint_name", "instance_count", "instance_type", "tags"]
+    ),
+    "delete_sagemaker_endpoints": frozenset(["count", "selector"]),
+    "update_sagemaker_endpoints": frozenset(
+        ["count", "instance_count", "instance_type", "selector"]
+    ),
+    "create_sagemaker_notebooks": frozenset(["count", "instance_type", "notebook_name", "tags"]),
+    "delete_sagemaker_notebooks": frozenset(["count", "selector"]),
+    "stop_sagemaker_notebooks": frozenset(["count", "selector"]),
+    "start_sagemaker_notebooks": frozenset(["count", "selector"]),
+    "update_sagemaker_notebooks": frozenset(["count", "instance_type", "selector"]),
+    "create_sagemaker_jobs": frozenset(
+        [
+            "count",
+            "duration_hours",
+            "instance_count",
+            "instance_type",
+            "job_name",
+            "job_type",
+            "tags",
+        ]
+    ),
+    "stop_sagemaker_jobs": frozenset(["count", "selector"]),
     "purchase_reserved_instance": frozenset(
         [
             "count",
@@ -415,6 +439,8 @@ NO_DEFAULT_UPDATE_ACTIONS: frozenset[str] = frozenset(
         "update_opensearch_domains",
         "update_rds_extended_support",
         "update_s3_bucket_access",
+        "update_sagemaker_endpoints",
+        "update_sagemaker_notebooks",
         "update_secrets",
         "update_sns_topics",
         "update_sqs_queues",
@@ -477,6 +503,8 @@ BASELINE_SERVICE_FIELDS: dict[str, frozenset[str]] = {
             "storage_gb",
         ]
     ),
+    "sagemaker_endpoint": frozenset(["instance_count", "instance_type"]),
+    "sagemaker_notebook": frozenset(["instance_type", "state"]),
 }
 
 #: Fields each waste type reads, other than the common fields above.
@@ -485,6 +513,8 @@ WASTE_TYPE_FIELDS: dict[str, frozenset[str]] = {
     "unattached_ebs": frozenset(["size_gb", "volume_type"]),
     "unused_alb": frozenset(["lb_type"]),
     "idle_rds": frozenset(["db_instance_class", "engine"]),
+    "idle_sagemaker_endpoint": frozenset(["instance_type"]),
+    "forgotten_sagemaker_notebook": frozenset(["instance_type"]),
 }
 
 
