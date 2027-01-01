@@ -361,15 +361,67 @@ PLANNED_VPC: dict[str, Any] = {
     "transit_gateway": {"attachment_hourly_price": 0.05, "data_processing_per_gb": 0.02},
 }
 
+PLANNED_S3: dict[str, Any] = {
+    "retrieval": {
+        "STANDARD_IA": {"per_gb": 0.01},
+        "ONEZONE_IA": {"per_gb": 0.01},
+        "GLACIER_IR": {"per_gb": 0.03},
+        "GLACIER": {"standard_per_gb": 0.01},
+    },
+    "early_delete": {
+        "STANDARD_IA": 0.0125,
+        "ONEZONE_IA": 0.01,
+        "GLACIER_IR": 0.004,
+        "GLACIER": 0.0036,
+    },
+    "intelligent_tiering": {
+        "infrequent_access_per_gb_month": 0.0125,
+        "archive_instant_access_per_gb_month": 0.004,
+        "archive_access_per_gb_month": 0.0036,
+        "deep_archive_access_per_gb_month": 0.00099,
+        "monitoring_per_1000_objects": 0.0025,
+    },
+    "lifecycle_transition": {
+        "STANDARD_IA": 0.01,
+        "ONEZONE_IA": 0.01,
+        "INTELLIGENT_TIERING": 0.01,
+        "GLACIER_IR": 0.02,
+        "GLACIER": 0.03,
+        "DEEP_ARCHIVE": 0.05,
+    },
+}
+PLANNED_ATHENA: dict[str, Any] = {"data_scanned_per_tb": 5.0, "capacity_per_dpu_hour": 0.3}
+PLANNED_GLUE: dict[str, Any] = {
+    "etl_per_dpu_hour": 0.44,
+    "etl_flex_per_dpu_hour": 0.29,
+    "crawler_per_dpu_hour": 0.44,
+    "catalog": {"storage_per_100000_objects_month": 1.0, "requests_per_million": 1.0},
+}
+PLANNED_SAGEMAKER: dict[str, Any] = {
+    "ml.m5.xlarge": {"hourly_price": 0.23},
+    "ml.t3.medium": {"inference_hourly_price": 0.04992, "notebook_hourly_price": 0.05},
+}
+#: ``(service, offer code, block)`` for each service the exporter has yet to deliver.
+PLANNED_SERVICES: tuple[tuple[str, str, dict[str, Any]], ...] = (
+    ("athena", "AmazonAthena", PLANNED_ATHENA),
+    ("glue", "AWSGlue", PLANNED_GLUE),
+    ("sagemaker", "AmazonSageMaker", PLANNED_SAGEMAKER),
+    ("vpc", "AmazonVPC", PLANNED_VPC),
+)
+
 
 def _planned_artifact() -> dict[str, Any]:
-    """The small artifact plus a first delivery of the planned Aurora and VPC keys."""
+    """The small artifact plus a first delivery of every planned key."""
     data = _small_artifact()
-    data["services"]["vpc"] = {r: copy.deepcopy(PLANNED_VPC) for r in SMALL_REGIONS}
+    for service, offer, block in PLANNED_SERVICES:
+        data["services"][service] = {r: copy.deepcopy(block) for r in SMALL_REGIONS}
+        data["provenance"]["exported_services"].append(service)
+        data["provenance"]["offers"][offer] = "2026-12-14"
     for region in data["services"]["rds"].values():
         region["aurora"] = copy.deepcopy(PLANNED_AURORA)
-    data["provenance"]["exported_services"].append("vpc")
-    data["provenance"]["offers"]["AmazonVPC"] = "2026-12-14"
+    for region in data["services"]["s3"].values():
+        region.update(copy.deepcopy(PLANNED_S3))
+        region["storage"]["STANDARD"]["per_gb_month_above"] = {"51200": 0.022, "512000": 0.021}
     return data
 
 
@@ -382,6 +434,8 @@ def test_import_accepts_a_first_delivery_of_the_planned_keys(tmp_path: Path) -> 
     [
         (("rds", "aurora"), "io_requests_per_million", "rds.us-east-1.aurora"),
         (("vpc", "transit_gateway"), "attachment_hourly_price", "vpc.us-east-1.transit_gateway"),
+        (("s3", "retrieval"), "GLACIER_IR", "s3.us-east-1.retrieval"),
+        (("glue", "catalog"), "requests_per_million", "glue.us-east-1.catalog"),
     ],
 )
 def test_import_rejects_an_incomplete_delivery_of_the_planned_keys(
