@@ -525,7 +525,7 @@ class TestModelTable:
     def test_curated_examples_and_missing_versions(self) -> None:
         assert model_identity("Claude Opus 5.5") == ModelIdentity("Claude Opus", "5.5")
         assert model_identity("Nova 2.0 Lite") == ModelIdentity("Nova Lite", "2.0")
-        assert model_identity("Claude 3 Haiku") == ModelIdentity("Claude Haiku", "3")
+        assert model_identity("Claude Haiku 5.5") == ModelIdentity("Claude Haiku", "5.5")
         assert model_identity("Llama 3.3 70B") == ModelIdentity("Llama", "3.3")
         for model in ("Nova Micro", "Command R", "Command R+", "gpt-oss-120b", "gpt-oss-20b"):
             identity = model_identity(model)
