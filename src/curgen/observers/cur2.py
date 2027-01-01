@@ -225,6 +225,7 @@ from curgen.support import (
 from curgen.tagging import normalized_key_name
 from curgen.usage_tiers import apply_usage_tiers
 from curgen.usage_types import (
+    AURORA_IO_OPTIMIZED_INSTANCE,
     RESERVATION_USAGE,
     S3_STORAGE_USAGE,
     UNUSED_RESERVATION_USAGE,
@@ -2306,7 +2307,8 @@ def _with_usage_normalization(hourly: pl.DataFrame) -> pl.DataFrame:
     AWS publishes ``line_item_normalization_factor`` and
     ``line_item_normalized_usage_amount`` on EC2 instance-hour and RDS
     instance-hour usage rows. The factor comes from the row's ``instance_type``
-    column; RDS Multi-AZ rows double it. Only ``line_item_type == "Usage"``
+    column; RDS Multi-AZ rows double it and Aurora I/O-Optimized rows use 30% more, as
+    AWS's table of normalized units does. Only ``line_item_type == "Usage"``
     rows are rewritten -- ``DiscountedUsage`` normalization allocated by the
     commitment engine is preserved -- and Spot, non-instance and unknown-size
     rows stay null.
@@ -2361,7 +2363,12 @@ def _with_usage_normalization(hourly: pl.DataFrame) -> pl.DataFrame:
         & ~spot_usage
     )
     rds_instance_hour = (product_code == "AmazonRDS") & (pricing_unit == "Hrs") & ~spot_usage
-    rds_factor = factor_expr * pl.when(multi_az).then(pl.lit(2.0)).otherwise(pl.lit(1.0))
+    aurora_io_optimized = usage_type.str.contains(AURORA_IO_OPTIMIZED_INSTANCE, literal=True)
+    rds_factor = (
+        factor_expr
+        * pl.when(multi_az).then(pl.lit(2.0)).otherwise(pl.lit(1.0))
+        * pl.when(aurora_io_optimized).then(pl.lit(1.3)).otherwise(pl.lit(1.0))
+    )
     computed_factor = (
         pl.when(ec2_box_usage)
         .then(factor_expr)

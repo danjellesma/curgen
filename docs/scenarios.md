@@ -1477,6 +1477,51 @@ standard cluster hour. Ground truth summarises it in
 `teaching/extended_support.yaml` is the worked example. ElastiCache and OpenSearch Extended Support
 are not modelled.
 
+## Aurora clusters
+
+`create_aurora_clusters` creates an Aurora MySQL or Aurora PostgreSQL cluster with a writer and
+`reader_count` readers. Use it instead of `create_rds_instances`, which rejects Aurora engines.
+
+```yaml
+scripted_events:
+  - hour: 0
+    action: create_aurora_clusters
+    db_cluster_identifier: orders
+    engine: aurora-mysql
+    db_instance_class: db.r6g.large
+    reader_count: 1
+    storage_gb: 500
+    monthly_io_requests: 2000000000
+  - hour: 336
+    action: update_aurora_clusters
+    selector: "db_cluster_identifier=orders"
+    storage_type: aurora-iopt1
+```
+
+Storage, I/O and backup bill on the cluster's ARN. Each instance bills its own hours on its own
+ARN. Instances are named `<cluster>-instance-<n>`, and the event's `tags` go on the cluster and
+all of them.
+
+- **Storage configuration.** `storage_type` takes the RDS API's values: `aurora` for Aurora
+  Standard (the default) and `aurora-iopt1` for I/O-Optimized, which has higher instance and
+  storage rates and no I/O charge. Changing it re-prices the cluster and every instance at the
+  same hour. AWS allows one switch to I/O-Optimized
+  [every 30 days](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.Overview.StorageReliability.html),
+  so a second one is refused; switching back is always allowed.
+- **Serverless v2.** Set `average_acu` to the capacity an instance uses on average. It makes the
+  instance class `db.serverless`. `update_aurora_instances` changes it later. One cluster can mix
+  Serverless v2 and provisioned instances.
+- **Readers.** `add_aurora_readers` and `remove_aurora_readers` select clusters, and `reader_count`
+  says how many readers each one gains or loses (default 1). New readers copy the writer's class
+  unless the event names one, and take the event's tags. The newest readers are removed first.
+- **Stopping.** A [stopped cluster](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-cluster-stop-start.html)
+  bills only storage and backup, refuses changes and deletion, and starts again by itself after
+  seven days.
+- **Deleting** a cluster deletes its instances too.
+
+`teaching/aurora_clusters.yaml` is the worked example. Reserved Instances cannot cover Aurora;
+see [Limitations](limitations.md#cost-model).
+
 ## `support`
 
 An AWS Support plan fee. AWS bills support as a monthly plan charge rather than as usage, so a
@@ -1800,6 +1845,7 @@ not examples.
 | `teaching/short_lived_resources.yaml` | Resources that live and die within hours |
 | `teaching/simple_lifecycle.yaml` | The simplest possible launch/terminate case |
 | `teaching/ec2_ebs_lifecycle.yaml` | EC2 and EBS together, with mid-life volume resizing |
+| `teaching/aurora_clusters.yaml` | Aurora readers, Serverless v2, and a switch to I/O-Optimized |
 | `teaching/full_lifecycle_test.yaml` | Stop → change instance type → start |
 | `teaching/stochastic_ec2.yaml`, `stochastic_simple.yaml` | Seeded churn |
 | `teaching/multi_account_simple.yaml` | Several accounts in one bill |

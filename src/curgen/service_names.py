@@ -35,6 +35,8 @@ SERVICE_PRODUCT_CODES: dict[str, str] = {
 #: Resource types whose name is not already the short service name.
 _RESOURCE_TYPE_SERVICES: dict[str, str] = {
     "capacity_reservation": "ec2",
+    "aurora_cluster": "rds",
+    "aurora_instance": "rds",
     "natgateway": "nat_gateway",
     "cloudwatchlogs": "cloudwatch_logs",
     "apigateway": "api_gateway",
@@ -75,7 +77,10 @@ def product_code_for_resource_type(resource_type: str) -> str:
 def pricing_service_for_resource_type(resource_type: str) -> str:
     """Return the service whose discounts and commitments apply to a resource type.
 
-    That is the resource type itself, except for an EC2 capacity reservation: its unused
-    capacity is EC2 usage to a Reserved Instance, a Savings Plan or a service discount.
+    That is the resource type itself, except for an EC2 capacity reservation, whose unused
+    capacity is EC2 usage to a Reserved Instance, a Savings Plan or a service discount, and
+    for Aurora clusters and instances, which are RDS usage.
     """
-    return "ec2" if resource_type == "capacity_reservation" else resource_type
+    if resource_type in ("capacity_reservation", "aurora_cluster", "aurora_instance"):
+        return service_for_resource_type(resource_type)
+    return resource_type

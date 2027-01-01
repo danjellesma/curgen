@@ -23,7 +23,7 @@ import polars as pl
 from curgen import s3_storage
 from curgen.billing_interval import BillingInterval, rds_instance_hours_billable
 from curgen.focus_metadata import focus_service_info
-from curgen.models import RDSState
+from curgen.models import AURORA_IO_OPTIMIZED, AuroraClusterState, RDSState
 from curgen.pricing import LineItem, PricingLoader, sum_line_items
 from curgen.usage_tiers import apply_tier_mixes
 from curgen.usage_types import (
@@ -258,6 +258,28 @@ class _IntervalCURMetadata:
     billing_mode: str
     unit_rate_for_varying: float | None = None
     target_attribute: str = "usage"
+
+
+def _aurora_line_items(interval: BillingInterval, loader: PricingLoader) -> list[LineItem]:
+    """Price an Aurora cluster or instance from its billing key."""
+    key = interval.key
+    if interval.resource_type == "aurora_instance":
+        return loader.price_aurora_instance(
+            engine=key[4],
+            db_instance_class=key[5],
+            io_optimized=key[6] == AURORA_IO_OPTIMIZED,
+            average_acu=key[7],
+            region=interval.region,
+        )
+    return loader.price_aurora_cluster(
+        engine=key[4],
+        io_optimized=key[5] == AURORA_IO_OPTIMIZED,
+        storage_gb=key[6],
+        monthly_io_requests=key[7],
+        backup_storage_gb=key[8],
+        region=interval.region,
+        serving=key[1] is AuroraClusterState.AVAILABLE,
+    )
 
 
 def _no_price(*_args: Any, **_kwargs: Any) -> float:
@@ -1077,6 +1099,23 @@ def get_interval_cur_metadata(
             billing_mode="",
         )
 
+    if svc in ("aurora_cluster", "aurora_instance"):
+        items = _aurora_line_items(interval, pricing_loader)
+        rate = float(sum((item.cost for item in items), Decimal("0")))
+        is_cluster = svc == "aurora_cluster"
+        return _IntervalCURMetadata(
+            product_code="AmazonRDS",
+            usage_type=items[0].usage_type if items else "",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="" if is_cluster else key[5],
+            region=interval.region,
+            lb_type="",
+            volume_type=key[5] if is_cluster else "",
+            memory_size="",
+            billing_mode="",
+        )
+
     if svc == "data_transfer":
         gb_per_hour = float(key[3]) if len(key) > 3 else 0.0
         from_region = str(key[6]) if len(key) > 6 else interval.region
@@ -1365,6 +1404,9 @@ def _priced_interval_line_items(
             engine_version=engine_version,
         )
         return filter_rds_items_for_state(items, rds_state)
+
+    if svc in ("aurora_cluster", "aurora_instance"):
+        return _aurora_line_items(interval, pricing_loader)
 
     if svc == "sqs":
         fifo_queue = bool(key[4]) if len(key) > 4 else False
@@ -1729,7 +1771,11 @@ def expand_intervals_to_hours(
         )
         meta = get_interval_cur_metadata(interval, loader)
 
-        if interval.resource_type.lower().replace("-", "_") == "rds":
+        if interval.resource_type.lower().replace("-", "_") in (
+            "rds",
+            "aurora_cluster",
+            "aurora_instance",
+        ):
             # RDS decomposes into instance hour, storage, IOPS, backup and
             # Extended Support line items, and a stopped instance drops the
             # instance-hour/Support rows while keeping storage and IOPS. Emit

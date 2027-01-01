@@ -263,6 +263,9 @@ SERVICE_LABELS = {
     "commitments": "Commitments",
 }
 
+#: Mixin modules whose actions are listed under another module's service.
+MODULE_SERVICES = {"aurora": "rds"}
+
 
 ALL_SERVICES = "_core"
 
@@ -295,7 +298,8 @@ def _service_methods() -> dict[str, tuple[str, str]]:
                 continue
             for name, fn in inspect.getmembers(cls, predicate=inspect.isfunction):
                 if fn.__module__ == module.__name__:
-                    found.setdefault(name, (module_info.name, (fn.__doc__ or "").strip()))
+                    service = MODULE_SERVICES.get(module_info.name, module_info.name)
+                    found.setdefault(name, (service, (fn.__doc__ or "").strip()))
     return found
 
 

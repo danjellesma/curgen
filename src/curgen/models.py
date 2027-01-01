@@ -1221,6 +1221,143 @@ class RDSResource(Resource):
         return self
 
 
+# ========== Aurora Models ==========
+
+#: The DB engines an Aurora cluster can run.
+AURORA_ENGINES: tuple[str, ...] = ("aurora-mysql", "aurora-postgresql")
+
+#: The DB instance class AWS gives an Aurora Serverless v2 instance.
+AURORA_SERVERLESS_CLASS = "db.serverless"
+
+#: The ``StorageType`` values of the RDS API: Aurora Standard and Aurora I/O-Optimized.
+AURORA_STANDARD = "aurora"
+AURORA_IO_OPTIMIZED = "aurora-iopt1"
+
+#: The most readers AWS allows in one Aurora cluster.
+AURORA_MAX_READERS = 15
+
+AuroraEngine = Literal["aurora-mysql", "aurora-postgresql"]
+AuroraStorageType = Literal["aurora", "aurora-iopt1"]
+
+
+class AuroraClusterState(StrEnum):
+    """Valid states for Aurora DB clusters.
+
+    Reference: Viewing DB cluster status
+    https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/accessing-monitoring.html
+    """
+
+    CREATING = "creating"
+    AVAILABLE = "available"
+    STOPPING = "stopping"
+    STOPPED = "stopped"
+    STARTING = "starting"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class AuroraInstanceState(StrEnum):
+    """Valid states for the DB instances of an Aurora cluster.
+
+    A separate class from :class:`AuroraClusterState` because billing keys are told
+    apart by the class of their sub-state.
+    """
+
+    CREATING = "creating"
+    AVAILABLE = "available"
+    STOPPING = "stopping"
+    STOPPED = "stopped"
+    STARTING = "starting"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class AuroraClusterResource(Resource):
+    """An Aurora DB cluster: the storage volume its DB instances share.
+
+    Storage, I/O and backup bill to the cluster; compute bills to its
+    :class:`AuroraInstanceResource` instances.
+
+    Attributes:
+        db_cluster_identifier: The cluster's name.
+        db_cluster_arn: The cluster's ARN.
+        engine: ``aurora-mysql`` or ``aurora-postgresql``.
+        storage_type: ``aurora`` (Standard) or ``aurora-iopt1`` (I/O-Optimized).
+        storage_gb: Size of the cluster volume in GB.
+        monthly_io_requests: Read and write I/O requests per month. Billed on
+            Standard only.
+        backup_storage_gb: Backup storage in GB beyond the free allocation.
+        io_optimized_since: When the cluster last switched to I/O-Optimized.
+        aurora_state: Current cluster state.
+    """
+
+    resource_type: str = Field(default="aurora_cluster", description="Always 'aurora_cluster'")
+    db_cluster_identifier: str = Field(..., description="Aurora cluster identifier")
+    db_cluster_arn: str = Field(..., description="ARN of the Aurora cluster")
+    engine: AuroraEngine = Field(..., description="Aurora database engine")
+    storage_type: AuroraStorageType = Field(
+        default="aurora", description="aurora (Standard) or aurora-iopt1 (I/O-Optimized)"
+    )
+    storage_gb: int = Field(default=10, ge=0, description="Cluster volume size in GB")
+    monthly_io_requests: int = Field(default=0, ge=0, description="I/O requests per month")
+    backup_storage_gb: int = Field(
+        default=0, ge=0, description="Backup storage in GB beyond the free allocation"
+    )
+    io_optimized_since: datetime | None = Field(
+        default=None, description="When the cluster last switched to I/O-Optimized"
+    )
+    aurora_state: AuroraClusterState = Field(
+        default=AuroraClusterState.CREATING, description="Aurora cluster state"
+    )
+
+
+class AuroraInstanceResource(Resource):
+    """A DB instance in an Aurora cluster: its writer or one of its readers.
+
+    Attributes:
+        cluster_id: The cluster's ID in the world state.
+        db_cluster_identifier: The cluster's name.
+        db_instance_identifier: The instance's name.
+        db_instance_arn: The instance's ARN.
+        db_instance_class: A DB instance class, or ``db.serverless``.
+        engine: The cluster's engine.
+        instance_role: ``writer`` or ``reader``.
+        storage_type: The cluster's storage configuration, which sets the
+            instance's rate.
+        average_acu: Aurora capacity units used on average. Set for
+            ``db.serverless`` and no other class.
+        aurora_state: Current instance state.
+    """
+
+    resource_type: str = Field(default="aurora_instance", description="Always 'aurora_instance'")
+    cluster_id: str = Field(..., description="World-state ID of the Aurora cluster")
+    db_cluster_identifier: str = Field(..., description="Aurora cluster identifier")
+    db_instance_identifier: str = Field(..., description="DB instance identifier")
+    db_instance_arn: str = Field(..., description="ARN of the DB instance")
+    db_instance_class: str = Field(..., description="DB instance class, or db.serverless")
+    engine: AuroraEngine = Field(..., description="Aurora database engine")
+    instance_role: Literal["writer", "reader"] = Field(..., description="writer or reader")
+    storage_type: AuroraStorageType = Field(
+        default="aurora", description="Storage configuration of the cluster"
+    )
+    average_acu: float | None = Field(
+        default=None, ge=0, le=256, description="Average Aurora capacity units (Serverless v2)"
+    )
+    aurora_state: AuroraInstanceState = Field(
+        default=AuroraInstanceState.CREATING, description="DB instance state"
+    )
+
+    @model_validator(mode="after")
+    def validate_serverless_capacity(self) -> Self:
+        """Require a capacity for Serverless v2 and reject one anywhere else."""
+        if (self.db_instance_class == AURORA_SERVERLESS_CLASS) != (self.average_acu is not None):
+            raise ValueError(
+                f"average_acu must be set for {AURORA_SERVERLESS_CLASS} and for no other DB "
+                f"instance class, got {self.db_instance_class!r} with {self.average_acu!r}"
+            )
+        return self
+
+
 # ========== S3 Models ==========
 
 

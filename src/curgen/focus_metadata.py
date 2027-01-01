@@ -209,6 +209,7 @@ ZONAL_RESOURCE_TYPES: frozenset[str] = frozenset(
         "capacity_reservation",
         "ebs",
         "rds",
+        "aurora_instance",
         "elasticache",
         "opensearch",
         "redshift",
@@ -253,6 +254,7 @@ def focus_availability_zone(
 #: AWS CUR usage-type unit spelling -> FOCUS v1.4 Unit Format. Every
 #: ``unit=`` spelling in ``src/curgen/pricing.py`` must appear here.
 FOCUS_UNIT_MAP: dict[str, str] = {
+    "ACU-Hr": "ACU-Hours",
     "API Requests": "Requests",
     "DPU-Hour": "DPU-Hours",
     "GB": "GB",
@@ -265,6 +267,7 @@ FOCUS_UNIT_MAP: dict[str, str] = {
     "Hours": "Hours",
     "hour": "Hours",
     "IOPS-Mo": "IOPS-Months",
+    "IOs": "IOs",
     "Keys": "Keys",
     "Lambda-GB-Second": "GB-Seconds",
     "LCU-Hrs": "LCU-Hours",

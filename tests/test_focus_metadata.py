@@ -147,6 +147,7 @@ class TestAvailabilityZone:
                     "capacity_reservation",
                     "ebs",
                     "rds",
+                    "aurora_instance",
                     "elasticache",
                     "opensearch",
                     "redshift",

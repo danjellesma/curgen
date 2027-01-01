@@ -73,6 +73,10 @@ VALID_SELECTOR_KEYS: frozenset[str] = frozenset(
         "storage_type",
         "multi_az",
         "rds_state",
+        # Aurora
+        "db_cluster_identifier",
+        "instance_role",
+        "aurora_state",
         # SQS
         "queue_name",
         "fifo_queue",

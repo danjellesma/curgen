@@ -283,16 +283,16 @@ Engine -> DB instance class -> Single-AZ on-demand price. CURGen doubles it for 
 | `extended_support.mysql_yr3_per_vcpu_hour` | yes | USD per vCPU-hour, Year 3 | 0 < x < 10 |
 | `extended_support.postgres_yr1_yr2_per_vcpu_hour` | yes | USD per vCPU-hour, Year 1 and Year 2 | 0 < x < 10 |
 | `extended_support.postgres_yr3_per_vcpu_hour` | yes | USD per vCPU-hour, Year 3 | 0 < x < 10 |
-| `aurora.instances.<key>.hourly_price` | no (planned) | USD per instance-hour, Aurora Standard (InstanceUsage) | 0 < x < 1000 |
-| `aurora.instances.<key>.io_optimized_hourly_price` | no (planned) | USD per instance-hour, Aurora I/O-Optimized (InstanceUsageIOOptimized) | 0 < x < 1000 |
-| `aurora.instances.<key>.mysql_hourly_price` | no (planned) | USD per instance-hour, Aurora Standard, Aurora MySQL where it differs | 0 < x < 1000 |
-| `aurora.instances.<key>.mysql_io_optimized_hourly_price` | no (planned) | USD per instance-hour, Aurora I/O-Optimized, Aurora MySQL where it differs | 0 < x < 1000 |
-| `aurora.serverless_v2_per_acu_hour` | yes (planned) | USD per ACU-hour, Aurora Standard (Aurora:ServerlessV2Usage) | 0 < x < 10 |
-| `aurora.serverless_v2_io_optimized_per_acu_hour` | yes (planned) | USD per ACU-hour, Aurora I/O-Optimized (Aurora:ServerlessV2IOOptimizedUsage) | 0 < x < 10 |
-| `aurora.storage_per_gb_month` | yes (planned) | USD per GB-month, Aurora Standard (Aurora:StorageUsage) | 0 < x < 10 |
-| `aurora.io_optimized_storage_per_gb_month` | yes (planned) | USD per GB-month, Aurora I/O-Optimized (Aurora:IO-OptimizedStorageUsage) | 0 < x < 10 |
-| `aurora.io_requests_per_million` | yes (planned) | USD per million I/O requests, Aurora Standard only (Aurora:StorageIOUsage) | 0 < x < 10 |
-| `aurora.backup_per_gb_month` | yes (planned) | USD per GB-month of backup storage, either configuration (Aurora:BackupUsage) | 0 < x < 10 |
+| `aurora.instances.<key>.hourly_price` | no | USD per instance-hour, Aurora Standard (InstanceUsage) | 0 < x < 1000 |
+| `aurora.instances.<key>.io_optimized_hourly_price` | no | USD per instance-hour, Aurora I/O-Optimized (InstanceUsageIOOptimized) | 0 < x < 1000 |
+| `aurora.instances.<key>.mysql_hourly_price` | no | USD per instance-hour, Aurora Standard, Aurora MySQL where it differs | 0 < x < 1000 |
+| `aurora.instances.<key>.mysql_io_optimized_hourly_price` | no | USD per instance-hour, Aurora I/O-Optimized, Aurora MySQL where it differs | 0 < x < 1000 |
+| `aurora.serverless_v2_per_acu_hour` | yes | USD per ACU-hour, Aurora Standard (Aurora:ServerlessV2Usage) | 0 < x < 10 |
+| `aurora.serverless_v2_io_optimized_per_acu_hour` | yes | USD per ACU-hour, Aurora I/O-Optimized (Aurora:ServerlessV2IOOptimizedUsage) | 0 < x < 10 |
+| `aurora.storage_per_gb_month` | yes | USD per GB-month, Aurora Standard (Aurora:StorageUsage) | 0 < x < 10 |
+| `aurora.io_optimized_storage_per_gb_month` | yes | USD per GB-month, Aurora I/O-Optimized (Aurora:IO-OptimizedStorageUsage) | 0 < x < 10 |
+| `aurora.io_requests_per_million` | yes | USD per million I/O requests, Aurora Standard only (Aurora:StorageIOUsage) | 0 < x < 10 |
+| `aurora.backup_per_gb_month` | yes | USD per GB-month of backup storage, either configuration (Aurora:BackupUsage) | 0 < x < 10 |
 
 ## `redshift`
 

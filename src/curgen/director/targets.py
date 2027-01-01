@@ -18,6 +18,8 @@ from curgen.models import (
     APIGatewayResource,
     AthenaCapacityReservationResource,
     AthenaWorkgroupResource,
+    AuroraClusterResource,
+    AuroraInstanceResource,
     BedrockResource,
     CapacityReservationResource,
     CloudFrontDistributionResource,
@@ -86,6 +88,14 @@ ACTION_TARGET_TYPES: dict[str, type[Resource] | None] = {
     "stop_rds_instances": RDSResource,
     "start_rds_instances": RDSResource,
     "update_rds_extended_support": RDSResource,
+    # Aurora
+    "delete_aurora_clusters": AuroraClusterResource,
+    "stop_aurora_clusters": AuroraClusterResource,
+    "start_aurora_clusters": AuroraClusterResource,
+    "update_aurora_clusters": AuroraClusterResource,
+    "add_aurora_readers": AuroraClusterResource,
+    "remove_aurora_readers": AuroraClusterResource,
+    "update_aurora_instances": AuroraInstanceResource,
     # EKS
     "delete_eks_clusters": EKSClusterResource,
     "update_eks_cluster_extended_support": EKSClusterResource,
