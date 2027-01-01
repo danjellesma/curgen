@@ -142,6 +142,7 @@ from curgen.discounts import (
     DiscountPolicy,
     resolve_discount,
 )
+from curgen.edge_geography import focus_region
 from curgen.exact_sum import exact_sum
 from curgen.expansion import (
     get_interval_focus_metadata,
@@ -880,7 +881,8 @@ def _interval_usage_items(
     this only ever reads a :class:`~curgen.pricing.LineItem`'s ``meter``,
     ``unit``, ``quantity``, ``rate``, ``pricing_block``, ``focus_properties``
     and vendor-neutral ``product_attributes``. The adapter supplies the operation
-    and usage type separately for AWS's FOCUS 1.2 table alone.
+    and usage type separately, for AWS's FOCUS 1.2 table and for the edge geography
+    of a CloudFront row.
 
     Args:
         interval: The closed billing interval to resolve.
@@ -901,6 +903,8 @@ def _interval_usage_items(
     for item in line_items:
         if _repeats_reserved_capacity(interval, item):
             continue
+        x_usage_type = aws_usage_type(item)
+        region = focus_region(meta.product_code, x_usage_type, interval.region)[0] or ""
         sku_meter = item.meter
         sku_id = _stable_sku_id(meta.service_name, sku_meter, item.product_attributes)
         unit = focus_unit(item.unit)
@@ -921,7 +925,7 @@ def _interval_usage_items(
             _IntervalUsage(
                 resource_id=interval.billed_resource_id,
                 account_id=interval.account_id,
-                region=interval.region,
+                region=region,
                 start_time=start_time,
                 end_time=end_time,
                 service_name=meta.service_name,
@@ -938,9 +942,7 @@ def _interval_usage_items(
                 pricing_unit=pricing_unit,
                 sku_meter=sku_meter,
                 sku_id=sku_id,
-                sku_price_id=_stable_sku_price_id(
-                    sku_id, interval.region, pricing_unit, sku_price_rate
-                ),
+                sku_price_id=_stable_sku_price_id(sku_id, region, pricing_unit, sku_price_rate),
                 sku_details=_sku_price_details(
                     sku_meter, item.product_attributes, item.focus_properties
                 ),
@@ -948,7 +950,7 @@ def _interval_usage_items(
                 pricing_rate=pricing_rate,
                 list_pricing_rate=list_pricing_rate,
                 x_operation=aws_operation(item),
-                x_usage_type=aws_usage_type(item),
+                x_usage_type=x_usage_type,
                 interval_idx=interval_idx,
                 availability_zone_pin=interval.availability_zone,
                 is_spot=(
@@ -1202,7 +1204,15 @@ def _render_line_items(
     resource_ids = anchored["resource_id"].to_list()
     resource_types = anchored["resource_type"].to_list()
     region_codes = anchored["region"].to_list()
-    region_names = [focus_region_name(region) if region else None for region in region_codes]
+    region_names = [
+        focus_region(product_code, x_usage_type, region)[1]
+        for product_code, x_usage_type, region in zip(
+            anchored["product_code"].to_list(),
+            anchored["x_usage_type"].to_list(),
+            region_codes,
+            strict=True,
+        )
+    ]
     resource_names = [
         None
         if not resource_id
@@ -2452,7 +2462,7 @@ def _usage_row_values(
     # The service identity is AWS's product-code mapping, so an EBS-only or
     # NAT-Gateway hour names the service its ``line_item_product_code`` does.
     service = focus_service_info(row.product_code)
-    region = row.region or None
+    region, region_name = focus_region(row.product_code, aws_usage_type(row), row.region)
     reservation = context.capacity_reservations.get(row.interval_idx)
     resource_type = _CAPACITY_RESERVATION_TYPE if row.resource_id == reservation else row.service
     unit = focus_unit(row.pricing_unit)
@@ -2498,7 +2508,6 @@ def _usage_row_values(
         tags=dict(tags or ()),
     )
     covered = row.line_item_type != "Usage"
-    region_name = focus_region_name(region) if region else ""
     values: dict[str, Any] = {
         **_focus_identity_columns(
             account_id=row.account_id,
@@ -2511,6 +2520,7 @@ def _usage_row_values(
             tags=tags,
             accounts=accounts,
         ),
+        "RegionName": region_name,
         **sku,
         SERVICE_CODE: row.product_code,
         OPERATION: aws_operation(row) or None,
@@ -2521,7 +2531,7 @@ def _usage_row_values(
         "ChargeDescription": charge_description(
             service_name=service.name,
             meter=sku["SkuMeter"] or "",
-            region_name=region_name,
+            region_name=region_name or "",
             resource_name=resource_name,
         ),
         "ChargeFrequency": _FREQUENCY_USAGE_BASED,

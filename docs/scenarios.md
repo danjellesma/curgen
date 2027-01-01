@@ -1797,7 +1797,7 @@ satisfies it:
 | `charge_type` | `line_item_line_item_type`, for example `Tax` or `SavingsPlanRecurringFee` |
 | `service_code` | `line_item_product_code`, for example `AmazonEC2` |
 | `usage_type` | `line_item_usage_type`, for example `BoxUsage:m5.large` |
-| `region` | `product_region_code`, for example `us-east-1` |
+| `region` | `product_region_code`, for example `us-east-1`. Rows without one, such as CloudFront's, match no region |
 | `billing_entity` | `AWS` or `AWS Marketplace` |
 
 `is` and `is_not` work on every dimension. `contains`, `starts_with` and `ends_with` are

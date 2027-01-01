@@ -21,6 +21,7 @@ from typing import Any
 from curgen import usage_types
 from curgen.ai_models import model_identity
 from curgen.data import PRICING_JSON
+from curgen.edge_geography import EDGE_GEOGRAPHIES
 from curgen.s3_storage import AccessTiers, S3Charge
 from curgen.usage_types import (
     AURORA_CLUSTER_METERS,
@@ -170,6 +171,11 @@ def _cloudfront_edge_prefix(region: str) -> str:
     falls back to.
     """
     return _CLOUDFRONT_EDGE_PREFIX_BY_REGION.get(region, "US")
+
+
+def _cloudfront_geography_region(region: str) -> str:
+    """Return the region ID FOCUS gives the edge geography ``region`` is billed in."""
+    return EDGE_GEOGRAPHIES[_cloudfront_edge_prefix(region)].focus_region_id
 
 
 #: Ordered substring rules mapping CUR/AWS usage-type spelling to a
@@ -5246,7 +5252,10 @@ class PricingLoader:
             unit="Requests",
             quantity=hourly_requests,
             rate=per_request_rate,
-            product_attributes={"region": region, "service": "cloudfront"},
+            product_attributes={
+                "region": _cloudfront_geography_region(region),
+                "service": "cloudfront",
+            },
         )
 
     def _cloudfront_data_transfer_line_item(
@@ -5268,7 +5277,10 @@ class PricingLoader:
             unit="GB",
             quantity=Decimal(str(data_transfer_gb)) / Decimal("730"),
             rate=Decimal(str(first_tier_per_gb)),
-            product_attributes={"region": region, "service": "cloudfront"},
+            product_attributes={
+                "region": _cloudfront_geography_region(region),
+                "service": "cloudfront",
+            },
             tiers=tiers,
         )
 
