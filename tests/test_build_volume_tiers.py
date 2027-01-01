@@ -537,3 +537,10 @@ def test_main_rerun_reproduces_the_artifact_bytes(
     )
     assert (first / "aws_pricing.json").read_bytes() == (second / "aws_pricing.json").read_bytes()
     assert (first / "aws_pricing.json").read_bytes().endswith(b"\n")
+
+
+@pytest.mark.parametrize(
+    ("current", "expected"), [("2.6.0", "2.7.0"), ("2.7.0", "2.7.0"), ("2.10.0", "2.10.0")]
+)
+def test_a_newer_schema_version_is_kept(current: str, expected: str) -> None:
+    assert build_tiers.schema_version({"version": current}, "2.7.0") == expected
