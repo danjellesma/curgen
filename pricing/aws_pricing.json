@@ -705,7 +705,7 @@
       }
     }
   },
-  "last_updated": "2026-12-15",
+  "last_updated": "2026-12-31",
   "platform_premiums": {
     "ec2": {
       "Windows": {
@@ -1591,7 +1591,7 @@
       "ebs.*.gp3.baseline_throughput_mbps",
       "global.rds.instance_vcpus"
     ],
-    "curation_notes": "Regions: 36 standard AWS regions including us-gov-east-1 and us-gov-west-1; Local Zones, Wavelength Zones and Outposts excluded; EC2: operatingSystem Linux, tenancy Shared, preInstalledSw NA, capacitystatus Used, licenseModel No License required, termType OnDemand; every instance type sold in the region carries its hourly_price only; EC2 Windows: the Windows/Shared on-demand rate minus the Linux/Shared rate depends on the instance type and not the region, so platform_premiums.ec2.Windows.Shared holds each type's most common difference across the regions that sell both, rounded to 6 dp with ties broken by the lower value, in USD per hour added to that type's Linux/Shared hourly_price. A type in the table has a Windows rate (license included, no pre-installed software) everywhere its Linux rate is sold and an absent type has none. 229 of 14928 Windows region entries differ from their type's value, in the families c1, c3, c4, c7i-flex, cr1, d2, g2, i2, m1, m2, m3, m7i-flex, r3, t1, t2. Types whose most common difference is zero carry no entry, because every price here is positive: t1.micro. RHEL, SUSE and Dedicated tenancy are not exported; EBS: first IOPS tier for io1/io2; gp3 throughput converted from GiBps-month to MiBps-month by dividing by 1024 (6 dp); gp3 baseline 3000 IOPS and 125 MiB/s are product constants; ELB: AWSELB offer; Application, Network and Gateway Load Balancer hourly and LCU rates; classic Load Balancer, IdleLCU-Hr, ReservedLCU-Hr and Trust Store rows excluded; NAT Gateway: operation NatGateway only; Regional NAT Gateway rows excluded; S3: first tier of each ByteHrs storage class; INTELLIGENT_TIERING uses the Frequent Access tier; request rates from Requests-Tier1 (PUT) and Requests-Tier2 (GET) multiplied by 1000; data_transfer.out_per_gb from AWSDataTransfer DataTransfer-Out-Bytes first tier (0-10 TB). DEEP_ARCHIVE is omitted: the AmazonS3 offer has no TimedStorage-GDA-ByteHrs row, only TimedStorage-GDA-Staging; RDS: deploymentOption Single-AZ exact; operation CreateDBInstance, RDS Custom operations excluded; mysql/postgres/mariadb licenseModel 'No license required'; oracle-ee licenseModel 'Bring your own license' with databaseEdition Enterprise; sqlserver-ee licenseModel 'License included' with databaseEdition Enterprise; storage, IOPS and backup rates are region-level. SQL Server classes whose price excludes the license fee are omitted: sqlserver-ee 75 classes / 1293 region-class pairs; DynamoDB: provisioned, on_demand and storage are the Standard table class, and standard_ia is Standard-IA; on-demand request rates multiplied by 1e6; storage gb_per_hour = GB-month price / 730 (6 dp); ElastiCache: Redis rows only for redis (Valkey rows excluded); Memcached rows for memcached; Lambda: x86 duration first tier (Lambda-GB-Second) and Request; base_hourly_rates are derived as memory_mb / 1024 x duration_price_per_gb_second x 3600, rounded to 4 dp; EKS: standard-support control plane (AmazonEKS-Hours:perCluster) and the extended-support surcharge (AmazonEKS-Hours:extendedSupport) in the top-level global block; provisioned tiers, Auto Mode management fees and Hybrid Nodes are not exported; nodegroup is not exported because node groups are priced from ec2; ECS: Fargate Linux x86_64 vCPU and memory rates. The AmazonECS offer has no Fargate Spot rows, so fargate_spot is omitted rather than scraped; OpenSearch: on-demand *.search node types (ESInstance) and gp3/gp2 storage; API Gateway: first paid tier of REST and HTTP request rates and WebSocket message rate, multiplied by 1e6; WebSocket connection minutes multiplied by 1e6; CloudFront: requests_per_10000 = Requests-Tier2-HTTPS x 10000; data transfer out from the seven DataTransfer-Out-Bytes bands, the first six mapped to the six schema tiers and the over-5-PB band not represented. CloudFront is priced by edge geography, and this is the proposed region-to-geography table (pending approval on first delivery): United States = us-east-1, us-east-2, us-west-1, us-west-2, us-gov-east-1, us-gov-west-1, mx-central-1; Canada = ca-central-1, ca-west-1; Europe = eu-central-1, eu-central-2, eu-north-1, eu-south-1, eu-south-2, eu-west-1, eu-west-2, eu-west-3; Middle East = il-central-1, me-central-1, me-south-1; South Africa = af-south-1; South America = sa-east-1; Japan = ap-northeast-1, ap-northeast-3; India = ap-south-1, ap-south-2; Australia = ap-southeast-2, ap-southeast-4, ap-southeast-6; Asia Pacific = ap-east-1, ap-east-2, ap-northeast-2, ap-southeast-1, ap-southeast-3, ap-southeast-5, ap-southeast-7. The offer has no Mexico bucket, so mx-central-1 uses United States; New Zealand (ap-southeast-6) uses Australia; Israel (il-central-1) uses Middle East.; Redshift: provisioned on-demand Node:<type> hourly rates (dc2, ra3, rg); Serverless, Concurrency Scaling, Managed Storage, Storage Snapshot and Reserved terms excluded; SQS: standard and FIFO first paid tier, multiplied by 1e6; fair-queue meters excluded; SNS: publish Requests-Tier1 first paid tier (after the 1,000,000-request monthly free band) and FIFO F-Request-Tier1, both multiplied by 1e6. FIFO payload-GB (F-Ingress-Tier1) and delivery attempts are separate charges and are not exported; CloudWatch Logs: DataProcessing-Bytes Standard log class first tier for ingestion; TimedStorage-ByteHrs for archived log storage; the offer's other CloudWatch features are not part of this service; KMS: KMS-Keys for key_per_month; KMS-Requests for symmetric requests; KMS-Requests-Asymmetric for asymmetric requests (excluding RSA 2048 and GenerateDataKeyPair), multiplied by 10000. The RSA 2048 and GenerateDataKeyPair meters are separate and are not exported; Secrets Manager: AWSSecretsManager-Secrets for secret_per_month; the API request rate multiplied by 10000; Bedrock: AmazonBedrock, AmazonBedrockFoundationModels and AmazonBedrockService offers, on-demand token rates in USD per million tokens (1K-token rates multiplied by 1000, 6 dp); tier and metric come from usageType; flex, priority, latency-optimized, long-context, 1-hour and 30-minute cache write, speech, audio, image, video, customization, embedding, rerank and prompt-optimization rates are excluded, and provisioned throughput, custom model import, agents, flows, guardrails, knowledge bases, data automation and model evaluation are out of scope. A region block lists only the models the offers sell there, so a model absent from a region is availability, not a gap, and nothing for this service is in omitted. This is a curated representative set (request CG-29), not every model: it carries 23 models across 36 regions and leaves out 115 further model names the offers price. A listed model that the offers stop selling fails the export rather than shrinking the set, as does a region where no listed model is sold. Model aliases: the (Amazon Bedrock Edition) suffix is removed; Cohere Command R to Command R; Cohere Command R+ to Command R+; Cohere Generate Model - Command to Command; Cohere Generate Model - Command-Light to Command Light; Meta Llama 2 Chat 13B to Llama 2 Chat 13B; Meta Llama 2 Chat 70B to Llama 2 Chat 70B; OpenAI GPT-6 Astra to GPT-6 Astra; usage types TitanTextG1-Express and TitanTextG1-Lite are exported as Titan Text G1 Express and Titan Text G1 Lite. Qwen3 Next 80B A3B and qwen3-next-80b-a3b stay separate keys because both are sold in ap-south-1 at different prices. Dropped SKUs: Claude, Claude (100K) and Claude Instant (100K) in AmazonBedrockFoundationModels, and custom-model token rows in AmazonBedrock. Inferred providers: Provider is blank on the AmazonBedrock rows for Nova and Titan (Amazon), Llama 3.1 to 3.3 (Meta), GPT-5.4 and GPT-5.6 (OpenAI) and Grok 4.3 and 4.6 (xAI), so it is inferred from the model and usageType; AmazonBedrockFoundationModels gives Provider Amazon for Llama 2 Chat 13B and 70B, which are exported under Meta. Duplicates: 1648 model, tier and metric keys appear on more than one offer row with agreeing prices, and each keeps the lexicographically smallest usageType. Half-priced tiers: 133 tiers with only an input or only an output rate are left out, as are 5 model and region pairs with no complete standard or global_standard tier. Zero rates: 61 in-scope offer rows priced at zero are not exported. Cache writes: the cache write key is the 5-minute rate; Amazon Ergo 1.0, Daybreak Blue: GPT-5.6 Sol, Daybreak Blue: GPT-6 Luna, Daybreak Blue: GPT-6 Sol, Daybreak Red: GPT-5.6 Cyber, Daybreak Red: GPT-6 Cyber, GPT-5.6 Luna, GPT-5.6 Sol, GPT-5.6 Terra, GPT-6 Astra, GPT-6 Luna, GPT-6 Sol, GPT-6.1 Sol, GPT-6.1 Terra, GPT-6.2 Astra, GPT-6.2 Sol, Kimi K3 publish only a 30-minute cache write, so they carry cache read without cache write; Free tiers are never subtracted: the first paid tier is exported. omitted, constants and derived name the exceptions. Omitted: ecs.*.fargate_spot.*, rds.*.sqlserver-ee.db.m7i.12xlarge.*, rds.*.sqlserver-ee.db.m7i.16xlarge.*, rds.*.sqlserver-ee.db.m7i.24xlarge.*, rds.*.sqlserver-ee.db.m7i.2xlarge.*, rds.*.sqlserver-ee.db.m7i.48xlarge.*, rds.*.sqlserver-ee.db.m7i.4xlarge.*, rds.*.sqlserver-ee.db.m7i.8xlarge.*, rds.*.sqlserver-ee.db.m7i.xlarge.*, rds.*.sqlserver-ee.db.m8a.12xlarge.*, rds.*.sqlserver-ee.db.m8a.16xlarge.*, rds.*.sqlserver-ee.db.m8a.2xlarge.*, rds.*.sqlserver-ee.db.m8a.4xlarge.*, rds.*.sqlserver-ee.db.m8a.8xlarge.*, rds.*.sqlserver-ee.db.m8a.xlarge.*, rds.*.sqlserver-ee.db.m8i.12xlarge.*, rds.*.sqlserver-ee.db.m8i.16xlarge.*, rds.*.sqlserver-ee.db.m8i.24xlarge.*, rds.*.sqlserver-ee.db.m8i.2xlarge.*, rds.*.sqlserver-ee.db.m8i.32xlarge.*, rds.*.sqlserver-ee.db.m8i.48xlarge.*, rds.*.sqlserver-ee.db.m8i.4xlarge.*, rds.*.sqlserver-ee.db.m8i.8xlarge.*, rds.*.sqlserver-ee.db.m8i.96xlarge.*, rds.*.sqlserver-ee.db.m8i.xlarge.*, rds.*.sqlserver-ee.db.m8id.12xlarge.*, rds.*.sqlserver-ee.db.m8id.16xlarge.*, rds.*.sqlserver-ee.db.m8id.24xlarge.*, rds.*.sqlserver-ee.db.m8id.2xlarge.*, rds.*.sqlserver-ee.db.m8id.32xlarge.*, rds.*.sqlserver-ee.db.m8id.48xlarge.*, rds.*.sqlserver-ee.db.m8id.4xlarge.*, rds.*.sqlserver-ee.db.m8id.8xlarge.*, rds.*.sqlserver-ee.db.m8id.96xlarge.*, rds.*.sqlserver-ee.db.m8id.xlarge.*, rds.*.sqlserver-ee.db.r7i.12xlarge.*, rds.*.sqlserver-ee.db.r7i.16xlarge.*, rds.*.sqlserver-ee.db.r7i.24xlarge.*, rds.*.sqlserver-ee.db.r7i.2xlarge.*, rds.*.sqlserver-ee.db.r7i.48xlarge.*, rds.*.sqlserver-ee.db.r7i.4xlarge.*, rds.*.sqlserver-ee.db.r7i.8xlarge.*, rds.*.sqlserver-ee.db.r7i.xlarge.*, rds.*.sqlserver-ee.db.r8a.12xlarge.*, rds.*.sqlserver-ee.db.r8a.16xlarge.*, rds.*.sqlserver-ee.db.r8a.2xlarge.*, rds.*.sqlserver-ee.db.r8a.4xlarge.*, rds.*.sqlserver-ee.db.r8a.8xlarge.*, rds.*.sqlserver-ee.db.r8a.xlarge.*, rds.*.sqlserver-ee.db.r8i.12xlarge.*, rds.*.sqlserver-ee.db.r8i.16xlarge.*, rds.*.sqlserver-ee.db.r8i.24xlarge.*, rds.*.sqlserver-ee.db.r8i.2xlarge.*, rds.*.sqlserver-ee.db.r8i.32xlarge.*, rds.*.sqlserver-ee.db.r8i.48xlarge.*, rds.*.sqlserver-ee.db.r8i.4xlarge.*, rds.*.sqlserver-ee.db.r8i.8xlarge.*, rds.*.sqlserver-ee.db.r8i.96xlarge.*, rds.*.sqlserver-ee.db.r8i.xlarge.*, rds.*.sqlserver-ee.db.r8id.12xlarge.*, rds.*.sqlserver-ee.db.r8id.16xlarge.*, rds.*.sqlserver-ee.db.r8id.24xlarge.*, rds.*.sqlserver-ee.db.r8id.2xlarge.*, rds.*.sqlserver-ee.db.r8id.32xlarge.*, rds.*.sqlserver-ee.db.r8id.48xlarge.*, rds.*.sqlserver-ee.db.r8id.4xlarge.*, rds.*.sqlserver-ee.db.r8id.8xlarge.*, rds.*.sqlserver-ee.db.r8id.96xlarge.*, rds.*.sqlserver-ee.db.r8id.xlarge.*, rds.*.sqlserver-ee.db.x2m.16xlarge.*, rds.*.sqlserver-ee.db.x2m.24xlarge.*, rds.*.sqlserver-ee.db.x2m.2xlarge.*, rds.*.sqlserver-ee.db.x2m.32xlarge.*, rds.*.sqlserver-ee.db.x2m.4xlarge.*, rds.*.sqlserver-ee.db.x2m.8xlarge.*, rds.*.sqlserver-ee.db.x2m.xlarge.*, s3.*.storage.DEEP_ARCHIVE.per_gb_month, sns.us-gov-east-1.publish.fifo_per_million, sns.us-gov-west-1.publish.fifo_per_million The EKS extended-support surcharge and the RDS vCPU count per instance class are identical in every region, so they live once in the top-level global block, while RDS's per-region extended-support rates stay under each region. Inter-region data transfer: AWSDataTransfer AWS-Out-Bytes rows with transferType InterRegion Outbound whose two ends are both of location type AWS Region, in USD per GB, one price with no volume tiers. data_transfer.inter_region_per_gb holds, per source region, the most common rate over its destinations (ties broken by the lower value) as default and every destination that differs in exceptions, so each published rate is reproduced exactly. Destinations with no outbound row are listed in unpriced and in omitted. Every InterRegion Inbound row is zero and is not exported. Volume tiers: API Gateway requests_per_million_above and messages_per_million_above hold every AmazonApiGateway tier after the first (ApiGatewayRequest, ApiGatewayHttpRequest and ApiGatewayMessage rows), keyed by the tier's starting monthly volume and multiplied by 1e6 to USD per million; S3 data_transfer.out_per_gb_above holds every later AWSDataTransfer DataTransfer-Out-Bytes tier (from location type AWS Region, destination External; Local Zone, Wavelength Zone, Global and non-artifact regions excluded), keyed by the tier's starting monthly GB. Each existing first tier is checked against its offer. CloudFront data_transfer_over_5120tb_per_gb is the AmazonCloudFront DataTransfer-Out-Bytes tier starting at 5242880 GB (over 5 PB/month) for the region's edge geography, and the six existing data transfer tiers are checked against the offer. DynamoDB standard_ia holds the Standard-IA table class from the AmazonDynamoDB IA- usage types: capacity units per hour, request rates multiplied by 1e6, and storage as the published GB-month price. AWS prices each in a single tier with no free allowance.",
+    "curation_notes": "Regions: 36 standard AWS regions including us-gov-east-1 and us-gov-west-1; Local Zones, Wavelength Zones and Outposts excluded; EC2: operatingSystem Linux, tenancy Shared, preInstalledSw NA, capacitystatus Used, licenseModel No License required, termType OnDemand; every instance type sold in the region carries its hourly_price only; EC2 Windows: the Windows/Shared on-demand rate minus the Linux/Shared rate depends on the instance type and not the region, so platform_premiums.ec2.Windows.Shared holds each type's most common difference across the regions that sell both, rounded to 6 dp with ties broken by the lower value, in USD per hour added to that type's Linux/Shared hourly_price. A type in the table has a Windows rate (license included, no pre-installed software) everywhere its Linux rate is sold and an absent type has none. 233 of 15086 Windows region entries differ from their type's value, in the families c1, c3, c4, c7i-flex, cr1, d2, g2, i2, m1, m2, m3, m7i-flex, r3, t1, t2. Types whose most common difference is zero carry no entry, because every price here is positive: t1.micro. RHEL, SUSE and Dedicated tenancy are not exported; EBS: first IOPS tier for io1/io2; gp3 throughput converted from GiBps-month to MiBps-month by dividing by 1024 (6 dp); gp3 baseline 3000 IOPS and 125 MiB/s are product constants; ELB: AWSELB offer; Application, Network and Gateway Load Balancer hourly and LCU rates; classic Load Balancer, IdleLCU-Hr, ReservedLCU-Hr and Trust Store rows excluded; NAT Gateway: operation NatGateway only; Regional NAT Gateway rows excluded; S3: first tier of each ByteHrs storage class; INTELLIGENT_TIERING uses the Frequent Access tier; request rates from Requests-Tier1 (PUT) and Requests-Tier2 (GET) multiplied by 1000; data_transfer.out_per_gb from AWSDataTransfer DataTransfer-Out-Bytes first tier (0-10 TB), and out_per_gb_above holds every later tier of that meter keyed by its starting monthly GB. DEEP_ARCHIVE is omitted: the AmazonS3 offer has no TimedStorage-GDA-ByteHrs row, only TimedStorage-GDA-Staging; RDS: deploymentOption Single-AZ exact; operation CreateDBInstance, RDS Custom operations excluded; mysql/postgres/mariadb licenseModel 'No license required'; oracle-ee licenseModel 'Bring your own license' with databaseEdition Enterprise; sqlserver-ee licenseModel 'License included' with databaseEdition Enterprise; storage, IOPS and backup rates are region-level. SQL Server classes whose price excludes the license fee are omitted: sqlserver-ee 75 classes / 1293 region-class pairs; DynamoDB: provisioned, on_demand and storage are the Standard table class, with storage gb_per_hour = GB-month price / 730 (6 dp); standard_ia is the Standard-IA table class from the IA- usage types, with storage as the published GB-month price; on-demand request rates of both are multiplied by 1e6; ElastiCache: Redis rows only for redis (Valkey rows excluded); Memcached rows for memcached; Lambda: x86 duration first tier (Lambda-GB-Second) and Request; base_hourly_rates are derived as memory_mb / 1024 x duration_price_per_gb_second x 3600, rounded to 4 dp; RDS Extended Support: ExtendedSupport:Yr1-Yr2 and ExtendedSupport:Yr3 per vCPU-hour for MySQL and PostgreSQL, per region; every engine version carries the same rate. Aurora is not exported. global.rds.instance_vcpus is the offer's vCPU attribute for each exported class, identical in every region; Inter-AZ data transfer: data_transfer.regional_per_gb is AWSDataTransfer DataTransfer-Regional-Bytes, charged in each direction and identical in every region; Inter-region data transfer: AWSDataTransfer AWS-Out-Bytes rows with transferType InterRegion Outbound whose two ends are both of location type AWS Region, one price per pair with no volume tiers. data_transfer.inter_region_per_gb holds, per source region, the most common rate over its destinations (ties broken by the lower value) as default and every destination that differs in exceptions, so each published rate is reproduced exactly. Destinations with no outbound row are listed in unpriced and in omitted. InterRegion Inbound rows are zero and are not exported; EKS: standard-support control plane (AmazonEKS-Hours:perCluster) and the extended-support surcharge (AmazonEKS-Hours:extendedSupport), which is identical in every region and stored once in the top-level global block; provisioned tiers, Auto Mode management fees and Hybrid Nodes are not exported; nodegroup is not exported because node groups are priced from ec2; ECS: Fargate Linux x86_64 vCPU and memory rates. The AmazonECS offer has no Fargate Spot rows, so fargate_spot is omitted rather than scraped; OpenSearch: on-demand *.search node types (ESInstance) and gp3/gp2 storage; API Gateway: ApiGatewayRequest, ApiGatewayHttpRequest and ApiGatewayMessage first tiers, with every later tier in requests_per_million_above and messages_per_million_above, keyed by its starting monthly volume; WebSocket connection minutes have one tier. All are multiplied by 1e6; CloudFront: requests_per_10000 = Requests-Tier2-HTTPS x 10000; data transfer out from the seven DataTransfer-Out-Bytes monthly tiers. CloudFront is priced by edge geography, and this is the proposed region-to-geography table (pending approval on first delivery): United States = us-east-1, us-east-2, us-west-1, us-west-2, us-gov-east-1, us-gov-west-1, mx-central-1; Canada = ca-central-1, ca-west-1; Europe = eu-central-1, eu-central-2, eu-north-1, eu-south-1, eu-south-2, eu-west-1, eu-west-2, eu-west-3; Middle East = il-central-1, me-central-1, me-south-1; South Africa = af-south-1; South America = sa-east-1; Japan = ap-northeast-1, ap-northeast-3; India = ap-south-1, ap-south-2; Australia = ap-southeast-2, ap-southeast-4, ap-southeast-6; Asia Pacific = ap-east-1, ap-east-2, ap-northeast-2, ap-southeast-1, ap-southeast-3, ap-southeast-5, ap-southeast-7. The offer has no Mexico bucket, so mx-central-1 uses United States; New Zealand (ap-southeast-6) uses Australia; Israel (il-central-1) uses Middle East.; Redshift: provisioned on-demand Node:<type> hourly rates (dc2, ra3, rg); Serverless, Concurrency Scaling, Managed Storage, Storage Snapshot and Reserved terms excluded; SQS: standard and FIFO first paid tier, multiplied by 1e6; fair-queue meters excluded; SNS: publish Requests-Tier1 first paid tier (after the 1,000,000-request monthly free band) and FIFO F-Request-Tier1, both multiplied by 1e6. FIFO payload-GB (F-Ingress-Tier1) and delivery attempts are separate charges and are not exported; CloudWatch Logs: DataProcessing-Bytes Standard log class first tier for ingestion; TimedStorage-ByteHrs for archived log storage; the offer's other CloudWatch features are not part of this service; KMS: KMS-Keys for key_per_month; KMS-Requests for symmetric requests; KMS-Requests-Asymmetric for asymmetric requests (excluding RSA 2048 and GenerateDataKeyPair), multiplied by 10000. The RSA 2048 and GenerateDataKeyPair meters are separate and are not exported; Secrets Manager: AWSSecretsManager-Secrets for secret_per_month; the API request rate multiplied by 10000; Bedrock: AmazonBedrock, AmazonBedrockFoundationModels and AmazonBedrockService offers, on-demand token rates in USD per million tokens (1K-token rates multiplied by 1000, 6 dp); tier and metric come from usageType; flex, priority, latency-optimized, long-context, 1-hour and 30-minute cache write, speech, audio, image, video, customization, embedding, rerank and prompt-optimization rates are excluded, and provisioned throughput, custom model import, agents, flows, guardrails, knowledge bases, data automation and model evaluation are out of scope. A region block lists only the models the offers sell there, so a model absent from a region is availability, not a gap, and nothing for this service is in omitted. This is a curated representative set (request CG-29), not every model: it carries 22 models across 36 regions and leaves out 115 further model names the offers price, not counting those of TwelveLabs. A listed model that the offers stop selling fails the export rather than shrinking the set, as does a region where no listed model is sold. Model aliases: the (Amazon Bedrock Edition) suffix is removed; Cohere Command R to Command R; Cohere Command R+ to Command R+; Cohere Generate Model - Command to Command; Cohere Generate Model - Command-Light to Command Light; Meta Llama 2 Chat 13B to Llama 2 Chat 13B; Meta Llama 2 Chat 70B to Llama 2 Chat 70B; OpenAI GPT-6 Astra to GPT-6 Astra; usage types TitanTextG1-Express and TitanTextG1-Lite are exported as Titan Text G1 Express and Titan Text G1 Lite. Qwen3 Next 80B A3B and qwen3-next-80b-a3b stay separate keys because both are sold in ap-south-1 at different prices. Dropped SKUs: Claude, Claude (100K) and Claude Instant (100K) in AmazonBedrockFoundationModels, and custom-model token rows in AmazonBedrock. Inferred providers: Provider is blank on the AmazonBedrock rows for Nova and Titan (Amazon), Llama 3.1 to 3.3 (Meta), GPT-5.4 and GPT-5.6 (OpenAI) and Grok 4.3 and 4.6 (xAI), so it is inferred from the model and usageType; AmazonBedrockFoundationModels gives Provider Amazon for Llama 2 Chat 13B and 70B, which are exported under Meta. Duplicates: 1622 model, tier and metric keys appear on more than one offer row with agreeing prices, and each keeps the lexicographically smallest usageType. Half-priced tiers: 62 tiers with only an input or only an output rate are left out, as are 5 model and region pairs with no complete standard or global_standard tier. Zero rates: 61 in-scope offer rows priced at zero are not exported. Cache writes: the cache write key is the 5-minute rate; Amazon Ergo 1.0, Daybreak Blue: GPT-5.6 Sol, Daybreak Blue: GPT-6 Luna, Daybreak Blue: GPT-6 Sol, Daybreak Red: GPT-5.6 Cyber, Daybreak Red: GPT-6 Cyber, Daybreak Red: GPT-6.2 Cyber, GLM 5.4, GPT-5.6 Luna, GPT-5.6 Sol, GPT-5.6 Terra, GPT-6 Astra, GPT-6 Luna, GPT-6 Sol, GPT-6.1 Sol, GPT-6.1 Terra, GPT-6.2 Astra, GPT-6.2 Sol, GPT-6.3 Astra, Kimi K3, [AWS GovCloud (US)] OpenAI GPT-5.6 Cyber, [AWS GovCloud (US)] OpenAI GPT-5.6 Luna, [AWS GovCloud (US)] OpenAI GPT-5.6 Terra publish only a 30-minute cache write, so they carry cache read without cache write; Free tiers are never subtracted: the first paid tier is exported, and the later tiers only where a key names them. omitted, constants and derived name the exceptions. Omitted: data_transfer.inter_region_per_gb.ap-southeast-3.ap-northeast-3, data_transfer.inter_region_per_gb.ap-southeast-3.sa-east-1, ecs.*.fargate_spot.*, rds.*.sqlserver-ee.db.m7i.12xlarge.*, rds.*.sqlserver-ee.db.m7i.16xlarge.*, rds.*.sqlserver-ee.db.m7i.24xlarge.*, rds.*.sqlserver-ee.db.m7i.2xlarge.*, rds.*.sqlserver-ee.db.m7i.48xlarge.*, rds.*.sqlserver-ee.db.m7i.4xlarge.*, rds.*.sqlserver-ee.db.m7i.8xlarge.*, rds.*.sqlserver-ee.db.m7i.xlarge.*, rds.*.sqlserver-ee.db.m8a.12xlarge.*, rds.*.sqlserver-ee.db.m8a.16xlarge.*, rds.*.sqlserver-ee.db.m8a.2xlarge.*, rds.*.sqlserver-ee.db.m8a.4xlarge.*, rds.*.sqlserver-ee.db.m8a.8xlarge.*, rds.*.sqlserver-ee.db.m8a.xlarge.*, rds.*.sqlserver-ee.db.m8i.12xlarge.*, rds.*.sqlserver-ee.db.m8i.16xlarge.*, rds.*.sqlserver-ee.db.m8i.24xlarge.*, rds.*.sqlserver-ee.db.m8i.2xlarge.*, rds.*.sqlserver-ee.db.m8i.32xlarge.*, rds.*.sqlserver-ee.db.m8i.48xlarge.*, rds.*.sqlserver-ee.db.m8i.4xlarge.*, rds.*.sqlserver-ee.db.m8i.8xlarge.*, rds.*.sqlserver-ee.db.m8i.96xlarge.*, rds.*.sqlserver-ee.db.m8i.xlarge.*, rds.*.sqlserver-ee.db.m8id.12xlarge.*, rds.*.sqlserver-ee.db.m8id.16xlarge.*, rds.*.sqlserver-ee.db.m8id.24xlarge.*, rds.*.sqlserver-ee.db.m8id.2xlarge.*, rds.*.sqlserver-ee.db.m8id.32xlarge.*, rds.*.sqlserver-ee.db.m8id.48xlarge.*, rds.*.sqlserver-ee.db.m8id.4xlarge.*, rds.*.sqlserver-ee.db.m8id.8xlarge.*, rds.*.sqlserver-ee.db.m8id.96xlarge.*, rds.*.sqlserver-ee.db.m8id.xlarge.*, rds.*.sqlserver-ee.db.r7i.12xlarge.*, rds.*.sqlserver-ee.db.r7i.16xlarge.*, rds.*.sqlserver-ee.db.r7i.24xlarge.*, rds.*.sqlserver-ee.db.r7i.2xlarge.*, rds.*.sqlserver-ee.db.r7i.48xlarge.*, rds.*.sqlserver-ee.db.r7i.4xlarge.*, rds.*.sqlserver-ee.db.r7i.8xlarge.*, rds.*.sqlserver-ee.db.r7i.xlarge.*, rds.*.sqlserver-ee.db.r8a.12xlarge.*, rds.*.sqlserver-ee.db.r8a.16xlarge.*, rds.*.sqlserver-ee.db.r8a.2xlarge.*, rds.*.sqlserver-ee.db.r8a.4xlarge.*, rds.*.sqlserver-ee.db.r8a.8xlarge.*, rds.*.sqlserver-ee.db.r8a.xlarge.*, rds.*.sqlserver-ee.db.r8i.12xlarge.*, rds.*.sqlserver-ee.db.r8i.16xlarge.*, rds.*.sqlserver-ee.db.r8i.24xlarge.*, rds.*.sqlserver-ee.db.r8i.2xlarge.*, rds.*.sqlserver-ee.db.r8i.32xlarge.*, rds.*.sqlserver-ee.db.r8i.48xlarge.*, rds.*.sqlserver-ee.db.r8i.4xlarge.*, rds.*.sqlserver-ee.db.r8i.8xlarge.*, rds.*.sqlserver-ee.db.r8i.96xlarge.*, rds.*.sqlserver-ee.db.r8i.xlarge.*, rds.*.sqlserver-ee.db.r8id.12xlarge.*, rds.*.sqlserver-ee.db.r8id.16xlarge.*, rds.*.sqlserver-ee.db.r8id.24xlarge.*, rds.*.sqlserver-ee.db.r8id.2xlarge.*, rds.*.sqlserver-ee.db.r8id.32xlarge.*, rds.*.sqlserver-ee.db.r8id.48xlarge.*, rds.*.sqlserver-ee.db.r8id.4xlarge.*, rds.*.sqlserver-ee.db.r8id.8xlarge.*, rds.*.sqlserver-ee.db.r8id.96xlarge.*, rds.*.sqlserver-ee.db.r8id.xlarge.*, rds.*.sqlserver-ee.db.x2m.16xlarge.*, rds.*.sqlserver-ee.db.x2m.24xlarge.*, rds.*.sqlserver-ee.db.x2m.2xlarge.*, rds.*.sqlserver-ee.db.x2m.32xlarge.*, rds.*.sqlserver-ee.db.x2m.4xlarge.*, rds.*.sqlserver-ee.db.x2m.8xlarge.*, rds.*.sqlserver-ee.db.x2m.xlarge.*, s3.*.storage.DEEP_ARCHIVE.per_gb_month, sns.us-gov-east-1.publish.fifo_per_million, sns.us-gov-west-1.publish.fifo_per_million",
     "currency": "USD",
     "derived": [
       "data_transfer.inter_region_per_gb.*.default",
@@ -1622,29 +1622,29 @@
       "sns",
       "sqs"
     ],
-    "generator_version": "0.4.0",
+    "generator_version": "0.6.0",
     "offers": {
-      "AWSDataTransfer": "2026-12-10",
+      "AWSDataTransfer": "2026-12-16",
       "AWSELB": "2026-12-10",
       "AWSLambda": "2026-12-10",
       "AWSQueueService": "2026-12-10",
       "AWSSecretsManager": "2026-12-10",
       "AmazonApiGateway": "2026-12-10",
-      "AmazonBedrock": "2026-12-04",
-      "AmazonBedrockFoundationModels": "2026-12-08",
-      "AmazonBedrockService": "2026-12-10",
-      "AmazonCloudFront": "2026-10-19",
-      "AmazonCloudWatch": "2026-12-10",
+      "AmazonBedrock": "2026-12-29",
+      "AmazonBedrockFoundationModels": "2026-12-22",
+      "AmazonBedrockService": "2026-12-30",
+      "AmazonCloudFront": "2026-12-18",
+      "AmazonCloudWatch": "2026-12-17",
       "AmazonDynamoDB": "2026-12-10",
-      "AmazonEC2": "2026-12-11",
+      "AmazonEC2": "2026-12-29",
       "AmazonECS": "2026-12-10",
-      "AmazonEKS": "2026-12-11",
+      "AmazonEKS": "2026-12-15",
       "AmazonES": "2026-12-10",
-      "AmazonElastiCache": "2026-12-10",
-      "AmazonRDS": "2026-12-11",
-      "AmazonRedshift": "2026-12-10",
-      "AmazonS3": "2026-12-10",
-      "AmazonSNS": "2026-12-10",
+      "AmazonElastiCache": "2026-12-24",
+      "AmazonRDS": "2026-12-18",
+      "AmazonRedshift": "2026-12-11",
+      "AmazonS3": "2026-12-14",
+      "AmazonSNS": "2026-12-15",
       "awskms": "2026-12-10"
     },
     "omitted": [
@@ -3023,20 +3023,6 @@
             }
           },
           "Anthropic": {
-            "Claude 3 Haiku": {
-              "batch": {
-                "input_per_million": 0.125,
-                "input_usagetype": "APN1-MP:APN1_InputTokenCount_Batch-Units",
-                "output_per_million": 0.625,
-                "output_usagetype": "APN1-MP:APN1_OutputTokenCount_Batch-Units"
-              },
-              "standard": {
-                "input_per_million": 0.25,
-                "input_usagetype": "APN1-MP:APN1_InputTokenCount-Units",
-                "output_per_million": 1.25,
-                "output_usagetype": "APN1-MP:APN1_OutputTokenCount-Units"
-              }
-            },
             "Claude Haiku 5.5": {
               "global_standard": {
                 "cache_read_per_million": 0.01,
@@ -3078,6 +3064,28 @@
                 "input_per_million": 4.4,
                 "input_usagetype": "APN1-MP:APN1_input_tokens_standard-Units",
                 "output_per_million": 22.0,
+                "output_usagetype": "APN1-MP:APN1_output_tokens_standard-Units"
+              }
+            },
+            "Claude Sonnet 5.5": {
+              "global_standard": {
+                "cache_read_per_million": 0.1,
+                "cache_read_usagetype": "APN1-MP:APN1_cache_read_tokens_global_standard-Units",
+                "cache_write_per_million": 2.5,
+                "cache_write_usagetype": "APN1-MP:APN1_cache_write_tokens_global_standard-Units",
+                "input_per_million": 2.0,
+                "input_usagetype": "APN1-MP:APN1_input_tokens_global_standard-Units",
+                "output_per_million": 10.0,
+                "output_usagetype": "APN1-MP:APN1_output_tokens_global_standard-Units"
+              },
+              "standard": {
+                "cache_read_per_million": 0.11,
+                "cache_read_usagetype": "APN1-MP:APN1_cache_read_tokens_standard-Units",
+                "cache_write_per_million": 2.75,
+                "cache_write_usagetype": "APN1-MP:APN1_cache_write_tokens_standard-Units",
+                "input_per_million": 2.2,
+                "input_usagetype": "APN1-MP:APN1_input_tokens_standard-Units",
+                "output_per_million": 11.0,
                 "output_usagetype": "APN1-MP:APN1_output_tokens_standard-Units"
               }
             }
@@ -3323,20 +3331,6 @@
             }
           },
           "Anthropic": {
-            "Claude 3 Haiku": {
-              "batch": {
-                "input_per_million": 0.125,
-                "input_usagetype": "APN2-MP:APN2_InputTokenCount_Batch-Units",
-                "output_per_million": 0.625,
-                "output_usagetype": "APN2-MP:APN2_OutputTokenCount_Batch-Units"
-              },
-              "standard": {
-                "input_per_million": 0.25,
-                "input_usagetype": "APN2-MP:APN2_InputTokenCount-Units",
-                "output_per_million": 1.25,
-                "output_usagetype": "APN2-MP:APN2_OutputTokenCount-Units"
-              }
-            },
             "Claude Haiku 5.5": {
               "global_standard": {
                 "cache_read_per_million": 0.01,
@@ -3359,6 +3353,16 @@
                 "input_usagetype": "APN2-MP:APN2_input_tokens_global_standard-Units",
                 "output_per_million": 20.0,
                 "output_usagetype": "APN2-MP:APN2_output_tokens_global_standard-Units"
+              },
+              "standard": {
+                "cache_read_per_million": 0.22,
+                "cache_read_usagetype": "APN2-MP:APN2_cache_read_tokens_standard-Units",
+                "cache_write_per_million": 5.5,
+                "cache_write_usagetype": "APN2-MP:APN2_cache_write_tokens_standard-Units",
+                "input_per_million": 4.4,
+                "input_usagetype": "APN2-MP:APN2_input_tokens_standard-Units",
+                "output_per_million": 22.0,
+                "output_usagetype": "APN2-MP:APN2_output_tokens_standard-Units"
               }
             },
             "Claude Sonnet 5.5": {
@@ -3520,6 +3524,28 @@
                 "input_per_million": 4.4,
                 "input_usagetype": "APN3-MP:APN3_input_tokens_standard-Units",
                 "output_per_million": 22.0,
+                "output_usagetype": "APN3-MP:APN3_output_tokens_standard-Units"
+              }
+            },
+            "Claude Sonnet 5.5": {
+              "global_standard": {
+                "cache_read_per_million": 0.1,
+                "cache_read_usagetype": "APN3-MP:APN3_cache_read_tokens_global_standard-Units",
+                "cache_write_per_million": 2.5,
+                "cache_write_usagetype": "APN3-MP:APN3_cache_write_tokens_global_standard-Units",
+                "input_per_million": 2.0,
+                "input_usagetype": "APN3-MP:APN3_input_tokens_global_standard-Units",
+                "output_per_million": 10.0,
+                "output_usagetype": "APN3-MP:APN3_output_tokens_global_standard-Units"
+              },
+              "standard": {
+                "cache_read_per_million": 0.11,
+                "cache_read_usagetype": "APN3-MP:APN3_cache_read_tokens_standard-Units",
+                "cache_write_per_million": 2.75,
+                "cache_write_usagetype": "APN3-MP:APN3_cache_write_tokens_standard-Units",
+                "input_per_million": 2.2,
+                "input_usagetype": "APN3-MP:APN3_input_tokens_standard-Units",
+                "output_per_million": 11.0,
                 "output_usagetype": "APN3-MP:APN3_output_tokens_standard-Units"
               }
             }
@@ -3691,20 +3717,6 @@
             }
           },
           "Anthropic": {
-            "Claude 3 Haiku": {
-              "batch": {
-                "input_per_million": 0.125,
-                "input_usagetype": "APS3-MP:APS3_InputTokenCount_Batch-Units",
-                "output_per_million": 0.625,
-                "output_usagetype": "APS3-MP:APS3_OutputTokenCount_Batch-Units"
-              },
-              "standard": {
-                "input_per_million": 0.25,
-                "input_usagetype": "APS3-MP:APS3_InputTokenCount-Units",
-                "output_per_million": 1.25,
-                "output_usagetype": "APS3-MP:APS3_OutputTokenCount-Units"
-              }
-            },
             "Claude Haiku 5.5": {
               "global_standard": {
                 "cache_read_per_million": 0.01,
@@ -3715,6 +3727,16 @@
                 "input_usagetype": "APS3-MP:APS3_input_tokens_global_standard-Units",
                 "output_per_million": 0.5,
                 "output_usagetype": "APS3-MP:APS3_output_tokens_global_standard-Units"
+              },
+              "standard": {
+                "cache_read_per_million": 0.011,
+                "cache_read_usagetype": "APS3-MP:APS3_cache_read_tokens_standard-Units",
+                "cache_write_per_million": 0.1375,
+                "cache_write_usagetype": "APS3-MP:APS3_cache_write_tokens_standard-Units",
+                "input_per_million": 0.11,
+                "input_usagetype": "APS3-MP:APS3_input_tokens_standard-Units",
+                "output_per_million": 0.55,
+                "output_usagetype": "APS3-MP:APS3_output_tokens_standard-Units"
               }
             },
             "Claude Opus 5.5": {
@@ -3947,6 +3969,16 @@
                 "input_usagetype": "APS5-MP:APS5_input_tokens_global_standard-Units",
                 "output_per_million": 0.5,
                 "output_usagetype": "APS5-MP:APS5_output_tokens_global_standard-Units"
+              },
+              "standard": {
+                "cache_read_per_million": 0.011,
+                "cache_read_usagetype": "APS5-MP:APS5_cache_read_tokens_standard-Units",
+                "cache_write_per_million": 0.1375,
+                "cache_write_usagetype": "APS5-MP:APS5_cache_write_tokens_standard-Units",
+                "input_per_million": 0.11,
+                "input_usagetype": "APS5-MP:APS5_input_tokens_standard-Units",
+                "output_per_million": 0.55,
+                "output_usagetype": "APS5-MP:APS5_output_tokens_standard-Units"
               }
             },
             "Claude Opus 5.5": {
@@ -4125,20 +4157,6 @@
             }
           },
           "Anthropic": {
-            "Claude 3 Haiku": {
-              "batch": {
-                "input_per_million": 0.125,
-                "input_usagetype": "APS1-MP:APS1_InputTokenCount_Batch-Units",
-                "output_per_million": 0.625,
-                "output_usagetype": "APS1-MP:APS1_OutputTokenCount_Batch-Units"
-              },
-              "standard": {
-                "input_per_million": 0.25,
-                "input_usagetype": "APS1-MP:APS1_InputTokenCount-Units",
-                "output_per_million": 1.25,
-                "output_usagetype": "APS1-MP:APS1_OutputTokenCount-Units"
-              }
-            },
             "Claude Haiku 5.5": {
               "global_standard": {
                 "cache_read_per_million": 0.01,
@@ -4343,20 +4361,6 @@
             }
           },
           "Anthropic": {
-            "Claude 3 Haiku": {
-              "batch": {
-                "input_per_million": 0.125,
-                "input_usagetype": "APS2-MP:APS2_InputTokenCount_Batch-Units",
-                "output_per_million": 0.625,
-                "output_usagetype": "APS2-MP:APS2_OutputTokenCount_Batch-Units"
-              },
-              "standard": {
-                "input_per_million": 0.25,
-                "input_usagetype": "APS2-MP:APS2_InputTokenCount-Units",
-                "output_per_million": 1.25,
-                "output_usagetype": "APS2-MP:APS2_OutputTokenCount-Units"
-              }
-            },
             "Claude Haiku 5.5": {
               "global_standard": {
                 "cache_read_per_million": 0.01,
@@ -5657,20 +5661,6 @@
             }
           },
           "Anthropic": {
-            "Claude 3 Haiku": {
-              "batch": {
-                "input_per_million": 0.125,
-                "input_usagetype": "CAN1-MP:CAN1_InputTokenCount_Batch-Units",
-                "output_per_million": 0.625,
-                "output_usagetype": "CAN1-MP:CAN1_OutputTokenCount_Batch-Units"
-              },
-              "standard": {
-                "input_per_million": 0.25,
-                "input_usagetype": "CAN1-MP:CAN1_InputTokenCount-Units",
-                "output_per_million": 1.25,
-                "output_usagetype": "CAN1-MP:CAN1_OutputTokenCount-Units"
-              }
-            },
             "Claude Haiku 5.5": {
               "global_standard": {
                 "cache_read_per_million": 0.01,
@@ -6163,20 +6153,6 @@
             }
           },
           "Anthropic": {
-            "Claude 3 Haiku": {
-              "batch": {
-                "input_per_million": 0.125,
-                "input_usagetype": "EUC1-MP:EUC1_InputTokenCount_Batch-Units",
-                "output_per_million": 0.625,
-                "output_usagetype": "EUC1-MP:EUC1_OutputTokenCount_Batch-Units"
-              },
-              "standard": {
-                "input_per_million": 0.25,
-                "input_usagetype": "EUC1-MP:EUC1_InputTokenCount-Units",
-                "output_per_million": 1.25,
-                "output_usagetype": "EUC1-MP:EUC1_OutputTokenCount-Units"
-              }
-            },
             "Claude Haiku 5.5": {
               "global_standard": {
                 "cache_read_per_million": 0.01,
@@ -6455,20 +6431,6 @@
             }
           },
           "Anthropic": {
-            "Claude 3 Haiku": {
-              "batch": {
-                "input_per_million": 0.125,
-                "input_usagetype": "EUC2-MP:EUC2_InputTokenCount_Batch-Units",
-                "output_per_million": 0.625,
-                "output_usagetype": "EUC2-MP:EUC2_OutputTokenCount_Batch-Units"
-              },
-              "standard": {
-                "input_per_million": 0.25,
-                "input_usagetype": "EUC2-MP:EUC2_InputTokenCount-Units",
-                "output_per_million": 1.25,
-                "output_usagetype": "EUC2-MP:EUC2_OutputTokenCount-Units"
-              }
-            },
             "Claude Haiku 5.5": {
               "global_standard": {
                 "cache_read_per_million": 0.01,
@@ -7613,20 +7575,6 @@
             }
           },
           "Anthropic": {
-            "Claude 3 Haiku": {
-              "batch": {
-                "input_per_million": 0.125,
-                "input_usagetype": "EU-MP:EU_InputTokenCount_Batch-Units",
-                "output_per_million": 0.625,
-                "output_usagetype": "EU-MP:EU_OutputTokenCount_Batch-Units"
-              },
-              "standard": {
-                "input_per_million": 0.25,
-                "input_usagetype": "EU-MP:EU_InputTokenCount-Units",
-                "output_per_million": 1.25,
-                "output_usagetype": "EU-MP:EU_OutputTokenCount-Units"
-              }
-            },
             "Claude Haiku 5.5": {
               "global_standard": {
                 "cache_read_per_million": 0.01,
@@ -7953,20 +7901,6 @@
             }
           },
           "Anthropic": {
-            "Claude 3 Haiku": {
-              "batch": {
-                "input_per_million": 0.125,
-                "input_usagetype": "EUW2-MP:EUW2_InputTokenCount_Batch-Units",
-                "output_per_million": 0.625,
-                "output_usagetype": "EUW2-MP:EUW2_OutputTokenCount_Batch-Units"
-              },
-              "standard": {
-                "input_per_million": 0.25,
-                "input_usagetype": "EUW2-MP:EUW2_InputTokenCount-Units",
-                "output_per_million": 1.25,
-                "output_usagetype": "EUW2-MP:EUW2_OutputTokenCount-Units"
-              }
-            },
             "Claude Haiku 5.5": {
               "global_standard": {
                 "cache_read_per_million": 0.01,
@@ -8289,20 +8223,6 @@
             }
           },
           "Anthropic": {
-            "Claude 3 Haiku": {
-              "batch": {
-                "input_per_million": 0.125,
-                "input_usagetype": "EUW3-MP:EUW3_InputTokenCount_Batch-Units",
-                "output_per_million": 0.625,
-                "output_usagetype": "EUW3-MP:EUW3_OutputTokenCount_Batch-Units"
-              },
-              "standard": {
-                "input_per_million": 0.25,
-                "input_usagetype": "EUW3-MP:EUW3_InputTokenCount-Units",
-                "output_per_million": 1.25,
-                "output_usagetype": "EUW3-MP:EUW3_OutputTokenCount-Units"
-              }
-            },
             "Claude Haiku 5.5": {
               "global_standard": {
                 "cache_read_per_million": 0.01,
@@ -9137,20 +9057,6 @@
             }
           },
           "Anthropic": {
-            "Claude 3 Haiku": {
-              "batch": {
-                "input_per_million": 0.125,
-                "input_usagetype": "SAE1-MP:SAE1_InputTokenCount_Batch-Units",
-                "output_per_million": 0.625,
-                "output_usagetype": "SAE1-MP:SAE1_OutputTokenCount_Batch-Units"
-              },
-              "standard": {
-                "input_per_million": 0.25,
-                "input_usagetype": "SAE1-MP:SAE1_InputTokenCount-Units",
-                "output_per_million": 1.25,
-                "output_usagetype": "SAE1-MP:SAE1_OutputTokenCount-Units"
-              }
-            },
             "Claude Haiku 5.5": {
               "global_standard": {
                 "cache_read_per_million": 0.01,
@@ -9471,20 +9377,6 @@
             }
           },
           "Anthropic": {
-            "Claude 3 Haiku": {
-              "batch": {
-                "input_per_million": 0.125,
-                "input_usagetype": "USE1-MP:USE1_InputTokenCount_Batch-Units",
-                "output_per_million": 0.625,
-                "output_usagetype": "USE1-MP:USE1_MillionBatchOutputTokens-Units"
-              },
-              "standard": {
-                "input_per_million": 0.25,
-                "input_usagetype": "USE1-Claude3Haiku-input-tokens",
-                "output_per_million": 1.25,
-                "output_usagetype": "USE1-MP:USE1_OutputTokenCount-Units"
-              }
-            },
             "Claude Haiku 5.5": {
               "global_standard": {
                 "cache_read_per_million": 0.01,
@@ -9899,20 +9791,6 @@
             }
           },
           "Anthropic": {
-            "Claude 3 Haiku": {
-              "batch": {
-                "input_per_million": 0.125,
-                "input_usagetype": "USE2-MP:USE2_InputTokenCount_Batch-Units",
-                "output_per_million": 0.625,
-                "output_usagetype": "USE2-MP:USE2_OutputTokenCount_Batch-Units"
-              },
-              "standard": {
-                "input_per_million": 0.25,
-                "input_usagetype": "USE2-MP:USE2_InputTokenCount-Units",
-                "output_per_million": 1.25,
-                "output_usagetype": "USE2-MP:USE2_OutputTokenCount-Units"
-              }
-            },
             "Claude Haiku 5.5": {
               "global_standard": {
                 "cache_read_per_million": 0.01,
@@ -10185,14 +10063,6 @@
       "us-gov-east-1": {
         "models": {
           "Anthropic": {
-            "Claude 3 Haiku": {
-              "standard": {
-                "input_per_million": 0.3,
-                "input_usagetype": "UGE1-MP:UGE1_InputTokenCount-Units",
-                "output_per_million": 1.5,
-                "output_usagetype": "UGE1-MP:UGE1_OutputTokenCount-Units"
-              }
-            },
             "Claude Haiku 5.5": {
               "standard": {
                 "cache_read_per_million": 0.012,
@@ -10335,14 +10205,6 @@
             }
           },
           "Anthropic": {
-            "Claude 3 Haiku": {
-              "standard": {
-                "input_per_million": 0.3,
-                "input_usagetype": "UGW1-MP:UGW1_InputTokenCount-Units",
-                "output_per_million": 1.5,
-                "output_usagetype": "UGW1-MP:UGW1_OutputTokenCount-Units"
-              }
-            },
             "Claude Haiku 5.5": {
               "standard": {
                 "cache_read_per_million": 0.012,
@@ -10843,20 +10705,6 @@
             }
           },
           "Anthropic": {
-            "Claude 3 Haiku": {
-              "batch": {
-                "input_per_million": 0.125,
-                "input_usagetype": "USW2-MP:USW2_InputTokenCount_Batch-Units",
-                "output_per_million": 0.625,
-                "output_usagetype": "USW2-MP:USW2_MillionBatchOutputTokens-Units"
-              },
-              "standard": {
-                "input_per_million": 0.25,
-                "input_usagetype": "USW2-Claude3Haiku-input-tokens",
-                "output_per_million": 1.25,
-                "output_usagetype": "USW2-MP:USW2_OutputTokenCount-Units"
-              }
-            },
             "Claude Haiku 5.5": {
               "global_standard": {
                 "cache_read_per_million": 0.01,
@@ -14383,6 +14231,12 @@
         "m8i.xlarge": {
           "hourly_price": 0.28004
         },
+        "p5.48xlarge": {
+          "hourly_price": 71.552
+        },
+        "p5.4xlarge": {
+          "hourly_price": 8.944
+        },
         "r5.12xlarge": {
           "hourly_price": 4.032
         },
@@ -17677,6 +17531,24 @@
         "g6f.xlarge": {
           "hourly_price": 0.34444
         },
+        "g7.12xlarge": {
+          "hourly_price": 10.33804
+        },
+        "g7.24xlarge": {
+          "hourly_price": 20.67609
+        },
+        "g7.2xlarge": {
+          "hourly_price": 3.6547
+        },
+        "g7.48xlarge": {
+          "hourly_price": 41.35218
+        },
+        "g7.4xlarge": {
+          "hourly_price": 4.41186
+        },
+        "g7.8xlarge": {
+          "hourly_price": 5.92618
+        },
         "g7e.12xlarge": {
           "hourly_price": 12.01727
         },
@@ -20757,6 +20629,24 @@
         "g6f.xlarge": {
           "hourly_price": 0.29203
         },
+        "g7.12xlarge": {
+          "hourly_price": 9.52762
+        },
+        "g7.24xlarge": {
+          "hourly_price": 19.05524
+        },
+        "g7.2xlarge": {
+          "hourly_price": 3.3682
+        },
+        "g7.48xlarge": {
+          "hourly_price": 38.11049
+        },
+        "g7.4xlarge": {
+          "hourly_price": 4.06601
+        },
+        "g7.8xlarge": {
+          "hourly_price": 5.46162
+        },
         "g7e.12xlarge": {
           "hourly_price": 10.1873
         },
@@ -23027,6 +22917,36 @@
         "m8g.xlarge": {
           "hourly_price": 0.23188
         },
+        "m8gd.12xlarge": {
+          "hourly_price": 3.576
+        },
+        "m8gd.16xlarge": {
+          "hourly_price": 4.768
+        },
+        "m8gd.24xlarge": {
+          "hourly_price": 7.152
+        },
+        "m8gd.2xlarge": {
+          "hourly_price": 0.596
+        },
+        "m8gd.48xlarge": {
+          "hourly_price": 14.304
+        },
+        "m8gd.4xlarge": {
+          "hourly_price": 1.192
+        },
+        "m8gd.8xlarge": {
+          "hourly_price": 2.384
+        },
+        "m8gd.large": {
+          "hourly_price": 0.149
+        },
+        "m8gd.medium": {
+          "hourly_price": 0.0745
+        },
+        "m8gd.xlarge": {
+          "hourly_price": 0.298
+        },
         "r4.16xlarge": {
           "hourly_price": 5.12
         },
@@ -23677,6 +23597,33 @@
         "c6i.xlarge": {
           "hourly_price": 0.17
         },
+        "c6id.12xlarge": {
+          "hourly_price": 2.4948
+        },
+        "c6id.16xlarge": {
+          "hourly_price": 3.3264
+        },
+        "c6id.24xlarge": {
+          "hourly_price": 4.9896
+        },
+        "c6id.2xlarge": {
+          "hourly_price": 0.4158
+        },
+        "c6id.32xlarge": {
+          "hourly_price": 6.6528
+        },
+        "c6id.4xlarge": {
+          "hourly_price": 0.8316
+        },
+        "c6id.8xlarge": {
+          "hourly_price": 1.6632
+        },
+        "c6id.large": {
+          "hourly_price": 0.10395
+        },
+        "c6id.xlarge": {
+          "hourly_price": 0.2079
+        },
         "c6in.12xlarge": {
           "hourly_price": 2.7216
         },
@@ -23799,6 +23746,36 @@
         },
         "c7i.xlarge": {
           "hourly_price": 0.1785
+        },
+        "c8a.12xlarge": {
+          "hourly_price": 2.58648
+        },
+        "c8a.16xlarge": {
+          "hourly_price": 3.44864
+        },
+        "c8a.24xlarge": {
+          "hourly_price": 5.17296
+        },
+        "c8a.2xlarge": {
+          "hourly_price": 0.43108
+        },
+        "c8a.48xlarge": {
+          "hourly_price": 10.34592
+        },
+        "c8a.4xlarge": {
+          "hourly_price": 0.86216
+        },
+        "c8a.8xlarge": {
+          "hourly_price": 1.72432
+        },
+        "c8a.large": {
+          "hourly_price": 0.10777
+        },
+        "c8a.medium": {
+          "hourly_price": 0.05389
+        },
+        "c8a.xlarge": {
+          "hourly_price": 0.21554
         },
         "c8g.12xlarge": {
           "hourly_price": 1.29552
@@ -23976,6 +23953,66 @@
         },
         "c8id.xlarge": {
           "hourly_price": 0.2287
+        },
+        "c9g.12xlarge": {
+          "hourly_price": 2.07264
+        },
+        "c9g.16xlarge": {
+          "hourly_price": 2.76352
+        },
+        "c9g.24xlarge": {
+          "hourly_price": 4.14528
+        },
+        "c9g.2xlarge": {
+          "hourly_price": 0.34544
+        },
+        "c9g.48xlarge": {
+          "hourly_price": 8.29056
+        },
+        "c9g.4xlarge": {
+          "hourly_price": 0.69088
+        },
+        "c9g.8xlarge": {
+          "hourly_price": 1.38176
+        },
+        "c9g.large": {
+          "hourly_price": 0.08636
+        },
+        "c9g.medium": {
+          "hourly_price": 0.04318
+        },
+        "c9g.xlarge": {
+          "hourly_price": 0.17272
+        },
+        "c9gd.12xlarge": {
+          "hourly_price": 2.65104
+        },
+        "c9gd.16xlarge": {
+          "hourly_price": 3.53472
+        },
+        "c9gd.24xlarge": {
+          "hourly_price": 5.30208
+        },
+        "c9gd.2xlarge": {
+          "hourly_price": 0.44184
+        },
+        "c9gd.48xlarge": {
+          "hourly_price": 10.60416
+        },
+        "c9gd.4xlarge": {
+          "hourly_price": 0.88368
+        },
+        "c9gd.8xlarge": {
+          "hourly_price": 1.76736
+        },
+        "c9gd.large": {
+          "hourly_price": 0.11046
+        },
+        "c9gd.medium": {
+          "hourly_price": 0.05523
+        },
+        "c9gd.xlarge": {
+          "hourly_price": 0.22092
         },
         "d2.2xlarge": {
           "hourly_price": 1.653
@@ -24966,6 +25003,66 @@
         },
         "m8id.xlarge": {
           "hourly_price": 0.28182
+        },
+        "m9g.12xlarge": {
+          "hourly_price": 2.46384
+        },
+        "m9g.16xlarge": {
+          "hourly_price": 3.28512
+        },
+        "m9g.24xlarge": {
+          "hourly_price": 4.92768
+        },
+        "m9g.2xlarge": {
+          "hourly_price": 0.41064
+        },
+        "m9g.48xlarge": {
+          "hourly_price": 9.85536
+        },
+        "m9g.4xlarge": {
+          "hourly_price": 0.82128
+        },
+        "m9g.8xlarge": {
+          "hourly_price": 1.64256
+        },
+        "m9g.large": {
+          "hourly_price": 0.10266
+        },
+        "m9g.medium": {
+          "hourly_price": 0.05133
+        },
+        "m9g.xlarge": {
+          "hourly_price": 0.20532
+        },
+        "m9gd.12xlarge": {
+          "hourly_price": 3.25824
+        },
+        "m9gd.16xlarge": {
+          "hourly_price": 4.34432
+        },
+        "m9gd.24xlarge": {
+          "hourly_price": 6.51648
+        },
+        "m9gd.2xlarge": {
+          "hourly_price": 0.54304
+        },
+        "m9gd.48xlarge": {
+          "hourly_price": 13.03296
+        },
+        "m9gd.4xlarge": {
+          "hourly_price": 1.08608
+        },
+        "m9gd.8xlarge": {
+          "hourly_price": 2.17216
+        },
+        "m9gd.large": {
+          "hourly_price": 0.13576
+        },
+        "m9gd.medium": {
+          "hourly_price": 0.06788
+        },
+        "m9gd.xlarge": {
+          "hourly_price": 0.27152
         },
         "p2.16xlarge": {
           "hourly_price": 27.488
@@ -30144,6 +30241,36 @@
         },
         "c7i.xlarge": {
           "hourly_price": 0.2331
+        },
+        "c8a.12xlarge": {
+          "hourly_price": 3.37752
+        },
+        "c8a.16xlarge": {
+          "hourly_price": 4.50336
+        },
+        "c8a.24xlarge": {
+          "hourly_price": 6.75504
+        },
+        "c8a.2xlarge": {
+          "hourly_price": 0.56292
+        },
+        "c8a.48xlarge": {
+          "hourly_price": 13.51008
+        },
+        "c8a.4xlarge": {
+          "hourly_price": 1.12584
+        },
+        "c8a.8xlarge": {
+          "hourly_price": 2.25168
+        },
+        "c8a.large": {
+          "hourly_price": 0.14073
+        },
+        "c8a.medium": {
+          "hourly_price": 0.07037
+        },
+        "c8a.xlarge": {
+          "hourly_price": 0.28146
         },
         "c8g.12xlarge": {
           "hourly_price": 2.4912
@@ -37583,6 +37710,9 @@
         "u7i-6tb.112xlarge": {
           "hourly_price": 68.17234
         },
+        "u7i-8tb.112xlarge": {
+          "hourly_price": 90.89648
+        },
         "x2idn.16xlarge": {
           "hourly_price": 8.70345
         },
@@ -38310,6 +38440,24 @@
         },
         "g6f.xlarge": {
           "hourly_price": 0.26371
+        },
+        "g7.12xlarge": {
+          "hourly_price": 7.91498
+        },
+        "g7.24xlarge": {
+          "hourly_price": 15.82996
+        },
+        "g7.2xlarge": {
+          "hourly_price": 2.7981
+        },
+        "g7.48xlarge": {
+          "hourly_price": 31.65992
+        },
+        "g7.4xlarge": {
+          "hourly_price": 3.3778
+        },
+        "g7.8xlarge": {
+          "hourly_price": 4.53719
         },
         "g7e.12xlarge": {
           "hourly_price": 12.51043
@@ -44809,6 +44957,12 @@
         "m8g.xlarge": {
           "hourly_price": 0.23656
         },
+        "p5.48xlarge": {
+          "hourly_price": 74.304
+        },
+        "p5.4xlarge": {
+          "hourly_price": 9.288
+        },
         "r5.12xlarge": {
           "hourly_price": 4.013
         },
@@ -45375,6 +45529,33 @@
         "c6i.xlarge": {
           "hourly_price": 0.182
         },
+        "c6id.12xlarge": {
+          "hourly_price": 2.6208
+        },
+        "c6id.16xlarge": {
+          "hourly_price": 3.4944
+        },
+        "c6id.24xlarge": {
+          "hourly_price": 5.2416
+        },
+        "c6id.2xlarge": {
+          "hourly_price": 0.4368
+        },
+        "c6id.32xlarge": {
+          "hourly_price": 6.9888
+        },
+        "c6id.4xlarge": {
+          "hourly_price": 0.8736
+        },
+        "c6id.8xlarge": {
+          "hourly_price": 1.7472
+        },
+        "c6id.large": {
+          "hourly_price": 0.1092
+        },
+        "c6id.xlarge": {
+          "hourly_price": 0.2184
+        },
         "c6in.12xlarge": {
           "hourly_price": 2.9232
         },
@@ -45716,6 +45897,66 @@
         },
         "c8id.xlarge": {
           "hourly_price": 0.24024
+        },
+        "c9g.12xlarge": {
+          "hourly_price": 2.22624
+        },
+        "c9g.16xlarge": {
+          "hourly_price": 2.96832
+        },
+        "c9g.24xlarge": {
+          "hourly_price": 4.45248
+        },
+        "c9g.2xlarge": {
+          "hourly_price": 0.37104
+        },
+        "c9g.48xlarge": {
+          "hourly_price": 8.90496
+        },
+        "c9g.4xlarge": {
+          "hourly_price": 0.74208
+        },
+        "c9g.8xlarge": {
+          "hourly_price": 1.48416
+        },
+        "c9g.large": {
+          "hourly_price": 0.09276
+        },
+        "c9g.medium": {
+          "hourly_price": 0.04638
+        },
+        "c9g.xlarge": {
+          "hourly_price": 0.18552
+        },
+        "c9gd.12xlarge": {
+          "hourly_price": 2.7768
+        },
+        "c9gd.16xlarge": {
+          "hourly_price": 3.7024
+        },
+        "c9gd.24xlarge": {
+          "hourly_price": 5.5536
+        },
+        "c9gd.2xlarge": {
+          "hourly_price": 0.4628
+        },
+        "c9gd.48xlarge": {
+          "hourly_price": 11.1072
+        },
+        "c9gd.4xlarge": {
+          "hourly_price": 0.9256
+        },
+        "c9gd.8xlarge": {
+          "hourly_price": 1.8512
+        },
+        "c9gd.large": {
+          "hourly_price": 0.1157
+        },
+        "c9gd.medium": {
+          "hourly_price": 0.05785
+        },
+        "c9gd.xlarge": {
+          "hourly_price": 0.2314
         },
         "d2.2xlarge": {
           "hourly_price": 1.396
@@ -46401,6 +46642,36 @@
         "m7i.xlarge": {
           "hourly_price": 0.2142
         },
+        "m8a.12xlarge": {
+          "hourly_price": 3.10368
+        },
+        "m8a.16xlarge": {
+          "hourly_price": 4.13824
+        },
+        "m8a.24xlarge": {
+          "hourly_price": 6.20736
+        },
+        "m8a.2xlarge": {
+          "hourly_price": 0.51728
+        },
+        "m8a.48xlarge": {
+          "hourly_price": 12.41472
+        },
+        "m8a.4xlarge": {
+          "hourly_price": 1.03456
+        },
+        "m8a.8xlarge": {
+          "hourly_price": 2.06912
+        },
+        "m8a.large": {
+          "hourly_price": 0.12932
+        },
+        "m8a.medium": {
+          "hourly_price": 0.06466
+        },
+        "m8a.xlarge": {
+          "hourly_price": 0.25864
+        },
         "m8g.12xlarge": {
           "hourly_price": 2.28912
         },
@@ -46494,6 +46765,66 @@
         "m8id.xlarge": {
           "hourly_price": 0.2772
         },
+        "m9g.12xlarge": {
+          "hourly_price": 2.49504
+        },
+        "m9g.16xlarge": {
+          "hourly_price": 3.32672
+        },
+        "m9g.24xlarge": {
+          "hourly_price": 4.99008
+        },
+        "m9g.2xlarge": {
+          "hourly_price": 0.41584
+        },
+        "m9g.48xlarge": {
+          "hourly_price": 9.98016
+        },
+        "m9g.4xlarge": {
+          "hourly_price": 0.83168
+        },
+        "m9g.8xlarge": {
+          "hourly_price": 1.66336
+        },
+        "m9g.large": {
+          "hourly_price": 0.10396
+        },
+        "m9g.medium": {
+          "hourly_price": 0.05198
+        },
+        "m9g.xlarge": {
+          "hourly_price": 0.20792
+        },
+        "m9gd.12xlarge": {
+          "hourly_price": 3.204
+        },
+        "m9gd.16xlarge": {
+          "hourly_price": 4.272
+        },
+        "m9gd.24xlarge": {
+          "hourly_price": 6.408
+        },
+        "m9gd.2xlarge": {
+          "hourly_price": 0.534
+        },
+        "m9gd.48xlarge": {
+          "hourly_price": 12.816
+        },
+        "m9gd.4xlarge": {
+          "hourly_price": 1.068
+        },
+        "m9gd.8xlarge": {
+          "hourly_price": 2.136
+        },
+        "m9gd.large": {
+          "hourly_price": 0.1335
+        },
+        "m9gd.medium": {
+          "hourly_price": 0.06675
+        },
+        "m9gd.xlarge": {
+          "hourly_price": 0.267
+        },
         "p4d.24xlarge": {
           "hourly_price": 23.71569
         },
@@ -46502,6 +46833,9 @@
         },
         "p5.4xlarge": {
           "hourly_price": 7.3616
+        },
+        "p5e.48xlarge": {
+          "hourly_price": 67.72672
         },
         "p5en.48xlarge": {
           "hourly_price": 67.72672
@@ -48007,6 +48341,12 @@
         },
         "m8g.xlarge": {
           "hourly_price": 0.20944
+        },
+        "p5.48xlarge": {
+          "hourly_price": 72.1024
+        },
+        "p5.4xlarge": {
+          "hourly_price": 9.0128
         },
         "r5.12xlarge": {
           "hourly_price": 3.552
@@ -51459,6 +51799,39 @@
         "c8i.xlarge": {
           "hourly_price": 0.2011
         },
+        "c8id.12xlarge": {
+          "hourly_price": 3.0216
+        },
+        "c8id.16xlarge": {
+          "hourly_price": 4.0288
+        },
+        "c8id.24xlarge": {
+          "hourly_price": 6.0432
+        },
+        "c8id.2xlarge": {
+          "hourly_price": 0.5036
+        },
+        "c8id.32xlarge": {
+          "hourly_price": 8.0576
+        },
+        "c8id.48xlarge": {
+          "hourly_price": 12.0864
+        },
+        "c8id.4xlarge": {
+          "hourly_price": 1.0072
+        },
+        "c8id.8xlarge": {
+          "hourly_price": 2.0144
+        },
+        "c8id.96xlarge": {
+          "hourly_price": 24.1728
+        },
+        "c8id.large": {
+          "hourly_price": 0.1259
+        },
+        "c8id.xlarge": {
+          "hourly_price": 0.2518
+        },
         "c8in.12xlarge": {
           "hourly_price": 3.68928
         },
@@ -54752,6 +55125,69 @@
         "c8i.xlarge": {
           "hourly_price": 0.2227
         },
+        "c8id.12xlarge": {
+          "hourly_price": 3.18768
+        },
+        "c8id.16xlarge": {
+          "hourly_price": 4.25024
+        },
+        "c8id.24xlarge": {
+          "hourly_price": 6.37536
+        },
+        "c8id.2xlarge": {
+          "hourly_price": 0.53128
+        },
+        "c8id.32xlarge": {
+          "hourly_price": 8.50048
+        },
+        "c8id.48xlarge": {
+          "hourly_price": 12.75072
+        },
+        "c8id.4xlarge": {
+          "hourly_price": 1.06256
+        },
+        "c8id.8xlarge": {
+          "hourly_price": 2.12512
+        },
+        "c8id.96xlarge": {
+          "hourly_price": 25.50144
+        },
+        "c8id.large": {
+          "hourly_price": 0.13282
+        },
+        "c8id.xlarge": {
+          "hourly_price": 0.26564
+        },
+        "c9g.12xlarge": {
+          "hourly_price": 2.47056
+        },
+        "c9g.16xlarge": {
+          "hourly_price": 3.29408
+        },
+        "c9g.24xlarge": {
+          "hourly_price": 4.94112
+        },
+        "c9g.2xlarge": {
+          "hourly_price": 0.41176
+        },
+        "c9g.48xlarge": {
+          "hourly_price": 9.88224
+        },
+        "c9g.4xlarge": {
+          "hourly_price": 0.82352
+        },
+        "c9g.8xlarge": {
+          "hourly_price": 1.64704
+        },
+        "c9g.large": {
+          "hourly_price": 0.10294
+        },
+        "c9g.medium": {
+          "hourly_price": 0.05147
+        },
+        "c9g.xlarge": {
+          "hourly_price": 0.20588
+        },
         "d2.2xlarge": {
           "hourly_price": 1.544
         },
@@ -55604,6 +56040,36 @@
         "m7i.xlarge": {
           "hourly_price": 0.2331
         },
+        "m8a.12xlarge": {
+          "hourly_price": 3.37752
+        },
+        "m8a.16xlarge": {
+          "hourly_price": 4.50336
+        },
+        "m8a.24xlarge": {
+          "hourly_price": 6.75504
+        },
+        "m8a.2xlarge": {
+          "hourly_price": 0.56292
+        },
+        "m8a.48xlarge": {
+          "hourly_price": 13.51008
+        },
+        "m8a.4xlarge": {
+          "hourly_price": 1.12584
+        },
+        "m8a.8xlarge": {
+          "hourly_price": 2.25168
+        },
+        "m8a.large": {
+          "hourly_price": 0.14073
+        },
+        "m8a.medium": {
+          "hourly_price": 0.07037
+        },
+        "m8a.xlarge": {
+          "hourly_price": 0.28146
+        },
         "m8g.12xlarge": {
           "hourly_price": 2.4912
         },
@@ -55750,6 +56216,36 @@
         },
         "m8id.xlarge": {
           "hourly_price": 0.30262
+        },
+        "m9g.12xlarge": {
+          "hourly_price": 2.71536
+        },
+        "m9g.16xlarge": {
+          "hourly_price": 3.62048
+        },
+        "m9g.24xlarge": {
+          "hourly_price": 5.43072
+        },
+        "m9g.2xlarge": {
+          "hourly_price": 0.45256
+        },
+        "m9g.48xlarge": {
+          "hourly_price": 10.86144
+        },
+        "m9g.4xlarge": {
+          "hourly_price": 0.90512
+        },
+        "m9g.8xlarge": {
+          "hourly_price": 1.81024
+        },
+        "m9g.large": {
+          "hourly_price": 0.11314
+        },
+        "m9g.medium": {
+          "hourly_price": 0.05657
+        },
+        "m9g.xlarge": {
+          "hourly_price": 0.22628
         },
         "p3.16xlarge": {
           "hourly_price": 28.712
@@ -56854,6 +57350,36 @@
         "c8gb.xlarge": {
           "hourly_price": 0.28088
         },
+        "c8gd.12xlarge": {
+          "hourly_price": 2.81712
+        },
+        "c8gd.16xlarge": {
+          "hourly_price": 3.75616
+        },
+        "c8gd.24xlarge": {
+          "hourly_price": 5.63424
+        },
+        "c8gd.2xlarge": {
+          "hourly_price": 0.46952
+        },
+        "c8gd.48xlarge": {
+          "hourly_price": 11.26848
+        },
+        "c8gd.4xlarge": {
+          "hourly_price": 0.93904
+        },
+        "c8gd.8xlarge": {
+          "hourly_price": 1.87808
+        },
+        "c8gd.large": {
+          "hourly_price": 0.11738
+        },
+        "c8gd.medium": {
+          "hourly_price": 0.05869
+        },
+        "c8gd.xlarge": {
+          "hourly_price": 0.23476
+        },
         "c8gn.12xlarge": {
           "hourly_price": 3.3706
         },
@@ -57694,6 +58220,42 @@
         "m8i.xlarge": {
           "hourly_price": 0.24696
         },
+        "m9g.12xlarge": {
+          "hourly_price": 2.73936
+        },
+        "m9g.16xlarge": {
+          "hourly_price": 3.65248
+        },
+        "m9g.24xlarge": {
+          "hourly_price": 5.47872
+        },
+        "m9g.2xlarge": {
+          "hourly_price": 0.45656
+        },
+        "m9g.48xlarge": {
+          "hourly_price": 10.95744
+        },
+        "m9g.4xlarge": {
+          "hourly_price": 0.91312
+        },
+        "m9g.8xlarge": {
+          "hourly_price": 1.82624
+        },
+        "m9g.large": {
+          "hourly_price": 0.11414
+        },
+        "m9g.medium": {
+          "hourly_price": 0.05707
+        },
+        "m9g.xlarge": {
+          "hourly_price": 0.22828
+        },
+        "p5.48xlarge": {
+          "hourly_price": 71.552
+        },
+        "p5.4xlarge": {
+          "hourly_price": 8.944
+        },
         "p6-b200.48xlarge": {
           "hourly_price": 174.31718
         },
@@ -57933,6 +58495,33 @@
         },
         "r6i.xlarge": {
           "hourly_price": 0.296
+        },
+        "r6id.12xlarge": {
+          "hourly_price": 4.26
+        },
+        "r6id.16xlarge": {
+          "hourly_price": 5.68
+        },
+        "r6id.24xlarge": {
+          "hourly_price": 8.52
+        },
+        "r6id.2xlarge": {
+          "hourly_price": 0.71
+        },
+        "r6id.32xlarge": {
+          "hourly_price": 11.36
+        },
+        "r6id.4xlarge": {
+          "hourly_price": 1.42
+        },
+        "r6id.8xlarge": {
+          "hourly_price": 2.84
+        },
+        "r6id.large": {
+          "hourly_price": 0.1775
+        },
+        "r6id.xlarge": {
+          "hourly_price": 0.355
         },
         "r6idn.12xlarge": {
           "hourly_price": 5.50368
@@ -58575,6 +59164,27 @@
         "c7g.xlarge": {
           "hourly_price": 0.1628
         },
+        "c7i-flex.12xlarge": {
+          "hourly_price": 2.29248
+        },
+        "c7i-flex.16xlarge": {
+          "hourly_price": 3.05664
+        },
+        "c7i-flex.2xlarge": {
+          "hourly_price": 0.38208
+        },
+        "c7i-flex.4xlarge": {
+          "hourly_price": 0.76416
+        },
+        "c7i-flex.8xlarge": {
+          "hourly_price": 1.52832
+        },
+        "c7i-flex.large": {
+          "hourly_price": 0.09552
+        },
+        "c7i-flex.xlarge": {
+          "hourly_price": 0.19104
+        },
         "c7i.12xlarge": {
           "hourly_price": 2.4132
         },
@@ -58697,6 +59307,24 @@
         },
         "g5.xlarge": {
           "hourly_price": 1.17915
+        },
+        "g7.12xlarge": {
+          "hourly_price": 8.35513
+        },
+        "g7.24xlarge": {
+          "hourly_price": 16.71025
+        },
+        "g7.2xlarge": {
+          "hourly_price": 2.9537
+        },
+        "g7.48xlarge": {
+          "hourly_price": 33.42051
+        },
+        "g7.4xlarge": {
+          "hourly_price": 3.56563
+        },
+        "g7.8xlarge": {
+          "hourly_price": 4.78949
         },
         "i3.16xlarge": {
           "hourly_price": 5.779
@@ -58986,6 +59614,27 @@
         "m7g.xlarge": {
           "hourly_price": 0.191
         },
+        "m7i-flex.12xlarge": {
+          "hourly_price": 2.68968
+        },
+        "m7i-flex.16xlarge": {
+          "hourly_price": 3.58624
+        },
+        "m7i-flex.2xlarge": {
+          "hourly_price": 0.44828
+        },
+        "m7i-flex.4xlarge": {
+          "hourly_price": 0.89656
+        },
+        "m7i-flex.8xlarge": {
+          "hourly_price": 1.79312
+        },
+        "m7i-flex.large": {
+          "hourly_price": 0.11207
+        },
+        "m7i-flex.xlarge": {
+          "hourly_price": 0.22414
+        },
         "m7i.12xlarge": {
           "hourly_price": 2.83128
         },
@@ -59042,6 +59691,36 @@
         },
         "m8g.xlarge": {
           "hourly_price": 0.21012
+        },
+        "m8gd.12xlarge": {
+          "hourly_price": 3.24048
+        },
+        "m8gd.16xlarge": {
+          "hourly_price": 4.32064
+        },
+        "m8gd.24xlarge": {
+          "hourly_price": 6.48096
+        },
+        "m8gd.2xlarge": {
+          "hourly_price": 0.54008
+        },
+        "m8gd.48xlarge": {
+          "hourly_price": 12.96192
+        },
+        "m8gd.4xlarge": {
+          "hourly_price": 1.08016
+        },
+        "m8gd.8xlarge": {
+          "hourly_price": 2.16032
+        },
+        "m8gd.large": {
+          "hourly_price": 0.13502
+        },
+        "m8gd.medium": {
+          "hourly_price": 0.06751
+        },
+        "m8gd.xlarge": {
+          "hourly_price": 0.27004
         },
         "p4de.24xlarge": {
           "hourly_price": 35.57346
@@ -59800,6 +60479,39 @@
         },
         "m6i.xlarge": {
           "hourly_price": 0.2354
+        },
+        "m7a.12xlarge": {
+          "hourly_price": 3.41112
+        },
+        "m7a.16xlarge": {
+          "hourly_price": 4.54816
+        },
+        "m7a.24xlarge": {
+          "hourly_price": 6.82224
+        },
+        "m7a.2xlarge": {
+          "hourly_price": 0.56852
+        },
+        "m7a.32xlarge": {
+          "hourly_price": 9.09632
+        },
+        "m7a.48xlarge": {
+          "hourly_price": 13.64448
+        },
+        "m7a.4xlarge": {
+          "hourly_price": 1.13704
+        },
+        "m7a.8xlarge": {
+          "hourly_price": 2.27408
+        },
+        "m7a.large": {
+          "hourly_price": 0.14213
+        },
+        "m7a.medium": {
+          "hourly_price": 0.07107
+        },
+        "m7a.xlarge": {
+          "hourly_price": 0.28426
         },
         "m7g.12xlarge": {
           "hourly_price": 2.4011
@@ -63160,6 +63872,9 @@
         },
         "p5.4xlarge": {
           "hourly_price": 11.5584
+        },
+        "p5e.48xlarge": {
+          "hourly_price": 106.33728
         },
         "p6-b300.48xlarge": {
           "hourly_price": 281.13
@@ -73177,6 +73892,24 @@
         "g6.xlarge": {
           "hourly_price": 1.0144
         },
+        "g7.12xlarge": {
+          "hourly_price": 8.98479
+        },
+        "g7.24xlarge": {
+          "hourly_price": 17.96959
+        },
+        "g7.2xlarge": {
+          "hourly_price": 3.1763
+        },
+        "g7.48xlarge": {
+          "hourly_price": 35.93918
+        },
+        "g7.4xlarge": {
+          "hourly_price": 3.83435
+        },
+        "g7.8xlarge": {
+          "hourly_price": 5.15045
+        },
         "gr6.4xlarge": {
           "hourly_price": 1.9401
         },
@@ -75015,6 +75748,33 @@
         "c6i.xlarge": {
           "hourly_price": 0.212
         },
+        "c6id.12xlarge": {
+          "hourly_price": 3.024
+        },
+        "c6id.16xlarge": {
+          "hourly_price": 4.032
+        },
+        "c6id.24xlarge": {
+          "hourly_price": 6.048
+        },
+        "c6id.2xlarge": {
+          "hourly_price": 0.504
+        },
+        "c6id.32xlarge": {
+          "hourly_price": 8.064
+        },
+        "c6id.4xlarge": {
+          "hourly_price": 1.008
+        },
+        "c6id.8xlarge": {
+          "hourly_price": 2.016
+        },
+        "c6id.large": {
+          "hourly_price": 0.126
+        },
+        "c6id.xlarge": {
+          "hourly_price": 0.252
+        },
         "c6in.12xlarge": {
           "hourly_price": 3.402
         },
@@ -75314,6 +76074,36 @@
         },
         "c8i.xlarge": {
           "hourly_price": 0.23372
+        },
+        "c9g.12xlarge": {
+          "hourly_price": 2.59296
+        },
+        "c9g.16xlarge": {
+          "hourly_price": 3.45728
+        },
+        "c9g.24xlarge": {
+          "hourly_price": 5.18592
+        },
+        "c9g.2xlarge": {
+          "hourly_price": 0.43216
+        },
+        "c9g.48xlarge": {
+          "hourly_price": 10.37184
+        },
+        "c9g.4xlarge": {
+          "hourly_price": 0.86432
+        },
+        "c9g.8xlarge": {
+          "hourly_price": 1.72864
+        },
+        "c9g.large": {
+          "hourly_price": 0.10804
+        },
+        "c9g.medium": {
+          "hourly_price": 0.05402
+        },
+        "c9g.xlarge": {
+          "hourly_price": 0.21608
         },
         "d2.2xlarge": {
           "hourly_price": 1.563

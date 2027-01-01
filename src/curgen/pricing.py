@@ -5061,7 +5061,7 @@ class PricingLoader:
 
         Args:
             provider: Model provider (e.g., 'Amazon', 'Anthropic', 'Meta').
-            model: Model name (e.g., 'Nova 2.0 Lite', 'Claude 3 Haiku').
+            model: Model name (e.g., 'Nova 2.0 Lite', 'Claude Haiku 5.5').
             tier: Pricing tier ('standard', 'batch', 'global_standard', 'global_batch').
             input_tokens_per_hour: Estimated hourly input tokens neither read from
                 nor written to the prompt cache (AWS's ``inputTokens``).

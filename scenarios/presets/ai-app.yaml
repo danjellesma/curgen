@@ -47,7 +47,7 @@ scripted_events:
   - {hour: 0, action: create_bedrock_endpoints, account_id: '595982294056', count: 1, endpoint_name: prod-support-agent, provider: Anthropic, model_id: "Claude Haiku 5.5", tier: standard, hourly_input_tokens: 400000, hourly_output_tokens: 200000, hourly_cache_read_tokens: 6000000, hourly_cache_write_tokens: 600000, tags: {team: ai-platform, env: prod, service: support-agent, CostCenter: CC-910}}
 
   # Bedrock inference endpoints (Dev)
-  - {hour: 0, action: create_bedrock_endpoints, account_id: '495932028895', count: 1, endpoint_name: dev-eval-endpoint, provider: Anthropic, model_id: "Claude 3 Haiku", tier: standard, hourly_input_tokens: 300000, hourly_output_tokens: 60000, tags: {team: ai-platform, env: dev, service: eval-pipeline, CostCenter: CC-990}}
+  - {hour: 0, action: create_bedrock_endpoints, account_id: '495932028895', count: 1, endpoint_name: dev-eval-endpoint, provider: Anthropic, model_id: "Claude Haiku 5.5", tier: standard, hourly_input_tokens: 300000, hourly_output_tokens: 60000, tags: {team: ai-platform, env: dev, service: eval-pipeline, CostCenter: CC-990}}
 
   # Day 15 (Hour 360): Optimization - model swap from Nova 2.0 Pro to Nova 2.0 Lite with caching
   - {hour: 360, action: update_bedrock_endpoints, selector: 'endpoint_name=prod-assistant-primary', provider: Amazon, model_id: "Nova 2.0 Lite", hourly_cache_read_tokens: 500000}

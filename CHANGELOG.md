@@ -47,6 +47,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Bundled prices refreshed to 2026-12-31.** No existing price changed. EC2 and Amazon Bedrock gain
+  370 values. Claude 3 Haiku is no longer priced, so a scenario that names it bills at the
+  built-in default price and reports a pricing fallback; use `Claude Haiku 5.5` instead. The
+  `ai-app` preset's dev endpoint now does, which lowers its cost.
 - **Breaking: FOCUS fee, tax and adjustment rows match CUR 2.0's region and charge period**
   ([#169](https://github.com/danjellesma/curgen/issues/169)). Costs, row counts, CUR 2.0 and ground
   truth are unchanged; queries that filter these rows by region or period may need updating.

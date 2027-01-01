@@ -89,7 +89,7 @@ class BedrockDirectorMixin(DirectorCoreMixin):
             account_id: AWS account ID.
             region: AWS region.
             provider: Model provider (e.g., 'Amazon', 'Anthropic', 'Meta').
-            model_id: Model name/identifier (e.g., 'Nova 2.0 Lite', 'Claude 3 Haiku').
+            model_id: Model name/identifier (e.g., 'Nova 2.0 Lite', 'Claude Haiku 5.5').
             tier: Pricing tier ('standard', 'batch', 'global_standard', 'global_batch').
             hourly_input_tokens: Estimated hourly input/prompt tokens that are
                 neither read from nor written to the prompt cache (AWS's

@@ -1989,7 +1989,7 @@ class BedrockResource(Resource):
         endpoint_name: Name of the application endpoint.
         endpoint_arn: ARN of the endpoint or model invocation identity.
         provider: Foundation model provider (e.g. 'Amazon', 'Anthropic', 'Meta').
-        model_id: Model identifier (e.g. 'Nova 2.0 Lite', 'Claude 3 Haiku').
+        model_id: Model identifier (e.g. 'Nova 2.0 Lite', 'Claude Haiku 5.5').
         tier: Pricing tier ('standard', 'batch', 'global_standard', 'global_batch').
         hourly_input_tokens: Hourly rate of prompt / input tokens.
         hourly_output_tokens: Hourly rate of completion / output tokens.
