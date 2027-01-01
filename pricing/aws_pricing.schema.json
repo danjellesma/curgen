@@ -647,12 +647,11 @@
       "x-required": ["per_gb_month"],
       "properties": {
         "per_gb_month": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB-month, first tier"},
-        "per_gb_month_above": {"$ref": "#/$defs/volume_tiers", "x-planned": true, "x-unit": "USD per GB-month, each later tier keyed by its starting monthly GB"}
+        "per_gb_month_above": {"$ref": "#/$defs/volume_tiers", "x-unit": "USD per GB-month, each later tier keyed by its starting monthly GB"}
       }
     },
     "s3_retrieval": {
       "type": "object",
-      "x-planned": true,
       "description": "Reading data from a cold storage class. Bulk retrieval from GLACIER is free in every region, so it has no key: prices here are positive.",
       "x-required": ["STANDARD_IA", "ONEZONE_IA", "GLACIER_IR", "GLACIER"],
       "properties": {
@@ -664,7 +663,6 @@
     },
     "s3_early_delete": {
       "type": "object",
-      "x-planned": true,
       "description": "Charge for the rest of the minimum storage duration when data is deleted or moved early. Mostly the class's storage rate, but AWS publishes it separately and a few regions differ.",
       "x-required": ["STANDARD_IA", "ONEZONE_IA", "GLACIER_IR", "GLACIER"],
       "properties": {
@@ -676,7 +674,6 @@
     },
     "s3_intelligent_tiering": {
       "type": "object",
-      "x-planned": true,
       "description": "Access tiers below Frequent Access, whose rate is storage.INTELLIGENT_TIERING, and the monitoring fee.",
       "x-required": ["infrequent_access_per_gb_month", "archive_instant_access_per_gb_month",
                      "archive_access_per_gb_month", "deep_archive_access_per_gb_month",
@@ -691,7 +688,6 @@
     },
     "s3_lifecycle_transition": {
       "type": "object",
-      "x-planned": true,
       "description": "Lifecycle transition requests, by the class objects move into.",
       "x-required": ["STANDARD_IA", "ONEZONE_IA", "INTELLIGENT_TIERING", "GLACIER_IR", "GLACIER", "DEEP_ARCHIVE"],
       "properties": {

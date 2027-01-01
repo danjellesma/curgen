@@ -260,6 +260,49 @@ _S3_REQUEST_WORDINGS: Final[dict[str, tuple[int, str]]] = {
     "Requests-Tier2": (1_000, "per 1,000 GET and all other requests"),
 }
 
+#: Classes AWS names in its S3 retrieval and early-delete descriptions, by usage-type code.
+_S3_CLASS_NAMES: Final[dict[str, str]] = {
+    "SIA": "Standard-Infrequent Access",
+    "ZIA": "One Zone-Infrequent Access",
+    "GIR": "Glacier Instant Retrieval",
+}
+
+#: S3 storage usage types of the Intelligent-Tiering access tiers below Frequent Access.
+_S3_ACCESS_TIER_WORDINGS: Final[dict[str, str]] = {
+    "TimedStorage-INT-IA-ByteHrs": "Infrequent Access Tier",
+    "TimedStorage-INT-AIA-ByteHrs": "Archive Instant Access tier",
+}
+
+#: S3 retrieval, fee and monitoring usage types to the scale and wording AWS uses.
+_S3_FEE_WORDINGS: Final[dict[str, tuple[int, str]]] = {
+    **{
+        f"Retrieval-{code}": (1, f"per GB - flat fee for all bytes retrieved in {name}")
+        for code, name in _S3_CLASS_NAMES.items()
+    },
+    **{
+        f"EarlyDelete-{code}": (
+            1,
+            "per GB-Month prorated for objects deleted or overwritten before "
+            f"{90 if code == 'GIR' else 30} days in {name}",
+        )
+        for code, name in _S3_CLASS_NAMES.items()
+    },
+    "EarlyDelete-ByteHrs": (1, "per GB/month prorated for Glacier Early Delete"),
+    "Standard-Retrieval-Bytes": (1, "per GB - Standard retrieval fee"),
+    "Bulk-Retrieval-Bytes": (1, "per GB - Bulk retrieval"),
+    "Monitoring-Automation-INT": (1_000, "per 1,000 Objects per month in Intelligent-Tiering"),
+}
+
+#: S3 lifecycle transition operations to the scale and wording AWS uses.
+_S3_TRANSITION_WORDINGS: Final[dict[str, tuple[int, str]]] = {
+    "S3-SIATransition": (1_000, "per 1,000 transitions to Standard-Infrequent Access"),
+    "S3-ZIATransition": (1_000, "per 1,000 transitions to One Zone-Infrequent Access"),
+    "S3-INTTransition": (1_000, "per 1,000 transitions to Intelligent Tiering"),
+    "S3-GIRTransition": (1_000, "per 1,000 transitions to Glacier Instant Retrieval"),
+    "S3-GlacierTransition": (1_000, "per 1,000 Glacier Requests"),
+    "S3-GDATransition": (1_000, "per 1,000 Lifecycle requests to Glacier Deep Archive"),
+}
+
 #: DynamoDB provisioned-capacity usage types to the direction AWS names.
 _DYNAMODB_CAPACITY: Final[dict[str, str]] = {
     "ReadCapacityUnit-Hrs": "read",
@@ -623,6 +666,17 @@ def _s3_storage(row: _Row) -> str | None:
     """S3 storage by storage class."""
     if not row.base.startswith("TimedStorage-"):
         return None
+    access_tier = _S3_ACCESS_TIER_WORDINGS.get(row.base)
+    if access_tier is not None:
+        return (
+            f"{format_rate(row.rate)} per GB-Month of storage used in Intelligent-Tiering, "
+            f"{access_tier}"
+        )
+    if "-AA-" in row.base or "-DAA-" in row.base:
+        return (
+            f"{format_rate(row.rate)} per Gigabyte Month for {row.base}:{row.operation} "
+            f"in {row.region_name}"
+        )
     storage_class = row.storage_class or "General Purpose"
     return f"{format_rate(row.rate)} per GB-month of {storage_class} storage - {row.region_name}"
 
@@ -630,6 +684,21 @@ def _s3_storage(row: _Row) -> str | None:
 def _s3_requests(row: _Row) -> str | None:
     """S3 requests, priced per 1,000 requests."""
     return _scaled_wording(row, _S3_REQUEST_WORDINGS)
+
+
+def _s3_fees(row: _Row) -> str | None:
+    """S3 retrieval, early deletion and Intelligent-Tiering monitoring."""
+    return _scaled_wording(row, _S3_FEE_WORDINGS)
+
+
+def _s3_transitions(row: _Row) -> str | None:
+    """S3 lifecycle transitions, priced per 1,000; the operation names the class moved into."""
+    entry = _S3_TRANSITION_WORDINGS.get(row.operation)
+    if entry is None:
+        return None
+    scale, wording = entry
+    in_region = f" in {row.region_name}" if row.operation == "S3-GDATransition" else ""
+    return f"{format_rate(row.rate, scale)} {wording}{in_region}"
 
 
 def _s3_data_transfer(row: _Row) -> str | None:
@@ -781,7 +850,7 @@ _RULES: Final[dict[str, tuple[_Rule, ...]]] = {
     "AmazonEKS": (_eks_cluster,),
     "AmazonECS": (_ecs_fargate,),
     "AWSLambda": (_lambda_gb_second, _lambda_requests),
-    "AmazonS3": (_s3_storage, _s3_requests, _s3_data_transfer),
+    "AmazonS3": (_s3_storage, _s3_requests, _s3_fees, _s3_transitions, _s3_data_transfer),
     "AmazonDynamoDB": (_dynamodb_capacity, _dynamodb_requests, _dynamodb_storage),
     "AmazonCloudWatch": (_cloudwatch_data_processing, _cloudwatch_storage),
     "AmazonCloudFront": (_cloudfront,),

@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from curgen.commitments.engine import HourAllocationResult, HourCommitmentSummary
     from curgen.commitments.models import Commitment
 
+from curgen import s3_storage
 from curgen.adjustments import (
     AWS_BILLING_ENTITY,
     EMPTY_ADJUSTMENTS,
@@ -273,6 +274,7 @@ class _AnomalyObservation:
     fired: bool = False
     first_change_at: datetime | None = None
     cost_delta_per_hour: float = 0.0
+    one_time_cost: float = 0.0
     ended_at: datetime | None = None
     resource_ids: set[str] = field(default_factory=set)
     # resource_id -> (resource_type, account_id), captured while it exists.
@@ -893,12 +895,8 @@ class GroundTruthObserver(Observer):
     def _first_tier_items(self, resource: Resource) -> list[LineItem]:
         """Price a resource of a :data:`TIERED_SERVICES` type before volume tiers apply."""
         if isinstance(resource, S3BucketResource):
-            return self.pricing_loader.price_s3(
-                storage_class=resource.storage_class.value,
-                storage_gb=resource.storage_bytes / (1024**3),
-                region=resource.region,
-                data_transfer_gb=resource.data_transfer_gb,
-            )
+            usage = s3_storage.usage_from_key(extract_billing_key(resource))
+            return self.pricing_loader.price_s3(**usage._asdict(), region=resource.region)
         if isinstance(resource, CloudFrontDistributionResource):
             return self.pricing_loader.price_cloudfront(
                 monthly_requests=resource.monthly_requests,
@@ -1371,10 +1369,8 @@ class GroundTruthObserver(Observer):
             The hour's uncovered usage rows.
         """
         rows: list[HourlyUsageRow] = []
-        for resource in self.world_state.get_all_resources():
-            if not is_billable(resource=resource):
-                continue
-            interval = BillingInterval(
+        intervals = [
+            BillingInterval(
                 resource_id=resource.aws_id,
                 resource_type=resource.resource_type,
                 account_id=resource.account_id,
@@ -1386,10 +1382,15 @@ class GroundTruthObserver(Observer):
                 availability_zone=resource.availability_zone,
                 tier_mixes=self._interval_tier_mixes(resource),
             )
+            for resource in self.world_state.get_all_resources()
+            if is_billable(resource=resource)
+        ]
+        intervals.extend(self._one_time_intervals(hour_start).values())
+        for interval in intervals:
             meta = get_interval_cur_metadata(interval, self.pricing_loader, include_pricing=False)
             region = interval.region
             availability_zone = (
-                resolve_availability_zone(resource.aws_id, region, resource.availability_zone)
+                resolve_availability_zone(interval.resource_id, region, interval.availability_zone)
                 if meta.product_code in _ZONAL_PRODUCT_CODES and region
                 else None
             )
@@ -2097,10 +2098,11 @@ class GroundTruthObserver(Observer):
         hour_start = self._ensure_utc(timestamp)
         hour_end = hour_start + timedelta(hours=1)
         demand_variation_cost = self._demand_variation_total()
+        one_time_cost = self._record_one_time_charges(timestamp)
 
         if self.commitment_ledger.is_empty:
             self._accumulate_resources(hour_start, hour_end)
-            plain_cost = self._calculate_total_expected_cost()
+            plain_cost = self._calculate_total_expected_cost() + one_time_cost
             self._contract_tracker.record_plain_hour(hour_start, hour_end, plain_cost)
             total_expected_cost = plain_cost + marketplace_cost
             cost_delta_from_previous = total_expected_cost - self.previous_hour_cost
@@ -2117,6 +2119,8 @@ class GroundTruthObserver(Observer):
             }
             if self._marketplace:
                 record["marketplace_cost"] = marketplace_cost
+            if one_time_cost:
+                record["one_time_cost"] = one_time_cost
             record["demand_variation_cost"] = demand_variation_cost
 
             self._write_record(record)
@@ -2165,6 +2169,8 @@ class GroundTruthObserver(Observer):
         }
         if self._marketplace:
             record["marketplace_cost"] = marketplace_cost
+        if one_time_cost:
+            record["one_time_cost"] = one_time_cost
         record["demand_variation_cost"] = demand_variation_cost
 
         self._write_record(record)
@@ -2172,6 +2178,66 @@ class GroundTruthObserver(Observer):
         # Update tracking for next hour
         self.previous_hour_cost = total_expected_cost
         self.changes_this_hour = 0
+
+    def _one_time_intervals(self, hour: datetime) -> dict[str, BillingInterval]:
+        """Return the charges billed once in the hour starting at ``hour``, by resource."""
+        if self._interval_ledger is None:
+            return {}
+        return self._interval_ledger.one_time_intervals(hour)
+
+    def _record_one_time_charges(self, timestamp: datetime) -> float:
+        """Record what resources are billed for once in the coming hour; return its cost.
+
+        Each is a ``one_time_charge`` event. It is not a change in the hourly run rate, so it
+        has an ``amount`` and no ``cost_delta``. An anomaly whose event caused the charge has
+        it added to its observed one-time cost.
+
+        Args:
+            timestamp: The start of the hour.
+
+        Returns:
+            The cost of the hour's one-time charges.
+        """
+        charges = self._one_time_intervals(self._ensure_utc(timestamp))
+        total = Decimal(0)
+        for resource_id, interval in sorted(charges.items()):
+            items = get_interval_line_items(interval, self.pricing_loader)
+            kinds = [charge.kind for charge in s3_storage.charges_from_key(interval.key)]
+            for kind, item in zip(kinds, items, strict=True):
+                self._write_record(
+                    {
+                        "timestamp": format_utc(timestamp),
+                        "event_type": "one_time_charge",
+                        "resource_id": interval.resource_id,
+                        "resource_type": interval.resource_type,
+                        "account_id": interval.account_id,
+                        "charge_type": kind,
+                        "usage_type": item.usage_type,
+                        "operation": item.operation,
+                        "quantity": float(item.quantity),
+                        "unit": item.unit,
+                        "rate": float(item.rate),
+                        "amount": float(item.cost),
+                        "cause": self.world_state.change_cause(resource_id),
+                    }
+                )
+                self.changes_this_hour += 1
+            cost = sum((item.cost for item in items), Decimal(0))
+            total += cost
+            origin = (self._resource_origin or {}).get(resource_id)
+            if origin is not None and cost:
+                observation = self._observation_for(origin)
+                observation.one_time_cost += float(cost)
+                observation.fired = True
+                observation.resource_ids.add(resource_id)
+                observation.resource_meta[resource_id] = (
+                    interval.resource_type,
+                    interval.account_id,
+                )
+                moment = self._ensure_utc(timestamp)
+                if observation.first_change_at is None:
+                    observation.first_change_at = moment
+        return float(total)
 
     def _record_marketplace_events(self, timestamp: datetime) -> float:
         """Record the Marketplace events on this hour boundary; return the hour's run rate.
@@ -2424,7 +2490,7 @@ class GroundTruthObserver(Observer):
         interval_ledger: IntervalLedger,
         simulation_start: datetime,
     ) -> None:
-        """Keep the director's ledger for the ``extended_support`` records.
+        """Keep the director's ledger for ``extended_support`` and ``one_time_charge`` records.
 
         Args:
             interval_ledger: The ledger every bill renderer expands.
@@ -2559,6 +2625,11 @@ class GroundTruthObserver(Observer):
                 else []
             )
 
+        one_time = (
+            {"one_time_cost": observation.one_time_cost}
+            if observation is not None and observation.one_time_cost
+            else {}
+        )
         return {
             "status": status,
             "events_scheduled": events_scheduled,
@@ -2567,6 +2638,7 @@ class GroundTruthObserver(Observer):
             "refused_actions": refused_actions,
             "first_change_at": first_change_at,
             "cost_delta_per_hour": cost_delta_per_hour,
+            **one_time,
             "ended_at": ended_at,
             "resource_ids": sorted(
                 {split_lifetime_id(resource_id)[0] for resource_id in resource_ids}

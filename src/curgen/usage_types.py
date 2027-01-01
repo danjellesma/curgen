@@ -201,6 +201,42 @@ S3_STORAGE_USAGE: dict[str, tuple[str, str]] = {
     "INTELLIGENT_TIERING": ("TimedStorage-INT-FA-ByteHrs", "Intelligent-Tiering"),
 }
 
+#: Usage-type base name and operation per Intelligent-Tiering access
+#: tier below Frequent Access. The offer leaves the operation blank. It names one in the
+#: price descriptions of the two archive tiers; the others take the operation every S3
+#: storage row has here.
+S3_ACCESS_TIER_USAGE: dict[str, tuple[str, str]] = {
+    "infrequent": ("TimedStorage-INT-IA-ByteHrs", "StandardStorage"),
+    "archive_instant": ("TimedStorage-INT-AIA-ByteHrs", "StandardStorage"),
+    "archive": ("TimedStorage-INT-AA-ByteHrs", "IntelligentTieringAAStorage"),
+    "deep_archive": ("TimedStorage-INT-DAA-ByteHrs", "IntelligentTieringDAAStorage"),
+}
+
+#: Retrieval usage type per storage class with one retrieval speed.
+S3_RETRIEVAL_USAGE: dict[str, str] = {
+    "STANDARD_IA": "Retrieval-SIA",
+    "ONEZONE_IA": "Retrieval-ZIA",
+    "GLACIER_IR": "Retrieval-GIR",
+}
+
+#: Early-delete usage type per storage class with a minimum storage duration.
+S3_EARLY_DELETE_USAGE: dict[str, str] = {
+    "STANDARD_IA": "EarlyDelete-SIA",
+    "ONEZONE_IA": "EarlyDelete-ZIA",
+    "GLACIER_IR": "EarlyDelete-GIR",
+    "GLACIER": "EarlyDelete-ByteHrs",
+}
+
+#: Lifecycle transition usage type and operation per class objects move into.
+S3_TRANSITION_USAGE: dict[str, tuple[str, str]] = {
+    "STANDARD_IA": ("Requests-Tier4", "S3-SIATransition"),
+    "ONEZONE_IA": ("Requests-Tier4", "S3-ZIATransition"),
+    "INTELLIGENT_TIERING": ("Requests-Tier4", "S3-INTTransition"),
+    "GLACIER_IR": ("Requests-Tier4", "S3-GIRTransition"),
+    "GLACIER": ("Requests-Tier3", "S3-GlacierTransition"),
+    "DEEP_ARCHIVE": ("Requests-Tier3", "S3-GDATransition"),
+}
+
 #: EBS volume types whose usage-type suffix differs from the volume type name.
 _EBS_SUFFIX: dict[str, str] = {"io1": "piops"}
 

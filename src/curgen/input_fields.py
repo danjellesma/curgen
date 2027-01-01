@@ -200,10 +200,14 @@ ACTION_FIELDS: dict[str, frozenset[str]] = {
     ),
     "create_s3_buckets": frozenset(
         [
+            "access_tiers",
             "bucket_name",
             "count",
             "data_transfer_gb",
             "encryption_enabled",
+            "object_count",
+            "retrieval_gb",
+            "retrieval_speed",
             "storage_class",
             "storage_gb",
             "tags",
@@ -211,7 +215,13 @@ ACTION_FIELDS: dict[str, frozenset[str]] = {
         ]
     ),
     "delete_s3_buckets": frozenset(["count", "selector"]),
-    "update_s3_bucket_storage": frozenset(["count", "selector", "storage_class", "storage_gb"]),
+    "update_s3_bucket_storage": frozenset(
+        ["count", "object_count", "selector", "storage_class", "storage_gb"]
+    ),
+    "update_s3_bucket_access": frozenset(
+        ["access_tiers", "count", "retrieval_gb", "retrieval_speed", "selector"]
+    ),
+    "transition_s3_buckets": frozenset(["count", "selector", "storage_class"]),
     "create_sqs_queues": frozenset(
         [
             "count",
@@ -404,6 +414,7 @@ NO_DEFAULT_UPDATE_ACTIONS: frozenset[str] = frozenset(
         "update_nat_gateways",
         "update_opensearch_domains",
         "update_rds_extended_support",
+        "update_s3_bucket_access",
         "update_secrets",
         "update_sns_topics",
         "update_sqs_queues",
@@ -454,7 +465,18 @@ BASELINE_SERVICE_FIELDS: dict[str, frozenset[str]] = {
         ]
     ),
     "elasticache": frozenset(["engine", "node_type", "num_cache_nodes"]),
-    "s3": frozenset(["bucket_name", "data_transfer_gb", "storage_class", "storage_gb"]),
+    "s3": frozenset(
+        [
+            "access_tiers",
+            "bucket_name",
+            "data_transfer_gb",
+            "object_count",
+            "retrieval_gb",
+            "retrieval_speed",
+            "storage_class",
+            "storage_gb",
+        ]
+    ),
 }
 
 #: Fields each waste type reads, other than the common fields above.

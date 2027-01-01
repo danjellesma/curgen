@@ -12,6 +12,7 @@ import json
 import logging
 import math
 import threading
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
@@ -20,6 +21,7 @@ from typing import Any
 from curgen import usage_types
 from curgen.ai_models import model_identity
 from curgen.data import PRICING_JSON
+from curgen.s3_storage import AccessTiers, S3Charge
 from curgen.usage_types import (
     RESERVATION_USAGE,
     UNUSED_RESERVATION_USAGE,
@@ -353,6 +355,31 @@ EC2_OPERATION_BY_OS: dict[str, str] = usage_types.EC2_OPERATION_BY_OS
 
 #: Ten-decimal precision Spot rates are rounded to, matching rendered rates.
 _SPOT_RATE_QUANTUM = Decimal("0.0000000001")
+
+
+#: Price key and us-east-1 rate of each Intelligent-Tiering access tier below Frequent Access.
+_S3_ACCESS_TIER_PRICES: dict[str, tuple[str, float]] = {
+    "infrequent": ("infrequent_access_per_gb_month", 0.0125),
+    "archive_instant": ("archive_instant_access_per_gb_month", 0.004),
+    "archive": ("archive_access_per_gb_month", 0.0036),
+    "deep_archive": ("deep_archive_access_per_gb_month", 0.00099),
+}
+#: us-east-1 rates of S3 retrieval, early deletion and lifecycle transitions.
+_S3_RETRIEVAL_DEFAULTS = {"STANDARD_IA": 0.01, "ONEZONE_IA": 0.01, "GLACIER_IR": 0.03}
+_S3_EARLY_DELETE_DEFAULTS = {
+    "STANDARD_IA": 0.0125,
+    "ONEZONE_IA": 0.01,
+    "GLACIER_IR": 0.004,
+    "GLACIER": 0.0036,
+}
+_S3_TRANSITION_DEFAULTS = {
+    "STANDARD_IA": 0.01,
+    "ONEZONE_IA": 0.01,
+    "INTELLIGENT_TIERING": 0.01,
+    "GLACIER_IR": 0.02,
+    "GLACIER": 0.03,
+    "DEEP_ARCHIVE": 0.05,
+}
 
 
 def _billed_ebs_items(items: list[LineItem], volume_type: str) -> list[LineItem]:
@@ -3411,6 +3438,10 @@ class PricingLoader:
         put_requests: int = 0,
         get_requests: int = 0,
         data_transfer_gb: float = 0.0,
+        retrieval_gb: float = 0.0,
+        retrieval_speed: str = "standard",
+        access_tiers: AccessTiers = (),
+        monitored_objects: int = 0,
     ) -> list[LineItem]:
         """Get structured line items for S3 storage and operations.
 
@@ -3425,6 +3456,10 @@ class PricingLoader:
                 put_requests,
                 get_requests,
                 data_transfer_gb,
+                retrieval_gb,
+                retrieval_speed,
+                access_tiers,
+                monitored_objects,
             )
         )
 
@@ -3436,6 +3471,10 @@ class PricingLoader:
         put_requests: int = 0,
         get_requests: int = 0,
         data_transfer_gb: float = 0.0,
+        retrieval_gb: float = 0.0,
+        retrieval_speed: str = "standard",
+        access_tiers: AccessTiers = (),
+        monitored_objects: int = 0,
     ) -> list[LineItem]:
         """Get structured line items for S3 storage and operations.
 
@@ -3444,6 +3483,8 @@ class PricingLoader:
         - PUT requests: per-1,000 rate (Tier 1 requests)
         - GET requests: per-1,000 rate (Tier 2 requests)
         - Data transfer: per-GB rate, quantity = data_transfer_gb / 730
+        - Retrieval, Intelligent-Tiering access tiers and object monitoring: see
+          :meth:`_s3_class_items`
 
         Pricing (us-east-1):
         - STANDARD: $0.023/GB-month
@@ -3464,6 +3505,11 @@ class PricingLoader:
             put_requests: Estimated PUT/POST/LIST requests (Tier 1) for the period.
             get_requests: Estimated GET/SELECT requests (Tier 2) for the period.
             data_transfer_gb: Estimated data transfer out in GB.
+            retrieval_gb: GB read per month from a class that bills retrieval.
+            retrieval_speed: ``standard`` or ``bulk``, for GLACIER.
+            access_tiers: Share of the data in each Intelligent-Tiering access tier; empty
+                when it is all in Frequent Access.
+            monitored_objects: Objects Intelligent-Tiering monitors.
 
         Returns:
             List of LineItem objects for this S3 resource with non-unit quantities.
@@ -3486,6 +3532,18 @@ class PricingLoader:
         DEFAULT_DATA_TRANSFER_OUT_PER_GB = 0.09
         HOURS_PER_MONTH = Decimal("730")
 
+        class_items = self._s3_class_items(
+            storage_class,
+            storage_gb,
+            region,
+            retrieval_gb=retrieval_gb,
+            retrieval_speed=retrieval_speed,
+            access_tiers=access_tiers,
+            monitored_objects=monitored_objects,
+        )
+        # The storage item below is the Frequent Access tier of a divided bucket.
+        frequent = Decimal(str(dict(access_tiers).get("frequent", 0))) if access_tiers else 1
+
         try:
             price_per_gb_month = self._lookup(
                 "s3",
@@ -3500,7 +3558,9 @@ class PricingLoader:
 
             # 1. Storage line item
             storage_qty = (
-                Decimal(str(storage_gb)) / HOURS_PER_MONTH if storage_gb > 0 else Decimal("0")
+                Decimal(str(storage_gb)) * frequent / HOURS_PER_MONTH
+                if storage_gb > 0
+                else Decimal("0")
             )
             storage_rate = Decimal(str(price_per_gb_month))
             items.append(
@@ -3516,8 +3576,13 @@ class PricingLoader:
                         "storageClass": s3_storage_class_attribute(storage_class),
                         "service": "s3",
                     },
+                    tiers=self._volume_tiers(
+                        "s3", region, "storage", storage_class, "per_gb_month_above"
+                    ),
                 )
             )
+            if not frequent:
+                items.clear()
 
             # 2. PUT requests line item (if non-zero)
             if put_requests > 0:
@@ -3592,7 +3657,7 @@ class PricingLoader:
                     )
                 )
 
-            return items
+            return [*items, *class_items]
 
         except (KeyError, TypeError, ValueError) as e:
             logger.warning(
@@ -3612,7 +3677,11 @@ class PricingLoader:
         # Default fallback calculation
         price_per_gb_month = DEFAULT_PRICES.get(storage_class, 0.023)
         storage_rate = Decimal(str(price_per_gb_month))
-        storage_qty = Decimal(str(storage_gb)) / HOURS_PER_MONTH if storage_gb > 0 else Decimal("0")
+        storage_qty = (
+            Decimal(str(storage_gb)) * frequent / HOURS_PER_MONTH
+            if storage_gb > 0
+            else Decimal("0")
+        )
         items = [
             LineItem(
                 usage_type=s3_storage(storage_class, region),
@@ -3668,6 +3737,168 @@ class PricingLoader:
                         "region": region,
                         "service": "s3",
                     },
+                )
+            )
+        return [*items, *class_items]
+
+    def _s3_class_items(
+        self,
+        storage_class: str,
+        storage_gb: float,
+        region: str,
+        *,
+        retrieval_gb: float,
+        retrieval_speed: str,
+        access_tiers: AccessTiers,
+        monitored_objects: int,
+    ) -> list[LineItem]:
+        """Price what only some S3 storage classes bill, per hour.
+
+        The defaults are the us-east-1 rates, recorded as fallbacks when they are used.
+
+        Args:
+            storage_class: S3 storage class.
+            storage_gb: GB stored in the whole bucket.
+            region: AWS region.
+            retrieval_gb: GB read per month.
+            retrieval_speed: ``standard`` or ``bulk``, for GLACIER.
+            access_tiers: Share of the data in each Intelligent-Tiering access tier.
+            monitored_objects: Objects Intelligent-Tiering monitors.
+
+        Returns:
+            One item for each access tier below Frequent Access, then monitoring and
+            retrieval, without the ones the bucket does not use.
+        """
+        hours_per_month = Decimal(730)
+        attributes = {"region": region, "storage_class": storage_class, "service": "s3"}
+        items: list[LineItem] = []
+        for tier, share in access_tiers:
+            if tier == "frequent":
+                continue
+            base, operation = usage_types.S3_ACCESS_TIER_USAGE[tier]
+            price_key, default = _S3_ACCESS_TIER_PRICES[tier]
+            rate = self._lookup("s3", region, "intelligent_tiering", price_key, default=default)
+            items.append(
+                LineItem(
+                    usage_type=regional(base, region),
+                    operation=operation,
+                    unit="GB-Mo",
+                    quantity=Decimal(str(storage_gb)) * Decimal(str(share)) / hours_per_month,
+                    rate=_decimal_rate(rate),
+                    product_attributes={
+                        **attributes,
+                        "storageClass": s3_storage_class_attribute(storage_class),
+                        "access_tier": tier,
+                    },
+                )
+            )
+        if monitored_objects > 0:
+            per_1000 = self._lookup(
+                "s3", region, "intelligent_tiering", "monitoring_per_1000_objects", default=0.0025
+            )
+            items.append(
+                LineItem(
+                    usage_type=regional("Monitoring-Automation-INT", region),
+                    operation="",
+                    unit="Objects",
+                    quantity=Decimal(monitored_objects) / hours_per_month,
+                    rate=_decimal_rate(per_1000) / 1000,
+                    product_attributes=attributes,
+                    meter="Object Monitoring",
+                )
+            )
+        if retrieval_gb > 0:
+            if storage_class != "GLACIER":
+                base, operation = usage_types.S3_RETRIEVAL_USAGE[storage_class], "GetObject"
+                rate = self._lookup(
+                    "s3",
+                    region,
+                    "retrieval",
+                    storage_class,
+                    "per_gb",
+                    default=_S3_RETRIEVAL_DEFAULTS[storage_class],
+                )
+            elif retrieval_speed == "bulk":
+                # Free in every region, so the pricing file has no key for it.
+                base, operation, rate = "Bulk-Retrieval-Bytes", "RestoreObject", 0
+            else:
+                base, operation = "Standard-Retrieval-Bytes", "RestoreObject"
+                rate = self._lookup(
+                    "s3", region, "retrieval", "GLACIER", "standard_per_gb", default=0.01
+                )
+            items.append(
+                LineItem(
+                    usage_type=regional(base, region),
+                    operation=operation,
+                    unit="GB",
+                    quantity=Decimal(str(retrieval_gb)) / hours_per_month,
+                    rate=_decimal_rate(rate),
+                    product_attributes=(
+                        {**attributes, "retrieval_speed": retrieval_speed}
+                        if storage_class == "GLACIER"
+                        else attributes
+                    ),
+                    meter="Data Retrieval",
+                )
+            )
+        return items
+
+    def price_s3_charges(
+        self, charges: Iterable[S3Charge], region: str = "us-east-1"
+    ) -> list[LineItem]:
+        """Price what an S3 bucket is billed for once.
+
+        The defaults are the us-east-1 rates, recorded as fallbacks when they are used.
+
+        Args:
+            charges: Early deletions and lifecycle transitions.
+            region: AWS region.
+
+        Returns:
+            One item per charge, for the whole charge rather than for an hour of it.
+        """
+        items: list[LineItem] = []
+        for kind, storage_class, quantity in charges:
+            attributes = {"region": region, "storage_class": storage_class, "service": "s3"}
+            if kind == "early_delete":
+                rate = self._lookup(
+                    "s3",
+                    region,
+                    "early_delete",
+                    storage_class,
+                    default=_S3_EARLY_DELETE_DEFAULTS[storage_class],
+                )
+                items.append(
+                    LineItem(
+                        usage_type=regional(
+                            usage_types.S3_EARLY_DELETE_USAGE[storage_class], region
+                        ),
+                        operation="",
+                        unit="GB-Mo",
+                        quantity=quantity,
+                        rate=_decimal_rate(rate),
+                        product_attributes=attributes,
+                        meter="Early Deletion",
+                    )
+                )
+                continue
+            base, operation = usage_types.S3_TRANSITION_USAGE[storage_class]
+            per_1000 = self._lookup(
+                "s3",
+                region,
+                "lifecycle_transition",
+                storage_class,
+                default=_S3_TRANSITION_DEFAULTS[storage_class],
+            )
+            items.append(
+                LineItem(
+                    usage_type=regional(base, region),
+                    operation=operation,
+                    unit="Requests",
+                    quantity=quantity,
+                    rate=_decimal_rate(per_1000) / 1000,
+                    product_attributes=attributes,
+                    meter="Lifecycle Transitions",
                 )
             )
         return items

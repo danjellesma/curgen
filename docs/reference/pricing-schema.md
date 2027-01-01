@@ -286,37 +286,37 @@ AWS offer: `AmazonS3`, `AWSDataTransfer`.
 | Path | Required | Unit | Bounds |
 |---|---|---|---|
 | `storage.STANDARD.per_gb_month` | yes | USD per GB-month, first tier | 0 < x < 10 |
-| `storage.STANDARD.per_gb_month_above.<key>` | no (planned) |  | 0 < x |
+| `storage.STANDARD.per_gb_month_above.<key>` | no |  | 0 < x |
 | `storage.STANDARD_IA.per_gb_month` | yes | USD per GB-month | 0 < x < 10 |
 | `storage.ONEZONE_IA.per_gb_month` | yes | USD per GB-month | 0 < x < 10 |
 | `storage.GLACIER.per_gb_month` | yes | USD per GB-month | 0 < x < 10 |
 | `storage.GLACIER_IR.per_gb_month` | yes | USD per GB-month | 0 < x < 10 |
 | `storage.DEEP_ARCHIVE.per_gb_month` | yes | USD per GB-month | 0 < x < 10 |
 | `storage.INTELLIGENT_TIERING.per_gb_month` | yes | USD per GB-month, first tier | 0 < x < 10 |
-| `storage.INTELLIGENT_TIERING.per_gb_month_above.<key>` | no (planned) |  | 0 < x |
+| `storage.INTELLIGENT_TIERING.per_gb_month_above.<key>` | no |  | 0 < x |
 | `requests.put_per_1000` | yes | USD per 1,000 PUT/COPY/POST/LIST requests (S3 Standard) | 0 < x < 10 |
 | `requests.get_per_1000` | yes | USD per 1,000 GET requests (S3 Standard) | 0 < x < 10 |
 | `data_transfer.out_per_gb` | yes | USD per GB internet egress, first tier (0-10 TB) | 0 < x < 10 |
 | `data_transfer.out_per_gb_above.<key>` | no |  | 0 < x |
-| `retrieval.STANDARD_IA.per_gb` | yes (planned) | USD per GB retrieved, Retrieval-SIA | 0 < x < 10 |
-| `retrieval.ONEZONE_IA.per_gb` | yes (planned) | USD per GB retrieved, Retrieval-ZIA | 0 < x < 10 |
-| `retrieval.GLACIER_IR.per_gb` | yes (planned) | USD per GB retrieved, Retrieval-GIR | 0 < x < 10 |
-| `retrieval.GLACIER.standard_per_gb` | yes (planned) | USD per GB retrieved, Standard-Retrieval-Bytes, operation RestoreObject | 0 < x < 10 |
-| `early_delete.STANDARD_IA` | yes (planned) | USD per GB-month, EarlyDelete-SIA | 0 < x < 10 |
-| `early_delete.ONEZONE_IA` | yes (planned) | USD per GB-month, EarlyDelete-ZIA | 0 < x < 10 |
-| `early_delete.GLACIER_IR` | yes (planned) | USD per GB-month, EarlyDelete-GIR | 0 < x < 10 |
-| `early_delete.GLACIER` | yes (planned) | USD per GB-month, EarlyDelete-ByteHrs | 0 < x < 10 |
-| `intelligent_tiering.infrequent_access_per_gb_month` | yes (planned) | USD per GB-month, TimedStorage-INT-IA-ByteHrs | 0 < x < 10 |
-| `intelligent_tiering.archive_instant_access_per_gb_month` | yes (planned) | USD per GB-month, TimedStorage-INT-AIA-ByteHrs | 0 < x < 10 |
-| `intelligent_tiering.archive_access_per_gb_month` | yes (planned) | USD per GB-month, TimedStorage-INT-AA-ByteHrs | 0 < x < 10 |
-| `intelligent_tiering.deep_archive_access_per_gb_month` | yes (planned) | USD per GB-month, TimedStorage-INT-DAA-ByteHrs | 0 < x < 10 |
-| `intelligent_tiering.monitoring_per_1000_objects` | yes (planned) | USD per 1,000 monitored objects per month, Monitoring-Automation-INT | 0 < x < 10 |
-| `lifecycle_transition.STANDARD_IA` | yes (planned) | USD per 1,000 transitions, Requests-Tier4, operation S3-SIATransition | 0 < x < 10 |
-| `lifecycle_transition.ONEZONE_IA` | yes (planned) | USD per 1,000 transitions, Requests-Tier4, operation S3-ZIATransition | 0 < x < 10 |
-| `lifecycle_transition.INTELLIGENT_TIERING` | yes (planned) | USD per 1,000 transitions, Requests-Tier4, operation S3-INTTransition | 0 < x < 10 |
-| `lifecycle_transition.GLACIER_IR` | yes (planned) | USD per 1,000 transitions, Requests-Tier4, operation S3-GIRTransition | 0 < x < 10 |
-| `lifecycle_transition.GLACIER` | yes (planned) | USD per 1,000 transitions, Requests-Tier3, operation S3-GlacierTransition | 0 < x < 10 |
-| `lifecycle_transition.DEEP_ARCHIVE` | yes (planned) | USD per 1,000 transitions, Requests-Tier3, operation S3-GDATransition | 0 < x < 10 |
+| `retrieval.STANDARD_IA.per_gb` | yes | USD per GB retrieved, Retrieval-SIA | 0 < x < 10 |
+| `retrieval.ONEZONE_IA.per_gb` | yes | USD per GB retrieved, Retrieval-ZIA | 0 < x < 10 |
+| `retrieval.GLACIER_IR.per_gb` | yes | USD per GB retrieved, Retrieval-GIR | 0 < x < 10 |
+| `retrieval.GLACIER.standard_per_gb` | yes | USD per GB retrieved, Standard-Retrieval-Bytes, operation RestoreObject | 0 < x < 10 |
+| `early_delete.STANDARD_IA` | yes | USD per GB-month, EarlyDelete-SIA | 0 < x < 10 |
+| `early_delete.ONEZONE_IA` | yes | USD per GB-month, EarlyDelete-ZIA | 0 < x < 10 |
+| `early_delete.GLACIER_IR` | yes | USD per GB-month, EarlyDelete-GIR | 0 < x < 10 |
+| `early_delete.GLACIER` | yes | USD per GB-month, EarlyDelete-ByteHrs | 0 < x < 10 |
+| `intelligent_tiering.infrequent_access_per_gb_month` | yes | USD per GB-month, TimedStorage-INT-IA-ByteHrs | 0 < x < 10 |
+| `intelligent_tiering.archive_instant_access_per_gb_month` | yes | USD per GB-month, TimedStorage-INT-AIA-ByteHrs | 0 < x < 10 |
+| `intelligent_tiering.archive_access_per_gb_month` | yes | USD per GB-month, TimedStorage-INT-AA-ByteHrs | 0 < x < 10 |
+| `intelligent_tiering.deep_archive_access_per_gb_month` | yes | USD per GB-month, TimedStorage-INT-DAA-ByteHrs | 0 < x < 10 |
+| `intelligent_tiering.monitoring_per_1000_objects` | yes | USD per 1,000 monitored objects per month, Monitoring-Automation-INT | 0 < x < 10 |
+| `lifecycle_transition.STANDARD_IA` | yes | USD per 1,000 transitions, Requests-Tier4, operation S3-SIATransition | 0 < x < 10 |
+| `lifecycle_transition.ONEZONE_IA` | yes | USD per 1,000 transitions, Requests-Tier4, operation S3-ZIATransition | 0 < x < 10 |
+| `lifecycle_transition.INTELLIGENT_TIERING` | yes | USD per 1,000 transitions, Requests-Tier4, operation S3-INTTransition | 0 < x < 10 |
+| `lifecycle_transition.GLACIER_IR` | yes | USD per 1,000 transitions, Requests-Tier4, operation S3-GIRTransition | 0 < x < 10 |
+| `lifecycle_transition.GLACIER` | yes | USD per 1,000 transitions, Requests-Tier3, operation S3-GlacierTransition | 0 < x < 10 |
+| `lifecycle_transition.DEEP_ARCHIVE` | yes | USD per 1,000 transitions, Requests-Tier3, operation S3-GDATransition | 0 < x < 10 |
 
 ## `sagemaker`
 

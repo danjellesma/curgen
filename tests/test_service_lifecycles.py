@@ -538,6 +538,8 @@ _OPERATIONS: list[tuple[str, dict[str, Any]]] = [
     ("update_opensearch_domain", {"instance_count": 3}),
     ("delete_s3_bucket", {}),
     ("update_s3_bucket_storage", {"storage_bytes": 1}),
+    ("update_s3_bucket_access", {"retrieval_gb": 1.0}),
+    ("transition_s3_bucket", {"storage_class": "GLACIER"}),
     ("delete_sqs_queue", {}),
     ("update_sqs_queue", {"monthly_requests": 1}),
     ("delete_sns_topic", {}),

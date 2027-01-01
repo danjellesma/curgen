@@ -9,7 +9,8 @@ routes to the same fact, which makes their agreement checkable:
 
 ``baseline_total`` is recoverable from the output: the director primes
 ``previous_hour_cost`` with the baseline cost, so the hour-0 checkpoint's
-``cost_delta_from_previous_hour`` is ``total(0) - baseline_total``.
+``cost_delta_from_previous_hour`` is ``total(0) - baseline_total``. An hour that bills
+something once, such as an S3 early delete, adds its ``one_time_cost`` on the right.
 
 It catches a priced mutation that never notifies observers, and a delta computed
 from base state instead of ``is_billable()``. Comparing checkpoints with CUR 2.0
@@ -133,11 +134,13 @@ def _reconciliation_errors(records: list[dict[str, Any]]) -> list[str]:
     index = 0
 
     for checkpoint in checkpoints:
+        # A one-time charge is part of its own hour only, so it has no cost_delta.
+        one_time = float(checkpoint.get("one_time_cost", 0.0))
         timestamp = checkpoint["timestamp"]
         while index < len(deltas) and deltas[index]["timestamp"] <= timestamp:
             cumulative += float(deltas[index]["cost_delta"])
             index += 1
-        expected = baseline_total + cumulative
+        expected = baseline_total + cumulative + one_time
         actual = float(checkpoint["total_expected_cost"])
         if abs(expected - actual) > TOLERANCE:
             errors.append(

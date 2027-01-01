@@ -52,6 +52,7 @@ from curgen.demand import (
 from curgen.discounts import DISCOUNTABLE_SERVICES, DiscountConfig
 from curgen.marketplace import MarketplaceSubscriptionConfig
 from curgen.parquet_writer import ParquetCompression
+from curgen.s3_storage import LIFECYCLE_TRANSITIONS, access_error, access_tiers_error
 from curgen.schemas import LATEST_FOCUS_VERSION, SUPPORTED_FOCUS_VERSIONS
 from curgen.selector import validate_selector_string
 from curgen.spot import SpotConfig
@@ -150,6 +151,8 @@ VALID_ACTIONS: frozenset[str] = frozenset(
         "create_s3_buckets",
         "delete_s3_buckets",
         "update_s3_bucket_storage",
+        "update_s3_bucket_access",
+        "transition_s3_buckets",
         # SQS actions
         "create_sqs_queues",
         "delete_sqs_queues",
@@ -264,6 +267,26 @@ def _validate_capacity_reservation(
         raise ValueError(
             f"{context}: only Shared tenancy capacity reservations are modelled, got {tenancy!r}"
         )
+
+
+def _validate_s3_access(
+    context: str, storage_class: str | None, config: ScriptedEvent | BaselineResource
+) -> None:
+    """Reject impossible access tier shares, and settings ``storage_class`` does not have.
+
+    An event on an existing bucket passes ``None`` for the class: the director checks it, and
+    records a refusal.
+    """
+    problem = None if config.access_tiers is None else access_tiers_error(config.access_tiers)
+    if problem is None and storage_class is not None:
+        problem = access_error(
+            storage_class,
+            retrieval_gb=config.retrieval_gb,
+            retrieval_speed=config.retrieval_speed,
+            access_tiers=config.access_tiers,
+        )
+    if problem is not None:
+        raise ValueError(f"{context}: {problem}")
 
 
 def _validate_selector_field(v: str | None) -> str | None:
@@ -413,6 +436,20 @@ class ScriptedEvent(BaseModel):
     versioning_enabled: bool | None = Field(default=None, description="Enable S3 versioning")
     encryption_enabled: bool | None = Field(default=None, description="Enable S3 encryption")
     storage_gb: int | None = Field(default=None, ge=0, description="Storage size in GB")
+    object_count: int | None = Field(
+        default=None, ge=0, description="Number of objects in an S3 bucket"
+    )
+    retrieval_gb: float | None = Field(
+        default=None, ge=0, description="GB read from a cold S3 storage class per month"
+    )
+    retrieval_speed: Literal["standard", "bulk"] | None = Field(
+        default=None, description="S3 GLACIER retrieval speed (default standard)"
+    )
+    access_tiers: dict[str, float] | None = Field(
+        default=None,
+        description="Share of an S3 INTELLIGENT_TIERING bucket's data in each access tier "
+        "(frequent, infrequent, archive_instant, archive, deep_archive), adding up to 1",
+    )
     # SQS-specific fields
     queue_name: str | None = Field(
         default=None,
@@ -690,6 +727,23 @@ class ScriptedEvent(BaseModel):
         if self.action == "create_capacity_reservations":
             _validate_capacity_reservation(
                 self.instance_type, self.availability_zone, self.tenancy, self.action
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_s3_access(self) -> ScriptedEvent:
+        """Reject S3 retrieval or access tiers the bucket's storage class does not have."""
+        _validate_s3_access(
+            self.action,
+            self.storage_class or "STANDARD" if self.action == "create_s3_buckets" else None,
+            self,
+        )
+        if self.action == "transition_s3_buckets" and (
+            self.storage_class not in LIFECYCLE_TRANSITIONS["STANDARD"]
+        ):
+            raise ValueError(
+                "transition_s3_buckets requires storage_class, the class to move objects into: "
+                f"one of {', '.join(sorted(LIFECYCLE_TRANSITIONS['STANDARD']))}"
             )
         return self
 
@@ -2077,6 +2131,20 @@ class BaselineResource(BaseModel):
     data_transfer_gb: float | None = Field(
         default=None, ge=0, description="S3 monthly data transfer out to the internet in GB"
     )
+    object_count: int | None = Field(
+        default=None, ge=0, description="Number of objects in an S3 bucket"
+    )
+    retrieval_gb: float | None = Field(
+        default=None, ge=0, description="GB read from a cold S3 storage class per month"
+    )
+    retrieval_speed: Literal["standard", "bulk"] | None = Field(
+        default=None, description="S3 GLACIER retrieval speed (default standard)"
+    )
+    access_tiers: dict[str, float] | None = Field(
+        default=None,
+        description="Share of an S3 INTELLIGENT_TIERING bucket's data in each access tier "
+        "(frequent, infrequent, archive_instant, archive, deep_archive), adding up to 1",
+    )
     # ELB-specific
     lb_type: str | None = Field(
         default=None, description="Load balancer type (application, network, gateway)"
@@ -2209,6 +2277,13 @@ class BaselineResource(BaseModel):
                 f"unique, so count={self.count} with bucket_name={self.bucket_name!r} "
                 "would collide. Set count to 1 or omit bucket_name."
             )
+        return self
+
+    @model_validator(mode="after")
+    def validate_s3_access(self) -> BaselineResource:
+        """Reject S3 retrieval or access tiers the bucket's storage class does not have."""
+        if self.service == "s3":
+            _validate_s3_access("baseline s3 resource", self.storage_class or "STANDARD", self)
         return self
 
 

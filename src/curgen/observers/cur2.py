@@ -1875,7 +1875,7 @@ def _with_product_attributes(frame: pl.DataFrame) -> pl.DataFrame:
     Returns:
         The frame with ``product_product_family``, ``product_servicecode``,
         ``product_location``, ``product_location_type``,
-        ``product_instance_family``, the endpoints of internet data transfer
+        ``product_instance_family``, the two fee columns, the endpoints of internet data transfer
         rows (:data:`_EGRESS_COLUMNS`) and the two internal attribute-list columns
         used by :func:`_product_map_column` added.
     """
@@ -1885,6 +1885,8 @@ def _with_product_attributes(frame: pl.DataFrame) -> pl.DataFrame:
         "product_location": pl.String,
         "product_location_type": pl.String,
         "product_instance_family": pl.String,
+        "product_fee_code": pl.String,
+        "product_fee_description": pl.String,
         **dict.fromkeys(_EGRESS_COLUMNS, pl.String),
         "__product_attr_keys": pl.List(pl.String),
         "__product_attr_values": pl.List(pl.String),
@@ -1927,6 +1929,8 @@ def _with_product_attributes(frame: pl.DataFrame) -> pl.DataFrame:
                 "product_location": result.location,
                 "product_location_type": result.location_type,
                 "product_instance_family": result.instance_family,
+                "product_fee_code": result.fee_code,
+                "product_fee_description": result.fee_description,
                 **dict(zip(_EGRESS_COLUMNS, result.internet_egress or (), strict=False)),
                 "__product_attr_keys": [key for key, _ in attributes],
                 "__product_attr_values": [value for _, value in attributes],

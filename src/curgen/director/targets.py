@@ -93,6 +93,8 @@ ACTION_TARGET_TYPES: dict[str, type[Resource] | None] = {
     # S3
     "delete_s3_buckets": S3BucketResource,
     "update_s3_bucket_storage": S3BucketResource,
+    "update_s3_bucket_access": S3BucketResource,
+    "transition_s3_buckets": S3BucketResource,
     # SQS
     "delete_sqs_queues": SQSQueueResource,
     "update_sqs_queues": SQSQueueResource,

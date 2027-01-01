@@ -20,10 +20,11 @@ from typing import Any, cast
 
 import polars as pl
 
+from curgen import s3_storage
 from curgen.billing_interval import BillingInterval, rds_instance_hours_billable
 from curgen.focus_metadata import focus_service_info
 from curgen.models import RDSState
-from curgen.pricing import LineItem, PricingLoader
+from curgen.pricing import LineItem, PricingLoader, sum_line_items
 from curgen.usage_tiers import apply_tier_mixes
 from curgen.usage_types import (
     RDS_INSTANCE_USAGE_PREFIXES,
@@ -749,16 +750,8 @@ def get_interval_cur_metadata(
         )
 
     if svc == "s3":
-        storage_class = str(key[3]) if len(key) > 3 else "STANDARD"
-        storage_bytes = int(key[4]) if len(key) > 4 else 0
-        storage_gb = storage_bytes / (1024.0**3)
-        data_transfer_gb = float(key[5]) if len(key) > 5 else 0.0
-        rate = pricing_loader.get_s3_hourly_price(
-            storage_class=storage_class,
-            storage_gb=storage_gb,
-            data_transfer_gb=data_transfer_gb,
-            region=interval.region,
-        )
+        storage_class = s3_storage.usage_from_key(key).storage_class
+        rate = sum_line_items(_priced_interval_line_items(interval, pricing_loader))
         unit_rate_gb = pricing_loader.get_s3_hourly_price(
             storage_class=storage_class,
             storage_gb=1.0,
@@ -1245,16 +1238,11 @@ def _priced_interval_line_items(
         )
 
     if svc == "s3":
-        storage_class = str(key[3]) if len(key) > 3 else "STANDARD"
-        storage_bytes = int(key[4]) if len(key) > 4 else 0
-        storage_gb = storage_bytes / (1024.0**3)
-        data_transfer_gb = float(key[5]) if len(key) > 5 else 0.0
-        return pricing_loader.price_s3(
-            storage_class=storage_class,
-            storage_gb=storage_gb,
-            data_transfer_gb=data_transfer_gb,
-            region=interval.region,
-        )
+        charges = s3_storage.charges_from_key(key)
+        if charges:
+            return pricing_loader.price_s3_charges(charges, region=interval.region)
+        usage = s3_storage.usage_from_key(key)
+        return pricing_loader.price_s3(**usage._asdict(), region=interval.region)
 
     if svc in ("natgateway", "nat_gateway"):
         data_processed_gb = float(key[4]) if len(key) > 4 else 0.0

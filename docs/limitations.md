@@ -57,7 +57,7 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
 - **AWS's Cloud Intelligence Dashboards queries are tested, in DuckDB rather than Athena.** A test
   runs 14 of AWS's dashboard views on CURGen output and fails on blank columns or wrong totals. It
   does not deploy a dashboard. The EBS snapshot view stays empty because CURGen generates no
-  snapshots. Columns for SageMaker, S3 requests and retrievals, Arm Lambda functions and magnetic
+  snapshots. Columns for SageMaker, S3 requests, Arm Lambda functions and magnetic
   EBS volumes stay blank or zero for the same kind of reason.
 - **EDP and private-pricing discounts are a scenario-level rate.** A scenario may declare a
   default percentage off every service's public rate, per-service overrides, and whether it reaches
@@ -147,13 +147,29 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
 - **`line_item_line_item_type` is `Usage` for on-demand and Spot usage, plus the commitment and
   adjustment line-item types.** That covers `Fee`, `RIFee`, `DiscountedUsage`, the
   `SavingsPlan*` rows, and `Credit`, `Refund` and `Tax` when declared.
-- **Volume tiers cover API Gateway, CloudFront data transfer and S3 data transfer out.** Usage is
+- **Volume tiers cover API Gateway, CloudFront data transfer, S3 data transfer out and S3 storage.**
+  The storage tiers are those of `STANDARD` and of Intelligent-Tiering's Frequent Access. Usage is
   counted across all accounts in the run, per region or edge geography, from the start of the
   month or of the run, whichever is later: CURGen does not know what was used before the run
   began. Usage is counted before any free tier, which is not modelled. Other meters AWS prices by
-  volume are billed at their first tier, including S3 storage, Lambda duration, SQS, SNS,
+  volume are billed at their first tier, including Lambda duration, SQS, SNS,
   CloudWatch Logs and Bedrock. S3 is the only source of internet data transfer, so AWS's sharing
   of that tier with EC2 and other services does not arise.
+- **An S3 bucket keeps all its data in one storage class**, and bills what the scenario declares:
+  - **Minimum storage duration.** The bill charges for the rest of it when data is deleted, shrunk
+    or moved to another class too soon. CURGen records when data arrived in a class, and removes the
+    oldest first. Data in a `baseline` bucket is past the minimum when the run starts. The daily rise and fall of the [`demand`](scenarios.md#demand) curve
+    counts as new data only when a bucket holds more than it has before, and never as a deletion.
+    Data that is overwritten in place is not modelled.
+  - **Intelligent-Tiering shares are declared, not simulated.** Data does not move between access
+    tiers by itself, and every declared object is charged for monitoring, although AWS does not
+    monitor objects under 128 KB.
+  - **Lifecycle transitions are events, not rules.** `transition_s3_buckets` moves every object in
+    the bucket at once, in the directions AWS allows. Size limits, the 40 KB of index data AWS adds
+    to each `GLACIER` object, and restore requests are not modelled.
+  - **`object_count` is fixed** until an event changes it. It does not follow `storage_gb`.
+  - **`DEEP_ARCHIVE` has no retrieval or early-deletion charge**, because CURGen has no price for
+    them. Asking for retrieval from it is an error. Expedited retrieval is not available.
 - **Usage types are region-prefixed.** Outside us-east-1, `line_item_usage_type` carries the
   AWS region code (`USW2-BoxUsage:...`, `EU-Requests-Tier1`, `APS1-NatGateway-Hours`);
   us-east-1 is unprefixed except API Gateway, Secrets Manager, EKS and Fargate (`USE1-`) and KMS
@@ -243,7 +259,6 @@ These CUR 2.0 columns are in the file with the right name and type, and null on 
 |---|---|
 | `discount_bundled_discount` | CURGen models none of the service pairs AWS bundles, such as Shield Advanced with WAF |
 | `line_item_user_identifier` | AWS fills it for per-user subscriptions assigned through IAM Identity Center; CURGen bills none |
-| `product_fee_code`, `product_fee_description` | AWS's price list sets them on a few S3 meters only, such as early deletion, retrieval and Storage Lens; CURGen bills none of those |
 | `product_comment` | AWS's price list has no comment on any meter CURGen bills |
 | `product_instancesku`, `product_pricing_unit` | Left blank by design; the unit is in `pricing_unit` |
 
