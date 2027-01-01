@@ -875,6 +875,7 @@ from curgen.director.services.capacity_reservations import (  # noqa: E402
     CapacityReservationDirectorMixin,
 )
 from curgen.director.services.cloudfront import CloudFrontDirectorMixin  # noqa: E402
+from curgen.director.services.cloudwatch import CloudWatchDirectorMixin  # noqa: E402
 from curgen.director.services.cloudwatch_logs import CloudWatchLogsDirectorMixin  # noqa: E402
 from curgen.director.services.commitments import CommitmentDirectorMixin  # noqa: E402
 from curgen.director.services.data_transfer import TrafficDirectorMixin  # noqa: E402
@@ -922,6 +923,7 @@ class FluxDirector(
     RDSDirectorMixin,
     AuroraDirectorMixin,
     CloudWatchLogsDirectorMixin,
+    CloudWatchDirectorMixin,
     APIGatewayDirectorMixin,
     BedrockDirectorMixin,
     SageMakerDirectorMixin,
@@ -2396,6 +2398,114 @@ class FluxDirector(
                             event.retention_days if event.retention_days is not None else 30
                         ),
                     )
+                    self._record_refusal(event, resource, applied)
+
+            # CloudWatch metric, alarm and dashboard actions
+            elif event.action == "create_cloudwatch_metrics":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                for resolved_name in batch_names(
+                    event.metric_namespace,
+                    count,
+                    lambda: friendly_name(self.world.random.randint(100000, 999999), "metrics"),
+                    self.world.random,
+                ):
+                    self.create_cloudwatch_metrics(
+                        metric_namespace=resolved_name,
+                        account_id=account.id,
+                        region=region,
+                        tags=event.tags or {},
+                        metric_count=event.metric_count if event.metric_count is not None else 10,
+                        monthly_requests=event.monthly_requests or 0,
+                        monthly_metrics_requested=event.monthly_metrics_requested or 0,
+                    )
+
+            elif event.action == "update_cloudwatch_metrics":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_cloudwatch_metrics(
+                        resource.id,
+                        metric_count=event.metric_count,
+                        monthly_requests=event.monthly_requests,
+                        monthly_metrics_requested=event.monthly_metrics_requested,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "delete_cloudwatch_metrics":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_cloudwatch_metrics(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "create_cloudwatch_alarms":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                for resolved_name in batch_names(
+                    event.alarm_name,
+                    count,
+                    lambda: friendly_name(self.world.random.randint(100000, 999999), "alarm"),
+                    self.world.random,
+                ):
+                    self.create_cloudwatch_alarm(
+                        alarm_name=resolved_name,
+                        account_id=account.id,
+                        region=region,
+                        tags=event.tags or {},
+                        alarm_type=event.alarm_type or "standard",
+                        metric_count=event.metric_count if event.metric_count is not None else 1,
+                    )
+
+            elif event.action == "update_cloudwatch_alarms":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_cloudwatch_alarm(
+                        resource.id,
+                        alarm_type=event.alarm_type,
+                        metric_count=event.metric_count,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "delete_cloudwatch_alarms":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_cloudwatch_alarm(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "create_cloudwatch_dashboards":
+                count = event.count or 1
+                account, _ = self._resolve_placement(event.account_id)
+                for resolved_name in batch_names(
+                    event.dashboard_name,
+                    count,
+                    lambda: friendly_name(self.world.random.randint(100000, 999999), "dashboard"),
+                    self.world.random,
+                ):
+                    self.create_cloudwatch_dashboard(
+                        dashboard_name=resolved_name,
+                        account_id=account.id,
+                        tags=event.tags or {},
+                        metric_count=event.metric_count if event.metric_count is not None else 100,
+                    )
+
+            elif event.action == "update_cloudwatch_dashboards":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_cloudwatch_dashboard(
+                        resource.id,
+                        metric_count=event.metric_count,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "delete_cloudwatch_dashboards":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_cloudwatch_dashboard(resource.id)
                     self._record_refusal(event, resource, applied)
 
             # API Gateway actions

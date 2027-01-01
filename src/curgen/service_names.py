@@ -20,6 +20,7 @@ SERVICE_PRODUCT_CODES: dict[str, str] = {
     "sqs": "AWSQueueService",
     "sns": "AmazonSNS",
     "s3": "AmazonS3",
+    "cloudwatch": "AmazonCloudWatch",
     "cloudwatch_logs": "AmazonCloudWatch",
     "cloudfront": "AmazonCloudFront",
     "kms": "awskms",
@@ -39,6 +40,9 @@ _RESOURCE_TYPE_SERVICES: dict[str, str] = {
     "aurora_instance": "rds",
     "ebs_snapshot": "ebs",
     "natgateway": "nat_gateway",
+    "cloudwatch_alarm": "cloudwatch",
+    "cloudwatch_dashboard": "cloudwatch",
+    "cloudwatch_metrics": "cloudwatch",
     "cloudwatchlogs": "cloudwatch_logs",
     "apigateway": "api_gateway",
     "secretsmanager": "secrets_manager",
@@ -60,6 +64,9 @@ _RESOURCE_TYPE_SERVICES: dict[str, str] = {
     "transit_gateway": "vpc",
     "transit_gateway_attachment": "vpc",
 }
+
+#: Resource types AWS neither names nor tags: their rows carry no resource ID and no tags.
+UNIDENTIFIED_RESOURCE_TYPES: frozenset[str] = frozenset({"cloudwatch_metrics"})
 
 
 def service_for_resource_type(resource_type: str) -> str:

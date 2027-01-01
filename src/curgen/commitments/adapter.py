@@ -309,7 +309,7 @@ def _row_from_meta(
     return HourlyUsageRow(
         usage_start=usage_start,
         usage_end=usage_end,
-        resource_id=interval.resource_id,
+        resource_id=interval.billed_resource_id,
         account_id=interval.account_id,
         region=region,
         availability_zone=(

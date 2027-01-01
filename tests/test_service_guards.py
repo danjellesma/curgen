@@ -68,6 +68,18 @@ def _log_group(d: FluxDirector) -> str:
     return d.create_log_group("/app", ACCOUNT, REGION, retention_days=30)
 
 
+def _metrics(d: FluxDirector) -> str:
+    return d.create_cloudwatch_metrics("Shop/Api", ACCOUNT, REGION)
+
+
+def _alarm(d: FluxDirector) -> str:
+    return d.create_cloudwatch_alarm("errors", ACCOUNT, REGION)
+
+
+def _dashboard(d: FluxDirector) -> str:
+    return d.create_cloudwatch_dashboard("ops", ACCOUNT)
+
+
 def _api(d: FluxDirector) -> str:
     return d.create_api_gateway("REST", ACCOUNT, REGION)
 
@@ -184,6 +196,21 @@ ACTIONS: dict[str, tuple[_Create, _Action]] = {
     "update_log_group_retention": (
         _log_group,
         lambda d, r: d.update_log_group_retention(r, retention_days=7),
+    ),
+    "delete_cloudwatch_metrics": (_metrics, lambda d, r: d.delete_cloudwatch_metrics(r)),
+    "update_cloudwatch_metrics": (
+        _metrics,
+        lambda d, r: d.update_cloudwatch_metrics(r, metric_count=5),
+    ),
+    "delete_cloudwatch_alarm": (_alarm, lambda d, r: d.delete_cloudwatch_alarm(r)),
+    "update_cloudwatch_alarm": (
+        _alarm,
+        lambda d, r: d.update_cloudwatch_alarm(r, metric_count=5),
+    ),
+    "delete_cloudwatch_dashboard": (_dashboard, lambda d, r: d.delete_cloudwatch_dashboard(r)),
+    "update_cloudwatch_dashboard": (
+        _dashboard,
+        lambda d, r: d.update_cloudwatch_dashboard(r, metric_count=5),
     ),
     "delete_api_gateway": (_api, lambda d, r: d.delete_api_gateway(r)),
     "update_api_gateway": (_api, lambda d, r: d.update_api_gateway(r, monthly_requests=5)),
@@ -369,6 +396,12 @@ def test_refuses_a_resource_still_being_created(name: str, tmp_path: Path) -> No
         (_cache, "num_cache_nodes", 1, 0),
         (_log_group, "stored_bytes", 0, -1),
         (_log_group, "ingested_bytes_per_month", 0, -1),
+        (_metrics, "metric_count", 0, -1),
+        (_metrics, "monthly_requests", 0, -1),
+        (_metrics, "monthly_metrics_requested", 0, -1),
+        (_alarm, "metric_count", 1, 0),
+        (_alarm, "alarm_type", "composite", "anomaly_detection"),
+        (_dashboard, "metric_count", 0, -1),
         (_api, "monthly_requests", 0, -1),
         (_api, "api_type", "HTTP", "GRAPHQL"),
         (_api, "endpoint_type", "EDGE", "GLOBAL"),

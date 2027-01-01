@@ -6,7 +6,8 @@ real CUR.
 ## What is simulated
 
 CURGen simulates 25 AWS services: EC2, EBS, ELB, Lambda, DynamoDB, EKS, ECS, ElastiCache, Redshift,
-OpenSearch, RDS (including Aurora), S3, SNS, SQS, NAT Gateway, CloudFront, CloudWatch Logs, KMS,
+OpenSearch, RDS (including Aurora), S3, SNS, SQS, NAT Gateway, CloudFront, CloudWatch (custom metrics,
+alarms, dashboards, API requests and Logs), KMS,
 API Gateway, Secrets Manager, Amazon Bedrock, Amazon SageMaker, Amazon Athena, AWS Glue, and Amazon VPC
 (public IPv4 addresses, interface endpoints and Transit Gateway).
 
@@ -208,8 +209,9 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
 - **`line_item_line_item_type` is `Usage` for on-demand and Spot usage, plus the commitment and
   adjustment line-item types.** That covers `Fee`, `RIFee`, `DiscountedUsage`, the
   `SavingsPlan*` rows, and `Credit`, `Refund` and `Tax` when declared.
-- **Volume tiers cover API Gateway, CloudFront data transfer, S3 data transfer out, S3 storage and
-  interface endpoint data processing.** The storage tiers are those of `STANDARD` and of Intelligent-Tiering's Frequent Access. Usage is
+- **Volume tiers cover API Gateway, CloudFront data transfer, S3 data transfer out, S3 storage,
+  interface endpoint data processing and CloudWatch custom metrics.** The storage tiers are those of
+  `STANDARD` and of Intelligent-Tiering's Frequent Access. Usage is
   counted across all accounts in the run, per region or edge geography, from the start of the
   month or of the run, whichever is later: CURGen does not know what was used before the run
   began. Usage is counted before any free tier, which is not modelled. Other meters AWS prices by
@@ -231,6 +233,25 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   - **`object_count` is fixed** until an event changes it. It does not follow `storage_gb`.
   - **`DEEP_ARCHIVE` has no retrieval or early-deletion charge**, because CURGen has no price for
     them. Asking for retrieval from it is an error. Expedited retrieval is not available.
+- **CloudWatch metrics are billed as groups, and some row details are assumptions.** A
+  `create_cloudwatch_metrics` resource is a number of custom metrics in one namespace, with the
+  requests made for them. AWS [bills them to an account and
+  region](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_billing.html),
+  so their rows have no resource ID. They have no tags either, because
+  [only some CloudWatch resources can be tagged](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-Tagging.html).
+  AWS does not document the following, so they are CURGen's reading:
+  - each group has its own row, where AWS may add up an account's usage of a type in one row an hour;
+  - custom metric rows have the operation `MetricStorage`, API request rows `PutMetricData` and
+    alarm rows `Unknown`, where AWS's price list leaves the operation blank;
+  - dashboard rows name no region and have `product_location` `Any`, as the price list does. A
+    dashboard with up to 50 metrics bills `DashboardsUsageHour-Basic`, and a larger one
+    `DashboardsUsageHour`, at the same price.
+
+  A month is 730 hours: a metric, alarm or dashboard bills 1/730 of its monthly price for each hour
+  it exists. Counts and request volumes stay as declared and do not follow the demand curve.
+  **Not modelled:** the free tier, requests other than PutMetricData and GetMetricData, metric
+  streams, Metrics Insights and anomaly detection alarms, Contributor Insights, Container
+  Insights, Logs Insights, Synthetics and RUM.
 - **Usage types are region-prefixed.** Outside us-east-1, `line_item_usage_type` carries the
   AWS region code (`USW2-BoxUsage:...`, `EU-Requests-Tier1`, `APS1-NatGateway-Hours`);
   us-east-1 is unprefixed except API Gateway, Athena, Glue, Secrets Manager, EKS, Fargate, SageMaker

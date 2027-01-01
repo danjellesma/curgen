@@ -118,6 +118,12 @@ DEMAND_FIXED_SERVICES: Mapping[str, str] = {
     "capacity_reservation": (
         "Fixed instance count; the running instances that fill it decide what is unused."
     ),
+    "cloudwatch_alarm": "Fixed monthly fee for each metric an alarm evaluates.",
+    "cloudwatch_dashboard": "Fixed monthly fee per dashboard.",
+    "cloudwatch_metrics": (
+        "The scenario sets the metric count and the API request volumes, which follow how often "
+        "agents publish and tools poll rather than how busy the workload is."
+    ),
     "ebs": (
         "Fixed volume size, IOPS and throughput; billed per GB-month with no request-volume "
         "attribute."

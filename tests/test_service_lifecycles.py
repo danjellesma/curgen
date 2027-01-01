@@ -17,7 +17,7 @@ import pytest
 
 from curgen.director import FluxDirector
 from curgen.models import ResourceState
-from curgen.pricing import PricingLoader
+from curgen.pricing import PricingLoader, sum_line_items
 from tests.priced_run_helpers import resource_cost_by_hour, tagged
 from tests.service_helpers import ServiceRun, make_director, run_events
 from tests.test_ground_truth_reconciliation import _reconciliation_errors
@@ -112,6 +112,17 @@ _SERVICE_LIFECYCLES: dict[str, list[_Step]] = {
         ("delete_transit_gateway_attachments", {}),
     ],
     "cloudwatch_logs": [("create_log_groups", {}), ("delete_log_groups", {})],
+    # Custom metrics are left out: their rows name no resource to add costs up by, so
+    # test_cloudwatch.py covers them.
+    "cloudwatch_alarm": [
+        ("create_cloudwatch_alarms", {}),
+        ("update_cloudwatch_alarms", {"metric_count": 4}),
+        ("delete_cloudwatch_alarms", {}),
+    ],
+    "cloudwatch_dashboard": [
+        ("create_cloudwatch_dashboards", {}),
+        ("delete_cloudwatch_dashboards", {}),
+    ],
     "api_gateway": [("create_api_gateways", {}), ("delete_api_gateways", {})],
     "cloudfront": [
         ("create_cloudfront_distributions", {}),
@@ -535,6 +546,12 @@ _UPDATES: dict[str, _Update] = {
         {"monthly_requests": 9_000_000},
         lambda p: p.get_glue_catalog_hourly_price(100_000, 1_000_000),
         lambda p: p.get_glue_catalog_hourly_price(100_000, 9_000_000),
+    ),
+    "cloudwatch_alarm": _Update(
+        "update_cloudwatch_alarms",
+        {"metric_count": 4},
+        lambda p: sum_line_items(p.price_cloudwatch_alarm("standard", 1)),
+        lambda p: sum_line_items(p.price_cloudwatch_alarm("standard", 4)),
     ),
     "api_gateway": _Update(
         "update_api_gateways",

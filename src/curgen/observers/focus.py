@@ -914,7 +914,7 @@ def _interval_usage_items(
             list_pricing_rate = format(item.on_demand_rate * block, "f")
         items.append(
             _IntervalUsage(
-                resource_id=interval.resource_id,
+                resource_id=interval.billed_resource_id,
                 account_id=interval.account_id,
                 region=interval.region,
                 start_time=start_time,
@@ -1111,6 +1111,14 @@ _COPIED_COLUMNS: dict[str, str] = {
     SERVICE_CODE: "product_code",
 }
 
+#: Copied FOCUS columns left null where the frame column named here is empty: a charge AWS
+#: ties to no resource has no resource type either, and a global one has no region.
+_NULL_WHEN_EMPTY: dict[str, str] = {
+    "RegionId": "region",
+    "ResourceId": "resource_id",
+    "ResourceType": "resource_id",
+}
+
 #: FOCUS columns with one value on every on-demand usage row.
 _CONSTANT_COLUMNS: dict[str, str] = {
     "BillingCurrency": _DEFAULT_CURRENCY,
@@ -1188,9 +1196,11 @@ def _render_line_items(
     resource_ids = anchored["resource_id"].to_list()
     resource_types = anchored["resource_type"].to_list()
     region_codes = anchored["region"].to_list()
-    region_names = [focus_region_name(region) for region in region_codes]
+    region_names = [focus_region_name(region) if region else None for region in region_codes]
     resource_names = [
-        resource_display_name(
+        None
+        if not resource_id
+        else resource_display_name(
             resource=resources.get(idx),
             resource_id=resource_id,
             resource_type=resource_type,
@@ -1233,7 +1243,7 @@ def _render_line_items(
             charge_description(
                 service_name=service_name,
                 meter=sku_meter,
-                region_name=region_name,
+                region_name=region_name or "",
                 resource_name=resource_name,
             )
             for service_name, sku_meter, region_name, resource_name in zip(
@@ -1348,6 +1358,13 @@ def _build_focus_table(
     for field in schema:
         if field.name in computed:
             arrays.append(gathered[field.name])
+        elif field.name in _NULL_WHEN_EMPTY:
+            values = hourly.select(
+                pl.when(pl.col(_NULL_WHEN_EMPTY[field.name]) != "").then(
+                    pl.col(_COPIED_COLUMNS[field.name])
+                )
+            ).to_series()
+            arrays.append(values.to_arrow().cast(field.type))
         elif field.name in _COPIED_COLUMNS:
             arrays.append(hourly[_COPIED_COLUMNS[field.name]].to_arrow().cast(field.type))
         elif field.name in constants:

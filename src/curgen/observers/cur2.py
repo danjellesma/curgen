@@ -703,7 +703,7 @@ def _interval_usage_items(
     ) = template
     start_time = _ensure_utc(interval.start_time)
     end_time = _ensure_utc(interval.end_time)
-    resource_id = interval.resource_id
+    resource_id = interval.billed_resource_id
     account_id = interval.account_id
     region = interval.region
     service = pricing_service_for_resource_type(interval.resource_type)
@@ -963,7 +963,7 @@ def _anchored_intervals_columnar(
                 for target, value in zip(scalar_lists, scalar[: len(scalar_names)], strict=True):
                     target.append(value)
         append_interval_idx(idx)
-        append_resource_id(interval.resource_id)
+        append_resource_id(interval.billed_resource_id)
         append_account_id(interval.account_id)
         append_region(interval.region)
         append_availability_zone(interval.availability_zone)
@@ -3180,7 +3180,13 @@ def _build_cur2_table(
     product_codes = hourly["product_code"].to_arrow().cast(pa.string())
     usage_types = hourly["usage_type"].to_arrow().cast(pa.string())
     product_usagetype_col = usage_types
-    region_codes = hourly["region"].to_arrow().cast(pa.string())
+    # A global product, such as a CloudWatch dashboard, has no region code.
+    region_codes = (
+        hourly.select(pl.when(pl.col("region") != "").then(pl.col("region")))
+        .to_series()
+        .to_arrow()
+        .cast(pa.string())
+    )
     starts = hourly["usage_start"].to_arrow()
     ends = hourly["usage_end"].to_arrow()
     cost_array = hourly["hourly_cost"].to_arrow()

@@ -23,8 +23,12 @@ from curgen.models import (
     BedrockState,
     CloudFrontDistributionResource,
     CloudFrontState,
+    CloudWatchAlarmResource,
+    CloudWatchDashboardResource,
     CloudWatchLogsResource,
     CloudWatchLogsState,
+    CloudWatchMetricGroupResource,
+    CloudWatchState,
     DynamoDBBillingMode,
     DynamoDBResource,
     EBSResource,
@@ -461,6 +465,39 @@ _KEYS: list[tuple[Resource, tuple[Any, ...]]] = [
             logs_state=CloudWatchLogsState.ACTIVE,
         ),
         (ACTIVE, CloudWatchLogsState.ACTIVE, ACCOUNT_ID, REGION, 10_000_000, 50_000_000),
+    ),
+    (
+        _make(
+            CloudWatchMetricGroupResource,
+            ACTIVE,
+            metric_namespace="Shop/Api",
+            metric_count=300,
+            monthly_requests=40_000,
+            monthly_metrics_requested=5_000,
+            cloudwatch_state=CloudWatchState.ACTIVE,
+        ),
+        (ACTIVE, CloudWatchState.ACTIVE, ACCOUNT_ID, REGION, 300, 40_000, 5_000),
+    ),
+    (
+        _make(
+            CloudWatchAlarmResource,
+            ACTIVE,
+            alarm_name="errors",
+            alarm_type="high_resolution",
+            metric_count=2,
+            cloudwatch_state=CloudWatchState.ACTIVE,
+        ),
+        (ACTIVE, CloudWatchState.ACTIVE, ACCOUNT_ID, REGION, "high_resolution", 2),
+    ),
+    (
+        _make(
+            CloudWatchDashboardResource,
+            ACTIVE,
+            dashboard_name="ops",
+            metric_count=75,
+            cloudwatch_state=CloudWatchState.ACTIVE,
+        ),
+        (ACTIVE, CloudWatchState.ACTIVE, ACCOUNT_ID, REGION, 75),
     ),
     (
         _make(

@@ -256,6 +256,8 @@ def focus_availability_zone(
 FOCUS_UNIT_MAP: dict[str, str] = {
     "ACU-Hr": "ACU-Hours",
     "API Requests": "Requests",
+    "Alarms": "Alarms",
+    "Dashboards": "Dashboards",
     "DPU-Hour": "DPU-Hours",
     "GB": "GB",
     "GigaBytes": "GB",
@@ -271,6 +273,7 @@ FOCUS_UNIT_MAP: dict[str, str] = {
     "Keys": "Keys",
     "Lambda-GB-Second": "GB-Seconds",
     "LCU-Hrs": "LCU-Hours",
+    "Metrics": "Metrics",
     "GiBps-mo": "GiBps-Months",
     "Minutes": "Minutes",
     "Months": "Months",

@@ -21,7 +21,7 @@ import pytest
 from curgen.director import FluxDirector
 from curgen.observers.cur2 import CUR2Observer
 from curgen.observers.ground_truth import GroundTruthObserver
-from curgen.pricing import LineItem, PricingLoader
+from curgen.pricing import LineItem, PricingLoader, sum_line_items
 from curgen.scenario import load_scenario
 
 GOLDEN_SCENARIO = (
@@ -442,6 +442,17 @@ PRICED_CALLS: dict[str, Callable[[PricingLoader, str], float]] = {
     "glue-flex-job": lambda p, r: p.get_glue_job_hourly_price("FLEX", 600, r),
     "glue-crawler": lambda p, r: p.get_glue_crawler_hourly_price(20, r),
     "glue-catalog": lambda p, r: p.get_glue_catalog_hourly_price(1_000_000, 1_000_000, r),
+    "cloudwatch-metrics": lambda p, r: sum_line_items(
+        p.price_cloudwatch_metrics(100, 1_000_000, 1_000_000, r)
+    ),
+    "cloudwatch-alarm": lambda p, r: sum_line_items(p.price_cloudwatch_alarm("standard", 1, r)),
+    "cloudwatch-alarm-high-resolution": lambda p, r: sum_line_items(
+        p.price_cloudwatch_alarm("high_resolution", 1, r)
+    ),
+    "cloudwatch-alarm-composite": lambda p, r: sum_line_items(
+        p.price_cloudwatch_alarm("composite", 1, r)
+    ),
+    "cloudwatch-dashboard": lambda p, _: sum_line_items(p.price_cloudwatch_dashboard()),
 }
 
 

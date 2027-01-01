@@ -34,6 +34,9 @@ _NAME_FIELDS: dict[str, str] = {
     "create_sqs_queues": "queue_name",
     "create_sns_topics": "topic_name",
     "create_log_groups": "log_group_name",
+    "create_cloudwatch_metrics": "metric_namespace",
+    "create_cloudwatch_alarms": "alarm_name",
+    "create_cloudwatch_dashboards": "dashboard_name",
     "create_eks_clusters": "cluster_name",
     "create_aurora_clusters": "db_cluster_identifier",
     "create_opensearch_domains": "domain_name",
@@ -249,6 +252,12 @@ def _resolve_event(
         return name, _sns_topic_id(actual, account_id, region)
     if action == "create_log_groups":
         return name, _log_group_id(name, account_id, region)
+    if action in (
+        "create_cloudwatch_metrics",
+        "create_cloudwatch_alarms",
+        "create_cloudwatch_dashboards",
+    ):
+        return name, _cloudwatch_id(action, name, account_id, region)
     if action == "create_eks_clusters":
         return name, _eks_cluster_id(name, account_id, region)
     if action == "create_aurora_clusters":
@@ -326,6 +335,16 @@ def _log_group_id(log_group_name: str, account_id: str, region: str) -> str:
     return object.__new__(CloudWatchLogsDirectorMixin)._generate_log_group_arn(
         log_group_name, account_id, region
     )
+
+
+def _cloudwatch_id(action: str, name: str, account_id: str, region: str) -> str:
+    from curgen.director.services.cloudwatch import alarm_arn, dashboard_arn, metric_group_id
+
+    if action == "create_cloudwatch_metrics":
+        return metric_group_id(name, account_id, region)
+    if action == "create_cloudwatch_alarms":
+        return alarm_arn(name, account_id, region)
+    return dashboard_arn(name, account_id)
 
 
 def _eks_cluster_id(cluster_name: str, account_id: str, region: str) -> str:

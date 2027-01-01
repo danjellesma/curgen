@@ -13,7 +13,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "apigateway", "bedrock", "cloudfront", "cloudwatchlogs", "dynamodb", "ebs", "ec2", "ecs", "eks",
+        "apigateway", "bedrock", "cloudfront", "cloudwatch", "cloudwatchlogs", "dynamodb", "ebs", "ec2", "ecs", "eks",
         "elasticache", "elb", "kms", "lambda", "natgateway", "opensearch", "rds", "redshift",
         "s3", "secretsmanager", "sns", "sqs", "vpc"
       ],
@@ -22,7 +22,7 @@
         "athena": {"$ref": "#/$defs/regions", "x-offers": ["AmazonAthena"], "additionalProperties": {"$ref": "#/$defs/athena"}},
         "bedrock": {"$ref": "#/$defs/regions", "x-offers": ["AmazonBedrock", "AmazonBedrockFoundationModels", "AmazonBedrockService"], "additionalProperties": {"$ref": "#/$defs/bedrock"}},
         "cloudfront": {"$ref": "#/$defs/regions", "x-offers": ["AmazonCloudFront"], "additionalProperties": {"$ref": "#/$defs/cloudfront"}},
-        "cloudwatch": {"$ref": "#/$defs/regions", "x-planned": true, "x-offers": ["AmazonCloudWatch"], "additionalProperties": {"$ref": "#/$defs/cloudwatch"}},
+        "cloudwatch": {"$ref": "#/$defs/regions", "x-offers": ["AmazonCloudWatch"], "additionalProperties": {"$ref": "#/$defs/cloudwatch"}},
         "cloudwatchlogs": {"$ref": "#/$defs/regions", "x-offers": ["AmazonCloudWatch"], "additionalProperties": {"$ref": "#/$defs/cloudwatchlogs"}},
         "dynamodb": {"$ref": "#/$defs/regions", "x-offers": ["AmazonDynamoDB"], "additionalProperties": {"$ref": "#/$defs/dynamodb"}},
         "ebs": {"$ref": "#/$defs/regions", "x-offers": ["AmazonEC2"], "additionalProperties": {"$ref": "#/$defs/ebs"}},
@@ -54,12 +54,11 @@
   "$defs": {
     "global": {
       "type": "object",
-      "x-required": ["eks", "rds"],
+      "x-required": ["cloudwatch", "eks", "rds"],
       "additionalProperties": false,
       "properties": {
         "cloudwatch": {
           "type": "object",
-          "x-planned": true,
           "description": "CloudWatch prices AWS publishes once for every region (the offer rows have location Any and no region code).",
           "x-required": ["dashboard_per_month"],
           "additionalProperties": false,
@@ -268,7 +267,6 @@
     },
     "cloudwatch": {
       "type": "object",
-      "x-planned": true,
       "description": "CloudWatch custom metrics, alarms and API requests, priced per region. Logs are in cloudwatchlogs and dashboards in global.cloudwatch. Prices are the published paid rates; the Global- free-tier rows are not exported.",
       "x-required": ["custom_metrics", "alarms", "api_requests"],
       "properties": {

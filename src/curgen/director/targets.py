@@ -23,7 +23,10 @@ from curgen.models import (
     BedrockResource,
     CapacityReservationResource,
     CloudFrontDistributionResource,
+    CloudWatchAlarmResource,
+    CloudWatchDashboardResource,
     CloudWatchLogsResource,
+    CloudWatchMetricGroupResource,
     DynamoDBResource,
     EBSResource,
     EBSSnapshotResource,
@@ -142,6 +145,13 @@ ACTION_TARGET_TYPES: dict[str, type[Resource] | None] = {
     # CloudWatch Logs
     "delete_log_groups": CloudWatchLogsResource,
     "update_log_group_retention": CloudWatchLogsResource,
+    # CloudWatch metrics, alarms and dashboards
+    "update_cloudwatch_metrics": CloudWatchMetricGroupResource,
+    "delete_cloudwatch_metrics": CloudWatchMetricGroupResource,
+    "update_cloudwatch_alarms": CloudWatchAlarmResource,
+    "delete_cloudwatch_alarms": CloudWatchAlarmResource,
+    "update_cloudwatch_dashboards": CloudWatchDashboardResource,
+    "delete_cloudwatch_dashboards": CloudWatchDashboardResource,
     # API Gateway
     "delete_api_gateways": APIGatewayResource,
     "update_api_gateways": APIGatewayResource,

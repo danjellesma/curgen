@@ -22,6 +22,9 @@ from tests.service_helpers import make_director
 
 _CASES = [
     ("create_log_groups", "log_group_name", "/app/api", "cloudwatchlogs"),
+    ("create_cloudwatch_metrics", "metric_namespace", "Shop/Api", "cloudwatch_metrics"),
+    ("create_cloudwatch_alarms", "alarm_name", "errors", "cloudwatch_alarm"),
+    ("create_cloudwatch_dashboards", "dashboard_name", "ops", "cloudwatch_dashboard"),
     ("create_s3_buckets", "bucket_name", "assets", "s3"),
     ("create_eks_clusters", "cluster_name", "prod", "eks_cluster"),
     ("create_sqs_queues", "queue_name", "orders", "sqs"),
@@ -43,6 +46,9 @@ _CASES = [
 
 _ATTR = {
     "cloudwatchlogs": "log_group_name",
+    "cloudwatch_metrics": "metric_namespace",
+    "cloudwatch_alarm": "alarm_name",
+    "cloudwatch_dashboard": "dashboard_name",
     "s3": "bucket_name",
     "eks_cluster": "cluster_name",
     "sqs": "queue_name",

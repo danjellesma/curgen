@@ -30,7 +30,7 @@ Region-independent values, identical in every region: they are stored once at th
 
 | Path | Required | Unit | Bounds |
 |---|---|---|---|
-| `global.cloudwatch.dashboard_per_month` | yes (planned) | USD per dashboard-month, one global price: DashboardsUsageHour (over 50 metrics), which must equal DashboardsUsageHour-Basic (up to 50) | 0 < x < 100 |
+| `global.cloudwatch.dashboard_per_month` | yes | USD per dashboard-month, one global price: DashboardsUsageHour (over 50 metrics), which must equal DashboardsUsageHour-Basic (up to 50) | 0 < x < 100 |
 | `global.eks.cluster.extended_support_hourly_price` | yes | USD per cluster-hour, extended-support surcharge; identical in every region | 0 < x < 10 |
 | `global.rds.instance_vcpus.<key>` | no | vCPUs per DB instance class | None < x |
 
@@ -95,13 +95,13 @@ CloudWatch custom metrics, alarms and API requests, priced per region. Logs are 
 
 | Path | Required | Unit | Bounds |
 |---|---|---|---|
-| `custom_metrics.per_metric_month` | yes (planned) | USD per metric-month, CW:MetricMonitorUsage, first tier | 0 < x < 10 |
-| `custom_metrics.per_metric_month_above.<key>` | no (planned) |  | 0 < x |
-| `alarms.standard_per_month` | yes (planned) | USD per alarm metric-month, CW:AlarmMonitorUsage | 0 < x < 10 |
-| `alarms.high_resolution_per_month` | yes (planned) | USD per alarm metric-month, CW:HighResAlarmMonitorUsage | 0 < x < 10 |
-| `alarms.composite_per_month` | yes (planned) | USD per composite alarm-month, CW:CompositeAlarmMonitorUsage | 0 < x < 10 |
-| `api_requests.requests_per_thousand` | yes (planned) | USD per 1,000 API requests, CW:Requests | 0 < x < 10 |
-| `api_requests.get_metric_data_per_thousand_metrics` | yes (planned) | USD per 1,000 metrics requested with GetMetricData, CW:GMD-Metrics | 0 < x < 10 |
+| `custom_metrics.per_metric_month` | yes | USD per metric-month, CW:MetricMonitorUsage, first tier | 0 < x < 10 |
+| `custom_metrics.per_metric_month_above.<key>` | no |  | 0 < x |
+| `alarms.standard_per_month` | yes | USD per alarm metric-month, CW:AlarmMonitorUsage | 0 < x < 10 |
+| `alarms.high_resolution_per_month` | yes | USD per alarm metric-month, CW:HighResAlarmMonitorUsage | 0 < x < 10 |
+| `alarms.composite_per_month` | yes | USD per composite alarm-month, CW:CompositeAlarmMonitorUsage | 0 < x < 10 |
+| `api_requests.requests_per_thousand` | yes | USD per 1,000 API requests, CW:Requests | 0 < x < 10 |
+| `api_requests.get_metric_data_per_thousand_metrics` | yes | USD per 1,000 metrics requested with GetMetricData, CW:GMD-Metrics | 0 < x < 10 |
 
 ## `cloudwatchlogs`
 

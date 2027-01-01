@@ -35,8 +35,12 @@ from curgen.models import (
     CapacityReservationResource,
     CloudFrontDistributionResource,
     CloudFrontState,
+    CloudWatchAlarmResource,
+    CloudWatchDashboardResource,
     CloudWatchLogsResource,
     CloudWatchLogsState,
+    CloudWatchMetricGroupResource,
+    CloudWatchState,
     DataTransferResource,
     DynamoDBResource,
     DynamoDBTableClass,
@@ -97,6 +101,7 @@ from curgen.models import (
     VPCResourceState,
 )
 from curgen.s3_storage import usage_key_slots
+from curgen.service_names import UNIDENTIFIED_RESOURCE_TYPES
 from curgen.timestamps import as_utc
 
 if TYPE_CHECKING:
@@ -460,6 +465,36 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             resource.ingested_bytes_per_month,
         )
 
+    if isinstance(resource, CloudWatchMetricGroupResource):
+        return (
+            resource.state,
+            resource.cloudwatch_state,
+            resource.account_id,
+            resource.region,
+            resource.metric_count,
+            resource.monthly_requests,
+            resource.monthly_metrics_requested,
+        )
+
+    if isinstance(resource, CloudWatchAlarmResource):
+        return (
+            resource.state,
+            resource.cloudwatch_state,
+            resource.account_id,
+            resource.region,
+            resource.alarm_type,
+            resource.metric_count,
+        )
+
+    if isinstance(resource, CloudWatchDashboardResource):
+        return (
+            resource.state,
+            resource.cloudwatch_state,
+            resource.account_id,
+            resource.region,
+            resource.metric_count,
+        )
+
     if isinstance(resource, CloudFrontDistributionResource):
         return (
             resource.state,
@@ -793,6 +828,7 @@ def is_billable(
     - NAT Gateway: ResourceState.ACTIVE and nat_state == AVAILABLE
     - Amazon VPC: ResourceState.ACTIVE and vpc_state == AVAILABLE (a Transit Gateway never bills)
     - CloudWatch Logs: ResourceState.ACTIVE and logs_state == ACTIVE
+    - CloudWatch metrics, alarms, dashboards: ResourceState.ACTIVE and cloudwatch_state == ACTIVE
     - CloudFront: ResourceState.ACTIVE and cloudfront_state == DEPLOYED and enabled == True
     - KMS: ResourceState.ACTIVE and kms_state == ENABLED
     - Secrets Manager: ResourceState.ACTIVE and secrets_state == ACTIVE
@@ -969,6 +1005,15 @@ def is_billable(
                 ResourceState.ACTIVE,
                 "active",
             ) and resource.logs_state in (CloudWatchLogsState.ACTIVE, "active")
+
+        if isinstance(
+            resource,
+            CloudWatchMetricGroupResource | CloudWatchAlarmResource | CloudWatchDashboardResource,
+        ):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.cloudwatch_state in (CloudWatchState.ACTIVE, "active")
 
         if isinstance(resource, CloudFrontDistributionResource):
             return (
@@ -1172,6 +1217,10 @@ def is_billable(
         if isinstance(substate, CloudWatchLogsState):
             return substate == CloudWatchLogsState.ACTIVE
 
+        # CloudWatch metrics, alarms and dashboards: (state, cloudwatch_state, account_id, region, ...)
+        if isinstance(substate, CloudWatchState):
+            return substate == CloudWatchState.ACTIVE
+
         # Secrets Manager: (state, secrets_state, account_id, region, monthly_api_calls)
         if isinstance(substate, SecretsManagerState):
             return substate == SecretsManagerState.ACTIVE
@@ -1279,7 +1328,7 @@ class BillingInterval:
     """Represents a closed billing interval for a resource.
 
     Attributes:
-        resource_id: The resource's AWS ID, as it appears in the bill.
+        resource_id: The resource's AWS ID. Bills show :attr:`billed_resource_id`.
         resource_type: AWS service type of the resource (e.g. 'ec2', 's3').
         account_id: AWS account ID owning the resource.
         region: AWS region where the resource is located.
@@ -1319,6 +1368,11 @@ class BillingInterval:
     def world_id(self) -> str:
         """Return the ``Resource.id`` of the resource that billed, unique per lifetime."""
         return lifetime_id(self.resource_id, self.lifetime)
+
+    @property
+    def billed_resource_id(self) -> str:
+        """Return the resource ID the bill shows, empty when AWS charges without naming one."""
+        return "" if self.resource_type in UNIDENTIFIED_RESOURCE_TYPES else self.resource_id
 
     @property
     def duration_hours(self) -> float:
@@ -1460,6 +1514,8 @@ class IntervalLedger:
         Returns:
             Sorted customer-tag pairs for the billing interval ledger.
         """
+        if resource.resource_type in UNIDENTIFIED_RESOURCE_TYPES:
+            return ()
         if self._tag_projector is None:
             return customer_tags_key(resource.tags)
         return customer_tags_key(self._tag_projector.project_tags(resource, timestamp))
@@ -1473,7 +1529,7 @@ class IntervalLedger:
         Returns:
             Sorted full tag pairs when a projector is configured, else ``None``.
         """
-        if self._tag_projector is None:
+        if self._tag_projector is None or resource.resource_type in UNIDENTIFIED_RESOURCE_TYPES:
             return None
         return tuple(sorted(resource.tags.items()))
 
@@ -1683,7 +1739,7 @@ class IntervalLedger:
             resource = resources.get(resource_id)
             if resource is None:
                 continue
-            current_tags = customer_tags_key(projector.project_tags(resource, timestamp))
+            current_tags = self._tags_at(resource, timestamp)
             if current_tags == active.tags:
                 continue
             boundary = projector.latest_activation_boundary(timestamp)

@@ -254,6 +254,7 @@ SERVICE_LABELS = {
     "nat_gateway": "NAT Gateway",
     "vpc": "Amazon VPC",
     "cloudfront": "CloudFront",
+    "cloudwatch": "CloudWatch Metrics, Alarms and Dashboards",
     "cloudwatch_logs": "CloudWatch Logs",
     "kms": "KMS",
     "api_gateway": "API Gateway",

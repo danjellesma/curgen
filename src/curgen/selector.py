@@ -111,6 +111,12 @@ VALID_SELECTOR_KEYS: frozenset[str] = frozenset(
         "log_group_name",
         "retention_days",
         "logs_state",
+        # CloudWatch metrics, alarms and dashboards
+        "metric_namespace",
+        "alarm_name",
+        "alarm_type",
+        "dashboard_name",
+        "cloudwatch_state",
         # CloudFront
         "distribution_id",
         "origin_domain",
