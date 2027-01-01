@@ -87,6 +87,7 @@ FOCUS_SERVICE_INFO: dict[str, FocusServiceInfo] = {
     "AmazonSageMaker": FocusServiceInfo(
         "Amazon SageMaker", "AI and Machine Learning", "Machine Learning"
     ),
+    "AmazonAthena": FocusServiceInfo("Amazon Athena", "Analytics", "Data Processing"),
     "AWSSupportDeveloper": FocusServiceInfo(
         "AWS Support (Developer)", "Management and Governance", "Support"
     ),
@@ -249,6 +250,7 @@ def focus_availability_zone(
 #: ``unit=`` spelling in ``src/curgen/pricing.py`` must appear here.
 FOCUS_UNIT_MAP: dict[str, str] = {
     "API Requests": "Requests",
+    "DPU-Hour": "DPU-Hours",
     "GB": "GB",
     "GB-Hours": "GB-Hours",
     "GB-Hrs": "GB-Hours",
@@ -268,6 +270,7 @@ FOCUS_UNIT_MAP: dict[str, str] = {
     "ReadRequestUnits": "ReadRequestUnits",
     "Requests": "Requests",
     "Secrets": "Secrets",
+    "Terabytes": "TB",
     "Tokens": "Tokens",
     "WriteCapacityUnit-Hrs": "WriteCapacityUnit-Hours",
     "WriteRequestUnits": "WriteRequestUnits",

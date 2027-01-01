@@ -257,6 +257,7 @@ SERVICE_LABELS = {
     "api_gateway": "API Gateway",
     "secrets_manager": "Secrets Manager",
     "sagemaker": "SageMaker",
+    "athena": "Athena",
     "commitments": "Commitments",
 }
 

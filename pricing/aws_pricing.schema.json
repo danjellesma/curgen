@@ -19,7 +19,7 @@
       ],
       "properties": {
         "apigateway": {"$ref": "#/$defs/regions", "x-offers": ["AmazonApiGateway"], "additionalProperties": {"$ref": "#/$defs/apigateway"}},
-        "athena": {"$ref": "#/$defs/regions", "x-planned": true, "x-offers": ["AmazonAthena"], "additionalProperties": {"$ref": "#/$defs/athena"}},
+        "athena": {"$ref": "#/$defs/regions", "x-offers": ["AmazonAthena"], "additionalProperties": {"$ref": "#/$defs/athena"}},
         "bedrock": {"$ref": "#/$defs/regions", "x-offers": ["AmazonBedrock", "AmazonBedrockFoundationModels", "AmazonBedrockService"], "additionalProperties": {"$ref": "#/$defs/bedrock"}},
         "cloudfront": {"$ref": "#/$defs/regions", "x-offers": ["AmazonCloudFront"], "additionalProperties": {"$ref": "#/$defs/cloudfront"}},
         "cloudwatchlogs": {"$ref": "#/$defs/regions", "x-offers": ["AmazonCloudWatch"], "additionalProperties": {"$ref": "#/$defs/cloudwatchlogs"}},
@@ -195,7 +195,6 @@
     },
     "athena": {
       "type": "object",
-      "x-planned": true,
       "description": "SQL queries and capacity reservations. Athena for Apache Spark and the DuckDB engine are not modelled.",
       "x-required": ["data_scanned_per_tb", "capacity_per_dpu_hour"],
       "properties": {

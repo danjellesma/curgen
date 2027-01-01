@@ -29,6 +29,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - Endpoints and notebook instances can be baseline resources. Two new waste types,
     `idle_sagemaker_endpoint` and `forgotten_sagemaker_notebook`, add ones nobody uses.
   - `teaching/sagemaker_instance_hours.yaml` shows all of them.
+- **Amazon Athena** ([#209](https://github.com/danjellesma/curgen/issues/209)). Scenarios create,
+  update and delete [workgroups and capacity reservations](docs/scenarios.md#athena). Workgroups
+  bill the data their queries scan, and reservations bill their DPUs for every hour they are active,
+  in CUR 2.0, FOCUS and ground truth. `teaching/athena_queries.yaml` shows both, with a labelled
+  runaway scan.
 - **EC2 On-Demand Capacity Reservations**
   ([#19](https://github.com/danjellesma/curgen/issues/19)). Scenarios
   [declare or script them](docs/scenarios.md#capacity-reservations). Matching instances fill them,
@@ -72,6 +77,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ([#208](https://github.com/danjellesma/curgen/issues/208)). `STANDARD` and Intelligent-Tiering's
   Frequent Access storage get the later tiers' lower rates once a month's storage, added up across
   accounts, passes the first tier. Scenarios that store less than that are unchanged.
+- The `data-platform` preset queries its data lake with Athena: three workgroups, about $520 a month.
 - **Breaking: FOCUS fee, tax and adjustment rows match CUR 2.0's region and charge period**
   ([#169](https://github.com/danjellesma/curgen/issues/169)). Costs, row counts, CUR 2.0 and ground
   truth are unchanged; queries that filter these rows by region or period may need updating.

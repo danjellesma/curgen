@@ -16,6 +16,10 @@ import pytest
 from curgen.models import (
     APIGatewayResource,
     APIGatewayState,
+    AthenaCapacityReservationResource,
+    AthenaCapacityReservationState,
+    AthenaWorkgroupResource,
+    AthenaWorkgroupState,
     BedrockResource,
     BedrockState,
     CapacityReservationResource,
@@ -260,6 +264,21 @@ _case("job_type", SageMakerJobResource, "training", "transform")
 for _sagemaker in (SageMakerEndpointResource, SageMakerNotebookResource, SageMakerJobResource):
     _case("instance_type", _sagemaker, "ml.m5.xlarge", "ml.g5.xlarge")
     _case("sagemaker_state", _sagemaker, SageMakerState.IN_SERVICE, SageMakerState.STOPPED)
+_case("workgroup_name", AthenaWorkgroupResource, "ad-hoc", "ad-hoc-2")
+_case(
+    "workgroup_state",
+    AthenaWorkgroupResource,
+    AthenaWorkgroupState.ACTIVE,
+    AthenaWorkgroupState.CREATING,
+)
+_case("reservation_name", AthenaCapacityReservationResource, "bi", "bi-2")
+_case(
+    "reservation_state",
+    AthenaCapacityReservationResource,
+    AthenaCapacityReservationState.ACTIVE,
+    AthenaCapacityReservationState.CREATING,
+)
+_case("dpus", AthenaCapacityReservationResource, 4, 40)
 _case("tenancy", CapacityReservationResource, "Shared", "Dedicated")
 _case("instance_type", OpenSearchResource, "m5.large.search", "r5.large.search")
 _case("engine_version", RDSResource, "8.0", "8.0.36")

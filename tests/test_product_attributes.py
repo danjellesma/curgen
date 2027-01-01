@@ -930,6 +930,16 @@ def test_bedrock_support_savings_plan_and_marketplace() -> None:
     _check_invariants(bedrock)
     assert bedrock.product_family == "Amazon Bedrock"
 
+    athena = product_attributes(
+        product_code="AmazonAthena",
+        usage_type="USE1-DataScannedInTB",
+        operation="",
+        region="us-east-1",
+    )
+    _check_invariants(athena)
+    assert athena.product_family == "Athena Queries"
+    assert _attrs(athena)["servicename"] == "Amazon Athena"
+
     support = product_attributes(
         product_code="AWSSupportBusiness",
         usage_type="Dollar",

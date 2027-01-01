@@ -954,6 +954,42 @@ def get_interval_cur_metadata(
             billing_mode="",
         )
 
+    if svc == "athena_workgroup":
+        rate = pricing_loader.get_athena_workgroup_hourly_price(
+            monthly_tb_scanned=float(key[4]) if len(key) > 4 else 0.0,
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            product_code="AmazonAthena",
+            usage_type="DataScannedInTB",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
+    if svc == "athena_capacity_reservation":
+        rate = pricing_loader.get_athena_capacity_reservation_hourly_price(
+            dpus=int(key[4]) if len(key) > 4 else 0,
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            product_code="AmazonAthena",
+            usage_type="ReservedCapacityInDPUHours",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
     if svc == "data_transfer":
         gb_per_hour = float(key[3]) if len(key) > 3 else 0.0
         from_region = str(key[6]) if len(key) > 6 else interval.region
@@ -1346,6 +1382,18 @@ def _priced_interval_line_items(
             instance_type=str(key[5]),
             use=str(key[4]),
             instance_count=int(key[6]),
+            region=interval.region,
+        )
+
+    if svc == "athena_workgroup":
+        return pricing_loader.price_athena_workgroup(
+            monthly_tb_scanned=float(key[4]) if len(key) > 4 else 0.0,
+            region=interval.region,
+        )
+
+    if svc == "athena_capacity_reservation":
+        return pricing_loader.price_athena_capacity_reservation(
+            dpus=int(key[4]) if len(key) > 4 else 0,
             region=interval.region,
         )
 

@@ -2,7 +2,7 @@
 
 # Selector Keys
 
-Every non-tag selector key understood by `_matches_selector` — **85 in total**. A selector is a comma-separated list of `key=value` pairs; a resource must match every pair to be selected.
+Every non-tag selector key understood by `_matches_selector` — **90 in total**. A selector is a comma-separated list of `key=value` pairs; a resource must match every pair to be selected.
 
 ```
 selector: "instance_type=t3.micro,state=running"
@@ -32,6 +32,7 @@ Tag selectors use a separate `tag:<key>=<value>` form and are **not** in this vo
 | `db_instance_identifier` | RDS |
 | `distribution_id` | Cloud Front Distribution |
 | `domain_name` | Cloud Front Distribution, Open Search |
+| `dpus` | Athena Capacity Reservation |
 | `ebs_state` | EBS |
 | `ecs_state` | ECS Cluster, ECS Service, ECS Task |
 | `eks_state` | EKS Cluster, EKS Node Group |
@@ -74,7 +75,9 @@ Tag selectors use a separate `tag:<key>=<value>` form and are **not** in this vo
 | `queue_name` | SQS Queue |
 | `rds_state` | RDS |
 | `redshift_state` | Redshift |
-| `resource_type` | , API Gateway, Bedrock, Capacity Reservation, Cloud Front Distribution, Cloud Watch Logs, Dynamo DB, EBS, EC2, ECS Cluster, ECS Service, ECS Task, EKS Cluster, EKS Node Group, ELB, Elasti Cache, KMS Key, Lambda, NAT Gateway, Open Search, RDS, Redshift, S3Bucket, SNS Topic, SQS Queue, Sage Maker Endpoint, Sage Maker Job, Sage Maker Notebook, Secrets Manager |
+| `reservation_name` | Athena Capacity Reservation |
+| `reservation_state` | Athena Capacity Reservation |
+| `resource_type` | , API Gateway, Athena Capacity Reservation, Athena Workgroup, Bedrock, Capacity Reservation, Cloud Front Distribution, Cloud Watch Logs, Dynamo DB, EBS, EC2, ECS Cluster, ECS Service, ECS Task, EKS Cluster, EKS Node Group, ELB, Elasti Cache, KMS Key, Lambda, NAT Gateway, Open Search, RDS, Redshift, S3Bucket, SNS Topic, SQS Queue, Sage Maker Endpoint, Sage Maker Job, Sage Maker Notebook, Secrets Manager |
 | `retention_days` | Cloud Watch Logs |
 | `rotation_enabled` | Secrets Manager |
 | `runtime` | Lambda |
@@ -86,7 +89,7 @@ Tag selectors use a separate `tag:<key>=<value>` form and are **not** in this vo
 | `service_name` | ECS Service |
 | `sns_state` | SNS Topic |
 | `sqs_state` | SQS Queue |
-| `state` | , API Gateway, Bedrock, Capacity Reservation, Cloud Front Distribution, Cloud Watch Logs, Dynamo DB, EBS, EC2, ECS Cluster, ECS Service, ECS Task, EKS Cluster, EKS Node Group, ELB, Elasti Cache, KMS Key, Lambda, NAT Gateway, Open Search, RDS, Redshift, S3Bucket, SNS Topic, SQS Queue, Sage Maker Endpoint, Sage Maker Job, Sage Maker Notebook, Secrets Manager |
+| `state` | , API Gateway, Athena Capacity Reservation, Athena Workgroup, Bedrock, Capacity Reservation, Cloud Front Distribution, Cloud Watch Logs, Dynamo DB, EBS, EC2, ECS Cluster, ECS Service, ECS Task, EKS Cluster, EKS Node Group, ELB, Elasti Cache, KMS Key, Lambda, NAT Gateway, Open Search, RDS, Redshift, S3Bucket, SNS Topic, SQS Queue, Sage Maker Endpoint, Sage Maker Job, Sage Maker Notebook, Secrets Manager |
 | `storage_class` | S3Bucket |
 | `storage_type` | RDS |
 | `subnet_id` | NAT Gateway |
@@ -99,6 +102,8 @@ Tag selectors use a separate `tag:<key>=<value>` form and are **not** in this vo
 | `versioning_enabled` | S3Bucket |
 | `volume_type` | EBS |
 | `vpc_id` | NAT Gateway |
+| `workgroup_name` | Athena Workgroup |
+| `workgroup_state` | Athena Workgroup |
 
 ## Generic keys
 

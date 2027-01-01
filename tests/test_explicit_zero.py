@@ -129,6 +129,13 @@ _ZERO_CREATE_CASES: list[tuple[str, list[dict[str, Any]], str, Any, Any]] = [
         0,
     ),
     (
+        "athena-monthly-tb-scanned",
+        [{"hour": 0, "action": "create_athena_workgroups", "monthly_tb_scanned": 0}],
+        "athena_workgroup",
+        lambda r: r.monthly_tb_scanned,
+        0,
+    ),
+    (
         "sqs-monthly-requests-and-visibility-timeout",
         [
             {
@@ -373,6 +380,21 @@ _ZERO_UPDATE_CASES: list[tuple[str, list[dict[str, Any]], str, Any, Any]] = [
         ],
         "lambda",
         lambda r: r.invocations_per_hour,
+        0,
+    ),
+    (
+        "athena-monthly-tb-scanned",
+        [
+            {"hour": 0, "action": "create_athena_workgroups", "monthly_tb_scanned": 50},
+            {
+                "hour": 1,
+                "action": "update_athena_workgroups",
+                "selector": "resource_type=athena_workgroup",
+                "monthly_tb_scanned": 0,
+            },
+        ],
+        "athena_workgroup",
+        lambda r: r.monthly_tb_scanned,
         0,
     ),
     (

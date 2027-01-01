@@ -55,8 +55,8 @@ SQL queries and capacity reservations. Athena for Apache Spark and the DuckDB en
 
 | Path | Required | Unit | Bounds |
 |---|---|---|---|
-| `data_scanned_per_tb` | yes (planned) | USD per TB scanned, DataScannedInTB | 0 < x < 100 |
-| `capacity_per_dpu_hour` | yes (planned) | USD per DPU-hour reserved, ReservedCapacityInDPUHours | 0 < x < 10 |
+| `data_scanned_per_tb` | yes | USD per TB scanned, DataScannedInTB | 0 < x < 100 |
+| `capacity_per_dpu_hour` | yes | USD per DPU-hour reserved, ReservedCapacityInDPUHours | 0 < x < 10 |
 
 ## `bedrock`
 

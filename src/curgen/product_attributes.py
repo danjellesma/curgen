@@ -372,6 +372,7 @@ _SERVICE_NAMES: Final[dict[str, str]] = {
     "AWSSecretsManager": "AWS Secrets Manager",
     "AmazonBedrock": "Amazon Bedrock",
     "AmazonSageMaker": "Amazon SageMaker",
+    "AmazonAthena": "Amazon Athena",
     "AWSDataTransfer": "AWS Data Transfer",
     "ComputeSavingsPlans": "AWS Compute Savings Plans",
     "AWSSupportDeveloper": "AWS Support",
@@ -2791,6 +2792,8 @@ def product_attributes(
         product_family = "Amazon Bedrock"
     elif code == "AmazonSageMaker":
         product_family = _apply_sagemaker(attributes, base)
+    elif code == "AmazonAthena":
+        product_family = "Athena Queries"
     elif code == "AWSDataTransfer" or (code not in _SERVICE_NAMES and not product_name.strip()):
         if _is_data_transfer(base):
             product_family = "Data Transfer"

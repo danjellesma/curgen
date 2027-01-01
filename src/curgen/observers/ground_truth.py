@@ -96,6 +96,8 @@ from curgen.marketplace import (
 )
 from curgen.models import (
     APIGatewayResource,
+    AthenaCapacityReservationResource,
+    AthenaWorkgroupResource,
     BedrockResource,
     CapacityReservationResource,
     CloudFrontDistributionResource,
@@ -202,6 +204,7 @@ _DEMAND_RECORD_CACHE_LIMIT = 8192
 _DIRECT_DEMAND_RECORD_TYPES: frozenset[type[Resource]] = frozenset(
     {
         APIGatewayResource,
+        AthenaWorkgroupResource,
         BedrockResource,
         CloudFrontDistributionResource,
         CloudWatchLogsResource,
@@ -897,6 +900,20 @@ class GroundTruthObserver(Observer):
                     instance_type=resource.instance_type,
                     use=resource.use,
                     instance_count=resource.instance_count,
+                    region=resource.region,
+                )
+            )
+        if isinstance(resource, AthenaWorkgroupResource):
+            return sum_line_items(
+                self.pricing_loader.price_athena_workgroup(
+                    monthly_tb_scanned=resource.monthly_tb_scanned,
+                    region=resource.region,
+                )
+            )
+        if isinstance(resource, AthenaCapacityReservationResource):
+            return sum_line_items(
+                self.pricing_loader.price_athena_capacity_reservation(
+                    dpus=resource.dpus,
                     region=resource.region,
                 )
             )

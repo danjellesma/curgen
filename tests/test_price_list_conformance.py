@@ -463,6 +463,19 @@ def _scenario_dict() -> dict[str, Any]:
             "count": 1,
             "monthly_api_calls": 100_000,
         },
+        # Athena queries and reserved capacity.
+        {
+            "hour": 0,
+            "action": "create_athena_workgroups",
+            "count": 1,
+            "monthly_tb_scanned": 10,
+        },
+        {
+            "hour": 0,
+            "action": "create_athena_capacity_reservations",
+            "count": 1,
+            "dpus": 4,
+        },
         # API Gateway REST and HTTP.
         {
             "hour": 0,

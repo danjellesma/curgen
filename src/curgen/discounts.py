@@ -42,6 +42,8 @@ if TYPE_CHECKING:
 DISCOUNTABLE_SERVICES: frozenset[str] = frozenset(
     {
         "apigateway",
+        "athena_capacity_reservation",
+        "athena_workgroup",
         "bedrock",
         "cloudfront",
         "cloudwatchlogs",

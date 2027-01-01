@@ -137,6 +137,8 @@ CALLS = [
     _named("apigateway", "REST", 100_000, "us-east-1"),
     _named("secretsmanager", 10_000, "us-east-1"),
     _named("sagemaker", "ml.g5.xlarge", "notebook", 2, "us-east-1"),
+    _named("athena_workgroup", 12.5, "us-east-1"),
+    _named("athena_capacity_reservation", 24, "us-east-1"),
 ]
 
 

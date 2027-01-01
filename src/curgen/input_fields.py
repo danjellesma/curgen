@@ -364,6 +364,14 @@ ACTION_FIELDS: dict[str, frozenset[str]] = {
         ]
     ),
     "stop_sagemaker_jobs": frozenset(["count", "selector"]),
+    "create_athena_workgroups": frozenset(
+        ["count", "monthly_tb_scanned", "tags", "workgroup_name"]
+    ),
+    "delete_athena_workgroups": frozenset(["count", "selector"]),
+    "update_athena_workgroups": frozenset(["count", "monthly_tb_scanned", "selector"]),
+    "create_athena_capacity_reservations": frozenset(["count", "dpus", "reservation_name", "tags"]),
+    "delete_athena_capacity_reservations": frozenset(["count", "selector"]),
+    "update_athena_capacity_reservations": frozenset(["count", "dpus", "selector"]),
     "purchase_reserved_instance": frozenset(
         [
             "count",
@@ -431,6 +439,8 @@ NO_DEFAULT_UPDATE_ACTIONS: frozenset[str] = frozenset(
         "modify_volumes",
         "scale_eks_nodegroups",
         "update_api_gateways",
+        "update_athena_capacity_reservations",
+        "update_athena_workgroups",
         "update_bedrock_endpoints",
         "update_ecs_services",
         "update_eks_cluster_extended_support",

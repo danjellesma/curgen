@@ -277,6 +277,38 @@ scripted_events:
 `teaching/s3_storage_classes.yaml` is the worked example, with an early delete and a labelled
 retrieval spike.
 
+### Athena
+
+Athena bills SQL queries in two ways, each with its own resource:
+
+```yaml
+  - hour: 0
+    action: create_athena_workgroups
+    workgroup_name: "ad-hoc"
+    monthly_tb_scanned: 40
+  - hour: 0
+    action: create_athena_capacity_reservations
+    reservation_name: "dashboards"
+    dpus: 24
+```
+
+- **A workgroup** bills `monthly_tb_scanned`, the data its queries scan, in even hourly shares of a
+  730-hour month. The default is 1 TB. It follows the [`demand`](#demand) curve.
+- **A capacity reservation** bills its `dpus` (data processing units) for every hour it is active,
+  whether or not a query runs. AWS sells reservations of 4 DPUs or more in steps of 4, and CURGen
+  rejects any other size. The default is 4.
+
+AWS does not charge for data scanned by queries that run on a reservation. CURGen does not link the
+two, so when you move a workgroup onto a reservation, lower its `monthly_tb_scanned` with
+`update_athena_workgroups` as well.
+
+To script a runaway scan, raise `monthly_tb_scanned` in an [anomaly](#anomalies) and restore it in a
+later scripted event. The value is always a monthly rate: 730 TB a month is 1 TB an hour, however
+long it lasts.
+
+AWS does not sell reservations in every region. In the regions where it does not, CURGen uses a
+default rate and reports a pricing fallback in `manifest.json`, which `--strict` turns into an error.
+
 ### Placement: Availability Zone
 
 Zonal products (EC2, EBS, RDS, ElastiCache, OpenSearch, Redshift) bill in one Availability Zone of
@@ -544,10 +576,10 @@ That key is how you make a zonal RI's zone line up with the estate it covers —
 `purchase_option: spot` (default `on_demand`; requires the [`spot`](#spot) block and Shared
 tenancy).
 
-### Only 9 of the 22 services can be baseline resources
+### Only 9 of the 23 services can be baseline resources
 
 `ec2`, `ebs`, `elb`, `lambda`, `dynamodb`, `rds`, `elasticache`, `s3`, and SageMaker as
-`sagemaker_endpoint` or `sagemaker_notebook`. The other thirteen are rejected with a message
+`sagemaker_endpoint` or `sagemaker_notebook`. The other fourteen are rejected with a message
 pointing you at `scripted_events`. Every service is fully usable via scripted events; only the
 baseline path is restricted. `service: capacity_reservation` is accepted too, for EC2
 [capacity reservations](#capacity-reservations). A SageMaker job cannot be a baseline resource: it
@@ -796,7 +828,7 @@ score` uses it.
    `mid_size_saas/dynamodb_capacity_explosion` hit stochastic tables this way.
 3. **For your own scenarios, `expected_detection` is annotation.** Nothing at run time compares
    `cost_delta_per_hour` to the actual delta. A wrong value produces a wrong answer key, not an
-   error. For the shipped archetypes it *is* checked: `TestAnomalyCostDelta` in
+   error. For the shipped archetypes and `teaching/athena_queries.yaml` it *is* checked: `TestAnomalyCostDelta` in
    `tests/test_anomaly_verification.py` asserts each one exactly, and `TestCommitmentAnomalies`
    asserts the annotations in `teaching/commitment_anomalies.yaml` the same way. The `events` list
    is **not** written to the file.
@@ -1225,12 +1257,12 @@ shorter-term curve alone.
 The curve moves the usage attributes that a real estate does not hold constant: Lambda
 invocations per hour; NAT gateway data processed; CloudFront requests and data transfer; API
 Gateway, SQS, SNS, KMS and Secrets Manager request or API volumes; CloudWatch Logs ingestion;
-Bedrock token counts; ELB LCU-hours; DynamoDB provisioned capacity units and on-demand request
+Athena data scanned; Bedrock token counts; ELB LCU-hours; DynamoDB provisioned capacity units and on-demand request
 units; an ECS service's task count; an EKS node group's desired size.
 
 Everything priced by a flat fee or a fixed count stays exactly where the scenario put it: EC2
 (already driven by fleet events and `patterns`), EBS, RDS, ElastiCache, OpenSearch, Redshift,
-DynamoDB storage, the EKS cluster fee, the ECS task itself (a service's task *count* is what
+DynamoDB storage, Athena capacity reservations, the EKS cluster fee, the ECS task itself (a service's task *count* is what
 bills), the KMS key monthly fee, Secrets Manager's per-secret fee and every RI/SP row. There is
 nothing for a curve to move in a flat fee or a fixed instance count, and an EKS node group's
 `desired_size` is still clamped to its own `min_size`/`max_size` window. The full
@@ -1689,6 +1721,7 @@ not examples.
 | `teaching/edp_discount.yaml` | An EDP discount with a per-service override, applied to usage and a Savings Plan fee but not to Marketplace |
 | `teaching/spot_instances.yaml` | On-demand baseline with a Savings Plan, a Spot fleet with daily price variation, and an interruption plus replacement launch |
 | `teaching/commitment_anomalies.yaml` | Three labelled commitment anomalies: RI expiry, underutilised RI after rightsizing, instance-family drift missing an EC2 Instance SP |
+| `teaching/athena_queries.yaml` | Athena workgroups billed per TB, a move onto a capacity reservation and back, and a labelled runaway scan |
 | `teaching/support_plans.yaml` | Enterprise support on a payer family, with a 5% EDP that nets the support line but not the fee base |
 | `teaching/cost_categories.yaml` | Four cost categories over usage, a Savings Plan, a credit and tax, plus Bedrock callers and internet transfer endpoints |
 | `archetypes/saas_startup.yaml` | Baseline + waste + patterns + anomalies + stochastic, all together |
@@ -1696,7 +1729,7 @@ not examples.
 | `scale/1k_resources.yaml` | Fastest non-trivial smoke test |
 | `scale/10k_resources.yaml` | Medium scale; also the `--no-ground-truth` benchmark |
 | `scale/50k_resources.yaml`, `scale/100k_resources.yaml` | Performance and enterprise scale |
-| `scale/large_multi_service.yaml` | Every service except Bedrock in one run |
-| `production_realistic_full.yaml` | Every supported service at once |
+| `scale/large_multi_service.yaml` | Every service except Bedrock and Athena in one run |
+| `production_realistic_full.yaml` | Every supported service except Bedrock and Athena at once |
 
 `archetypes/saas_startup.yaml` is the one to read if you want to see every section in context.

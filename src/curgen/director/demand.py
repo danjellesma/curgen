@@ -57,6 +57,7 @@ from curgen.demand import (
 )
 from curgen.models import (
     APIGatewayResource,
+    AthenaWorkgroupResource,
     BedrockResource,
     CloudWatchLogsResource,
     DynamoDBResource,
@@ -85,6 +86,7 @@ from curgen.director.core import DirectorCoreMixin
 _STATE_BILLABLE_TYPES: frozenset[type[Resource]] = frozenset(
     {
         APIGatewayResource,
+        AthenaWorkgroupResource,
         BedrockResource,
         CloudWatchLogsResource,
         DynamoDBResource,
@@ -150,6 +152,7 @@ DEMAND_ATTRIBUTES: dict[str, tuple[DemandAttribute, ...]] = {
         DemandAttribute("ingested_bytes_per_month", "elastic", False, True, 1.0),
         DemandAttribute("stored_bytes", "storage", False, True, 0.0),
     ),
+    "athena_workgroup": (DemandAttribute("monthly_tb_scanned", "elastic", False, False, 0.0),),
     "bedrock": (
         DemandAttribute("hourly_input_tokens", "elastic", False, True, 0.0),
         DemandAttribute("hourly_output_tokens", "elastic", False, True, 0.0),

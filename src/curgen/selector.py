@@ -132,6 +132,12 @@ VALID_SELECTOR_KEYS: frozenset[str] = frozenset(
         "job_name",
         "job_type",
         "sagemaker_state",
+        # Amazon Athena
+        "workgroup_name",
+        "workgroup_state",
+        "reservation_name",
+        "reservation_state",
+        "dpus",
     }
 )
 

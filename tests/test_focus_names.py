@@ -29,6 +29,8 @@ from curgen.focus_names import (
 )
 from curgen.models import (
     APIGatewayResource,
+    AthenaCapacityReservationResource,
+    AthenaWorkgroupResource,
     BedrockResource,
     CloudFrontDistributionResource,
     CloudWatchLogsResource,
@@ -356,6 +358,24 @@ RESOURCE_CASES: list[tuple[Resource, str | None]] = [
             duration_hours=2,
         ),
         "fit-1",
+    ),
+    (
+        _mk(
+            AthenaWorkgroupResource,
+            _arn("athena", "workgroup/ad-hoc"),
+            workgroup_name="ad-hoc",
+            workgroup_arn=_arn("athena", "workgroup/ad-hoc"),
+        ),
+        "ad-hoc",
+    ),
+    (
+        _mk(
+            AthenaCapacityReservationResource,
+            _arn("athena", "capacity-reservation/dashboards"),
+            reservation_name="dashboards",
+            reservation_arn=_arn("athena", "capacity-reservation/dashboards"),
+        ),
+        "dashboards",
     ),
 ]
 
