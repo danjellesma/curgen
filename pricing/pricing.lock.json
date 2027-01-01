@@ -30,19 +30,14 @@
     "schema_version": "1.1.0"
   },
   "aws_pricing": {
-    "accepted_changes": {
-      "removed": [
-        "bedrock.*.models.Anthropic.Claude 3 Haiku.*"
-      ]
-    },
-    "data_snapshot": "AmazonDynamoDB 20261210175451",
-    "exporter_commit": "b17f2553b2d59b59d70bb6a00e24e33322887660",
+    "accepted_changes": {},
+    "data_snapshot": "2026-12-31T0609Z",
+    "exporter_commit": "7f43613a4ee58738624448756c9a0b9acabbf607",
     "files": {
-      "aws_pricing.json": "020ed1c8d44e46e161a7dce4b1a5d65d417a9bc73010bd5e11dcd867c547a5a7"
+      "aws_pricing.json": "a36b28f3a01d8b200af0462055bb6e36b50878071d39272f95ed3dbddf2d0fe4"
     },
-    "generator_version": "0.6.0",
+    "generator_version": "0.11.0",
     "last_updated": "2026-12-31",
-    "note": "Only dynamodb.*.standard_ia comes from this commit and snapshot: scripts/build_dynamodb_standard_ia.py built it from the AmazonDynamoDB 20261210175451 offer. Everything else is carried over from the file with SHA-256 1827aa6a8310ca097b2fd4151b9aa2ae577256fa30132f2869416b2ca1ee4c65. About that file: exporter commit b17f2553b2d59b59d70bb6a00e24e33322887660, data AmazonApiGateway 20261210175445, AWSDataTransfer 20261216201215, AmazonCloudFront 20261218175304. Only the API Gateway request/message tiers above the first, S3 data_transfer.out_per_gb_above and CloudFront data_transfer_over_5120tb_per_gb come from this commit and snapshot: scripts/build_volume_tiers.py built them from the AmazonApiGateway 20261210175445, AWSDataTransfer 20261216201215, AmazonCloudFront 20261218175304 offers. Everything else is carried over from the file with SHA-256 69c8634bd698cdc2025f62f9a4f308f001a0f41a53de1329827ad261427851ac. About that file: exporter commit b17f2553b2d59b59d70bb6a00e24e33322887660, data AWSDataTransfer 20261216201215. Only data_transfer.inter_region_per_gb comes from this commit and snapshot: scripts/build_inter_region_rates.py built it from the AWSDataTransfer 20261216201215 offer. Everything else is carried over from the file with SHA-256 eac220570e69fb0749baefd700e32f8dc0737d0c71c7024c802d462c5a2a8a20. About that file: exporter commit 9926c1ff2ec26a09fff16d995c25df06a1b08193, data 2026-12-31T0609Z.",
     "offers": {
       "AWSDataTransfer": "2026-12-16",
       "AWSELB": "2026-12-10",
@@ -68,8 +63,9 @@
       "AmazonS3": "2026-12-14",
       "AmazonSNS": "2026-12-15",
       "AmazonSageMaker": "2026-12-29",
+      "AmazonVPC": "2026-12-14",
       "awskms": "2026-12-10"
     },
-    "schema_version": "2.9.0"
+    "schema_version": "2.10.0"
   }
 }

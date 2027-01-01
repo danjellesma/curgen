@@ -58,7 +58,7 @@ def test_ec2_hourly_price_matches_json_source(pair: tuple[str, str]) -> None:
 
 @given(
     region=st.sampled_from(sorted(_SERVICES["ebs"])),
-    volume_type=st.sampled_from(sorted(_SERVICES["ebs"]["us-east-1"])),
+    volume_type=st.sampled_from(sorted(_SERVICES["ebs"]["us-east-1"].keys() - {"snapshot"})),
     size_gb=st.integers(min_value=1, max_value=16_384),
     iops=st.none() | st.integers(min_value=0, max_value=64_000),
     throughput=st.none() | st.integers(min_value=0, max_value=1_000),

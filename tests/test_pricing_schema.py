@@ -338,59 +338,59 @@ def test_import_accepts_an_unchanged_small_artifact(tmp_path: Path) -> None:
     assert _validate(tmp_path, _small_artifact()) == []
 
 
-#: us-east-1 rates for the x-planned keys, in the layout the schema asks the exporter for.
-PLANNED_AURORA: dict[str, Any] = {
-    "instances": {
-        "db.r7g.2xlarge": {"hourly_price": 1.106, "io_optimized_hourly_price": 1.438},
-        "db.r4.2xlarge": {"hourly_price": 1.16},
-    },
-    "serverless_v2_per_acu_hour": 0.12,
-    "serverless_v2_io_optimized_per_acu_hour": 0.16,
-    "storage_per_gb_month": 0.1,
-    "io_optimized_storage_per_gb_month": 0.225,
-    "io_requests_per_million": 0.2,
-    "backup_per_gb_month": 0.021,
-}
-PLANNED_VPC: dict[str, Any] = {
-    "public_ipv4": {"in_use_hourly_price": 0.005, "idle_hourly_price": 0.005},
-    "interface_endpoint": {
-        "hourly_price": 0.01,
-        "data_processing_per_gb": 0.01,
-        "data_processing_per_gb_above": {"1048576": 0.006, "5242880": 0.004},
-    },
-    "transit_gateway": {"attachment_hourly_price": 0.05, "data_processing_per_gb": 0.02},
-}
-
-
-def _planned_artifact() -> dict[str, Any]:
-    """The small artifact plus a first delivery of the planned Aurora and VPC keys."""
-    data = _small_artifact()
-    data["services"]["vpc"] = {r: copy.deepcopy(PLANNED_VPC) for r in SMALL_REGIONS}
-    for region in data["services"]["rds"].values():
-        region["aurora"] = copy.deepcopy(PLANNED_AURORA)
-    data["provenance"]["exported_services"].append("vpc")
-    data["provenance"]["offers"]["AmazonVPC"] = "2026-12-14"
-    return data
-
-
-def test_import_accepts_a_first_delivery_of_the_planned_keys(tmp_path: Path) -> None:
-    assert _validate(tmp_path, _planned_artifact()) == []
-
-
-@pytest.mark.parametrize(
-    ("block", "key", "path"),
-    [
-        (("rds", "aurora"), "io_requests_per_million", "rds.us-east-1.aurora"),
-        (("vpc", "transit_gateway"), "attachment_hourly_price", "vpc.us-east-1.transit_gateway"),
-    ],
+#: Blocks that came in one delivery, with a required key of each: where the block is in the
+#: artifact (``*`` is every region) and where the key is in the block.
+DELIVERED_BLOCKS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (("services", "vpc"), ("us-east-1", "transit_gateway", "attachment_hourly_price")),
+    (("services", "rds", "*", "aurora"), ("io_requests_per_million",)),
+    (("services", "ebs", "*", "snapshot"), ("archive", "retrieval_price_per_gb")),
+    (("services", "cloudwatch"), ("us-east-1", "custom_metrics", "per_metric_month_above")),
+    (("global", "cloudwatch"), ("dashboard_per_month",)),
 )
-def test_import_rejects_an_incomplete_delivery_of_the_planned_keys(
-    tmp_path: Path, block: tuple[str, str], key: str, path: str
+
+
+def _parents(data: dict[str, Any], path: tuple[str, ...]) -> list[dict[str, Any]]:
+    """The dicts that hold the last key of ``path``, one per region for a ``*``."""
+    nodes = [data]
+    for key in path[:-1]:
+        nodes = [
+            child for node in nodes for child in (node.values() if key == "*" else [node[key]])
+        ]
+    return nodes
+
+
+def _first_delivery_errors(
+    tmp_path: Path, block: tuple[str, ...], data: dict[str, Any]
+) -> list[str]:
+    """The gate's errors for ``data`` against an artifact that does not have ``block`` yet."""
+    before = _small_artifact()
+    for parent in _parents(before, block):
+        del parent[block[-1]]
+    errors: list[str] = import_pricing.validate(
+        _write(tmp_path / "candidate" / "aws_pricing.json", data),
+        denylist=None,
+        run_scenarios=False,
+        current_path=_write(tmp_path / "current" / "aws_pricing.json", before),
+    ).errors
+    return errors
+
+
+@pytest.mark.parametrize("block", [block for block, _ in DELIVERED_BLOCKS], ids=".".join)
+def test_import_accepts_the_first_delivery_of_a_block(
+    tmp_path: Path, block: tuple[str, ...]
 ) -> None:
-    data = _planned_artifact()
-    service, name = block
-    del data["services"][service]["us-east-1"][name][key]
-    assert f"{path}.{key}" in _only_error(tmp_path, data)
+    assert _first_delivery_errors(tmp_path, block, _small_artifact()) == []
+
+
+@pytest.mark.parametrize(("block", "key"), DELIVERED_BLOCKS, ids=lambda path: ".".join(path))
+def test_import_rejects_an_incomplete_first_delivery_of_a_block(
+    tmp_path: Path, block: tuple[str, ...], key: tuple[str, ...]
+) -> None:
+    data = _small_artifact()
+    parent = _parents(data, (*block, *key))[0]
+    del parent[key[-1]]
+    (error,) = _first_delivery_errors(tmp_path, block, data)
+    assert ".".join(key) in error
 
 
 def _orphan_premium(data: dict[str, Any]) -> None:
