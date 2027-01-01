@@ -2,7 +2,7 @@
 
 # Scripted Event Actions
 
-Every action a `scripted_events` entry may use — **86 in total** across 21 services.
+Every action a `scripted_events` entry may use — **88 in total** across 21 services.
 
 Generated from `curgen.scenario.VALID_ACTIONS`, the same vocabulary the scenario loader validates against, so an action listed here cannot be rejected as invalid. Descriptions come from the docstring of the director method that implements the action. Every action here is asserted to have a dispatch branch in `FluxDirector._execute_scripted_event` by `tests/test_scenario_action_coverage.py`.
 
@@ -192,6 +192,8 @@ Which resources an action applies to is chosen by its `selector`; see [selectors
 |---|---|---|
 | `create_s3_buckets` | creates | Create a new S3 bucket. |
 | `delete_s3_buckets` | S3Bucket | Delete an S3 bucket. |
+| `transition_s3_buckets` | S3Bucket | Move a bucket's objects to another storage class with a lifecycle transition. |
+| `update_s3_bucket_access` | S3Bucket | Change how much is read from a cold bucket, or how Intelligent-Tiering divides one. |
 | `update_s3_bucket_storage` | S3Bucket | Update storage metrics for an S3 bucket. |
 
 ## Secrets Manager

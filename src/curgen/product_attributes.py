@@ -74,6 +74,8 @@ class ProductAttributes:
             ``None`` for every other row. Transfer between zones or regions is
             not resolved here: the usage type does not name both ends, so the
             renderer carries them from the declared flow.
+        fee_code: Value for ``product_fee_code``, which AWS sets on a few S3 meters.
+        fee_description: Value for ``product_fee_description``, set with ``fee_code``.
     """
 
     product_family: str | None
@@ -83,6 +85,8 @@ class ProductAttributes:
     instance_family: str | None
     attributes: tuple[tuple[str, str], ...]
     internet_egress: TransferEndpoints | None = None
+    fee_code: str | None = None
+    fee_description: str | None = None
 
 
 class _FamilyFacts(NamedTuple):
@@ -545,6 +549,74 @@ _S3_STORAGE: Final[dict[str, tuple[str, str, str, str]]] = {
         "99.9%",
         "99.999999999%",
     ),
+}
+
+#: S3 fee usage type to (product family, Fee Code, Fee Description) as AWS's AmazonS3 offer
+#: publishes it. Most have no product family.
+_S3_FEES: Final[dict[str, tuple[str | None, str, str]]] = {
+    "EarlyDelete-SIA": (
+        "Fee",
+        "S3:EarlyDelete-SIA",
+        "Pro-rated fee for objects deleted before 30 days in Standard-Infrequent Access volume",
+    ),
+    "EarlyDelete-ZIA": (
+        "Fee",
+        "S3:EarlyDelete-ZIA",
+        "Pro-rated fee for objects deleted before 30 days in One Zone-Infrequent Access volume",
+    ),
+    "EarlyDelete-GIR": (
+        None,
+        "S3:EarlyDelete-GIR",
+        "Pro-rated fee for objects deleted before 90 days in Glacier Instant Retrieval volume",
+    ),
+    "EarlyDelete-ByteHrs": (
+        "Fee",
+        "Glacier:EarlyDelete",
+        "Pro-rated fee for deleting items prior to 90 days",
+    ),
+    "Standard-Retrieval-Bytes": (
+        None,
+        "S3-Standard-Retrieval",
+        "Fee for Standard Retrieval of data stored",
+    ),
+    "Bulk-Retrieval-Bytes": (
+        None,
+        "S3-Bulk-Retrieval",
+        "Fee for Bulk Retrieval of data stored",
+    ),
+    "Monitoring-Automation-INT": (
+        None,
+        "S3-Monitoring and Automation-ObjectCount",
+        "Per object per month monitoring and automation fee for objects in Intelligent-Tiering",
+    ),
+}
+
+_NO_FEE: Final[tuple[None, None, None]] = (None, None, None)
+
+#: S3 retrieval usage type to (group, group description), in the API Request family.
+_S3_RETRIEVALS: Final[dict[str, tuple[str, str]]] = {
+    "Retrieval-SIA": (
+        "S3-API-SIA-Retrieval",
+        "Object Retrieval in Standard-Infrequent Access",
+    ),
+    "Retrieval-ZIA": (
+        "S3-API-ZIA-Retrieval",
+        "Object Retrieval in One Zone-Infrequent Access",
+    ),
+    "Retrieval-GIR": (
+        "S3-API-GIR-Retrieval",
+        "Object Retrieval in Glacier Instant Retrieval",
+    ),
+}
+
+#: S3 lifecycle transition operation to the class named in its group description.
+_S3_TRANSITION_TARGETS: Final[dict[str, str]] = {
+    "S3-SIATransition": "Standard-Infrequent Access",
+    "S3-ZIATransition": "One Zone-Infrequent Access",
+    "S3-INTTransition": "Intelligent-Tiering",
+    "S3-GIRTransition": "Glacier Instant Retrieval",
+    "S3-GlacierTransition": "Glacier",
+    "S3-GDATransition": "Glacier Deep Archive",
 }
 
 #: CURGen S3 storage-class names to the usagetype key in ``_S3_STORAGE``.
@@ -2435,9 +2507,25 @@ def _apply_dynamodb(
 def _apply_s3(
     attributes: dict[str, str],
     base: str,
+    operation: str,
     volume_type: str,
 ) -> str | None:
     """Resolve an AmazonS3 row into its product family."""
+    if base in _S3_FEES:
+        return _S3_FEES[base][0]
+    if base in _S3_RETRIEVALS:
+        group, description = _S3_RETRIEVALS[base]
+        _put(attributes, "group", group)
+        _put(attributes, "group_description", description)
+        return "API Request"
+    if operation in _S3_TRANSITION_TARGETS:
+        _put(attributes, "group", f"S3-API-{base.removeprefix('Requests-')}")
+        _put(
+            attributes,
+            "group_description",
+            f"Lifecycle Transition Requests into {_S3_TRANSITION_TARGETS[operation]}",
+        )
+        return None
     if _is_data_transfer(base):
         _put(attributes, "transfer_type", _transfer_type(base))
         return "Data Transfer"
@@ -2450,7 +2538,8 @@ def _apply_s3(
             _put(attributes, "group_description", "GET and all other requests")
         return "API Request"
     key = _S3_STORAGE_CLASS_CODES.get(volume_type.strip().upper(), base)
-    if key not in _S3_STORAGE:
+    if key not in _S3_STORAGE or base.startswith("TimedStorage-INT-"):
+        # Only the usage type names an Intelligent-Tiering access tier.
         key = base if base in _S3_STORAGE else ""
     if key in _S3_STORAGE:
         storage_class, cur_volume_type, availability, durability = _S3_STORAGE[key]
@@ -2652,7 +2741,7 @@ def product_attributes(
             attributes, base, op, instance_type, volume_type, engine, multi_az
         )
     elif code == "AmazonS3":
-        product_family = _apply_s3(attributes, base, volume_type)
+        product_family = _apply_s3(attributes, base, op, volume_type)
     elif code == "AWSQueueService":
         if base.startswith("Requests") or op == "SendMessage":
             product_family = "API Request"
@@ -2699,6 +2788,7 @@ def product_attributes(
             (key, value) for key, value in attributes.items() if value and key in _ATTRIBUTE_KEYS
         )
     )
+    _, fee_code, fee_description = _S3_FEES.get(base, _NO_FEE) if code == "AmazonS3" else _NO_FEE
     return ProductAttributes(
         product_family=product_family,
         servicecode=servicecode,
@@ -2707,4 +2797,6 @@ def product_attributes(
         instance_family=instance_family,
         attributes=entries,
         internet_egress=_internet_egress(code, raw_usage, base, region),
+        fee_code=fee_code,
+        fee_description=fee_description,
     )

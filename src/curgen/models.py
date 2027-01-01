@@ -1276,6 +1276,10 @@ class S3BucketResource(Resource):
         storage_bytes: Total storage in bytes.
         object_count: Number of objects in the bucket.
         data_transfer_gb: Estimated monthly data transfer out to the internet in GB.
+        retrieval_gb: Estimated GB read from a cold storage class per month.
+        retrieval_speed: How ``GLACIER`` data is retrieved: ``standard`` or ``bulk``.
+        access_tiers: Share of an ``INTELLIGENT_TIERING`` bucket's data in each access
+            tier. Empty when all of it is in Frequent Access.
         s3_state: Current S3 bucket state.
         state_transitions: Ordered list of state transitions for audit trail.
     """
@@ -1297,6 +1301,15 @@ class S3BucketResource(Resource):
         default=0.0,
         ge=0,
         description="Estimated monthly data transfer out to the internet in GB",
+    )
+    retrieval_gb: float = Field(
+        default=0.0, ge=0, description="Estimated GB read from a cold storage class per month"
+    )
+    retrieval_speed: str = Field(
+        default="standard", description="GLACIER retrieval speed: standard or bulk"
+    )
+    access_tiers: tuple[tuple[str, float], ...] = Field(
+        default=(), description="Share of the data in each Intelligent-Tiering access tier"
     )
     s3_state: S3BucketState = Field(
         default=S3BucketState.CREATING,

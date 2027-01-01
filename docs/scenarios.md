@@ -180,7 +180,8 @@ only requests, and cannot be disabled or deleted, so those actions are refused a
 usual. `create_s3_buckets` accepts `data_transfer_gb` (monthly GB sent out to the internet,
 default 0), billed on the S3 `DataTransfer-Out-Bytes` line at AWS's
 [volume tiers](OUTPUT_FORMAT_SPEC.md#monthly-volume-tiers); S3 baseline entries take the same field.
-It does not follow the [`demand`](#demand) curve.
+It does not follow the [`demand`](#demand) curve. S3 has more optional usage in
+[S3 storage classes](#s3-storage-classes).
 
 `create_bedrock_endpoints` and `update_bedrock_endpoints` accept `iam_principal`, the ARN of the IAM
 user, role or assumed-role session that calls the model. It fills `line_item_iam_principal` on the
@@ -221,6 +222,60 @@ Two kinds of action are easy to miss, because neither creates or destroys anythi
   `templates/rightsizing.yaml` does.
 - `update_*` actions change a usage-volume attribute mid-life, which models cost drift with no
   infrastructure change at all.
+
+### S3 storage classes
+
+A bucket bills storage for its `storage_class`, and nothing else until you declare more. These
+fields work on `create_s3_buckets` and on `baseline` S3 entries:
+
+| Field | Meaning |
+|---|---|
+| `retrieval_gb` | GB read per month from `STANDARD_IA`, `ONEZONE_IA`, `GLACIER_IR` or `GLACIER`, which charge for it. Any other class is an error |
+| `retrieval_speed` | `standard` (default) or `bulk`, on `GLACIER` only. Bulk retrieval is free |
+| `access_tiers` | How an `INTELLIGENT_TIERING` bucket's data is divided: shares of `frequent`, `infrequent`, `archive_instant`, `archive` and `deep_archive` that add up to 1. The default is all `frequent` |
+| `object_count` | Number of objects. Intelligent-Tiering charges a monitoring fee for each, and a lifecycle transition charges a request for each. The default, 0, bills neither |
+
+Three actions change a bucket later:
+
+- `transition_s3_buckets` moves the objects to `storage_class` as a lifecycle rule does, and bills
+  one transition request per object, once. A move AWS does not allow, such as `GLACIER` to
+  `STANDARD_IA`, is a refused action.
+- `update_s3_bucket_access` changes `retrieval_gb`, `retrieval_speed` or `access_tiers`. A
+  setting the bucket's class does not have is a refused action.
+- `update_s3_bucket_storage` changes `storage_gb`, `object_count` or `storage_class`. A new class
+  here means the data was rewritten, so no transition requests are billed.
+
+**Deleting early costs money.** The four classes in the `retrieval_gb` row have a minimum storage
+duration: 30 days for the two infrequent-access classes and 90 for the two Glacier ones. Data that
+leaves sooner, because the bucket is deleted, shrunk or moved to another class, is billed at once
+for the rest. Data in a `baseline` bucket is already past the minimum. See
+[Limitations](limitations.md#cost-model) for how CURGen tracks age.
+
+```yaml
+baseline:
+  resources:
+    - service: s3
+      bucket_name: "media-library"
+      storage_class: INTELLIGENT_TIERING
+      storage_gb: 80000
+      object_count: 40000000
+      access_tiers: {frequent: 0.25, infrequent: 0.35, archive_instant: 0.4}
+
+    - service: s3
+      bucket_name: "raw-logs"
+      storage_gb: 60000
+      object_count: 15000000
+      tags: {Name: raw-logs}
+
+scripted_events:
+  - hour: 48
+    action: transition_s3_buckets
+    selector: "tag:Name=raw-logs"
+    storage_class: GLACIER_IR
+```
+
+`teaching/s3_storage_classes.yaml` is the worked example, with an early delete and a labelled
+retrieval spike.
 
 ### Placement: Availability Zone
 
@@ -465,7 +520,8 @@ too, for EC2 [capacity reservations](#capacity-reservations).
 
    Usage settings are honoured on baseline entries too: `lcu_hours` on ELB, `iops` on RDS, and
    on S3 `storage_gb`, `storage_class`, `data_transfer_gb` and `bucket_name` (`bucket_name` only
-   when `count: 1`). On S3 `data_transfer_gb` is monthly GB sent out to the internet (default 0).
+   when `count: 1`). On S3 `data_transfer_gb` is monthly GB sent out to the internet (default 0),
+   and the [storage class fields](#s3-storage-classes) work too.
    On DynamoDB `storage_gb` is a synonym for `storage_gb_ddb`; setting both to different values
    is a load error. Any declared field a service never reads (for example `instance_type` on an
    RDS entry) is reported in `diagnostics.ignored_fields` and fails `--strict`.
@@ -1569,6 +1625,7 @@ not examples.
 | `teaching/inter_az_traffic.yaml` | A traffic flow between two Availability Zones, billed on both sides |
 | `teaching/inter_region_traffic.yaml` | Three flows between regions at three different pair rates, charged to the sending side only |
 | `teaching/volume_tiers.yaml` | API Gateway, CloudFront and S3 usage passing monthly volume tiers across two accounts and a month boundary, plus an AWS managed KMS key |
+| `teaching/s3_storage_classes.yaml` | S3 storage passing a volume tier, Intelligent-Tiering access tiers, a lifecycle transition, an early delete, and a labelled retrieval spike on a cold archive |
 | `teaching/reserved_instances.yaml` | Regional and zonal EC2 RIs, an upfront `Fee`, monthly `RIFee`, and expiry |
 | `teaching/convertible_exchange.yaml` | A convertible RI exchanged after its workload changed instance type, with a true-up, then merged with a second one |
 | `teaching/capacity_reservations.yaml` | A capacity reservation partly used, full, idle, resized and cancelled, with a regional RI covering unused capacity |

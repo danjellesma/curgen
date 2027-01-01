@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, get_args
 
 from curgen.lifetimes import lifetime_id, split_lifetime_id
@@ -73,6 +73,8 @@ from curgen.models import (
     SQSQueueResource,
     SQSQueueState,
 )
+from curgen.s3_storage import usage_key_slots
+from curgen.timestamps import as_utc
 
 if TYPE_CHECKING:
     from curgen.tagging import TaggingProjector
@@ -176,11 +178,7 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             storage_class_val,
             resource.storage_bytes,
         )
-        # Append the transfer volume only when it is billed, so buckets without
-        # outbound transfer keep their existing five-slot key.
-        if resource.data_transfer_gb > 0:
-            return (*s3_key, resource.data_transfer_gb)
-        return s3_key
+        return (*s3_key, *usage_key_slots(resource))
 
     if isinstance(resource, DynamoDBResource):
         billing_mode_val = (
@@ -967,10 +965,11 @@ def is_billable(
             return True
 
         # S3 key: (state, account_id, region, storage_class, storage_bytes
-        # [, data_transfer_gb]). Storage class in key[3] separates it from an
+        # [, data_transfer_gb[, retrieval_gb, retrieval_speed, access_tiers,
+        # monitored_objects]]). Storage class in key[3] separates it from an
         # EC2 key, which is also six slots long. It still has no s3_state.
         if (
-            len(key) in (5, 6)
+            len(key) in (5, 6, 10)
             and isinstance(substate, str)
             and isinstance(key[3], str)
             and key[3] in _S3_STORAGE_CLASSES
@@ -1114,6 +1113,7 @@ class IntervalLedger:
     def __init__(self, tag_projector: TaggingProjector | None = None) -> None:
         self._active_intervals: dict[str, ActiveInterval] = {}
         self._closed_intervals: list[BillingInterval] = []
+        self._one_time: dict[datetime, dict[str, BillingInterval]] = {}
         self._tag_projector = tag_projector
 
     @property
@@ -1125,6 +1125,37 @@ class IntervalLedger:
     def active_intervals(self) -> dict[str, ActiveInterval]:
         """Return dictionary of currently active intervals keyed by resource_id."""
         return self._active_intervals
+
+    def record_one_time(self, resource: Resource, hour: datetime, key: tuple[Any, ...]) -> None:
+        """Bill ``key`` for one hour, beside whatever else the resource bills.
+
+        For a charge that happens once, such as deleting stored data early. It is billed
+        whether or not the resource still is, and never splits the resource's own interval.
+        A second call for the same resource and hour replaces the first.
+
+        Args:
+            resource: The resource the charge belongs to.
+            hour: The start of the hour that bills it.
+            key: The billing key the charge is priced from.
+        """
+        aws_id, lifetime = split_lifetime_id(resource.id)
+        self._one_time.setdefault(as_utc(hour), {})[resource.id] = BillingInterval(
+            resource_id=aws_id,
+            resource_type=resource.resource_type,
+            account_id=resource.account_id,
+            region=resource.region,
+            start_time=hour,
+            end_time=hour + timedelta(hours=1),
+            key=key,
+            is_billable=True,
+            tags=self._tags_at(resource, hour),
+            availability_zone=resource.availability_zone,
+            lifetime=lifetime,
+        )
+
+    def one_time_intervals(self, hour: datetime) -> dict[str, BillingInterval]:
+        """Return the one-time charges of the hour starting at ``hour``, by ``Resource.id``."""
+        return self._one_time.get(as_utc(hour), {})
 
     def _tags_at(self, resource: Resource, timestamp: datetime) -> tuple[tuple[str, str], ...]:
         """Return the customer-tags key in force for ``resource`` at ``timestamp``.
@@ -1408,6 +1439,9 @@ class IntervalLedger:
     def close_all(self, end_time: datetime) -> list[BillingInterval]:
         """Close all currently active intervals at end_time.
 
+        One-time charges join the closed intervals here. One that would bill an hour outside
+        the simulation is dropped, like any other usage that starts after its last hour.
+
         Args:
             end_time: Simulation end timestamp.
 
@@ -1420,6 +1454,14 @@ class IntervalLedger:
             closed_pieces = self._close_active(active, end_time)
             self._closed_intervals.extend(closed_pieces)
             closed_list.extend(closed_pieces)
+        for hour in sorted(self._one_time):
+            if hour < as_utc(end_time):
+                one_time = self._one_time[hour]
+                closed_list.extend(one_time[resource_id] for resource_id in sorted(one_time))
+                self._closed_intervals.extend(
+                    one_time[resource_id] for resource_id in sorted(one_time)
+                )
+        self._one_time.clear()
         return closed_list
 
     def get_intervals(self, resource_id: str | None = None) -> list[BillingInterval]:

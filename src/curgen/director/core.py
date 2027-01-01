@@ -77,6 +77,7 @@ from curgen.models import (
 from curgen.naming import batch_names, friendly_name
 from curgen.observers.base import DemandChangeDetail, Observer
 from curgen.pricing import PricingLoader
+from curgen.s3_storage import YoungData
 from curgen.scenario import (
     AccountConfig,
     BaselineResource,
@@ -230,6 +231,10 @@ class DirectorCoreMixin:
         # Volume IDs attached to each instance, in attachment order, so a termination
         # finds its volumes without scanning every resource.
         self._attached_volumes: dict[str, list[str]] = {}
+
+        # How much of each S3 bucket's data is under its class's minimum storage duration
+        # (see curgen.s3_storage).
+        self._s3_young_data: dict[str, YoungData] = {}
 
         # Suppress observer notifications during baseline initialization
         self._suppress_notifications: bool = False
@@ -387,6 +392,9 @@ class DirectorCoreMixin:
     def _detach_volumes_from(self, instance_id: str) -> None:  # noqa: B027
         """Detach a terminated instance's volumes; the EBS mixin overrides this."""
 
+    def _grow_s3_data(self, bucket: S3BucketResource, timestamp: datetime) -> None:  # noqa: B027
+        """Note data that demand added to a bucket; the S3 mixin overrides this."""
+
     def _notify_capacity_changes(  # noqa: B027
         self, changed: Sequence[Resource], trigger: Resource, timestamp: datetime
     ) -> None:
@@ -481,6 +489,8 @@ class DirectorCoreMixin:
         if self._suppress_notifications:
             return
         self._interval_ledger.record_demand_change(resource, timestamp)
+        if isinstance(resource, S3BucketResource):
+            self._grow_s3_data(resource, timestamp)
         for observer in self.observers:
             if _accepts_demand_detail(type(observer)):
                 observer.on_demand_change(resource, timestamp, detail)
@@ -1883,6 +1893,10 @@ class FluxDirector(
                         encryption_enabled=event.encryption_enabled or False,
                         storage_gb=event.storage_gb,
                         data_transfer_gb=data_transfer_gb,
+                        object_count=event.object_count or 0,
+                        retrieval_gb=event.retrieval_gb or 0.0,
+                        retrieval_speed=event.retrieval_speed,
+                        access_tiers=event.access_tiers,
                     )
 
             elif event.action == "delete_s3_buckets":
@@ -1901,9 +1915,39 @@ class FluxDirector(
                     applied = self.update_s3_bucket_storage(
                         resource.id,
                         storage_bytes=storage_bytes,
+                        object_count=event.object_count,
                         storage_class=event.storage_class,
                     )
                     self._record_refusal(event, resource, applied)
+
+            elif event.action == "update_s3_bucket_access":
+                selected = self._select_for_event(event, event.count or 1)
+                for resource in selected:
+                    applied = self.update_s3_bucket_access(
+                        resource.id,
+                        retrieval_gb=event.retrieval_gb,
+                        retrieval_speed=event.retrieval_speed,
+                        access_tiers=event.access_tiers,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "transition_s3_buckets":
+                selected = self._select_for_event(event, event.count or 1)
+                for resource in selected:
+                    # Validated at load: a transition names the class to move into.
+                    applied = self.transition_s3_bucket(resource.id, event.storage_class or "")
+                    self._record_refusal(event, resource, applied)
+                    if (
+                        applied
+                        and isinstance(resource, S3BucketResource)
+                        and resource.storage_bytes
+                        and not resource.object_count
+                    ):
+                        self._record_event_warning(
+                            event,
+                            f"bucket {resource.aws_id} has no object_count, so its "
+                            "transition requests are not billed",
+                        )
 
             # SQS actions
             elif event.action == "create_sqs_queues":
@@ -3106,6 +3150,10 @@ class FluxDirector(
                 storage_class=config.storage_class or "STANDARD",
                 storage_gb=config.storage_gb,
                 data_transfer_gb=data_transfer_gb,
+                object_count=config.object_count or 0,
+                retrieval_gb=config.retrieval_gb or 0.0,
+                retrieval_speed=config.retrieval_speed,
+                access_tiers=config.access_tiers,
             )
             resource = self.world.get_resource(resource_id)
             if resource is not None and isinstance(resource, S3BucketResource):
@@ -3113,6 +3161,8 @@ class FluxDirector(
                 # Set final state: s3_state=ACTIVE, base state=ACTIVE
                 resource.s3_state = S3BucketState.ACTIVE
                 self.world.update_resource_state(resource_id, ResourceState.ACTIVE, created_at)
+                # Data that predates the window is past any minimum storage duration.
+                self._s3_young_data[resource_id] = YoungData(resource.storage_bytes)
 
         else:
             raise ValueError(

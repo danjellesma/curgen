@@ -8,6 +8,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **S3 retrieval, early deletion, Intelligent-Tiering and lifecycle transitions**
+  ([#208](https://github.com/danjellesma/curgen/issues/208)). New optional
+  [S3 settings](docs/scenarios.md#s3-storage-classes) bill what AWS charges beyond stored GB, in
+  CUR 2.0, FOCUS and ground truth.
+  - `retrieval_gb` and `retrieval_speed` bill reads from the cold classes.
+  - `access_tiers` divides an Intelligent-Tiering bucket between its access tiers, and
+    `object_count` bills its monitoring fee.
+  - The `transition_s3_buckets` action moves a bucket to another class and bills one request per
+    object. `update_s3_bucket_access` changes retrieval and access tiers during a run.
+  - Data that leaves a class before its minimum storage duration is billed for the rest of it. This
+    applies to existing scenarios that create a bucket in such a class and delete, shrink or move
+    it during the run.
+  - Ground truth records transitions and early deletion as `one_time_charge`.
+  - `teaching/s3_storage_classes.yaml` shows all of them, with a labelled retrieval-spike anomaly.
 - **EC2 On-Demand Capacity Reservations**
   ([#19](https://github.com/danjellesma/curgen/issues/19)). Scenarios
   [declare or script them](docs/scenarios.md#capacity-reservations). Matching instances fill them,
@@ -47,6 +61,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **S3 storage is billed at AWS's monthly volume tiers**
+  ([#208](https://github.com/danjellesma/curgen/issues/208)). `STANDARD` and Intelligent-Tiering's
+  Frequent Access storage get the later tiers' lower rates once a month's storage, added up across
+  accounts, passes the first tier. Scenarios that store less than that are unchanged.
 - **Breaking: FOCUS fee, tax and adjustment rows match CUR 2.0's region and charge period**
   ([#169](https://github.com/danjellesma/curgen/issues/169)). Costs, row counts, CUR 2.0 and ground
   truth are unchanged; queries that filter these rows by region or period may need updating.

@@ -307,7 +307,10 @@ def test_tier_records_say_which_tier_and_change_no_state(run: Run) -> None:
     assert {r["resource_type"] for r in records} == {"apigateway", "cloudfront", "s3"}
     for record in records:
         assert record["previous_state"] == record["new_state"]
-        assert sum(tier["share"] for tier in record["usage_tiers"]) == pytest.approx(1)
+        shares: defaultdict[str, float] = defaultdict(float)
+        for tier in record["usage_tiers"]:
+            shares[tier["usage_type"]] += tier["share"]
+        assert shares == pytest.approx(dict.fromkeys(shares, 1))
     april = [r for r in records if r["timestamp"] == "2026-04-01T00:00:00Z"]
     assert len(april) == 5
     assert {tier["tier"] for r in april for tier in r["usage_tiers"]} == {1}
