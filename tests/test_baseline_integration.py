@@ -85,6 +85,7 @@ def _run(output_dir: Path, *, events: list[dict[str, Any]] | None = None, **base
         ("waste", {"type": "unattached_ebs"}, ResourceState.RUNNING, True),
         ("waste", {"type": "unused_alb"}, ResourceState.ACTIVE, True),
         ("waste", {"type": "idle_rds"}, ResourceState.ACTIVE, True),
+        ("waste", {"type": "idle_public_ipv4"}, ResourceState.ACTIVE, True),
     ],
     ids=lambda value: "-".join(map(str, value.values())) if isinstance(value, dict) else "",
 )

@@ -52,6 +52,7 @@ from curgen.models import (
     NATGatewayState,
     OpenSearchResource,
     OpenSearchState,
+    PublicIPv4AddressResource,
     RDSResource,
     RDSState,
     RedshiftResource,
@@ -69,6 +70,10 @@ from curgen.models import (
     SNSTopicState,
     SQSQueueResource,
     SQSQueueState,
+    TransitGatewayAttachmentResource,
+    TransitGatewayResource,
+    VPCEndpointResource,
+    VPCResourceState,
 )
 from curgen.scenario import ScenarioConfig
 
@@ -394,6 +399,56 @@ _KEYS: list[tuple[Resource, tuple[Any, ...]]] = [
             nat_state=NATGatewayState.AVAILABLE,
         ),
         (ACTIVE, NATGatewayState.AVAILABLE, ACCOUNT_ID, REGION, 150.0),
+    ),
+    (
+        _make(
+            PublicIPv4AddressResource,
+            ACTIVE,
+            allocation_id="e",
+            public_ipv4_arn="arn:e",
+            address_status="idle",
+            vpc_state=VPCResourceState.AVAILABLE,
+        ),
+        (ACTIVE, VPCResourceState.AVAILABLE, ACCOUNT_ID, REGION, "idle"),
+    ),
+    (
+        _make(
+            VPCEndpointResource,
+            ACTIVE,
+            vpc_endpoint_id="e",
+            vpc_endpoint_arn="arn:e",
+            vpc_id="v",
+            endpoint_service="s",
+            availability_zone_count=2,
+            gb_per_hour=1.5,
+            vpc_state=VPCResourceState.AVAILABLE,
+        ),
+        (ACTIVE, VPCResourceState.AVAILABLE, ACCOUNT_ID, REGION, 2, 1.5),
+    ),
+    (
+        _make(
+            TransitGatewayResource,
+            ACTIVE,
+            transit_gateway_id="t",
+            transit_gateway_arn="arn:t",
+            transit_gateway_name="core",
+            vpc_state=VPCResourceState.AVAILABLE,
+        ),
+        (ACTIVE, VPCResourceState.AVAILABLE, ACCOUNT_ID, REGION),
+    ),
+    (
+        _make(
+            TransitGatewayAttachmentResource,
+            ACTIVE,
+            transit_gateway_attachment_id="a",
+            transit_gateway_attachment_arn="arn:a",
+            transit_gateway_id="t",
+            transit_gateway_name="core",
+            vpc_id="v",
+            gb_per_hour=1.5,
+            vpc_state=VPCResourceState.AVAILABLE,
+        ),
+        (ACTIVE, VPCResourceState.AVAILABLE, ACCOUNT_ID, REGION, 1.5),
     ),
     (
         _make(

@@ -67,6 +67,7 @@ from curgen.models import (
     NATGatewayState,
     OpenSearchResource,
     OpenSearchState,
+    PublicIPv4AddressResource,
     RDSResource,
     RDSState,
     RedshiftResource,
@@ -84,6 +85,10 @@ from curgen.models import (
     SNSTopicState,
     SQSQueueResource,
     SQSQueueState,
+    TransitGatewayAttachmentResource,
+    TransitGatewayResource,
+    VPCEndpointResource,
+    VPCResourceState,
 )
 from curgen.s3_storage import usage_key_slots
 from curgen.timestamps import as_utc
@@ -369,6 +374,37 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             resource.account_id,
             resource.region,
             resource.data_processed_gb,
+        )
+
+    if isinstance(resource, PublicIPv4AddressResource):
+        return (
+            resource.state,
+            resource.vpc_state,
+            resource.account_id,
+            resource.region,
+            resource.address_status,
+        )
+
+    if isinstance(resource, VPCEndpointResource):
+        return (
+            resource.state,
+            resource.vpc_state,
+            resource.account_id,
+            resource.region,
+            resource.availability_zone_count,
+            resource.gb_per_hour,
+        )
+
+    if isinstance(resource, TransitGatewayResource):
+        return (resource.state, resource.vpc_state, resource.account_id, resource.region)
+
+    if isinstance(resource, TransitGatewayAttachmentResource):
+        return (
+            resource.state,
+            resource.vpc_state,
+            resource.account_id,
+            resource.region,
+            resource.gb_per_hour,
         )
 
     if isinstance(resource, CloudWatchLogsResource):
@@ -684,6 +720,7 @@ def is_billable(
     - SQS: ResourceState.ACTIVE and sqs_state == ACTIVE
     - SNS: ResourceState.ACTIVE and sns_state == ACTIVE
     - NAT Gateway: ResourceState.ACTIVE and nat_state == AVAILABLE
+    - Amazon VPC: ResourceState.ACTIVE and vpc_state == AVAILABLE (a Transit Gateway never bills)
     - CloudWatch Logs: ResourceState.ACTIVE and logs_state == ACTIVE
     - CloudFront: ResourceState.ACTIVE and cloudfront_state == DEPLOYED and enabled == True
     - KMS: ResourceState.ACTIVE and kms_state == ENABLED
@@ -837,6 +874,18 @@ def is_billable(
                 ResourceState.ACTIVE,
                 "active",
             ) and resource.nat_state in (NATGatewayState.AVAILABLE, "available")
+
+        if isinstance(resource, TransitGatewayResource):
+            return False
+
+        if isinstance(
+            resource,
+            (PublicIPv4AddressResource, VPCEndpointResource, TransitGatewayAttachmentResource),
+        ):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.vpc_state in (VPCResourceState.AVAILABLE, "available")
 
         if isinstance(resource, CloudWatchLogsResource):
             return resource.state in (
@@ -1021,6 +1070,11 @@ def is_billable(
         # NAT Gateway: (state, nat_state, account_id, region, data_processed_gb)
         if isinstance(substate, NATGatewayState):
             return substate == NATGatewayState.AVAILABLE
+
+        # Amazon VPC: (state, vpc_state, account_id, region, <priced attributes>). A Transit
+        # Gateway has no priced attribute, so its key stops at the region and never bills.
+        if isinstance(substate, VPCResourceState):
+            return substate == VPCResourceState.AVAILABLE and len(key) > 4
 
         # CloudWatch Logs: (state, logs_state, account_id, region, stored_bytes, ingested_bytes_per_month)
         if isinstance(substate, CloudWatchLogsState):

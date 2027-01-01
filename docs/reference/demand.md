@@ -2,7 +2,7 @@
 
 # Demand Inventory
 
-Which metered usage dimensions the demand process varies and which it leaves flat — **17 variable resource types** (25 metered attributes) and **17 fixed resource types**.
+Which metered usage dimensions the demand process varies and which it leaves flat — **19 variable resource types** (27 metered attributes) and **19 fixed resource types**.
 
 Generated from `curgen.demand.DEMAND_VARIABLE_SERVICES`, `curgen.demand.DEMAND_FIXED_SERVICES` and `curgen.director.demand.DEMAND_ATTRIBUTES`. "Variable" means the demand curve is on by default and mutates the listed attribute's **quantity** before an hour is rendered, never its rate, so CUR 2.0, FOCUS and ground truth all see the same interval ledger. A "full curve" attribute follows the weekly/business-hours curve and daily noise; a "damped" attribute follows it at half the swing, because capacity autoscales without matching load; a "storage growth" attribute accumulates once per UTC day instead of following the working week. A fixed resource type keeps whatever value its create or update path gave it. Cadence and the other demand settings are described in [`docs/scenarios.md`](../scenarios.md#demand).
 
@@ -35,6 +35,8 @@ Generated from `curgen.demand.DEMAND_VARIABLE_SERVICES`, `curgen.demand.DEMAND_F
 | `secretsmanager` | `monthly_api_calls` | full curve |
 | `sns` | `monthly_notifications` | full curve |
 | `sqs` | `monthly_requests` | full curve |
+| `transit_gateway_attachment` | `gb_per_hour` | full curve |
+| `vpc_endpoint` | `gb_per_hour` | full curve |
 
 Fixed-fee components of a variable resource type — the ELB and NAT gateway hourly fees, the KMS key monthly fee, Secrets Manager's per-secret fee, AWS Support and every RI/SP row — also stay flat; only the metered attributes above move.
 
@@ -54,8 +56,10 @@ Fixed-fee components of a variable resource type — the ELB and NAT gateway hou
 | `glue_crawler` | Runs on its declared schedule, for a fixed length and DPU count; it bills only the hours it runs. |
 | `glue_job` | Runs on its declared schedule, for a fixed length and DPU count; it bills only the hours it runs. |
 | `opensearch` | Fixed instance count, instance types and EBS volume size billed per hour; no request-volume dimension is modelled. |
+| `public_ipv4` | Flat hourly fee per address, in use or idle; no metered usage dimension. |
 | `rds` | Fixed instance class, multi-AZ flag and allocated storage billed per hour, with a flat extended-support surcharge; no request-volume dimension is modelled. |
 | `redshift` | Fixed node count and node type billed per hour; no request-volume dimension is modelled. |
 | `sagemaker_endpoint` | Fixed instance count and type billed per hour whether or not requests arrive; endpoint auto scaling is not modelled. |
 | `sagemaker_job` | Fixed instance count, type and duration; a job runs for its declared hours. |
 | `sagemaker_notebook` | One instance billed per hour while it runs; no metered usage attribute. |
+| `transit_gateway` | Nothing of its own is priced; AWS bills its attachments, which are varied (transit_gateway_attachment). |

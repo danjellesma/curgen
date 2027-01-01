@@ -39,6 +39,7 @@ from curgen.models import (
     LambdaResource,
     NATGatewayResource,
     OpenSearchResource,
+    PublicIPv4AddressResource,
     RDSResource,
     RedshiftResource,
     Resource,
@@ -49,6 +50,9 @@ from curgen.models import (
     SecretsManagerResource,
     SNSTopicResource,
     SQSQueueResource,
+    TransitGatewayAttachmentResource,
+    TransitGatewayResource,
+    VPCEndpointResource,
 )
 
 ACTION_TARGET_TYPES: dict[str, type[Resource] | None] = {
@@ -112,6 +116,14 @@ ACTION_TARGET_TYPES: dict[str, type[Resource] | None] = {
     # NAT Gateway
     "delete_nat_gateways": NATGatewayResource,
     "update_nat_gateways": NATGatewayResource,
+    # Amazon VPC
+    "delete_public_ipv4_addresses": PublicIPv4AddressResource,
+    "update_public_ipv4_addresses": PublicIPv4AddressResource,
+    "delete_vpc_endpoints": VPCEndpointResource,
+    "update_vpc_endpoints": VPCEndpointResource,
+    "delete_transit_gateways": TransitGatewayResource,
+    "delete_transit_gateway_attachments": TransitGatewayAttachmentResource,
+    "update_transit_gateway_attachments": TransitGatewayAttachmentResource,
     # CloudWatch Logs
     "delete_log_groups": CloudWatchLogsResource,
     "update_log_group_retention": CloudWatchLogsResource,

@@ -67,6 +67,13 @@ METER_CASES: list[tuple[str, str]] = [
     # NAT Gateway.
     ("NatGateway-Hours", "Network Connectivity"),
     ("NatGateway-Bytes", "Data Transfer"),
+    # Amazon VPC.
+    ("USE1-PublicIPv4:InUseAddress", "Public IPv4 Address"),
+    ("USE1-PublicIPv4:IdleAddress", "Public IPv4 Address"),
+    ("USE1-VpcEndpoint-Hours", "Network Connectivity"),
+    ("USE1-VpcEndpoint-Bytes", "Data Transfer"),
+    ("USE1-TransitGateway-Hours", "Network Connectivity"),
+    ("USE1-TransitGateway-Bytes", "Data Transfer"),
     # CloudWatch Logs. The storage meter is passed explicitly at construction
     # because TimedStorage-ByteHrs is shared with S3 and DynamoDB.
     ("DataProcessing-Bytes", "Log Ingestion"),
@@ -175,6 +182,12 @@ def _price_calls(loader: PricingLoader) -> list[tuple[str, list[LineItem]]]:
         ),
         ("price_sns", loader.price_sns(500_000, "us-east-1", fifo_topic=False)),
         ("price_natgateway", loader.price_natgateway(10.0, "us-east-1")),
+        ("price_public_ipv4", loader.price_public_ipv4("idle", "us-east-1")),
+        ("price_vpc_endpoint", loader.price_vpc_endpoint(2, 10.0, "us-east-1")),
+        (
+            "price_transit_gateway_attachment",
+            loader.price_transit_gateway_attachment(10.0, "us-east-1"),
+        ),
         ("price_cloudwatchlogs", loader.price_cloudwatchlogs(50.0, 10.0, "us-east-1")),
         ("price_cloudfront", loader.price_cloudfront(100_000, 50.0, "us-east-1")),
         ("price_kms", loader.price_kms("SYMMETRIC_DEFAULT", 50_000, "us-east-1")),
@@ -214,7 +227,7 @@ class TestPricedLineItemMeters:
         self, pricing_loader: PricingLoader
     ) -> None:
         calls = _price_calls(pricing_loader)
-        assert len(calls) == 31, f"Expected all price_* entry points, got {len(calls)}"
+        assert len(calls) == 34, f"Expected all price_* entry points, got {len(calls)}"
 
         for name, items in calls:
             assert items, f"{name}: expected at least one line item"

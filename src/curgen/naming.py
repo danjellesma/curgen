@@ -54,6 +54,7 @@ _TEMPLATES: Final[dict[str, str]] = {
     "athena-capacity": "{word}-capacity-{suffix}",
     "glue-job": "{word}-etl-{suffix}",
     "glue-crawler": "{word}-crawler-{suffix}",
+    "transit-gateway": "{word}-tgw-{suffix}",
 }
 
 
@@ -71,7 +72,8 @@ def friendly_name(n: int, kind: str) -> str:
             ``"sagemaker-notebook"``, ``"sagemaker-training"``,
             ``"sagemaker-processing"``, ``"sagemaker-transform"``,
             ``"workgroup"``, ``"athena-capacity"``,
-            ``"glue-job"``, ``"glue-crawler"``).
+            ``"glue-job"``, ``"glue-crawler"``,
+            ``"transit-gateway"``).
 
     Returns:
         The generated name, e.g. ``"payments-fn-1a2b3c"``.

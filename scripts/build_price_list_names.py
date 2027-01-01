@@ -70,6 +70,7 @@ SERVICES: tuple[str, ...] = (
     "AmazonAthena",
     "AWSGlue",
     "AWSDataTransfer",
+    "AmazonVPC",
 )
 
 Entry = tuple[str, str, str, str]
@@ -228,6 +229,16 @@ _EXACT_USAGE_TYPES: dict[str, frozenset[str]] = {
         }
     ),
     "AWSDataTransfer": frozenset({"DataTransfer-Out-Bytes", "DataTransfer-Regional-Bytes"}),
+    "AmazonVPC": frozenset(
+        {
+            "USE1-PublicIPv4:InUseAddress",
+            "USE1-PublicIPv4:IdleAddress",
+            "USE1-VpcEndpoint-Hours",
+            "USE1-VpcEndpoint-Bytes",
+            "USE1-TransitGateway-Hours",
+            "USE1-TransitGateway-Bytes",
+        }
+    ),
 }
 
 

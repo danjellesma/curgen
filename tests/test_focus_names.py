@@ -51,6 +51,7 @@ from curgen.models import (
     LambdaResource,
     NATGatewayResource,
     OpenSearchResource,
+    PublicIPv4AddressResource,
     RDSResource,
     RedshiftResource,
     Resource,
@@ -62,6 +63,7 @@ from curgen.models import (
     SecretsManagerResource,
     SNSTopicResource,
     SQSQueueResource,
+    TransitGatewayResource,
 )
 from curgen.scenario import load_scenario
 
@@ -280,6 +282,26 @@ RESOURCE_CASES: list[tuple[Resource, str | None]] = [
             subnet_id="subnet-0123",
         ),
         None,
+    ),
+    (
+        _mk(
+            PublicIPv4AddressResource,
+            _arn("ec2", "elastic-ip/eipalloc-0a1b2c3d4e5f"),
+            allocation_id="eipalloc-0a1b2c3d4e5f",
+            public_ipv4_arn=_arn("ec2", "elastic-ip/eipalloc-0a1b2c3d4e5f"),
+            tags={"Name": "ingress-1"},
+        ),
+        "ingress-1",
+    ),
+    (
+        _mk(
+            TransitGatewayResource,
+            _arn("ec2", "transit-gateway/tgw-0a1b2c3d4e5f"),
+            transit_gateway_id="tgw-0a1b2c3d4e5f",
+            transit_gateway_arn=_arn("ec2", "transit-gateway/tgw-0a1b2c3d4e5f"),
+            transit_gateway_name="core",
+        ),
+        "core",
     ),
     (
         _mk(

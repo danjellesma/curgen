@@ -71,6 +71,8 @@ from curgen.models import (
     SecretsManagerResource,
     SNSTopicResource,
     SQSQueueResource,
+    TransitGatewayAttachmentResource,
+    VPCEndpointResource,
 )
 from curgen.observers.base import DemandChangeDetail
 
@@ -101,6 +103,8 @@ _STATE_BILLABLE_TYPES: frozenset[type[Resource]] = frozenset(
         SecretsManagerResource,
         SNSTopicResource,
         SQSQueueResource,
+        TransitGatewayAttachmentResource,
+        VPCEndpointResource,
     }
 )
 
@@ -176,6 +180,8 @@ DEMAND_ATTRIBUTES: dict[str, tuple[DemandAttribute, ...]] = {
     ),
     "eks_nodegroup": (DemandAttribute("desired_size", "elastic", True, True, 1.0),),
     "s3": (DemandAttribute("storage_bytes", "storage", False, True, 0.0),),
+    "vpc_endpoint": (DemandAttribute("gb_per_hour", "elastic", False, False, 0.0),),
+    "transit_gateway_attachment": (DemandAttribute("gb_per_hour", "elastic", False, False, 0.0),),
 }
 
 

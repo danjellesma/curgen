@@ -251,6 +251,7 @@ SERVICE_LABELS = {
     "sns": "SNS",
     "sqs": "SQS",
     "nat_gateway": "NAT Gateway",
+    "vpc": "Amazon VPC",
     "cloudfront": "CloudFront",
     "cloudwatch_logs": "CloudWatch Logs",
     "kms": "KMS",
@@ -300,6 +301,8 @@ def _service_methods() -> dict[str, tuple[str, str]]:
 
 def _singular(action: str) -> str:
     """`launch_instances` -> `launch_instance`. Actions are plural, methods are not."""
+    if action.endswith("addresses"):
+        return action.removesuffix("es")
     return action[:-1] if action.endswith("s") else action
 
 
@@ -423,7 +426,7 @@ def _humanize(model_name: str) -> str:
     stem = model_name.removesuffix("Resource")
     out = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", stem)
     out = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", " ", out)
-    return out
+    return out.replace("I Pv4", "IPv4 ")
 
 
 #: Resource models that are simulator-internal rather than selectable services.

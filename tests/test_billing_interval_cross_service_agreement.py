@@ -67,6 +67,7 @@ from curgen.models import (
     NATGatewayState,
     OpenSearchResource,
     OpenSearchState,
+    PublicIPv4AddressResource,
     RDSResource,
     RDSState,
     RedshiftResource,
@@ -84,6 +85,10 @@ from curgen.models import (
     SNSTopicState,
     SQSQueueResource,
     SQSQueueState,
+    TransitGatewayAttachmentResource,
+    TransitGatewayResource,
+    VPCEndpointResource,
+    VPCResourceState,
 )
 
 T0 = datetime(2026, 1, 1)
@@ -368,6 +373,56 @@ _CASES: dict[str, tuple[Callable[[Any], Resource], list[Any]]] = {
         ),
         list(NATGatewayState),
     ),
+    "public_ipv4": (
+        lambda st: _base(
+            PublicIPv4AddressResource,
+            "public_ipv4",
+            state=ResourceState.ACTIVE,
+            allocation_id="e",
+            public_ipv4_arn="arn:e",
+            vpc_state=st,
+        ),
+        list(VPCResourceState),
+    ),
+    "vpc_endpoint": (
+        lambda st: _base(
+            VPCEndpointResource,
+            "vpc_endpoint",
+            state=ResourceState.ACTIVE,
+            vpc_endpoint_id="e",
+            vpc_endpoint_arn="arn:e",
+            vpc_id="v",
+            endpoint_service="s",
+            vpc_state=st,
+        ),
+        list(VPCResourceState),
+    ),
+    "transit_gateway": (
+        lambda st: _base(
+            TransitGatewayResource,
+            "transit_gateway",
+            state=ResourceState.ACTIVE,
+            transit_gateway_id="t",
+            transit_gateway_arn="arn:t",
+            transit_gateway_name="core",
+            vpc_state=st,
+        ),
+        list(VPCResourceState),
+    ),
+    "transit_gateway_attachment": (
+        lambda st: _base(
+            TransitGatewayAttachmentResource,
+            "transit_gateway_attachment",
+            state=ResourceState.ACTIVE,
+            transit_gateway_attachment_id="a",
+            transit_gateway_attachment_arn="arn:a",
+            transit_gateway_id="t",
+            transit_gateway_name="core",
+            vpc_id="v",
+            vpc_state=st,
+        ),
+        list(VPCResourceState),
+    ),
     "cloudwatchlogs": (
         lambda st: _base(
             CloudWatchLogsResource,
@@ -560,6 +615,10 @@ _BILLABLE: dict[str, set[Any]] = {
     "sqs": {SQSQueueState.ACTIVE},
     "sns": {SNSTopicState.ACTIVE},
     "nat": {NATGatewayState.AVAILABLE},
+    "public_ipv4": {VPCResourceState.AVAILABLE},
+    "vpc_endpoint": {VPCResourceState.AVAILABLE},
+    "transit_gateway": set(),  # AWS bills its attachments
+    "transit_gateway_attachment": {VPCResourceState.AVAILABLE},
     "cloudwatchlogs": {CloudWatchLogsState.ACTIVE},
     "cloudfront": {CloudFrontState.DEPLOYED},
     "cloudfront_disabled": set(),

@@ -69,6 +69,7 @@ from curgen.models import (
     ELBResource,
     LambdaResource,
     LambdaState,
+    PublicIPv4AddressResource,
     RDSResource,
     RDSState,
     Resource,
@@ -77,6 +78,7 @@ from curgen.models import (
     S3BucketState,
     SageMakerResource,
     SageMakerState,
+    VPCResourceState,
 )
 from curgen.naming import batch_names, friendly_name
 from curgen.observers.base import DemandChangeDetail, Observer
@@ -880,6 +882,7 @@ from curgen.director.services.sagemaker import SageMakerDirectorMixin  # noqa: E
 from curgen.director.services.secrets_manager import SecretsManagerDirectorMixin  # noqa: E402
 from curgen.director.services.sns import SNSDirectorMixin  # noqa: E402
 from curgen.director.services.sqs import SQSDirectorMixin  # noqa: E402
+from curgen.director.services.vpc import VPCDirectorMixin  # noqa: E402
 
 
 class FluxDirector(
@@ -898,6 +901,7 @@ class FluxDirector(
     SQSDirectorMixin,
     SNSDirectorMixin,
     NATGatewayDirectorMixin,
+    VPCDirectorMixin,
     RDSDirectorMixin,
     CloudWatchLogsDirectorMixin,
     APIGatewayDirectorMixin,
@@ -2085,6 +2089,116 @@ class FluxDirector(
                     applied = self.update_nat_gateway(
                         resource.id, data_processed_gb=event.data_transfer_gb
                     )
+                    self._record_refusal(event, resource, applied)
+
+            # Amazon VPC actions
+            elif event.action == "create_public_ipv4_addresses":
+                account, region = self._resolve_placement(event.account_id)
+                for _ in range(event.count or 1):
+                    self.create_public_ipv4_address(
+                        account_id=account.id,
+                        region=region,
+                        address_status=event.address_status or "in_use",
+                        tags=event.tags or {},
+                    )
+
+            elif event.action == "update_public_ipv4_addresses":
+                for resource in self._select_for_event(event, event.count or 1):
+                    applied = self.update_public_ipv4_address(
+                        resource.id, address_status=event.address_status
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "delete_public_ipv4_addresses":
+                count = self._resolve_terminate_count(event)
+                for resource in self._select_for_event(event, count):
+                    applied = self.delete_public_ipv4_address(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "create_vpc_endpoints":
+                account, region = self._resolve_placement(event.account_id)
+                for _ in range(event.count or 1):
+                    self.create_vpc_endpoint(
+                        account_id=account.id,
+                        region=region,
+                        vpc_id=event.vpc_id,
+                        endpoint_service=event.endpoint_service or "secretsmanager",
+                        availability_zone_count=event.availability_zone_count or 1,
+                        gb_per_hour=event.gb_per_hour or 0.0,
+                        tags=event.tags or {},
+                    )
+
+            elif event.action == "update_vpc_endpoints":
+                for resource in self._select_for_event(event, event.count or 1):
+                    applied = self.update_vpc_endpoint(
+                        resource.id,
+                        availability_zone_count=event.availability_zone_count,
+                        gb_per_hour=event.gb_per_hour,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "delete_vpc_endpoints":
+                count = self._resolve_terminate_count(event)
+                for resource in self._select_for_event(event, count):
+                    applied = self.delete_vpc_endpoint(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "create_transit_gateways":
+                account, region = self._resolve_placement(event.account_id)
+                for resolved_name in batch_names(
+                    event.transit_gateway_name,
+                    event.count or 1,
+                    lambda: friendly_name(
+                        self.world.random.randint(100000, 999999), "transit-gateway"
+                    ),
+                    self.world.random,
+                ):
+                    self.create_transit_gateway(
+                        account_id=account.id,
+                        region=region,
+                        transit_gateway_name=resolved_name,
+                        tags=event.tags or {},
+                    )
+
+            elif event.action == "delete_transit_gateways":
+                count = self._resolve_terminate_count(event)
+                for resource in self._select_for_event(event, count):
+                    applied = self.delete_transit_gateway(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "create_transit_gateway_attachments":
+                account, region = self._resolve_placement(event.account_id)
+                transit_gateway = self.find_transit_gateway(region, event.transit_gateway_name)
+                if transit_gateway is None:
+                    wanted = (
+                        f"Transit Gateway named {event.transit_gateway_name!r}"
+                        if event.transit_gateway_name
+                        else "Transit Gateway"
+                    )
+                    self._record_event_warning(
+                        event, f"no {wanted} in {region}; no VPC was attached"
+                    )
+                    return
+                for _ in range(event.count or 1):
+                    self.create_transit_gateway_attachment(
+                        account_id=account.id,
+                        transit_gateway=transit_gateway,
+                        vpc_id=event.vpc_id,
+                        gb_per_hour=event.gb_per_hour or 0.0,
+                        tags=event.tags or {},
+                    )
+
+            elif event.action == "update_transit_gateway_attachments":
+                for resource in self._select_for_event(event, event.count or 1):
+                    applied = self.update_transit_gateway_attachment(
+                        resource.id, gb_per_hour=event.gb_per_hour
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "delete_transit_gateway_attachments":
+                count = self._resolve_terminate_count(event)
+                for resource in self._select_for_event(event, count):
+                    applied = self.delete_transit_gateway_attachment(resource.id)
                     self._record_refusal(event, resource, applied)
 
             # CloudWatch Logs actions
@@ -3663,6 +3777,15 @@ class FluxDirector(
             self._create_baseline_sagemaker_notebook(
                 account, region, created_at, tags, config.instance_type
             )
+        elif waste_type == "idle_public_ipv4":
+            resource_id = self.create_public_ipv4_address(
+                account_id=account.id, region=region, address_status="idle", tags=tags
+            )
+            resource = self.world.get_resource(resource_id)
+            if resource is not None and isinstance(resource, PublicIPv4AddressResource):
+                resource.created_at = created_at
+                resource.vpc_state = VPCResourceState.AVAILABLE
+                self.world.update_resource_state(resource_id, ResourceState.ACTIVE, created_at)
 
         else:
             raise ValueError(

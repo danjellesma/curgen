@@ -173,6 +173,38 @@ _CASES: list[tuple[dict[str, Any], str]] = [
         0.045,
         "$0.045 per GB Data Processed by NAT Gateways",
     ),
+    # AmazonVPC.
+    _case(
+        "AmazonVPC",
+        "USE1-PublicIPv4:InUseAddress",
+        0.25,
+        "$0.25 per In-use public IPv4 address per hour",
+    ),
+    _case(
+        "AmazonVPC",
+        "EU-PublicIPv4:IdleAddress",
+        0.25,
+        "$0.25 per Idle public IPv4 address per hour",
+    ),
+    _case("AmazonVPC", "USE1-VpcEndpoint-Hours", 0.25, "$0.25 per VPC Endpoint Hour"),
+    _case(
+        "AmazonVPC",
+        "USE1-VpcEndpoint-Bytes",
+        0.25,
+        "$0.25 per GB Data Processed by VPC Endpoints",
+    ),
+    _case(
+        "AmazonVPC",
+        "USE1-TransitGateway-Hours",
+        0.25,
+        "$0.25 per Transit Gateway VPC Attachment Hour",
+    ),
+    _case(
+        "AmazonVPC",
+        "USE1-TransitGateway-Bytes",
+        0.25,
+        "$0.25 per GB Data Processed by Transit Gateway VPC Attachment",
+    ),
     # AWSELB.
     _case(
         "AWSELB",

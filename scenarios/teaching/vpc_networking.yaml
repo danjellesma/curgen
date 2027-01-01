@@ -1,0 +1,212 @@
+# Amazon VPC Networking Example
+#
+# The three things AWS bills as Amazon VPC rather than EC2: public IPv4
+# addresses, interface endpoints (AWS PrivateLink) and Transit Gateway
+# attachments. Nothing else creates them, so each one is declared here.
+#
+# What this scenario shows:
+#   1. An idle public IPv4 address costs as much as one in use, and only the
+#      usage type tells them apart (PublicIPv4:IdleAddress against
+#      PublicIPv4:InUseAddress). The `baseline.waste` block holds two addresses
+#      left over from before the run. The anomaly reserves four more that are
+#      never used.
+#   2. A Transit Gateway shared across accounts is not billed to the account
+#      that owns it. The Network account owns `core`, but each account pays for
+#      the attachment of its own VPC and for the data that VPC sends.
+#   3. A Transit Gateway with nothing attached costs nothing (`sandbox`).
+#   4. An interface endpoint is billed per Availability Zone it is in.
+#
+# AWS's us-east-1 list prices, per hour:
+#   public IPv4 address, in use or idle   $0.005
+#   interface endpoint, per zone          $0.01, plus $0.01 per GB processed
+#   Transit Gateway VPC attachment        $0.05, plus $0.02 per GB sent
+#
+# Expected cost steps. Creations take under two minutes to become available, so
+# each starts billing at the following hour.
+#   Hour  0   +$1.005  three attachments ($0.15, plus 27 GB x $0.02 = $0.69), two
+#                      endpoints in three zones each ($0.06, plus 23.5 GB x
+#                      $0.01 = $0.295) and four addresses in use ($0.02), on top of
+#                      the two idle addresses of the baseline ($0.01)
+#   Hour 24   +$0.02   the anomaly: four idle addresses
+#   Hour 30   +$0.90   Analytics sends 50 GB/hour instead of 5. Its account
+#                      pays, not the Network account
+#   Hour 36    $0.00   two addresses in use are disassociated: the usage type
+#                      changes, the cost does not
+#   Hour 48   -$0.025  the Payments endpoint leaves one zone and processes
+#                      2 GB/hour instead of 3.5
+#   Hour 60   -$1.285  Analytics detaches its VPC ($1.05) and deletes its
+#                      endpoint ($0.23), and one idle address is released
+#                      ($0.005)
+
+scenario_name: "VPC Networking"
+version: "1.0"
+company: "Acme SaaS Inc"
+seed: 42
+
+simulation:
+  start_date: "2024-03-01T00:00:00"
+  duration_hours: 72
+  accounts:
+    - id: "111122223333"
+      name: "Network"
+      regions:
+        - "us-east-1"
+    - id: "222233334444"
+      name: "Payments"
+      regions:
+        - "us-east-1"
+      payer_account_id: "111122223333"
+    - id: "333344445555"
+      name: "Analytics"
+      regions:
+        - "us-east-1"
+      payer_account_id: "111122223333"
+
+# Off so that every cost step above can be worked out by hand.
+demand:
+  enabled: false
+
+baseline:
+  waste:
+    - type: idle_public_ipv4
+      account_id: "222233334444"
+      count: 2
+      age_days: 120
+      tags:
+        Team: payments
+        Purpose: retired-vpn
+
+scripted_events:
+  # Two Transit Gateways. Only `core` ever has a VPC attached to it.
+  - hour: 0
+    action: create_transit_gateways
+    account_id: "111122223333"
+    transit_gateway_name: core
+    tags:
+      Team: network
+
+  - hour: 0
+    action: create_transit_gateways
+    account_id: "111122223333"
+    transit_gateway_name: sandbox
+    tags:
+      Team: network
+
+  # One VPC per account attached to it. `account_id` is the VPC's account.
+  - hour: 0
+    action: create_transit_gateway_attachments
+    account_id: "111122223333"
+    transit_gateway_name: core
+    vpc_id: vpc-0a11b22c33d44e55f
+    gb_per_hour: 2.0
+    tags:
+      Team: network
+
+  - hour: 0
+    action: create_transit_gateway_attachments
+    account_id: "222233334444"
+    transit_gateway_name: core
+    vpc_id: vpc-0b11b22c33d44e55f
+    gb_per_hour: 20.0
+    tags:
+      Team: payments
+
+  - hour: 0
+    action: create_transit_gateway_attachments
+    account_id: "333344445555"
+    transit_gateway_name: core
+    vpc_id: vpc-0c11b22c33d44e55f
+    gb_per_hour: 5.0
+    tags:
+      Team: analytics
+
+  # Private access to AWS services, in three Availability Zones each.
+  - hour: 0
+    action: create_vpc_endpoints
+    account_id: "222233334444"
+    vpc_id: vpc-0b11b22c33d44e55f
+    endpoint_service: secretsmanager
+    availability_zone_count: 3
+    gb_per_hour: 3.5
+    tags:
+      Team: payments
+
+  - hour: 0
+    action: create_vpc_endpoints
+    account_id: "333344445555"
+    vpc_id: vpc-0c11b22c33d44e55f
+    endpoint_service: ecr.dkr
+    availability_zone_count: 3
+    gb_per_hour: 20.0
+    tags:
+      Team: analytics
+
+  # The addresses customers reach.
+  - hour: 0
+    action: create_public_ipv4_addresses
+    account_id: "222233334444"
+    count: 4
+    address_status: in_use
+    tags:
+      Team: payments
+      Purpose: ingress
+
+  # A replication job moves onto the Transit Gateway.
+  - hour: 30
+    action: update_transit_gateway_attachments
+    selector: "tag:Team=analytics"
+    gb_per_hour: 50.0
+
+  # Two addresses lose their instances but are kept.
+  - hour: 36
+    action: update_public_ipv4_addresses
+    selector: "tag:Purpose=ingress"
+    count: 2
+    address_status: idle
+
+  - hour: 48
+    action: update_vpc_endpoints
+    selector: "tag:Team=payments"
+    availability_zone_count: 2
+    gb_per_hour: 2.0
+
+  # The unused Transit Gateway goes. Nothing on the bill changes.
+  - hour: 48
+    action: delete_transit_gateways
+    selector: "transit_gateway_name=sandbox"
+
+  # Analytics moves out.
+  - hour: 60
+    action: delete_transit_gateway_attachments
+    selector: "tag:Team=analytics"
+
+  - hour: 60
+    action: delete_vpc_endpoints
+    selector: "tag:Team=analytics"
+
+  - hour: 60
+    action: delete_public_ipv4_addresses
+    selector: "tag:Purpose=retired-vpn"
+    count: 1
+
+anomalies:
+  - name: idle_public_ipv4_addresses
+    day: 1
+    hour: 0
+    description: "Four public IPv4 addresses reserved for a cutover that never used them"
+    severity: low
+    events:
+      - action: create_public_ipv4_addresses
+        account_id: "333344445555"
+        count: 4
+        address_status: idle
+        tags:
+          Team: analytics
+          Purpose: cancelled-cutover
+    expected_detection:
+      cost_delta_per_hour: 0.02
+      explanation: >-
+        4 idle public IPv4 addresses at $0.005/hr each = $0.02/hr, billed as
+        PublicIPv4:IdleAddress.
+      affected_service: vpc
+      affected_team: analytics

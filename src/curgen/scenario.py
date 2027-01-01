@@ -56,6 +56,7 @@ from curgen.models import (
     ATHENA_RESERVED_DPU_STEP,
     GLUE_MIN_CRAWLER_MINUTES,
     GLUE_MIN_JOB_DPUS,
+    PublicIPv4Status,
     SageMakerJobType,
 )
 from curgen.parquet_writer import ParquetCompression
@@ -175,6 +176,18 @@ VALID_ACTIONS: frozenset[str] = frozenset(
         "create_nat_gateways",
         "delete_nat_gateways",
         "update_nat_gateways",
+        # Amazon VPC actions
+        "create_public_ipv4_addresses",
+        "delete_public_ipv4_addresses",
+        "update_public_ipv4_addresses",
+        "create_vpc_endpoints",
+        "delete_vpc_endpoints",
+        "update_vpc_endpoints",
+        "create_transit_gateways",
+        "delete_transit_gateways",
+        "create_transit_gateway_attachments",
+        "delete_transit_gateway_attachments",
+        "update_transit_gateway_attachments",
         # CloudWatch Logs actions
         "create_log_groups",
         "delete_log_groups",
@@ -539,6 +552,35 @@ class ScriptedEvent(BaseModel):
     subnet_id: str | None = Field(default=None, description="NAT Gateway subnet ID")
     allocation_id: str | None = Field(default=None, description="Elastic IP allocation ID")
     connectivity_type: str | None = Field(default=None, description="NAT Gateway connectivity type")
+    # Amazon VPC-specific fields
+    address_status: PublicIPv4Status | None = Field(
+        default=None, description="Public IPv4 address status (in_use, idle)"
+    )
+    vpc_id: str | None = Field(
+        default=None, description="VPC of an interface endpoint or Transit Gateway attachment"
+    )
+    endpoint_service: str | None = Field(
+        default=None,
+        description="Service an interface endpoint reaches: a short AWS name such as ecr.dkr, or "
+        "a full one that starts with com.",
+    )
+    availability_zone_count: int | None = Field(
+        default=None,
+        ge=1,
+        le=6,
+        description="Availability Zones an interface endpoint is in, each billed hourly",
+    )
+    gb_per_hour: float | None = Field(
+        default=None,
+        ge=0,
+        description="GB an interface endpoint processes, or an attached VPC sends into its "
+        "Transit Gateway, each hour",
+    )
+    transit_gateway_name: str | None = Field(
+        default=None,
+        description="Transit Gateway name: the one to create, or the one to attach a VPC to. "
+        "Batch creates suffix it per Transit Gateway when count > 1.",
+    )
     # CloudWatch Logs-specific fields
     log_group_name: str | None = Field(
         default=None,
@@ -2369,6 +2411,7 @@ class BaselineResource(BaseModel):
             "bedrock",
             "athena",
             "glue",
+            "vpc",
         }
         if v == "sagemaker_job":
             raise ValueError(
@@ -2509,6 +2552,7 @@ class WastePattern(BaseModel):
             "idle_rds",
             "idle_sagemaker_endpoint",
             "forgotten_sagemaker_notebook",
+            "idle_public_ipv4",
         }
         if v not in valid_types:
             raise ValueError(

@@ -256,6 +256,26 @@ def test_ec2_ebs_storage_iops_and_throughput() -> None:
     assert _attrs(standard)["storage_media"] == "HDD-backed"
 
 
+@pytest.mark.parametrize(
+    ("usage_type", "family", "group"),
+    [
+        ("USE1-PublicIPv4:IdleAddress", None, "VPCPublicIPv4Address"),
+        ("USW2-VpcEndpoint-Hours", "VpcEndpoint", "VPCE:VpcEndpoint"),
+        ("USE1-TransitGateway-Bytes", None, "AWSTransitGateway"),
+    ],
+)
+def test_vpc_rows_have_a_group_but_not_always_a_family(
+    usage_type: str, family: str | None, group: str
+) -> None:
+    """AWS's offer has no product family for addresses and Transit Gateway."""
+    result = product_attributes(
+        product_code="AmazonVPC", usage_type=usage_type, operation="", region="us-east-1"
+    )
+    _check_invariants(result)
+    assert (result.product_family, _attrs(result)["group"]) == (family, group)
+    assert _attrs(result)["product_name"] == "Amazon Virtual Private Cloud"
+
+
 def test_nat_gateway_and_ec2_data_transfer() -> None:
     hours = product_attributes(
         product_code="AmazonEC2",

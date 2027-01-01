@@ -61,6 +61,7 @@ from curgen.models import (
     NATGatewayState,
     OpenSearchResource,
     OpenSearchState,
+    PublicIPv4AddressResource,
     RDSResource,
     RDSState,
     RedshiftResource,
@@ -80,6 +81,9 @@ from curgen.models import (
     SNSTopicState,
     SQSQueueResource,
     SQSQueueState,
+    TransitGatewayAttachmentResource,
+    TransitGatewayResource,
+    VPCEndpointResource,
 )
 from curgen.selector import (
     VALID_SELECTOR_KEYS,
@@ -217,6 +221,13 @@ _case("sns_state", SNSTopicResource, SNSTopicState.ACTIVE, SNSTopicState.CREATIN
 _case("nat_gateway_id", NATGatewayResource, "nat-1", "nat-11")
 _case("vpc_id", NATGatewayResource, "vpc-1", "vpc-11")
 _case("subnet_id", NATGatewayResource, "subnet-1", "subnet-11")
+_case("vpc_id", VPCEndpointResource, "vpc-1", "vpc-11")
+_case("vpc_id", TransitGatewayAttachmentResource, "vpc-1", "vpc-11")
+_case("address_status", PublicIPv4AddressResource, "in_use", "idle")
+_case("endpoint_service", VPCEndpointResource, "com.a", "com.ab")
+for _cls in (TransitGatewayResource, TransitGatewayAttachmentResource):
+    _case("transit_gateway_id", _cls, "tgw-1", "tgw-11")
+    _case("transit_gateway_name", _cls, "core", "core-dev")
 _case("connectivity_type", NATGatewayResource, "public", "private")
 _case("nat_state", NATGatewayResource, NATGatewayState.AVAILABLE, NATGatewayState.PENDING)
 _case("bucket_name", S3BucketResource, "assets", "assets-dev")

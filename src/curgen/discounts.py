@@ -64,6 +64,7 @@ DISCOUNTABLE_SERVICES: frozenset[str] = frozenset(
         "lambda",
         "natgateway",
         "opensearch",
+        "public_ipv4",
         "rds",
         "redshift",
         "s3",
@@ -73,6 +74,8 @@ DISCOUNTABLE_SERVICES: frozenset[str] = frozenset(
         "secretsmanager",
         "sns",
         "sqs",
+        "transit_gateway_attachment",
+        "vpc_endpoint",
     }
 )
 

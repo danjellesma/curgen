@@ -87,6 +87,11 @@ VALID_SELECTOR_KEYS: frozenset[str] = frozenset(
         "subnet_id",
         "connectivity_type",
         "nat_state",
+        # Amazon VPC
+        "address_status",
+        "endpoint_service",
+        "transit_gateway_id",
+        "transit_gateway_name",
         # S3
         "bucket_name",
         "storage_class",

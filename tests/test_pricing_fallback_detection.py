@@ -423,6 +423,10 @@ PRICED_CALLS: dict[str, Callable[[PricingLoader, str], float]] = {
     "sns": lambda p, r: p.get_sns_hourly_price(1_000_000, r),
     "sns-fifo": lambda p, r: p.get_sns_hourly_price(1_000_000, r, fifo_topic=True),
     "natgateway": lambda p, r: p.get_natgateway_hourly_price(100.0, r),
+    "public-ipv4": lambda p, r: p.get_public_ipv4_hourly_price("in_use", r),
+    "public-ipv4-idle": lambda p, r: p.get_public_ipv4_hourly_price("idle", r),
+    "vpc-endpoint": lambda p, r: p.get_vpc_endpoint_hourly_price(2, 100.0, r),
+    "transit-gateway": lambda p, r: p.get_transit_gateway_attachment_hourly_price(100.0, r),
     "cloudwatchlogs": lambda p, r: p.get_cloudwatchlogs_hourly_price(100.0, 50.0, r),
     # 20 PB is far past the first tier, so every tier is read.
     "cloudfront": lambda p, r: p.get_cloudfront_hourly_price(1_000_000, 20 * 1024 * 1024, r),

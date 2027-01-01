@@ -5,9 +5,10 @@ real CUR.
 
 ## What is simulated
 
-CURGen simulates 24 AWS services: EC2, EBS, ELB, Lambda, DynamoDB, EKS, ECS, ElastiCache, Redshift,
+CURGen simulates 25 AWS services: EC2, EBS, ELB, Lambda, DynamoDB, EKS, ECS, ElastiCache, Redshift,
 OpenSearch, RDS, S3, SNS, SQS, NAT Gateway, CloudFront, CloudWatch Logs, KMS, API Gateway,
-Secrets Manager, Amazon Bedrock, Amazon SageMaker, Amazon Athena, and AWS Glue.
+Secrets Manager, Amazon Bedrock, Amazon SageMaker, Amazon Athena, AWS Glue, and Amazon VPC
+(public IPv4 addresses, interface endpoints and Transit Gateway).
 
 Lifecycle depth varies by service. [Actions](reference/actions.md) lists what each one supports.
 
@@ -36,6 +37,30 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   modelled:** targeted reservations, reservations shared between accounts, future-dated
   reservations and their minimum commitment, end dates, Capacity Blocks, Dedicated tenancy, and
   the capacity EKS node groups and ECS hosts would use.
+- **Amazon VPC charges exist only when a scenario asks for them.** AWS bills the public IPv4
+  address of an EC2 instance, an internet-facing load balancer or a public NAT gateway. CURGen does
+  not add one to those resources: declare each address with
+  [`create_public_ipv4_addresses`](scenarios.md#amazon-vpc-networking). Each is modelled as an
+  Elastic IP address. **Not modelled:** VPN connections, VPC Lattice, IPAM, Gateway Load Balancer
+  endpoints, VPC peering, and Transit Gateway attachments other than VPCs (VPN, Direct Connect,
+  peering and Connect).
+- **A Transit Gateway bills the accounts attached to it, not its owner.**
+  [AWS](https://aws.amazon.com/transit-gateway/pricing/) bills attachment hours to the owner of the
+  attached VPC, and data processing to the owner of the VPC that sends the traffic. `gb_per_hour`
+  on an attachment is therefore the traffic its own VPC sends; nothing is billed for what it
+  receives, and CURGen does not follow traffic to its destination.
+- **Some Amazon VPC details are assumptions.**
+  - Resource IDs are full ARNs (`elastic-ip/`, `vpc-endpoint/` and `transit-gateway-attachment/`),
+    and an attachment's ARN names the account of its VPC.
+  - An address's `line_item_operation` is `AssociateAddressVPC` in use and `AllocateAddressVPC`
+    idle, the values AWS gives for Elastic IP addresses in its
+    [public IPv4 usage guide](https://aws.amazon.com/blogs/networking-and-content-delivery/identify-and-optimize-public-ipv4-address-usage-on-aws/).
+  - Addresses bill in whole hours, like everything else in a run.
+    [AWS](https://aws.amazon.com/vpc/pricing/) bills them by the second, with a 60-second minimum.
+  - `line_item_availability_zone` is null. An interface endpoint has one row for its hours in all
+    its zones, with the number of zones as the quantity.
+  - A VPC can attach to a Transit Gateway that is still being created in the same hour, so a
+    scenario can declare both at once.
 - **DynamoDB reserved capacity covers Standard tables only.** It is bought in blocks of 100 read or
   write capacity units for a region and shared across the payer family. On-demand tables,
   Standard-Infrequent Access tables, storage and global table replication are never covered.
@@ -170,8 +195,8 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
 - **`line_item_line_item_type` is `Usage` for on-demand and Spot usage, plus the commitment and
   adjustment line-item types.** That covers `Fee`, `RIFee`, `DiscountedUsage`, the
   `SavingsPlan*` rows, and `Credit`, `Refund` and `Tax` when declared.
-- **Volume tiers cover API Gateway, CloudFront data transfer, S3 data transfer out and S3 storage.**
-  The storage tiers are those of `STANDARD` and of Intelligent-Tiering's Frequent Access. Usage is
+- **Volume tiers cover API Gateway, CloudFront data transfer, S3 data transfer out, S3 storage and
+  interface endpoint data processing.** The storage tiers are those of `STANDARD` and of Intelligent-Tiering's Frequent Access. Usage is
   counted across all accounts in the run, per region or edge geography, from the start of the
   month or of the run, whichever is later: CURGen does not know what was used before the run
   began. Usage is counted before any free tier, which is not modelled. Other meters AWS prices by
@@ -195,7 +220,8 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
     them. Asking for retrieval from it is an error. Expedited retrieval is not available.
 - **Usage types are region-prefixed.** Outside us-east-1, `line_item_usage_type` carries the
   AWS region code (`USW2-BoxUsage:...`, `EU-Requests-Tier1`, `APS1-NatGateway-Hours`);
-  us-east-1 is unprefixed except API Gateway, Athena, Glue, Secrets Manager, EKS and Fargate (`USE1-`) and KMS
+  us-east-1 is unprefixed except API Gateway, Athena, Glue, Secrets Manager, EKS, Fargate, SageMaker
+  and Amazon VPC (`USE1-`) and KMS
   (the full region name, `us-east-1-KMS-Keys`). CloudFront carries an edge-geography prefix
   instead (`US-DataTransfer-Out-Bytes`, `EU-Requests-Tier2-HTTPS`). Each distribution bills all
   its traffic to the one geography its region maps to; a mix of viewer geographies is not modelled.

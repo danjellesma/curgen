@@ -374,6 +374,7 @@ _SERVICE_NAMES: Final[dict[str, str]] = {
     "AmazonSageMaker": "Amazon SageMaker",
     "AmazonAthena": "Amazon Athena",
     "AWSGlue": "AWS Glue",
+    "AmazonVPC": "Amazon Virtual Private Cloud",
     "AWSDataTransfer": "AWS Data Transfer",
     "ComputeSavingsPlans": "AWS Compute Savings Plans",
     "AWSSupportDeveloper": "AWS Support",
@@ -2655,6 +2656,46 @@ def _apply_apigateway(base: str, operation: str) -> str | None:
     return None
 
 
+#: Amazon VPC usage type to (product family, group, group description). AWS's offer leaves the
+#: family blank for public IPv4 addresses and Transit Gateway.
+_VPC_PRODUCTS: Final[dict[str, tuple[str | None, str, str]]] = {
+    "PublicIPv4:InUseAddress": (
+        None,
+        "VPCPublicIPv4Address",
+        "Hourly charge for In-use Public IPv4 Addresses",
+    ),
+    "PublicIPv4:IdleAddress": (
+        None,
+        "VPCPublicIPv4Address",
+        "Hourly charge for Idle Public IPv4 Addresses",
+    ),
+    "VpcEndpoint-Hours": ("VpcEndpoint", "VPCE:VpcEndpoint", "Hourly charge for VPC Endpoints"),
+    "VpcEndpoint-Bytes": (
+        "VpcEndpoint",
+        "VPCE:VpcEndpoint",
+        "Charge for per GB data processed by VPC Endpoints",
+    ),
+    "TransitGateway-Hours": (
+        None,
+        "AWSTransitGateway",
+        "Hourly charge for Transit Gateway VPC Attachments",
+    ),
+    "TransitGateway-Bytes": (
+        None,
+        "AWSTransitGateway",
+        "Charge for per GB data processed by AWS Transit Gateways for VPC attachments",
+    ),
+}
+
+
+def _apply_vpc(attributes: dict[str, str], base: str) -> str | None:
+    """Resolve an AmazonVPC row into its product family."""
+    product_family, group, description = _VPC_PRODUCTS.get(base, (None, "", ""))
+    _put(attributes, "group", group)
+    _put(attributes, "group_description", description)
+    return product_family
+
+
 def _apply_cloudfront(attributes: dict[str, str], base: str) -> str | None:
     """Resolve an AmazonCloudFront row into its product family."""
     if base.startswith("Requests") or "Requests-" in base:
@@ -2807,6 +2848,8 @@ def product_attributes(
     elif code == "AWSGlue":
         product_family = "AWS Glue"
         _put(attributes, "group", _GLUE_GROUPS.get(base, ""))
+    elif code == "AmazonVPC":
+        product_family = _apply_vpc(attributes, base)
     elif code == "AWSDataTransfer" or (code not in _SERVICE_NAMES and not product_name.strip()):
         if _is_data_transfer(base):
             product_family = "Data Transfer"

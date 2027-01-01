@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.58
+**Version:** 3.59
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.59 | 2026-12-31 | Amazon VPC is simulated. CUR 2.0 and FOCUS add `AmazonVPC` rows for public IPv4 addresses (`PublicIPv4:InUseAddress`, `PublicIPv4:IdleAddress`), interface endpoints (`VpcEndpoint-Hours`, `VpcEndpoint-Bytes`) and Transit Gateway VPC attachments (`TransitGateway-Hours`, `TransitGateway-Bytes`). Interface endpoint data is billed at [monthly volume tiers](#monthly-volume-tiers). Ground truth adds the resource types `public_ipv4`, `vpc_endpoint`, `transit_gateway` and `transit_gateway_attachment` with their [service-specific fields](#service-specific-fields). A run that declares none of them is unchanged. |
 | 3.58 | 2026-12-31 | AWS Glue is simulated. CUR 2.0 and FOCUS add `AWSGlue` rows for Spark jobs (`ETL-DPU-Hour`, `ETL-Flex-DPU-Hour`), crawlers (`Crawler-DPU-Hour`) and the Data Catalog (`Catalog-Storage`, `Catalog-Request`). Ground truth adds the resource types `glue_job`, `glue_crawler` and `glue_catalog`, and the `schedule` cause. A run without Glue is unchanged. |
 | 3.57 | 2026-12-31 | Amazon Athena is simulated. CUR 2.0 and FOCUS add `AmazonAthena` rows for data scanned (`DataScannedInTB`) and reserved capacity (`ReservedCapacityInDPUHours`), and ground truth adds the resource types `athena_workgroup` and `athena_capacity_reservation`. A run without Athena is unchanged. |
 | 3.56 | 2026-12-31 | Amazon SageMaker is simulated. CUR 2.0 and FOCUS add `AmazonSageMaker` rows for the instance hours of endpoints, notebook instances, and training, processing and batch transform jobs. Ground truth adds the resource types `sagemaker_endpoint`, `sagemaker_notebook` and `sagemaker_job`. A run without SageMaker is unchanged. |
@@ -231,6 +232,7 @@ AWS prices some meters by monthly volume. CURGen bills these at the published ti
 | CloudFront data transfer | `<edge>-DataTransfer-Out-Bytes` | Edge geography |
 | S3 data transfer out to the internet | `DataTransfer-Out-Bytes` | Region |
 | S3 storage in `STANDARD`, and in Intelligent-Tiering's Frequent Access tier | `TimedStorage-ByteHrs`, `TimedStorage-INT-FA-ByteHrs` (each counted separately) | Region |
+| Interface endpoint data processing | `VpcEndpoint-Bytes` | Region |
 
 - **The count is shared.** It adds up every account in the run, as AWS does for accounts on one
   bill, and starts again at each UTC month. A resource can therefore change rate because of what
@@ -589,6 +591,7 @@ From `src/curgen/parquet_writer.py` (`DEFAULT_COMPRESSION`, `DEFAULT_ZSTD_LEVEL`
 | SageMaker endpoint, notebook instance, job | `AmazonSageMaker` |
 | Athena | `AmazonAthena` |
 | Glue | `AWSGlue` |
+| Public IPv4 address, interface endpoint, Transit Gateway attachment | `AmazonVPC` |
 | AWS Support (Developer) | `AWSSupportDeveloper` (usage type `Dollar`) |
 | AWS Support (Business) | `AWSSupportBusiness` (usage type `Dollar`) |
 | AWS Support (Enterprise / Enterprise On-Ramp) | `AWSSupportEnterprise` (usage type `Dollar`) |
@@ -620,6 +623,13 @@ EBS is not an AWS product code. AWS bills EBS storage, provisioned IOPS and prov
   In FOCUS, its rows have their own `SkuId` and `x_TableClass` `STANDARD_IA` in
   `SkuPriceDetails`; a Standard table's rows have no `x_TableClass`
 - NAT Gateway: `NatGateway-Hours` / `NatGateway-Bytes`
+- Public IPv4 addresses: `PublicIPv4:InUseAddress` (operation `AssociateAddressVPC`) /
+  `PublicIPv4:IdleAddress` (operation `AllocateAddressVPC`), unit `Hrs`
+- Interface endpoints: `VpcEndpoint-Hours` (unit `Hrs`, quantity = Availability Zones) /
+  `VpcEndpoint-Bytes` (unit `GB`), operation `VpcEndpoint`
+- Transit Gateway: `TransitGateway-Hours` (unit `hour`) / `TransitGateway-Bytes` (unit
+  `GigaBytes`), operation `TransitGatewayVPC`. The rows belong to the attachment, in the account of
+  the attached VPC; the Transit Gateway itself has no row
 - Data transfer: `DataTransfer-Regional-Bytes` between Availability Zones;
   `USE1-USE2-AWS-Out-Bytes` / `USE2-USE1-AWS-In-Bytes` between regions, which always name both
   regions, the billed one first, and spell us-east-1 as `USE1`; `product_servicecode` is
@@ -695,7 +705,7 @@ the standard `InstanceUsage:<class>` / `Multi-AZUsage:<class>` and
 These base names match AWS's offer spelling. Outside us-east-1 the emitted type is
 prefixed with the region code (`USW2-BoxUsage:m5.large`, `EU-Requests-Tier1`,
 `APS1-NatGateway-Hours`); us-east-1 is unprefixed. Some services differ: API Gateway, Athena, Glue,
-Secrets Manager, EKS, Fargate and SageMaker also prefix us-east-1 (`USE1-...`, for example
+Secrets Manager, EKS, Fargate, SageMaker and Amazon VPC also prefix us-east-1 (`USE1-...`, for example
 `USE1-AmazonEKS-Hours:perCluster` and `USE1-Fargate-GB-Hours`), KMS uses the full region name
 (`us-east-1-KMS-Keys`), Bedrock usage types already carry the exporter's prefix, and
 CloudFront uses the edge geography its region maps to (`US-DataTransfer-Out-Bytes`,
@@ -1736,6 +1746,9 @@ the priced attributes**, so a consumer can tell *what* changed without cross-ref
 | Lambda | `function_name`, `runtime`, `memory_mb` |
 | DynamoDB | `table_name`, `billing_mode`, `table_class`, `read_capacity_units`, `write_capacity_units` |
 | RDS | `db_instance_identifier`, `db_instance_class`, `engine`, `multi_az` |
+| Public IPv4 address | `address_status` |
+| Interface endpoint | `endpoint_service`, `availability_zone_count`, `gb_per_hour` |
+| Transit Gateway attachment | `transit_gateway_id`, `gb_per_hour` |
 | Inter-region data transfer | `transfer_type`, `from_region_code`, `to_region_code`, `gb_per_hour` |
 | Bedrock | `iam_principal`, on `state_change` records of an endpoint that declares one. A change of caller alone has `cost_delta` 0 |
 

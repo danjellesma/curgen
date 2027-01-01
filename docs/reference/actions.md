@@ -2,7 +2,7 @@
 
 # Scripted Event Actions
 
-Every action a `scripted_events` entry may use — **113 in total** across 24 services.
+Every action a `scripted_events` entry may use — **124 in total** across 25 services.
 
 Generated from `curgen.scenario.VALID_ACTIONS`, the same vocabulary the scenario loader validates against, so an action listed here cannot be rejected as invalid. Descriptions come from the docstring of the director method that implements the action. Every action here is asserted to have a dispatch branch in `FluxDirector._execute_scripted_event` by `tests/test_scenario_action_coverage.py`.
 
@@ -259,6 +259,22 @@ Which resources an action applies to is chosen by its `selector`; see [selectors
 | `create_sqs_queues` | creates | Create a new SQS queue. |
 | `delete_sqs_queues` | SQS Queue | Delete an SQS queue. |
 | `update_sqs_queues` | SQS Queue | Update an SQS queue's usage-volume attribute. |
+
+## Amazon VPC
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_public_ipv4_addresses` | creates | Allocate a public IPv4 address as an Elastic IP address. |
+| `create_transit_gateway_attachments` | creates | Attach a VPC to a Transit Gateway. |
+| `create_transit_gateways` | creates | Create a Transit Gateway. It bills nothing until a VPC is attached to it. |
+| `create_vpc_endpoints` | creates | Create an interface VPC endpoint. |
+| `delete_public_ipv4_addresses` | Public IPv4 Address | Release a public IPv4 address. |
+| `delete_transit_gateway_attachments` | Transit Gateway Attachment | Detach a VPC from its Transit Gateway. |
+| `delete_transit_gateways` | Transit Gateway | Delete a Transit Gateway that has no attachments left. |
+| `delete_vpc_endpoints` | VPC Endpoint | Delete an interface VPC endpoint. |
+| `update_public_ipv4_addresses` | Public IPv4 Address | Put a public IPv4 address to use, or leave it idle. |
+| `update_transit_gateway_attachments` | Transit Gateway Attachment | Change how much data an attached VPC sends. |
+| `update_vpc_endpoints` | VPC Endpoint | Change how many Availability Zones an endpoint is in, or the data it processes. |
 
 ## All services
 

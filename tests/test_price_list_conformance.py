@@ -531,6 +531,12 @@ def _scenario_dict() -> dict[str, Any]:
             "count": 1,
             "data_transfer_gb": 100,
         },
+        # Amazon VPC.
+        {"hour": 0, "action": "create_public_ipv4_addresses", "address_status": "in_use"},
+        {"hour": 0, "action": "create_public_ipv4_addresses", "address_status": "idle"},
+        {"hour": 0, "action": "create_vpc_endpoints", "gb_per_hour": 10},
+        {"hour": 0, "action": "create_transit_gateways", "transit_gateway_name": "core"},
+        {"hour": 0, "action": "create_transit_gateway_attachments", "gb_per_hour": 10},
         # ECS service and task.
         {
             "hour": 1,
