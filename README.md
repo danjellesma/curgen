@@ -132,7 +132,7 @@ table AWS Data Exports writes). It leaves null the
 columns for features its FOCUS renderer does not model (contracts, corrections); see its
 [known gaps](https://github.com/danjellesma/curgen/blob/main/docs/OUTPUT_FORMAT_SPEC.md#known-gaps).
 See [Limitations](https://github.com/danjellesma/curgen/blob/main/docs/limitations.md)
-for the full list and the 23 services covered.
+for the full list and the 24 services covered.
 
 ## Documentation
 

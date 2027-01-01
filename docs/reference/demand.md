@@ -2,7 +2,7 @@
 
 # Demand Inventory
 
-Which metered usage dimensions the demand process varies and which it leaves flat — **16 variable resource types** (23 metered attributes) and **15 fixed resource types**.
+Which metered usage dimensions the demand process varies and which it leaves flat — **17 variable resource types** (25 metered attributes) and **17 fixed resource types**.
 
 Generated from `curgen.demand.DEMAND_VARIABLE_SERVICES`, `curgen.demand.DEMAND_FIXED_SERVICES` and `curgen.director.demand.DEMAND_ATTRIBUTES`. "Variable" means the demand curve is on by default and mutates the listed attribute's **quantity** before an hour is rendered, never its rate, so CUR 2.0, FOCUS and ground truth all see the same interval ledger. A "full curve" attribute follows the weekly/business-hours curve and daily noise; a "damped" attribute follows it at half the swing, because capacity autoscales without matching load; a "storage growth" attribute accumulates once per UTC day instead of following the working week. A fixed resource type keeps whatever value its create or update path gave it. Cadence and the other demand settings are described in [`docs/scenarios.md`](../scenarios.md#demand).
 
@@ -26,6 +26,8 @@ Generated from `curgen.demand.DEMAND_VARIABLE_SERVICES`, `curgen.demand.DEMAND_F
 | `ecs_service` | `running_count` | damped |
 | `eks_nodegroup` | `desired_size` | damped |
 | `elb` | `lcu_hours` | full curve |
+| `glue_catalog` | `monthly_requests` | full curve |
+| `glue_catalog` | `stored_objects` | storage growth |
 | `kms` | `monthly_requests` | full curve |
 | `lambda` | `invocations_per_hour` | full curve |
 | `natgateway` | `data_processed_gb` | full curve |
@@ -49,6 +51,8 @@ Fixed-fee components of a variable resource type — the ELB and NAT gateway hou
 | `ecs_task` | Fixed vCPU and memory per task billed at a flat Fargate rate; a service's task count is what varies (ecs_service). |
 | `eks_cluster` | Flat hourly cluster fee, plus a fixed extended-support surcharge; no metered usage dimension. |
 | `elasticache` | Fixed node count and node type billed per hour; no request-volume dimension is modelled. |
+| `glue_crawler` | Runs on its declared schedule, for a fixed length and DPU count; it bills only the hours it runs. |
+| `glue_job` | Runs on its declared schedule, for a fixed length and DPU count; it bills only the hours it runs. |
 | `opensearch` | Fixed instance count, instance types and EBS volume size billed per hour; no request-volume dimension is modelled. |
 | `rds` | Fixed instance class, multi-AZ flag and allocated storage billed per hour, with a flat extended-support surcharge; no request-volume dimension is modelled. |
 | `redshift` | Fixed node count and node type billed per hour; no request-volume dimension is modelled. |

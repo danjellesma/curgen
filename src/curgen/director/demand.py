@@ -63,6 +63,7 @@ from curgen.models import (
     DynamoDBResource,
     EKSNodeGroupResource,
     ELBResource,
+    GlueCatalogResource,
     KMSKeyResource,
     LambdaResource,
     NATGatewayResource,
@@ -92,6 +93,7 @@ _STATE_BILLABLE_TYPES: frozenset[type[Resource]] = frozenset(
         DynamoDBResource,
         EKSNodeGroupResource,
         ELBResource,
+        GlueCatalogResource,
         KMSKeyResource,
         LambdaResource,
         NATGatewayResource,
@@ -158,6 +160,10 @@ DEMAND_ATTRIBUTES: dict[str, tuple[DemandAttribute, ...]] = {
         DemandAttribute("hourly_output_tokens", "elastic", False, True, 0.0),
         DemandAttribute("hourly_cache_read_tokens", "elastic", False, True, 0.0),
         DemandAttribute("hourly_cache_write_tokens", "elastic", False, True, 0.0),
+    ),
+    "glue_catalog": (
+        DemandAttribute("monthly_requests", "elastic", False, True, 1.0),
+        DemandAttribute("stored_objects", "storage", False, True, 0.0),
     ),
     "elb": (DemandAttribute("lcu_hours", "elastic", False, False, 0.0),),
     "dynamodb": (

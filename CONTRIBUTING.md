@@ -408,11 +408,11 @@ trusted publishing, so no token is stored anywhere.
 In rough priority order, since this is a one-person project:
 
 1. **Bug reports against real CUR data** — especially pricing or schema mismatches.
-2. **Service coverage.** All 23 services have create/delete and some lifecycle, but depth varies
+2. **Service coverage.** All 24 services have create/delete and some lifecycle, but depth varies
    a lot. The [actions reference](docs/reference/actions.md) shows where.
 3. **Realistic scenario YAMLs.** Different topologies, regions and account structures are more
    valuable than more features.
-4. **Pricing coverage for omitted keys.** All 23 services cover the 36 standard regions, but a
+4. **Pricing coverage for omitted keys.** All 24 services cover the 36 standard regions, but a
    few individual keys have no AWS source (listed in `provenance.omitted`). Closing one needs a
    published price and an exporter row, not engineering effort; until then the fallback is
    recorded rather than silently guessed.

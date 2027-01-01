@@ -30,7 +30,7 @@
         "eks": {"$ref": "#/$defs/regions", "x-offers": ["AmazonEKS"], "additionalProperties": {"$ref": "#/$defs/eks"}},
         "elasticache": {"$ref": "#/$defs/regions", "x-offers": ["AmazonElastiCache"], "additionalProperties": {"$ref": "#/$defs/elasticache"}},
         "elb": {"$ref": "#/$defs/regions", "x-offers": ["AWSELB"], "additionalProperties": {"$ref": "#/$defs/elb"}},
-        "glue": {"$ref": "#/$defs/regions", "x-planned": true, "x-offers": ["AWSGlue"], "additionalProperties": {"$ref": "#/$defs/glue"}},
+        "glue": {"$ref": "#/$defs/regions", "x-offers": ["AWSGlue"], "additionalProperties": {"$ref": "#/$defs/glue"}},
         "kms": {"$ref": "#/$defs/regions", "x-offers": ["awskms"], "additionalProperties": {"$ref": "#/$defs/kms"}},
         "lambda": {"$ref": "#/$defs/regions", "x-offers": ["AWSLambda"], "additionalProperties": {"$ref": "#/$defs/lambda"}},
         "natgateway": {"$ref": "#/$defs/regions", "x-offers": ["AmazonEC2"], "additionalProperties": {"$ref": "#/$defs/natgateway"}},
@@ -452,7 +452,6 @@
     },
     "glue": {
       "type": "object",
-      "x-planned": true,
       "description": "Spark ETL jobs, crawlers and the Data Catalog. The ETL rates are for Glue 5.1 and earlier; the lower -Gen2 rates of Glue 6.0 are not modelled.",
       "x-required": ["etl_per_dpu_hour", "etl_flex_per_dpu_hour", "crawler_per_dpu_hour", "catalog"],
       "properties": {

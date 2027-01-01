@@ -68,6 +68,7 @@ SERVICES: tuple[str, ...] = (
     "AWSSecretsManager",
     "AmazonSageMaker",
     "AmazonAthena",
+    "AWSGlue",
     "AWSDataTransfer",
 )
 
@@ -217,6 +218,15 @@ _EXACT_USAGE_TYPES: dict[str, frozenset[str]] = {
         {"USE1-AWSSecretsManager-Secrets", "USE1-AWSSecretsManagerAPIRequest"}
     ),
     "AmazonAthena": frozenset({"USE1-DataScannedInTB", "USE1-ReservedCapacityInDPUHours"}),
+    "AWSGlue": frozenset(
+        {
+            "USE1-ETL-DPU-Hour",
+            "USE1-ETL-Flex-DPU-Hour",
+            "USE1-Crawler-DPU-Hour",
+            "USE1-Catalog-Storage",
+            "USE1-Catalog-Request",
+        }
+    ),
     "AWSDataTransfer": frozenset({"DataTransfer-Out-Bytes", "DataTransfer-Regional-Bytes"}),
 }
 

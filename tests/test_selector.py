@@ -47,6 +47,13 @@ from curgen.models import (
     ElastiCacheResource,
     ElastiCacheState,
     ELBResource,
+    GlueCatalogResource,
+    GlueCatalogState,
+    GlueCrawlerResource,
+    GlueCrawlerState,
+    GlueExecutionClass,
+    GlueJobResource,
+    GlueJobState,
     KMSKeyResource,
     KMSKeyState,
     LambdaResource,
@@ -279,6 +286,19 @@ _case(
     AthenaCapacityReservationState.CREATING,
 )
 _case("dpus", AthenaCapacityReservationResource, 4, 40)
+_case("dpus", GlueJobResource, 10, 100)
+_case("dpus", GlueCrawlerResource, 2, 20)
+_case("job_name", GlueJobResource, "nightly", "nightly-2")
+_case("job_state", GlueJobResource, GlueJobState.ACTIVE, GlueJobState.CREATING)
+_case(
+    "execution_class",
+    GlueJobResource,
+    GlueExecutionClass.FLEX,
+    GlueExecutionClass.STANDARD,
+)
+_case("crawler_name", GlueCrawlerResource, "lake", "lake-2")
+_case("crawler_state", GlueCrawlerResource, GlueCrawlerState.ACTIVE, GlueCrawlerState.CREATING)
+_case("catalog_state", GlueCatalogResource, GlueCatalogState.ACTIVE, GlueCatalogState.CREATING)
 _case("tenancy", CapacityReservationResource, "Shared", "Dedicated")
 _case("instance_type", OpenSearchResource, "m5.large.search", "r5.large.search")
 _case("engine_version", RDSResource, "8.0", "8.0.36")
@@ -288,6 +308,7 @@ _case("node_type", ElastiCacheResource, "cache.t3.micro", "cache.m5.large")
 _case("domain_name", CloudFrontDistributionResource, "a.cloudfront.net", "b.cloudfront.net")
 _case("monthly_requests", CloudFrontDistributionResource, 1000, 10000)
 _case("monthly_requests", SQSQueueResource, 1000, 10000)
+_case("monthly_requests", GlueCatalogResource, 1000, 10000)
 _case("kms_key_id", CloudWatchLogsResource, None, "k-1")
 # ECS services and tasks hold the cluster's ARN rather than its name.
 KEY_CASES += [

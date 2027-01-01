@@ -309,6 +309,55 @@ long it lasts.
 AWS does not sell reservations in every region. In the regions where it does not, CURGen uses a
 default rate and reports a pricing fallback in `manifest.json`, which `--strict` turns into an error.
 
+### Glue
+
+Glue bills Spark jobs and crawlers by the DPU-hour (data processing unit) while they run, and the
+Data Catalog for what it holds:
+
+```yaml
+  - hour: 0
+    action: create_glue_jobs
+    job_name: "nightly-etl"
+    dpus: 20
+    start_hour_utc: 1
+    run_minutes: 90
+  - hour: 0
+    action: create_glue_crawlers
+    crawler_name: "lake"
+    start_hour_utc: 3
+    run_every_hours: 6
+    run_minutes: 15
+  - hour: 0
+    action: create_glue_catalogs
+    stored_objects: 2000000
+    monthly_requests: 10000000
+```
+
+**Jobs and crawlers run on a fixed daily schedule.** A run starts on the hour at `start_hour_utc`
+(default 0) and every `run_every_hours` after it (default 24, and always a divisor of 24), and lasts
+`run_minutes`. Only the hours a run touches are billed, each for its share of the run: the 90-minute
+job above bills 20 DPU-hours at 01:00 and 10 at 02:00. The [`demand`](#demand) curve does not change
+runs.
+
+| | `dpus` | `run_minutes` |
+|---|---|---|
+| Job | 2 or more, default 10 | 1 or more, default 60 |
+| Crawler | 1 or more, default 2 | 10 or more (AWS's billing minimum), default 10 |
+
+- A run must end before the next one starts. A scenario that says otherwise is rejected, and an
+  update that would cause it is refused.
+- A resource created in an hour when a run is due starts at its next scheduled hour.
+- An update applies from the next run, including one that starts in the same hour. A run in progress
+  keeps its settings. Deleting the resource ends the charge at once.
+- `execution_class: FLEX` bills a job at the lower Flex rate. AWS does not sell Flex in every region.
+  Where it does not, CURGen uses a default rate and reports a pricing fallback in `manifest.json`,
+  which `--strict` turns into an error.
+
+**An account has one Data Catalog per region**, so `create_glue_catalogs` takes no name or count, and
+creating a second one is an error. It bills `stored_objects` (default 100,000) and
+`monthly_requests` (default 1,000,000) in even hourly shares of a 730-hour month. AWS's free first
+million of each is not subtracted. Jobs, crawlers and Athena queries do not add requests to it.
+
 ### Placement: Availability Zone
 
 Zonal products (EC2, EBS, RDS, ElastiCache, OpenSearch, Redshift) bill in one Availability Zone of
@@ -576,10 +625,10 @@ That key is how you make a zonal RI's zone line up with the estate it covers —
 `purchase_option: spot` (default `on_demand`; requires the [`spot`](#spot) block and Shared
 tenancy).
 
-### Only 9 of the 23 services can be baseline resources
+### Only 9 of the 24 services can be baseline resources
 
 `ec2`, `ebs`, `elb`, `lambda`, `dynamodb`, `rds`, `elasticache`, `s3`, and SageMaker as
-`sagemaker_endpoint` or `sagemaker_notebook`. The other fourteen are rejected with a message
+`sagemaker_endpoint` or `sagemaker_notebook`. The other fifteen are rejected with a message
 pointing you at `scripted_events`. Every service is fully usable via scripted events; only the
 baseline path is restricted. `service: capacity_reservation` is accepted too, for EC2
 [capacity reservations](#capacity-reservations). A SageMaker job cannot be a baseline resource: it
@@ -828,7 +877,7 @@ score` uses it.
    `mid_size_saas/dynamodb_capacity_explosion` hit stochastic tables this way.
 3. **For your own scenarios, `expected_detection` is annotation.** Nothing at run time compares
    `cost_delta_per_hour` to the actual delta. A wrong value produces a wrong answer key, not an
-   error. For the shipped archetypes and `teaching/athena_queries.yaml` it *is* checked: `TestAnomalyCostDelta` in
+   error. For the shipped archetypes, `teaching/athena_queries.yaml` and `teaching/glue_etl.yaml` it *is* checked: `TestAnomalyCostDelta` in
    `tests/test_anomaly_verification.py` asserts each one exactly, and `TestCommitmentAnomalies`
    asserts the annotations in `teaching/commitment_anomalies.yaml` the same way. The `events` list
    is **not** written to the file.
@@ -1257,12 +1306,12 @@ shorter-term curve alone.
 The curve moves the usage attributes that a real estate does not hold constant: Lambda
 invocations per hour; NAT gateway data processed; CloudFront requests and data transfer; API
 Gateway, SQS, SNS, KMS and Secrets Manager request or API volumes; CloudWatch Logs ingestion;
-Athena data scanned; Bedrock token counts; ELB LCU-hours; DynamoDB provisioned capacity units and on-demand request
+Athena data scanned; Glue Data Catalog requests and stored objects; Bedrock token counts; ELB LCU-hours; DynamoDB provisioned capacity units and on-demand request
 units; an ECS service's task count; an EKS node group's desired size.
 
 Everything priced by a flat fee or a fixed count stays exactly where the scenario put it: EC2
 (already driven by fleet events and `patterns`), EBS, RDS, ElastiCache, OpenSearch, Redshift,
-DynamoDB storage, Athena capacity reservations, the EKS cluster fee, the ECS task itself (a service's task *count* is what
+DynamoDB storage, Athena capacity reservations, Glue job and crawler runs, the EKS cluster fee, the ECS task itself (a service's task *count* is what
 bills), the KMS key monthly fee, Secrets Manager's per-secret fee and every RI/SP row. There is
 nothing for a curve to move in a flat fee or a fixed instance count, and an EKS node group's
 `desired_size` is still clamped to its own `min_size`/`max_size` window. The full
@@ -1722,6 +1771,7 @@ not examples.
 | `teaching/spot_instances.yaml` | On-demand baseline with a Savings Plan, a Spot fleet with daily price variation, and an interruption plus replacement launch |
 | `teaching/commitment_anomalies.yaml` | Three labelled commitment anomalies: RI expiry, underutilised RI after rightsizing, instance-family drift missing an EC2 Instance SP |
 | `teaching/athena_queries.yaml` | Athena workgroups billed per TB, a move onto a capacity reservation and back, and a labelled runaway scan |
+| `teaching/glue_etl.yaml` | Scheduled Glue jobs and a crawler that bill only while they run, a move to Flex, the Data Catalog, and a labelled schedule mistake |
 | `teaching/support_plans.yaml` | Enterprise support on a payer family, with a 5% EDP that nets the support line but not the fee base |
 | `teaching/cost_categories.yaml` | Four cost categories over usage, a Savings Plan, a credit and tax, plus Bedrock callers and internet transfer endpoints |
 | `archetypes/saas_startup.yaml` | Baseline + waste + patterns + anomalies + stochastic, all together |
@@ -1729,7 +1779,7 @@ not examples.
 | `scale/1k_resources.yaml` | Fastest non-trivial smoke test |
 | `scale/10k_resources.yaml` | Medium scale; also the `--no-ground-truth` benchmark |
 | `scale/50k_resources.yaml`, `scale/100k_resources.yaml` | Performance and enterprise scale |
-| `scale/large_multi_service.yaml` | Every service except Bedrock and Athena in one run |
-| `production_realistic_full.yaml` | Every supported service except Bedrock and Athena at once |
+| `scale/large_multi_service.yaml` | Every service except Bedrock, Athena and Glue in one run |
+| `production_realistic_full.yaml` | Every supported service except Bedrock, Athena and Glue at once |
 
 `archetypes/saas_startup.yaml` is the one to read if you want to see every section in context.

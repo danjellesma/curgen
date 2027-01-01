@@ -44,6 +44,9 @@ from curgen.models import (
     EKSNodeGroupResource,
     ElastiCacheResource,
     ELBResource,
+    GlueCatalogResource,
+    GlueCrawlerResource,
+    GlueJobResource,
     KMSKeyResource,
     LambdaResource,
     NATGatewayResource,
@@ -69,7 +72,7 @@ ACCOUNT_ID = "123456789012"
 REGION = "us-east-1"
 
 #: Resource types that genuinely have no display name in the data model.
-_NO_NAME_TYPES = frozenset({"data_transfer", "ecs_task", "kms", "natgateway"})
+_NO_NAME_TYPES = frozenset({"data_transfer", "ecs_task", "glue_catalog", "kms", "natgateway"})
 
 
 def _mk(cls: type[Resource], resource_id: str, **extra: object) -> Resource:
@@ -377,6 +380,26 @@ RESOURCE_CASES: list[tuple[Resource, str | None]] = [
         ),
         "dashboards",
     ),
+    (
+        _mk(
+            GlueJobResource,
+            _arn("glue", "job/nightly"),
+            job_name="nightly",
+            job_arn=_arn("glue", "job/nightly"),
+        ),
+        "nightly",
+    ),
+    (
+        _mk(
+            GlueCrawlerResource,
+            _arn("glue", "crawler/lake"),
+            crawler_name="lake",
+            crawler_arn=_arn("glue", "crawler/lake"),
+        ),
+        "lake",
+    ),
+    # A Data Catalog has no name of its own.
+    (_mk(GlueCatalogResource, _arn("glue", "catalog"), catalog_arn=_arn("glue", "catalog")), None),
 ]
 
 

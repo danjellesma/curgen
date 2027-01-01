@@ -59,6 +59,7 @@ def test_regional_prefixes_known_regions(region: str, expected: str) -> None:
 def test_api_gateway_and_secrets_prefix_us_east_1() -> None:
     assert always_short("ApiGatewayRequest", "us-east-1") == "USE1-ApiGatewayRequest"
     assert always_short("DataScannedInTB", "us-east-1") == "USE1-DataScannedInTB"
+    assert always_short("ETL-DPU-Hour", "us-east-1") == "USE1-ETL-DPU-Hour"
     assert always_short("AWSSecretsManager-Secrets", "eu-west-1") == "EU-AWSSecretsManager-Secrets"
 
 

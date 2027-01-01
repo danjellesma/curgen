@@ -58,6 +58,13 @@ DEFAULT_HOURLY_PRICE = 0.10
 #: Several regions sell no capacity reservations.
 DEFAULT_ATHENA_PRICE_PER_TB = 5.0
 DEFAULT_ATHENA_CAPACITY_PRICE_PER_DPU_HOUR = 0.30
+#: AWS Glue rates used, and reported as a pricing fallback, where the artifact has none.
+#: Several regions do not sell Flex jobs.
+DEFAULT_GLUE_ETL_PRICE_PER_DPU_HOUR = 0.44
+DEFAULT_GLUE_FLEX_PRICE_PER_DPU_HOUR = 0.29
+DEFAULT_GLUE_CRAWLER_PRICE_PER_DPU_HOUR = 0.44
+DEFAULT_GLUE_CATALOG_PRICE_PER_100000_OBJECTS = 1.0
+DEFAULT_GLUE_CATALOG_PRICE_PER_MILLION_REQUESTS = 1.0
 DEFAULT_BEDROCK_INPUT_PRICE = 1.0  # USD per million tokens
 DEFAULT_BEDROCK_OUTPUT_PRICE = 3.0  # USD per million tokens
 #: Units in one FOCUS price block for Bedrock tokens (prices are per million).
@@ -497,7 +504,7 @@ class PricingLoader:
         # price-determining input space (region + instance type / sizing
         # attributes) repeats heavily across resources and, after the interval
         # ledger, across intervals. Each lookup is therefore memoized:
-        #   - functools.lru_cache for the 23 services whose cache-key
+        #   - functools.lru_cache for the 24 services whose cache-key
         #     arguments are all hashable;
         #   - an explicit dict memo for price_eks_nodegroup(), whose
         #     instance_types list argument is unhashable.
@@ -565,6 +572,15 @@ class PricingLoader:
         )
         self._price_athena_capacity_reservation_cache = functools.lru_cache(maxsize=None)(
             self._price_athena_capacity_reservation_uncached
+        )
+        self._price_glue_job_cache = functools.lru_cache(maxsize=None)(
+            self._price_glue_job_uncached
+        )
+        self._price_glue_crawler_cache = functools.lru_cache(maxsize=None)(
+            self._price_glue_crawler_uncached
+        )
+        self._price_glue_catalog_cache = functools.lru_cache(maxsize=None)(
+            self._price_glue_catalog_uncached
         )
         self._price_bedrock_cache = functools.lru_cache(maxsize=None)(self._price_bedrock_uncached)
         self._price_sagemaker_cache = functools.lru_cache(maxsize=None)(
@@ -5377,6 +5393,159 @@ class PricingLoader:
     ) -> float:
         """Get the hourly price of an Athena capacity reservation."""
         return _sum_line_items(self.price_athena_capacity_reservation(dpus, region))
+
+    def price_glue_job(
+        self, execution_class: str, dpu_minutes: int, region: str = "us-east-1"
+    ) -> list[LineItem]:
+        """Get structured line items for an hour in which a Glue Spark job runs.
+
+        The rates are for Glue 5.1 and earlier. Memoized per PricingLoader
+        instance; every call returns a defensive copy of the cached list.
+
+        Args:
+            execution_class: ``STANDARD`` or ``FLEX``.
+            dpu_minutes: DPU-minutes the run uses in the hour.
+            region: AWS region.
+
+        Returns:
+            One line item for the hour's DPU-hours.
+        """
+        return list(self._price_glue_job_cache(execution_class, dpu_minutes, region))
+
+    def _price_glue_job_uncached(
+        self, execution_class: str, dpu_minutes: int, region: str
+    ) -> list[LineItem]:
+        """Uncached implementation of price_glue_job."""
+        if execution_class == "FLEX":
+            rate = self._lookup(
+                "glue",
+                region,
+                "etl_flex_per_dpu_hour",
+                default=DEFAULT_GLUE_FLEX_PRICE_PER_DPU_HOUR,
+            )
+            usage_type, operation, meter = "ETL-Flex-DPU-Hour", "FlexJobrun", "Flex ETL Job Usage"
+        else:
+            rate = self._lookup(
+                "glue", region, "etl_per_dpu_hour", default=DEFAULT_GLUE_ETL_PRICE_PER_DPU_HOUR
+            )
+            usage_type, operation, meter = "ETL-DPU-Hour", "Jobrun", "ETL Job Usage"
+        return [
+            LineItem(
+                usage_type=always_short(usage_type, region),
+                operation=operation,
+                unit="DPU-Hour",
+                quantity=Decimal(dpu_minutes) / Decimal("60"),
+                rate=Decimal(str(rate)),
+                product_attributes={"region": region},
+                meter=meter,
+            )
+        ]
+
+    def get_glue_job_hourly_price(
+        self, execution_class: str, dpu_minutes: int, region: str = "us-east-1"
+    ) -> float:
+        """Get the price of one hour of a Glue job's run."""
+        return _sum_line_items(self.price_glue_job(execution_class, dpu_minutes, region))
+
+    def price_glue_crawler(self, dpu_minutes: int, region: str = "us-east-1") -> list[LineItem]:
+        """Get structured line items for an hour in which a Glue crawler runs.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+
+        Args:
+            dpu_minutes: DPU-minutes the run uses in the hour.
+            region: AWS region.
+
+        Returns:
+            One line item for the hour's DPU-hours.
+        """
+        return list(self._price_glue_crawler_cache(dpu_minutes, region))
+
+    def _price_glue_crawler_uncached(self, dpu_minutes: int, region: str) -> list[LineItem]:
+        """Uncached implementation of price_glue_crawler."""
+        rate = self._lookup(
+            "glue", region, "crawler_per_dpu_hour", default=DEFAULT_GLUE_CRAWLER_PRICE_PER_DPU_HOUR
+        )
+        return [
+            LineItem(
+                usage_type=always_short("Crawler-DPU-Hour", region),
+                operation="CrawlerRun",
+                unit="DPU-Hour",
+                quantity=Decimal(dpu_minutes) / Decimal("60"),
+                rate=Decimal(str(rate)),
+                product_attributes={"region": region},
+                meter="Crawler Usage",
+            )
+        ]
+
+    def get_glue_crawler_hourly_price(self, dpu_minutes: int, region: str = "us-east-1") -> float:
+        """Get the price of one hour of a Glue crawler's run."""
+        return _sum_line_items(self.price_glue_crawler(dpu_minutes, region))
+
+    def price_glue_catalog(
+        self, stored_objects: int, monthly_requests: int, region: str = "us-east-1"
+    ) -> list[LineItem]:
+        """Get structured line items for a Glue Data Catalog.
+
+        AWS gives each account a free million objects and requests a month. Like every
+        other free tier, they are not subtracted. Memoized per PricingLoader instance;
+        every call returns a defensive copy of the cached list.
+
+        Args:
+            stored_objects: Objects stored in the catalog.
+            monthly_requests: Requests made in a 730-hour month.
+            region: AWS region.
+
+        Returns:
+            Line items for an hour's share of the storage and the requests.
+        """
+        return list(self._price_glue_catalog_cache(stored_objects, monthly_requests, region))
+
+    def _price_glue_catalog_uncached(
+        self, stored_objects: int, monthly_requests: int, region: str
+    ) -> list[LineItem]:
+        """Uncached implementation of price_glue_catalog."""
+        storage_rate = self._lookup(
+            "glue",
+            region,
+            "catalog",
+            "storage_per_100000_objects_month",
+            default=DEFAULT_GLUE_CATALOG_PRICE_PER_100000_OBJECTS,
+        )
+        request_rate = self._lookup(
+            "glue",
+            region,
+            "catalog",
+            "requests_per_million",
+            default=DEFAULT_GLUE_CATALOG_PRICE_PER_MILLION_REQUESTS,
+        )
+        return [
+            LineItem(
+                usage_type=always_short("Catalog-Storage", region),
+                operation="Storage",
+                unit="Obj-Month",
+                quantity=Decimal(stored_objects) / Decimal("730"),
+                rate=Decimal(str(storage_rate)) / Decimal("100000"),
+                product_attributes={"region": region},
+                meter="Catalog Storage",
+            ),
+            LineItem(
+                usage_type=always_short("Catalog-Request", region),
+                operation="Request",
+                unit="Request",
+                quantity=Decimal(monthly_requests) / Decimal("730"),
+                rate=Decimal(str(request_rate)) / Decimal("1000000"),
+                product_attributes={"region": region},
+                meter="Catalog Requests",
+            ),
+        ]
+
+    def get_glue_catalog_hourly_price(
+        self, stored_objects: int, monthly_requests: int, region: str = "us-east-1"
+    ) -> float:
+        """Get the hourly price of a Glue Data Catalog."""
+        return _sum_line_items(self.price_glue_catalog(stored_objects, monthly_requests, region))
 
     def price_bedrock(
         self,

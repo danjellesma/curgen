@@ -258,6 +258,7 @@ SERVICE_LABELS = {
     "secrets_manager": "Secrets Manager",
     "sagemaker": "SageMaker",
     "athena": "Athena",
+    "glue": "Glue",
     "commitments": "Commitments",
 }
 

@@ -104,6 +104,18 @@ def _query_capacity(d: FluxDirector) -> str:
     return d.create_athena_capacity_reservation("dashboards", ACCOUNT, REGION)
 
 
+def _glue_job(d: FluxDirector) -> str:
+    return d.create_glue_job("nightly", ACCOUNT, REGION)
+
+
+def _crawler(d: FluxDirector) -> str:
+    return d.create_glue_crawler("lake", ACCOUNT, REGION)
+
+
+def _catalog(d: FluxDirector) -> str:
+    return d.create_glue_catalog(ACCOUNT, REGION)
+
+
 ACTIONS: dict[str, tuple[_Create, _Action]] = {
     "delete_volume": (_volume, lambda d, r: d.delete_volume(r)),
     "attach_volume": (_volume, lambda d, r: d.attach_volume(r, "i-any")),
@@ -183,6 +195,12 @@ ACTIONS: dict[str, tuple[_Create, _Action]] = {
         _query_capacity,
         lambda d, r: d.update_athena_capacity_reservation(r, dpus=8),
     ),
+    "delete_glue_job": (_glue_job, lambda d, r: d.delete_glue_job(r)),
+    "update_glue_job": (_glue_job, lambda d, r: d.update_glue_job(r, dpus=8)),
+    "delete_glue_crawler": (_crawler, lambda d, r: d.delete_glue_crawler(r)),
+    "update_glue_crawler": (_crawler, lambda d, r: d.update_glue_crawler(r, dpus=8)),
+    "delete_glue_catalog": (_catalog, lambda d, r: d.delete_glue_catalog(r)),
+    "update_glue_catalog": (_catalog, lambda d, r: d.update_glue_catalog(r, stored_objects=8)),
 }
 
 #: ECS services are ACTIVE from creation and a pending task may be stopped, as in AWS.
@@ -312,6 +330,15 @@ def test_refuses_a_resource_still_being_created(name: str, tmp_path: Path) -> No
         (_workgroup, "monthly_tb_scanned", 0, -0.1),
         (_query_capacity, "dpus", 4, 0),
         (_query_capacity, "dpus", 8, 10),
+        (_glue_job, "dpus", 2, 1),
+        (_glue_job, "run_minutes", 1440, 1441),
+        (_glue_job, "start_hour_utc", 23, 24),
+        (_glue_job, "run_every_hours", 24, 25),
+        (_glue_job, "execution_class", "FLEX", "SPOT"),
+        (_crawler, "dpus", 1, 0),
+        (_crawler, "run_minutes", 10, 9),
+        (_catalog, "stored_objects", 0, -1),
+        (_catalog, "monthly_requests", 0, -1),
     ],
 )
 def test_priced_attributes_are_bounded(

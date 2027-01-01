@@ -940,6 +940,17 @@ def test_bedrock_support_savings_plan_and_marketplace() -> None:
     assert athena.product_family == "Athena Queries"
     assert _attrs(athena)["servicename"] == "Amazon Athena"
 
+    glue = product_attributes(
+        product_code="AWSGlue",
+        usage_type="USE1-ETL-Flex-DPU-Hour",
+        operation="FlexJobrun",
+        region="us-east-1",
+    )
+    _check_invariants(glue)
+    assert glue.product_family == "AWS Glue"
+    assert _attrs(glue)["servicename"] == "AWS Glue"
+    assert _attrs(glue)["group"] == "ETL Flex Job Run"
+
     support = product_attributes(
         product_code="AWSSupportBusiness",
         usage_type="Dollar",

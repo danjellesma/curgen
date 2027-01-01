@@ -150,6 +150,23 @@ UNPRICED_REGION: list[tuple[str, Callable[[PricingLoader], float], float, list[s
         146 * 5.00 / MONTH,
         ["data_scanned_per_tb"],
     ),
+    (
+        "glue",
+        lambda p: (
+            p.get_glue_job_hourly_price("STANDARD", 600, NOWHERE)
+            + p.get_glue_job_hourly_price("FLEX", 300, NOWHERE)
+            + p.get_glue_crawler_hourly_price(30, NOWHERE)
+            + p.get_glue_catalog_hourly_price(200_000, 3_000_000, NOWHERE)
+        ),
+        10 * 0.44 + 5 * 0.29 + 0.5 * 0.44 + (2 * 1.00 + 3 * 1.00) / MONTH,
+        [
+            "etl_per_dpu_hour",
+            "etl_flex_per_dpu_hour",
+            "crawler_per_dpu_hour",
+            "catalog.storage_per_100000_objects_month",
+            "catalog.requests_per_million",
+        ],
+    ),
 ]
 
 
@@ -417,6 +434,10 @@ PRICED_CALLS: dict[str, Callable[[PricingLoader, str], float]] = {
     "secretsmanager": lambda p, r: p.get_secretsmanager_hourly_price(100_000, r),
     "athena": lambda p, r: p.get_athena_workgroup_hourly_price(10.0, r),
     "athena-capacity": lambda p, r: p.get_athena_capacity_reservation_hourly_price(4, r),
+    "glue-job": lambda p, r: p.get_glue_job_hourly_price("STANDARD", 600, r),
+    "glue-flex-job": lambda p, r: p.get_glue_job_hourly_price("FLEX", 600, r),
+    "glue-crawler": lambda p, r: p.get_glue_crawler_hourly_price(20, r),
+    "glue-catalog": lambda p, r: p.get_glue_catalog_hourly_price(1_000_000, 1_000_000, r),
 }
 
 
@@ -429,7 +450,19 @@ def test_every_meter_is_priced_in_us_east_1(loader: PricingLoader) -> None:
 
 @pytest.mark.parametrize("region", ["us-gov-west-1", "il-central-1", "mx-central-1"])
 @pytest.mark.parametrize(
-    "service", ["redshift", "sqs", "sns", "cloudwatchlogs", "kms", "secretsmanager", "athena"]
+    "service",
+    [
+        "redshift",
+        "sqs",
+        "sns",
+        "cloudwatchlogs",
+        "kms",
+        "secretsmanager",
+        "athena",
+        "glue-job",
+        "glue-crawler",
+        "glue-catalog",
+    ],
 )
 def test_small_services_are_priced_outside_the_main_regions(
     loader: PricingLoader, service: str, region: str

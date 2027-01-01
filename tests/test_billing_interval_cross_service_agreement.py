@@ -53,6 +53,12 @@ from curgen.models import (
     ElastiCacheResource,
     ElastiCacheState,
     ELBResource,
+    GlueCatalogResource,
+    GlueCatalogState,
+    GlueCrawlerResource,
+    GlueCrawlerState,
+    GlueJobResource,
+    GlueJobState,
     KMSKeyResource,
     KMSKeyState,
     LambdaResource,
@@ -491,6 +497,44 @@ _CASES: dict[str, tuple[Callable[[Any], Resource], list[Any]]] = {
         ),
         list(AthenaCapacityReservationState),
     ),
+    "glue_job": (
+        lambda st: _base(
+            GlueJobResource,
+            "glue_job",
+            state=ResourceState.ACTIVE,
+            job_name="j",
+            job_arn="arn:j",
+            run_minutes=60,
+            active_run_dpus=2,
+            active_run_minutes_left=60,
+            job_state=st,
+        ),
+        list(GlueJobState),
+    ),
+    "glue_crawler": (
+        lambda st: _base(
+            GlueCrawlerResource,
+            "glue_crawler",
+            state=ResourceState.ACTIVE,
+            crawler_name="c",
+            crawler_arn="arn:c",
+            run_minutes=60,
+            active_run_dpus=2,
+            active_run_minutes_left=60,
+            crawler_state=st,
+        ),
+        list(GlueCrawlerState),
+    ),
+    "glue_catalog": (
+        lambda st: _base(
+            GlueCatalogResource,
+            "glue_catalog",
+            state=ResourceState.ACTIVE,
+            catalog_arn="arn:g",
+            catalog_state=st,
+        ),
+        list(GlueCatalogState),
+    ),
 }
 
 #: The sub-states AWS bills, per case. Everything else in the sweep is free.
@@ -526,6 +570,9 @@ _BILLABLE: dict[str, set[Any]] = {
     "sagemaker": {SageMakerState.IN_SERVICE, SageMakerState.UPDATING, SageMakerState.IN_PROGRESS},
     "athena_workgroup": {AthenaWorkgroupState.ACTIVE},
     "athena_capacity_reservation": {AthenaCapacityReservationState.ACTIVE},
+    "glue_job": {GlueJobState.ACTIVE},
+    "glue_crawler": {GlueCrawlerState.ACTIVE},
+    "glue_catalog": {GlueCatalogState.ACTIVE},
 }
 
 

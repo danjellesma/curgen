@@ -129,6 +129,20 @@ _ZERO_CREATE_CASES: list[tuple[str, list[dict[str, Any]], str, Any, Any]] = [
         0,
     ),
     (
+        "glue-catalog-objects-and-requests",
+        [
+            {
+                "hour": 0,
+                "action": "create_glue_catalogs",
+                "stored_objects": 0,
+                "monthly_requests": 0,
+            }
+        ],
+        "glue_catalog",
+        lambda r: (r.stored_objects, r.monthly_requests),
+        (0, 0),
+    ),
+    (
         "athena-monthly-tb-scanned",
         [{"hour": 0, "action": "create_athena_workgroups", "monthly_tb_scanned": 0}],
         "athena_workgroup",
@@ -380,6 +394,16 @@ _ZERO_UPDATE_CASES: list[tuple[str, list[dict[str, Any]], str, Any, Any]] = [
         ],
         "lambda",
         lambda r: r.invocations_per_hour,
+        0,
+    ),
+    (
+        "glue-start-hour",
+        [
+            {"hour": 0, "action": "create_glue_jobs", "start_hour_utc": 5},
+            {"hour": 1, "action": "update_glue_jobs", "start_hour_utc": 0},
+        ],
+        "glue_job",
+        lambda r: r.start_hour_utc,
         0,
     ),
     (

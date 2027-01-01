@@ -610,6 +610,67 @@ _CASES: list[tuple[dict[str, Any], str]] = [
         pricing_unit="DPU-Hour",
         region="eu-central-1",
     ),
+    # AWSGlue - likewise worded differently in some regions.
+    _case(
+        "AWSGlue",
+        "USE1-ETL-DPU-Hour",
+        0.44,
+        "$0.44 per Data Processing Unit-Hour for AWS Glue ETL job",
+        pricing_unit="DPU-Hour",
+    ),
+    _case(
+        "AWSGlue",
+        "APE2-ETL-DPU-Hour",
+        0.44,
+        "$0.44 per Data Processing Unit-Hour for AWS Glue ETL Job",
+        pricing_unit="DPU-Hour",
+        region="ap-east-2",
+    ),
+    _case(
+        "AWSGlue",
+        "USE1-ETL-Flex-DPU-Hour",
+        0.29,
+        "$0.29 per Data Processing Unit-Hour for AWS Glue Flex ETL job",
+        pricing_unit="DPU-Hour",
+    ),
+    _case(
+        "AWSGlue",
+        "USE1-Crawler-DPU-Hour",
+        0.44,
+        "$0.44 per Data Processing Unit-Hour for AWS Glue crawler",
+        pricing_unit="DPU-Hour",
+    ),
+    _case(
+        "AWSGlue",
+        "USE1-Catalog-Storage",
+        0.00001,
+        "$1 per 100,000 objects per month for AWS Glue Data Catalog storage",
+        pricing_unit="Obj-Month",
+    ),
+    _case(
+        "AWSGlue",
+        "MXC1-Catalog-Storage",
+        0.00001,
+        "$1.00 per 100000 objects per month for AWS Glue Data catalog storage",
+        pricing_unit="Obj-Month",
+        region="mx-central-1",
+    ),
+    _case(
+        "AWSGlue",
+        "USE1-Catalog-Request",
+        0.000001,
+        "$1 per 1,000,000 requests for AWS Glue Data Catalog request",
+        pricing_unit="Request",
+    ),
+    _case(
+        "AWSGlue",
+        "MEC1-Catalog-Request",
+        0.000001,
+        "USD1.0E-6 per Request for Catalog-Request:Request in Middle East (UAE)",
+        operation="Request",
+        pricing_unit="Request",
+        region="me-central-1",
+    ),
     # Marketplace - opaque product code plus a listing name.
     _case(
         "a1b2c3d4e5f6g7h8i9j0k1l2m",
@@ -683,6 +744,7 @@ def test_describe_usage(kwargs: dict[str, Any], expected: str) -> None:
         "AmazonApiGateway",
         "AmazonBedrock",
         "AmazonAthena",
+        "AWSGlue",
     ],
 )
 def test_unrecognised_usage_type_gets_the_generic_wording(product_code: str) -> None:

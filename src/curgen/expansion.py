@@ -990,6 +990,62 @@ def get_interval_cur_metadata(
             billing_mode="",
         )
 
+    if svc == "glue_job":
+        rate = pricing_loader.get_glue_job_hourly_price(
+            execution_class=str(key[4]) if len(key) > 4 else "STANDARD",
+            dpu_minutes=int(key[5]) if len(key) > 5 else 0,
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            product_code="AWSGlue",
+            usage_type="ETL-DPU-Hour",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
+    if svc == "glue_crawler":
+        rate = pricing_loader.get_glue_crawler_hourly_price(
+            dpu_minutes=int(key[4]) if len(key) > 4 else 0,
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            product_code="AWSGlue",
+            usage_type="Crawler-DPU-Hour",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
+    if svc == "glue_catalog":
+        rate = pricing_loader.get_glue_catalog_hourly_price(
+            stored_objects=int(key[4]) if len(key) > 4 else 0,
+            monthly_requests=int(key[5]) if len(key) > 5 else 0,
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            product_code="AWSGlue",
+            usage_type="Catalog-Storage",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
     if svc == "data_transfer":
         gb_per_hour = float(key[3]) if len(key) > 3 else 0.0
         from_region = str(key[6]) if len(key) > 6 else interval.region
@@ -1394,6 +1450,26 @@ def _priced_interval_line_items(
     if svc == "athena_capacity_reservation":
         return pricing_loader.price_athena_capacity_reservation(
             dpus=int(key[4]) if len(key) > 4 else 0,
+            region=interval.region,
+        )
+
+    if svc == "glue_job":
+        return pricing_loader.price_glue_job(
+            execution_class=str(key[4]) if len(key) > 4 else "STANDARD",
+            dpu_minutes=int(key[5]) if len(key) > 5 else 0,
+            region=interval.region,
+        )
+
+    if svc == "glue_crawler":
+        return pricing_loader.price_glue_crawler(
+            dpu_minutes=int(key[4]) if len(key) > 4 else 0,
+            region=interval.region,
+        )
+
+    if svc == "glue_catalog":
+        return pricing_loader.price_glue_catalog(
+            stored_objects=int(key[4]) if len(key) > 4 else 0,
+            monthly_requests=int(key[5]) if len(key) > 5 else 0,
             region=interval.region,
         )
 

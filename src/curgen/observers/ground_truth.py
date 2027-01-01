@@ -112,6 +112,9 @@ from curgen.models import (
     EKSNodeGroupResource,
     ElastiCacheResource,
     ELBResource,
+    GlueCatalogResource,
+    GlueCrawlerResource,
+    GlueJobResource,
     KMSKeyResource,
     LambdaResource,
     NATGatewayResource,
@@ -210,6 +213,7 @@ _DIRECT_DEMAND_RECORD_TYPES: frozenset[type[Resource]] = frozenset(
         CloudWatchLogsResource,
         ECSServiceResource,
         EKSNodeGroupResource,
+        GlueCatalogResource,
         KMSKeyResource,
         LambdaResource,
         NATGatewayResource,
@@ -914,6 +918,29 @@ class GroundTruthObserver(Observer):
             return sum_line_items(
                 self.pricing_loader.price_athena_capacity_reservation(
                     dpus=resource.dpus,
+                    region=resource.region,
+                )
+            )
+        if isinstance(resource, GlueJobResource):
+            return sum_line_items(
+                self.pricing_loader.price_glue_job(
+                    execution_class=resource.active_run_class.value,
+                    dpu_minutes=resource.billed_dpu_minutes,
+                    region=resource.region,
+                )
+            )
+        if isinstance(resource, GlueCrawlerResource):
+            return sum_line_items(
+                self.pricing_loader.price_glue_crawler(
+                    dpu_minutes=resource.billed_dpu_minutes,
+                    region=resource.region,
+                )
+            )
+        if isinstance(resource, GlueCatalogResource):
+            return sum_line_items(
+                self.pricing_loader.price_glue_catalog(
+                    stored_objects=resource.stored_objects,
+                    monthly_requests=resource.monthly_requests,
                     region=resource.region,
                 )
             )
@@ -1996,7 +2023,8 @@ class GroundTruthObserver(Observer):
                 for a demand-driven re-pricing, ``"spot_price"`` for a daily Spot re-pricing,
                 ``"usage_tier"`` when the month's usage reaches another volume tier,
                 ``"capacity_reservation"`` when an instance enters or leaves an EC2
-                capacity reservation.
+                capacity reservation, ``"schedule"`` when a scheduled AWS Glue run starts,
+                ends or reaches its last, partly used hour.
             demand: The ``demand`` object for a demand re-pricing, or ``None`` for other
                 causes.
             known_cost_now: The resource's already-computed hourly billed cost, when the
@@ -2010,11 +2038,16 @@ class GroundTruthObserver(Observer):
         cost_delta = self._billed_cost_delta(resource, known_cost_now=known_cost_now)
         self._settlement_costs[resource.id] = self._settlement_cost(resource)
         old_state = self._last_recorded_state.get(resource.id, old_state)
-        if cause in ("demand", "spot_price", "usage_tier", "capacity_reservation"):
+        if cause in ("demand", "spot_price", "usage_tier", "capacity_reservation", "schedule"):
             new_state = old_state
         if cause not in ("demand", "spot_price", "usage_tier"):
             self._track_anomaly_state_change(
-                resource, timestamp, cost_delta, settled_before, origin_id=origin_id
+                resource,
+                timestamp,
+                cost_delta,
+                settled_before,
+                origin_id=origin_id,
+                scheduled=cause == "schedule",
             )
         self._last_recorded_state[resource.id] = new_state
 
@@ -2541,12 +2574,24 @@ class GroundTruthObserver(Observer):
         cost_delta: float,
         settled_before: float,
         origin_id: str | None = None,
+        scheduled: bool = False,
     ) -> None:
-        """Attribute a non-demand state change and refresh settlement tracking."""
+        """Attribute a non-demand state change and refresh settlement tracking.
+
+        A scheduled run (``scheduled``) costs money only while it lasts, so an anomaly on a
+        job is measured by the first rise it causes. Counting each later start and end too
+        would bring the total back to zero. Once a later event has taken the job over, its
+        ordinary runs no longer reopen an anomaly that has ended.
+        """
         if self._resource_origin is None:
             return
         origin = self._resource_origin.get(origin_id or resource.id)
-        if origin is not None:
+        if scheduled and origin is not None:
+            raised = self._observation_for(origin).raised
+            counts = cost_delta > 0 and resource.id not in raised
+        else:
+            counts = True
+        if origin is not None and counts:
             observation = self._observation_for(origin)
             observation.resource_ids.add(resource.id)
             observation.resource_meta[resource.id] = (
@@ -2566,7 +2611,9 @@ class GroundTruthObserver(Observer):
                         observation.raised[resource.id] = override
                     else:
                         observation.raised[resource.id] = settled_before
-        for observation in self._anomaly_states.values():
+        for index, observation in self._anomaly_states.items():
+            if scheduled and index != origin and observation.ended_at is not None:
+                continue
             if resource.id in observation.raised:
                 self._refresh_anomaly_ended(observation, timestamp)
 

@@ -909,6 +909,48 @@ def _athena(row: _Row) -> str | None:
     return None
 
 
+#: Regions whose offer capitalizes ``ETL Job`` in the Glue job description.
+_GLUE_CAPITAL_JOB_REGIONS: Final[frozenset[str]] = frozenset(
+    {"ap-east-2", "ap-southeast-6", "ap-southeast-7", "mx-central-1"}
+)
+
+#: Glue usage types billed by the DPU-hour, to the words after ``AWS Glue``.
+_GLUE_RUN_NAMES: Final[dict[str, str]] = {
+    "ETL-DPU-Hour": "ETL job",
+    "ETL-Flex-DPU-Hour": "Flex ETL job",
+    "Crawler-DPU-Hour": "crawler",
+}
+
+
+def _glue(row: _Row) -> str | None:
+    """Glue runs and the Data Catalog, in the wording each region's offer uses."""
+    run_name = _GLUE_RUN_NAMES.get(row.base)
+    if run_name is not None:
+        if row.region in _GLUE_CAPITAL_JOB_REGIONS and row.base == "ETL-DPU-Hour":
+            run_name = "ETL Job"
+        return f"{format_rate(row.rate)} per Data Processing Unit-Hour for AWS Glue {run_name}"
+    if row.base not in ("Catalog-Storage", "Catalog-Request"):
+        return None
+    storage = row.base == "Catalog-Storage"
+    if row.region == "me-central-1":
+        mantissa, _, exponent = f"{row.rate:E}".partition("E")
+        digits = mantissa.rstrip("0")
+        digits = f"{digits}0" if digits.endswith(".") else digits
+        return (
+            f"USD{digits}E{int(exponent)} per {row.pricing_unit} for "
+            f"{row.base}:{row.operation} in {price_list_location(row.region)}"
+        )
+    amount = format_rate(row.rate, 100_000 if storage else 1_000_000)
+    if row.region in _GLUE_CAPITAL_JOB_REGIONS:
+        if storage:
+            return f"{amount} per 100000 objects per month for AWS Glue Data catalog storage"
+        return f"{amount} per 1000000 requests for AWS Glue Data catalog requests"
+    amount = amount.removesuffix(".00")
+    if storage:
+        return f"{amount} per 100,000 objects per month for AWS Glue Data Catalog storage"
+    return f"{amount} per 1,000,000 requests for AWS Glue Data Catalog request"
+
+
 #: The ordered description rules per product code. The first rule that recognises
 #: the row's usage type wins.
 _RULES: Final[dict[str, tuple[_Rule, ...]]] = {
@@ -952,6 +994,7 @@ _RULES: Final[dict[str, tuple[_Rule, ...]]] = {
     "AmazonBedrock": (_bedrock,),
     "AmazonSageMaker": (_sagemaker,),
     "AmazonAthena": (_athena,),
+    "AWSGlue": (_glue,),
 }
 
 #: No rules, used for product codes absent from :data:`_RULES`.

@@ -139,6 +139,10 @@ CALLS = [
     _named("sagemaker", "ml.g5.xlarge", "notebook", 2, "us-east-1"),
     _named("athena_workgroup", 12.5, "us-east-1"),
     _named("athena_capacity_reservation", 24, "us-east-1"),
+    _named("glue_job", "STANDARD", 600, "us-east-1"),
+    _named("glue_job", "FLEX", 450, "us-east-1"),
+    _named("glue_crawler", 30, "us-east-1"),
+    _named("glue_catalog", 2_000_000, 10_000_000, "us-east-1"),
 ]
 
 
