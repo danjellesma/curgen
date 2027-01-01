@@ -59,7 +59,9 @@ TierMix = tuple[tuple[int, int, int], ...]
 FIRST_TIER: TierMix = ()
 
 #: Resource types with at least one meter AWS prices by monthly volume.
-TIERED_SERVICES = frozenset({"apigateway", "cloudfront", "s3", "vpc_endpoint"})
+TIERED_SERVICES = frozenset(
+    {"apigateway", "cloudfront", "cloudwatch_metrics", "s3", "vpc_endpoint"}
+)
 
 _HOUR = timedelta(hours=1)
 _UNITS = Decimal(10) ** 12

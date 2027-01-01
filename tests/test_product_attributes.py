@@ -821,6 +821,40 @@ def test_cloudwatch_logs_ingestion_and_storage() -> None:
     assert _attrs(current)["group"] == "Amazon CloudWatch Standard Storage pricing current"
 
 
+@pytest.mark.parametrize(
+    ("usage_type", "family", "group", "alarm_type"),
+    [
+        ("EU-CW:MetricMonitorUsage", "Metric", "Metric", None),
+        ("EU-CW:AlarmMonitorUsage", "Alarm", "Alarm", "Standard"),
+        ("EU-CW:HighResAlarmMonitorUsage", "Alarm", "Alarm", "High Resolution"),
+        ("EU-CW:CompositeAlarmMonitorUsage", "Alarm", "Alarm", "Composite"),
+        ("EU-CW:Requests", "API Request", "CW-Requests", None),
+        ("EU-CW:GMD-Metrics", "API Request", "CW-Requests", None),
+    ],
+)
+def test_cloudwatch_metrics_alarms_and_requests(
+    usage_type: str, family: str, group: str, alarm_type: str | None
+) -> None:
+    result = product_attributes(
+        product_code="AmazonCloudWatch", usage_type=usage_type, operation="", region="eu-west-1"
+    )
+    _check_invariants(result)
+    assert (result.product_family, result.location) == (family, "EU (Ireland)")
+    attrs = _attrs(result)
+    assert (attrs["group"], attrs.get("alarm_type")) == (group, alarm_type)
+
+
+@pytest.mark.parametrize("usage_type", ["DashboardsUsageHour", "DashboardsUsageHour-Basic"])
+def test_cloudwatch_dashboards_have_no_region(usage_type: str) -> None:
+    result = product_attributes(
+        product_code="AmazonCloudWatch", usage_type=usage_type, operation="DashboardHour", region=""
+    )
+    _check_invariants(result)
+    assert result.product_family == "Dashboard"
+    assert (result.location, result.location_type) == ("Any", "AWS Region")
+    assert "region" not in _attrs(result)
+
+
 def test_kms_keys_and_requests_with_full_region_prefix() -> None:
     keys = product_attributes(
         product_code="awskms",

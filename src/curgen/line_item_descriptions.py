@@ -366,6 +366,17 @@ _SNS_WORDINGS: Final[dict[str, tuple[int, str]]] = {
     "F-Request-Tier1": (1_000_000, "per 1,000,000 Amazon SNS FIFO API requests"),
 }
 
+#: CloudWatch metric, alarm and request usage types to the scale and wording of their
+#: descriptions.
+_CLOUDWATCH_WORDINGS: Final[dict[str, tuple[int, str]]] = {
+    "CW:MetricMonitorUsage": (1, "per metric-month"),
+    "CW:AlarmMonitorUsage": (1, "per alarm metric month (standard resolution)"),
+    "CW:HighResAlarmMonitorUsage": (1, "per alarm metric month (high resolution)"),
+    "CW:CompositeAlarmMonitorUsage": (1, "per composite alarm month"),
+    "CW:Requests": (1_000, "per 1,000 requests"),
+    "CW:GMD-Metrics": (1_000, "per 1,000 metrics requested using GetMetricData API"),
+}
+
 #: API Gateway usage types to the scale and wording of their descriptions.
 _API_GATEWAY_WORDINGS: Final[dict[str, tuple[int, str]]] = {
     "ApiGatewayRequest": (1_000_000, "per million REST API requests"),
@@ -843,6 +854,18 @@ def _cloudwatch_storage(row: _Row) -> str | None:
     return f"{format_rate(row.rate)} per GB-month of log data stored"
 
 
+def _cloudwatch_monitoring(row: _Row) -> str | None:
+    """CloudWatch custom metrics, alarms, dashboards and API requests."""
+    if row.base.startswith("DashboardsUsageHour"):
+        size = "" if row.base.endswith("-Basic") else " (>50 metrics)"
+        return f"{format_rate(row.rate)} per Dashboard per Month{size}"
+    description = _scaled_wording(row, _CLOUDWATCH_WORDINGS)
+    # AWS names the region on every one of these except plain API requests.
+    if description is None or row.base == "CW:Requests":
+        return description
+    return f"{description} - {row.region_name}"
+
+
 def _cloudfront_geography(usage_type: str) -> str:
     """Return the `` - <geography>`` clause for a CloudFront usage type, if any.
 
@@ -1068,7 +1091,11 @@ _RULES: Final[dict[str, tuple[_Rule, ...]]] = {
     "AWSLambda": (_lambda_gb_second, _lambda_requests),
     "AmazonS3": (_s3_storage, _s3_requests, _s3_fees, _s3_transitions, _s3_data_transfer),
     "AmazonDynamoDB": (_dynamodb_capacity, _dynamodb_requests, _dynamodb_storage),
-    "AmazonCloudWatch": (_cloudwatch_data_processing, _cloudwatch_storage),
+    "AmazonCloudWatch": (
+        _cloudwatch_data_processing,
+        _cloudwatch_storage,
+        _cloudwatch_monitoring,
+    ),
     "AmazonCloudFront": (_cloudfront,),
     "awskms": (_kms,),
     "AWSSecretsManager": (_secrets_manager,),

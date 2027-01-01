@@ -89,15 +89,16 @@ def run_bill(
                 scenario=scenario,
             )
         )
-    director.add_observer(
-        GroundTruthObserver(
-            output_dir=output_dir,
-            world_state=director.world,
-            pricing_loader=director.pricing_loader,
-            commitment_ledger=director.commitment_ledger,
-            payer_account_ids=resolve_payer_account_ids(scenario.simulation.accounts),
-        )
+    truth_observer = GroundTruthObserver(
+        output_dir=output_dir,
+        world_state=director.world,
+        pricing_loader=director.pricing_loader,
+        commitment_ledger=director.commitment_ledger,
+        payer_account_ids=resolve_payer_account_ids(scenario.simulation.accounts),
     )
+    if scenario.anomalies:
+        truth_observer.set_anomaly_definitions(scenario.anomalies)
+    director.add_observer(truth_observer)
     director.run()
     truth = [
         json.loads(line)

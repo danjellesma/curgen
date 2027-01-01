@@ -105,7 +105,10 @@ from curgen.models import (
     BedrockResource,
     CapacityReservationResource,
     CloudFrontDistributionResource,
+    CloudWatchAlarmResource,
+    CloudWatchDashboardResource,
     CloudWatchLogsResource,
+    CloudWatchMetricGroupResource,
     DataTransferResource,
     DynamoDBResource,
     EBSResource,
@@ -921,6 +924,18 @@ class GroundTruthObserver(Observer):
                     region=resource.region,
                 )
             )
+        if isinstance(resource, CloudWatchAlarmResource):
+            return sum_line_items(
+                self.pricing_loader.price_cloudwatch_alarm(
+                    alarm_type=resource.alarm_type,
+                    metric_count=resource.metric_count,
+                    region=resource.region,
+                )
+            )
+        if isinstance(resource, CloudWatchDashboardResource):
+            return sum_line_items(
+                self.pricing_loader.price_cloudwatch_dashboard(metric_count=resource.metric_count)
+            )
         if isinstance(resource, SecretsManagerResource):
             return sum_line_items(
                 self.pricing_loader.price_secretsmanager(
@@ -1019,6 +1034,13 @@ class GroundTruthObserver(Observer):
             return self.pricing_loader.price_vpc_endpoint(
                 availability_zone_count=resource.availability_zone_count,
                 gb_per_hour=resource.gb_per_hour,
+                region=resource.region,
+            )
+        if isinstance(resource, CloudWatchMetricGroupResource):
+            return self.pricing_loader.price_cloudwatch_metrics(
+                metric_count=resource.metric_count,
+                monthly_requests=resource.monthly_requests,
+                monthly_metrics_requested=resource.monthly_metrics_requested,
                 region=resource.region,
             )
         return []
@@ -1518,7 +1540,7 @@ class GroundTruthObserver(Observer):
                     HourlyUsageRow(
                         usage_start=hour_start,
                         usage_end=hour_end,
-                        resource_id=interval.resource_id,
+                        resource_id=interval.billed_resource_id,
                         account_id=interval.account_id,
                         region=region,
                         availability_zone=availability_zone,
@@ -2209,6 +2231,25 @@ class GroundTruthObserver(Observer):
             record["storage_type"] = resource.storage_type
             if resource.average_acu is not None:
                 record["average_acu"] = resource.average_acu
+
+        # The bill names no resource for metrics and requests, so the record carries the
+        # account and region their rows are found by.
+        if isinstance(resource, CloudWatchMetricGroupResource):
+            record["account_id"] = resource.account_id
+            record["region"] = resource.region
+            record["metric_namespace"] = resource.metric_namespace
+            record["metric_count"] = resource.metric_count
+            record["monthly_requests"] = resource.monthly_requests
+            record["monthly_metrics_requested"] = resource.monthly_metrics_requested
+
+        if isinstance(resource, CloudWatchAlarmResource):
+            record["alarm_name"] = resource.alarm_name
+            record["alarm_type"] = resource.alarm_type
+            record["metric_count"] = resource.metric_count
+
+        if isinstance(resource, CloudWatchDashboardResource):
+            record["dashboard_name"] = resource.dashboard_name
+            record["metric_count"] = resource.metric_count
 
         # A new caller changes no cost, so without this its record would explain nothing.
         if isinstance(resource, BedrockResource) and resource.iam_principal is not None:

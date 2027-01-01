@@ -21,6 +21,9 @@ scripted_events:
   - { hour: 1, action: create_bedrock_endpoints, count: 2, tags: { Team: ml } }
   - { hour: 1, action: create_capacity_reservations, count: 1, instance_type: m5.large, instance_count: 3, availability_zone: us-east-1a, tags: { Team: core } }
   - { hour: 1, action: create_cloudfront_distributions, count: 2, data_transfer_gb: 500, monthly_requests: 2000000, tags: { Team: web } }
+  - { hour: 1, action: create_cloudwatch_alarms, count: 2, metric_count: 3, tags: { Team: core } }
+  - { hour: 1, action: create_cloudwatch_dashboards, count: 2, metric_count: 80, tags: { Team: core } }
+  - { hour: 1, action: create_cloudwatch_metrics, count: 2, metric_count: 500, monthly_requests: 4000000, monthly_metrics_requested: 9000000, tags: { Team: core } }
   - { hour: 1, action: create_ecs_clusters, count: 1, cluster_name: apps, tags: { Team: core } }
   - { hour: 1, action: create_eks_clusters, count: 1, cluster_name: k8s, kubernetes_version: "1.29", tags: { Team: core } }
   - { hour: 1, action: create_elasticache_clusters, count: 2, engine: redis, node_type: cache.t3.micro, num_cache_nodes: 1, tags: { Team: web } }
@@ -44,6 +47,9 @@ scripted_events:
   - { hour: 4, action: run_ecs_tasks, count: 2, cluster_name: apps, launch_type: FARGATE, tags: { Team: core } }
 
   - { hour: 20, action: update_api_gateways, count: 1, monthly_requests: 9000000 }
+  - { hour: 20, action: update_cloudwatch_alarms, count: 1, alarm_type: high_resolution }
+  - { hour: 20, action: update_cloudwatch_dashboards, count: 1, metric_count: 20 }
+  - { hour: 20, action: update_cloudwatch_metrics, count: 1, metric_count: 9000 }
   - { hour: 20, action: update_eks_cluster_extended_support, count: 1, extended_support: true }
   - { hour: 20, action: update_load_balancers, count: 1, lcu_hours: 3.0 }
   - { hour: 20, action: update_log_group_retention, count: 1, retention_days: 90 }
@@ -67,6 +73,9 @@ scripted_events:
   - { hour: 50, action: delete_api_gateways, count: 1 }
   - { hour: 50, action: delete_bedrock_endpoints, count: 1 }
   - { hour: 50, action: delete_cloudfront_distributions, count: 1 }
+  - { hour: 50, action: delete_cloudwatch_alarms, count: 1 }
+  - { hour: 50, action: delete_cloudwatch_dashboards, count: 1 }
+  - { hour: 50, action: delete_cloudwatch_metrics, count: 1 }
   - { hour: 50, action: delete_elasticache_clusters, count: 1 }
   - { hour: 50, action: delete_functions, count: 1 }
   - { hour: 50, action: delete_log_groups, count: 1 }

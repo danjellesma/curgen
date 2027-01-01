@@ -59,6 +59,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   retrieval charge and 90-day minimum in CUR 2.0, FOCUS and ground truth. The `ebs_snapshot`
   baseline service, the `orphaned_snapshots` waste type and `teaching/ebs_snapshots.yaml` are new
   too. Existing scenarios are unchanged.
+- **CloudWatch custom metrics, alarms, dashboards and API requests**
+  ([#206](https://github.com/danjellesma/curgen/issues/206)). Nine new actions
+  [create, update and delete them](docs/scenarios.md#cloudwatch-metrics-alarms-and-dashboards) in
+  CUR 2.0, FOCUS and ground truth, with AWS's monthly volume tiers for custom metrics.
+  `teaching/cloudwatch_metric_spike.yaml` has a labelled high-cardinality metric spike. Existing
+  scenarios are unchanged.
 - **EC2 On-Demand Capacity Reservations**
   ([#19](https://github.com/danjellesma/curgen/issues/19)). Scenarios
   [declare or script them](docs/scenarios.md#capacity-reservations). Matching instances fill them,

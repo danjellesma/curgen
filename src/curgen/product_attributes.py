@@ -198,6 +198,7 @@ _EC2_GPU_COUNTS: Final[dict[str, dict[str, str]]] = {
 #: attribute that already has its own top-level column.
 _ATTRIBUTE_KEYS: Final[frozenset[str]] = frozenset(
     {
+        "alarm_type",
         "availability",
         "capacitystatus",
         "cache_engine",
@@ -2619,6 +2620,24 @@ def _apply_s3(
     return None
 
 
+#: CloudWatch usage type to its product family, group and group description.
+_CLOUDWATCH_MONITORING: Final[dict[str, tuple[str, str, str]]] = {
+    "CW:MetricMonitorUsage": ("Metric", "Metric", "CloudWatch Custom Metrics"),
+    "CW:AlarmMonitorUsage": ("Alarm", "Alarm", "CloudWatch Alarms"),
+    "CW:HighResAlarmMonitorUsage": ("Alarm", "Alarm", "CloudWatch Alarms"),
+    "CW:CompositeAlarmMonitorUsage": ("Alarm", "Alarm", "CloudWatch Alarms"),
+    "CW:Requests": ("API Request", "CW-Requests", "CloudWatch API Requests"),
+    "CW:GMD-Metrics": ("API Request", "CW-Requests", "CloudWatch Bulk API Requests"),
+}
+
+#: CloudWatch alarm usage type to the kind of alarm the price list names.
+_CLOUDWATCH_ALARM_TYPES: Final[dict[str, str]] = {
+    "CW:AlarmMonitorUsage": "Standard",
+    "CW:HighResAlarmMonitorUsage": "High Resolution",
+    "CW:CompositeAlarmMonitorUsage": "Composite",
+}
+
+
 def _apply_cloudwatch(attributes: dict[str, str], base: str, raw_usage: str) -> str | None:
     """Resolve an AmazonCloudWatch row into its product family."""
     if base.startswith("DataProcessing-Bytes"):
@@ -2639,7 +2658,15 @@ def _apply_cloudwatch(attributes: dict[str, str], base: str, raw_usage: str) -> 
             _put(attributes, "group", "Amazon CloudWatch Standard Storage pricing legacy")
             _put(attributes, "group_description", "Amazon CloudWatch Logs Storage Legacy version")
         return "Storage Snapshot"
-    return None
+    if base.startswith("DashboardsUsageHour"):
+        _put(attributes, "group", "Dashboard")
+        _put(attributes, "group_description", "CloudWatch Dashboards")
+        return "Dashboard"
+    product_family, group, description = _CLOUDWATCH_MONITORING.get(base, (None, "", ""))
+    _put(attributes, "group", group)
+    _put(attributes, "group_description", description)
+    _put(attributes, "alarm_type", _CLOUDWATCH_ALARM_TYPES.get(base, ""))
+    return product_family
 
 
 def _apply_kms(attributes: dict[str, str], base: str) -> str | None:
@@ -2897,6 +2924,8 @@ def product_attributes(
     location = _location_name(region) if region and servicecode != "AWSDataTransfer" else None
     if code == "ComputeSavingsPlans" and region == SAVINGS_PLAN_GLOBAL_REGION:
         location = SAVINGS_PLAN_GLOBAL_LOCATION
+    if code == "AmazonCloudWatch" and not region:
+        location = "Any"
     location_type = "AWS Region" if location is not None else None
     entries = tuple(
         sorted(

@@ -1,0 +1,164 @@
+# CloudWatch Metric Spike Teaching Scenario
+#
+# Purpose: show how CloudWatch metrics, alarms, dashboards and API requests are
+# billed, and how one careless metric dimension can dominate the bill.
+#
+# What this scenario declares:
+#   - 14 days and two accounts that publish custom metrics to several namespaces;
+#   - standard, high-resolution and composite alarms. A standard or
+#     high-resolution alarm is billed for each metric it evaluates, a composite
+#     alarm once;
+#   - a dashboard with more than 50 metrics and a smaller one, which AWS meters
+#     under two usage types;
+#   - a log group, billed by the same product code;
+#   - one labeled anomaly, `high_cardinality_metric_spike` (sim hour 126, day 5
+#     hour 6): a deploy of the checkout service adds a customer ID dimension to
+#     its metrics. Every distinct set of dimensions is a metric of its own, so
+#     400 metrics become 250,000. The fix ships at hour 198, 72 hours later.
+#
+# On the bill: custom metrics and API requests have no resource ID and no tags,
+# because AWS charges them to an account and a region. The spike is one
+# `CW:MetricMonitorUsage` line that grows, in the account that runs checkout.
+# Part-way through, the month's usage passes AWS's first volume tier. From then
+# on both accounts pay the next tier's rate, and they still do after the fix.
+#
+# In ground truth: the metric group's `state_change` records name the namespace
+# and the number of metrics, and `anomalies.json` records what the spike did to
+# the hourly cost.
+
+scenario_name: "CloudWatch metric spike"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2026-03-02T00:00:00"
+  duration_hours: 336  # 14 days
+  accounts:
+    - id: "100000000001"
+      name: "Storefront"
+      regions:
+        - "us-east-1"
+    - id: "100000000002"
+      name: "Platform"
+      regions:
+        - "us-east-1"
+
+# Flat usage, so every change comes from an event or a volume tier.
+demand:
+  enabled: false
+
+anomalies:
+  - name: high_cardinality_metric_spike
+    day: 5
+    hour: 6
+    description: >-
+      A deploy added a customer ID dimension to the checkout metrics, turning
+      400 custom metrics into 250,000
+    severity: critical
+    events:
+      - action: update_cloudwatch_metrics
+        selector: "metric_namespace=Storefront/Checkout"
+        metric_count: 250000
+        monthly_requests: 30000000
+    expected_detection:
+      cost_delta_per_hour: 102.96
+      explanation: >-
+        249,600 more custom metrics at $0.30 per metric-month = $102.58/hr, billed as
+        CW:MetricMonitorUsage, plus $0.38/hr of PutMetricData requests. The hourly cost
+        falls once the month's usage passes the first volume tier.
+      affected_service: cloudwatch
+      affected_team: checkout
+
+scripted_events:
+  - hour: 0
+    action: create_cloudwatch_metrics
+    account_id: "100000000001"
+    metric_namespace: "Storefront/Checkout"
+    metric_count: 400
+    monthly_requests: 2000000
+    tags:
+      Team: "checkout"
+
+  - hour: 0
+    action: create_cloudwatch_metrics
+    account_id: "100000000001"
+    metric_namespace: "Storefront/Catalog"
+    metric_count: 250
+    monthly_requests: 1500000
+    tags:
+      Team: "catalog"
+
+  # A monitoring tool in the platform account reads metrics through GetMetricData.
+  - hour: 0
+    action: create_cloudwatch_metrics
+    account_id: "100000000002"
+    metric_namespace: "Platform/Hosts"
+    metric_count: 1200
+    monthly_requests: 5000000
+    monthly_metrics_requested: 40000000
+    tags:
+      Team: "platform"
+
+  - hour: 0
+    action: create_cloudwatch_alarms
+    count: 12
+    account_id: "100000000001"
+    alarm_name: "checkout-errors"
+    metric_count: 2
+    tags:
+      Team: "checkout"
+
+  - hour: 0
+    action: create_cloudwatch_alarms
+    account_id: "100000000001"
+    alarm_name: "checkout-latency"
+    alarm_type: high_resolution
+    metric_count: 3
+    tags:
+      Team: "checkout"
+
+  - hour: 0
+    action: create_cloudwatch_alarms
+    account_id: "100000000001"
+    alarm_name: "checkout-unhealthy"
+    alarm_type: composite
+    tags:
+      Team: "checkout"
+
+  - hour: 0
+    action: create_cloudwatch_dashboards
+    account_id: "100000000001"
+    dashboard_name: "storefront-overview"
+    metric_count: 120
+    tags:
+      Team: "checkout"
+
+  - hour: 0
+    action: create_cloudwatch_dashboards
+    account_id: "100000000002"
+    dashboard_name: "host-health"
+    metric_count: 30
+    tags:
+      Team: "platform"
+
+  - hour: 0
+    action: create_log_groups
+    account_id: "100000000001"
+    log_group_name: "/storefront/checkout"
+    stored_bytes: 200000000000
+    ingested_bytes_per_month: 300000000000
+    retention_days: 30
+    tags:
+      Team: "checkout"
+
+  # The fix removes the customer ID dimension again, 72 hours after the deploy.
+  - hour: 198
+    action: update_cloudwatch_metrics
+    selector: "metric_namespace=Storefront/Checkout"
+    metric_count: 400
+    monthly_requests: 2000000
+
+output:
+  cur:
+    aggregation_enabled: false

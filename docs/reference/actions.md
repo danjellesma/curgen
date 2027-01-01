@@ -2,7 +2,7 @@
 
 # Scripted Event Actions
 
-Every action a `scripted_events` entry may use — **136 in total** across 26 services.
+Every action a `scripted_events` entry may use — **145 in total** across 27 services.
 
 Generated from `curgen.scenario.VALID_ACTIONS`, the same vocabulary the scenario loader validates against, so an action listed here cannot be rejected as invalid. Descriptions come from the docstring of the director method that implements the action. Every action here is asserted to have a dispatch branch in `FluxDirector._execute_scripted_event` by `tests/test_scenario_action_coverage.py`.
 
@@ -60,6 +60,20 @@ Which resources an action applies to is chosen by its `selector`; see [selectors
 | `create_cloudfront_distributions` | creates | Create a new CloudFront distribution. |
 | `delete_cloudfront_distributions` | Cloud Front Distribution | Delete a CloudFront distribution. |
 | `disable_cloudfront_distributions` | Cloud Front Distribution | Disable a CloudFront distribution. |
+
+## CloudWatch Metrics, Alarms and Dashboards
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_cloudwatch_alarms` | creates | Create a CloudWatch alarm. |
+| `create_cloudwatch_dashboards` | creates | Create a CloudWatch dashboard, which belongs to an account but to no region. |
+| `create_cloudwatch_metrics` | creates | Start publishing a group of custom metrics to a namespace. |
+| `delete_cloudwatch_alarms` | Cloud Watch Alarm | Delete an alarm, returning whether it was active. |
+| `delete_cloudwatch_dashboards` | Cloud Watch Dashboard | Delete a dashboard, returning whether it was active. |
+| `delete_cloudwatch_metrics` | Cloud Watch Metric Group | Stop publishing a metric group, returning whether it was active. |
+| `update_cloudwatch_alarms` | Cloud Watch Alarm | Change an alarm's resolution or the number of metrics it evaluates. |
+| `update_cloudwatch_dashboards` | Cloud Watch Dashboard | Change how many metrics a dashboard shows. |
+| `update_cloudwatch_metrics` | Cloud Watch Metric Group | Change how many metrics a group publishes or how many requests are made for it. |
 
 ## CloudWatch Logs
 

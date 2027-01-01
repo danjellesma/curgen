@@ -575,6 +575,48 @@ actions default to one. A volume created in the same hour is not ready to be cop
 Rows are in the [Output Format Spec](OUTPUT_FORMAT_SPEC.md#ebs-snapshots), and what is simplified in
 [Limitations](limitations.md#cost-model).
 
+### CloudWatch metrics, alarms and dashboards
+
+```yaml
+scripted_events:
+  - hour: 0
+    action: create_cloudwatch_metrics
+    metric_namespace: "Shop/Checkout"
+    metric_count: 400
+    monthly_requests: 2000000            # PutMetricData
+    monthly_metrics_requested: 5000000   # read through GetMetricData
+
+  - hour: 0
+    action: create_cloudwatch_alarms
+    alarm_name: "checkout-errors"
+    alarm_type: high_resolution          # or standard (the default), or composite
+    metric_count: 2
+
+  - hour: 0
+    action: create_cloudwatch_dashboards
+    dashboard_name: "checkout"
+    metric_count: 120
+
+  - hour: 30
+    action: update_cloudwatch_metrics
+    selector: "metric_namespace=Shop/Checkout"
+    metric_count: 250000
+```
+
+- **A metric group is one resource.** `metric_count` is how many custom metrics it holds. AWS counts
+  every distinct set of dimensions as a metric, so adding a dimension such as a customer ID
+  multiplies it. Custom metrics reach cheaper [volume
+  tiers](OUTPUT_FORMAT_SPEC.md#monthly-volume-tiers) as the month's usage grows.
+- **The bill does not name a metric group.** Its rows have no resource ID and no tags, so tags on a
+  group only help selectors and ground truth. Tags on alarms and dashboards reach the bill.
+- **Alarms bill by what they evaluate.** A standard or high-resolution alarm is billed once for each
+  metric in `metric_count`. A composite alarm is billed once, takes no `metric_count`, and cannot be
+  updated.
+- **A dashboard has no region.** An event's `region` does not apply to it.
+
+`teaching/cloudwatch_metric_spike.yaml` shows all of them. For log groups, use `create_log_groups`.
+[Limitations](limitations.md#cost-model) lists what is not modelled.
+
 ### Inter-AZ data transfer
 
 Zones only matter for cost once traffic crosses between them. A scenario declares those flows
@@ -1423,7 +1465,7 @@ units; an ECS service's task count; an EKS node group's desired size.
 
 Everything priced by a flat fee or a fixed count stays exactly where the scenario put it: EC2
 (already driven by fleet events and `patterns`), EBS, RDS, ElastiCache, OpenSearch, Redshift,
-DynamoDB storage, Athena capacity reservations, Glue job and crawler runs, the EKS cluster fee, the ECS task itself (a service's task *count* is what
+DynamoDB storage, CloudWatch metrics, alarms and dashboards, Athena capacity reservations, Glue job and crawler runs, the EKS cluster fee, the ECS task itself (a service's task *count* is what
 bills), public IPv4 addresses, the KMS key monthly fee, Secrets Manager's per-secret fee and every RI/SP row. There is
 nothing for a curve to move in a flat fee or a fixed instance count, and an EKS node group's
 `desired_size` is still clamped to its own `min_size`/`max_size` window. The full
@@ -1916,6 +1958,7 @@ not examples.
 | `teaching/vpc_networking.yaml` | Idle and in-use public IPv4 addresses, interface endpoints, and a Transit Gateway shared by three accounts that each pay for their own VPC, with a labelled idle-address anomaly |
 | `teaching/volume_tiers.yaml` | API Gateway, CloudFront and S3 usage passing monthly volume tiers across two accounts and a month boundary, plus an AWS managed KMS key |
 | `teaching/s3_storage_classes.yaml` | S3 storage passing a volume tier, Intelligent-Tiering access tiers, a lifecycle transition, an early delete, and a labelled retrieval spike on a cold archive |
+| `teaching/cloudwatch_metric_spike.yaml` | CloudWatch metrics, alarms, dashboards and API requests in two accounts, with a labelled anomaly: a new dimension turns 400 custom metrics into 250,000 for three days |
 | `teaching/reserved_instances.yaml` | Regional and zonal EC2 RIs, an upfront `Fee`, monthly `RIFee`, and expiry |
 | `teaching/convertible_exchange.yaml` | A convertible RI exchanged after its workload changed instance type, with a true-up, then merged with a second one |
 | `teaching/capacity_reservations.yaml` | A capacity reservation partly used, full, idle, resized and cancelled, with a regional RI covering unused capacity |

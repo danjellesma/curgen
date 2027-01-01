@@ -189,6 +189,9 @@ def _price_calls(loader: PricingLoader) -> list[tuple[str, list[LineItem]]]:
             loader.price_transit_gateway_attachment(10.0, "us-east-1"),
         ),
         ("price_cloudwatchlogs", loader.price_cloudwatchlogs(50.0, 10.0, "us-east-1")),
+        ("price_cloudwatch_metrics", loader.price_cloudwatch_metrics(50, 1_000, 2_000)),
+        ("price_cloudwatch_alarm", loader.price_cloudwatch_alarm("standard", 2)),
+        ("price_cloudwatch_dashboard", loader.price_cloudwatch_dashboard(60)),
         ("price_cloudfront", loader.price_cloudfront(100_000, 50.0, "us-east-1")),
         ("price_kms", loader.price_kms("SYMMETRIC_DEFAULT", 50_000, "us-east-1")),
         ("price_apigateway_rest", loader.price_apigateway("REST", 100_000, "us-east-1")),
@@ -227,7 +230,7 @@ class TestPricedLineItemMeters:
         self, pricing_loader: PricingLoader
     ) -> None:
         calls = _price_calls(pricing_loader)
-        assert len(calls) == 34, f"Expected all price_* entry points, got {len(calls)}"
+        assert len(calls) == 37, f"Expected all price_* entry points, got {len(calls)}"
 
         for name, items in calls:
             assert items, f"{name}: expected at least one line item"

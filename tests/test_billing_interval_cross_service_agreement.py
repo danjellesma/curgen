@@ -36,8 +36,12 @@ from curgen.models import (
     BedrockState,
     CloudFrontDistributionResource,
     CloudFrontState,
+    CloudWatchAlarmResource,
+    CloudWatchDashboardResource,
     CloudWatchLogsResource,
     CloudWatchLogsState,
+    CloudWatchMetricGroupResource,
+    CloudWatchState,
     DynamoDBBillingMode,
     DynamoDBResource,
     EBSResource,
@@ -468,6 +472,36 @@ _CASES: dict[str, tuple[Callable[[Any], Resource], list[Any]]] = {
         ),
         list(CloudWatchLogsState),
     ),
+    "cloudwatch_metrics": (
+        lambda st: _base(
+            CloudWatchMetricGroupResource,
+            "cloudwatch_metrics",
+            state=ResourceState.ACTIVE,
+            metric_namespace="Shop/Api",
+            cloudwatch_state=st,
+        ),
+        list(CloudWatchState),
+    ),
+    "cloudwatch_alarm": (
+        lambda st: _base(
+            CloudWatchAlarmResource,
+            "cloudwatch_alarm",
+            state=ResourceState.ACTIVE,
+            alarm_name="errors",
+            cloudwatch_state=st,
+        ),
+        list(CloudWatchState),
+    ),
+    "cloudwatch_dashboard": (
+        lambda st: _base(
+            CloudWatchDashboardResource,
+            "cloudwatch_dashboard",
+            state=ResourceState.ACTIVE,
+            dashboard_name="ops",
+            cloudwatch_state=st,
+        ),
+        list(CloudWatchState),
+    ),
     "cloudfront": (
         lambda st: _base(
             CloudFrontDistributionResource,
@@ -659,6 +693,9 @@ _BILLABLE: dict[str, set[Any]] = {
     "transit_gateway": set(),  # AWS bills its attachments
     "transit_gateway_attachment": {VPCResourceState.AVAILABLE},
     "cloudwatchlogs": {CloudWatchLogsState.ACTIVE},
+    "cloudwatch_metrics": {CloudWatchState.ACTIVE},
+    "cloudwatch_alarm": {CloudWatchState.ACTIVE},
+    "cloudwatch_dashboard": {CloudWatchState.ACTIVE},
     "cloudfront": {CloudFrontState.DEPLOYED},
     "cloudfront_disabled": set(),
     "kms": {KMSKeyState.ENABLED},

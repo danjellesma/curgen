@@ -154,6 +154,14 @@ _TYPES = [
         id="log-group",
     ),
     pytest.param(
+        "cloudwatch_alarms",
+        {"alarm_name": "again"},
+        ({"metric_count": 1}, {"metric_count": 4}),
+        _ARN.format("cloudwatch") + "alarm:again",
+        "again",
+        id="cloudwatch-alarm",
+    ),
+    pytest.param(
         "eks_clusters",
         {"cluster_name": "again"},
         ({}, {"extended_support": True}),

@@ -94,6 +94,9 @@ DEFAULT_REGIONAL_DATA_TRANSFER_PER_GB = 0.01
 #: source region: what us-east-1 and most other regions charge.
 DEFAULT_INTER_REGION_DATA_TRANSFER_PER_GB = 0.02
 
+#: Most metrics a CloudWatch dashboard can show and still be metered as a basic one.
+CLOUDWATCH_BASIC_DASHBOARD_METRICS = 50
+
 #: CloudFront's CUR 2.0 usage types carry the edge-geography prefix rather than
 #: the AWS region code (``US-DataTransfer-Out-Bytes``, ``EU-Requests-Tier2-HTTPS``).
 #: The region-to-geography table matches the one recorded in
@@ -653,6 +656,15 @@ class PricingLoader:
         )
         self._price_cloudwatchlogs_cache = functools.lru_cache(maxsize=None)(
             self._price_cloudwatchlogs_uncached
+        )
+        self._price_cloudwatch_metrics_cache = functools.lru_cache(maxsize=None)(
+            self._price_cloudwatch_metrics_uncached
+        )
+        self._price_cloudwatch_alarm_cache = functools.lru_cache(maxsize=None)(
+            self._price_cloudwatch_alarm_uncached
+        )
+        self._price_cloudwatch_dashboard_cache = functools.lru_cache(maxsize=None)(
+            self._price_cloudwatch_dashboard_uncached
         )
         self._price_cloudfront_cache = functools.lru_cache(maxsize=None)(
             self._price_cloudfront_uncached
@@ -4930,6 +4942,187 @@ class PricingLoader:
                 region=region,
             )
         )
+
+    def price_cloudwatch_metrics(
+        self,
+        metric_count: int,
+        monthly_requests: int = 0,
+        monthly_metrics_requested: int = 0,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for a group of CloudWatch custom metrics.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+
+        Args:
+            metric_count: Custom metrics stored, each prorated hourly from its monthly price.
+            monthly_requests: PutMetricData requests per month.
+            monthly_metrics_requested: Metrics requested through GetMetricData per month.
+            region: AWS region (default "us-east-1").
+
+        Returns:
+            One line item per meter the group uses. A rate missing from the pricing file is
+            recorded as a fallback and bills nothing.
+        """
+        return list(
+            self._price_cloudwatch_metrics_cache(
+                metric_count, monthly_requests, monthly_metrics_requested, region
+            )
+        )
+
+    def _price_cloudwatch_metrics_uncached(
+        self,
+        metric_count: int,
+        monthly_requests: int,
+        monthly_metrics_requested: int,
+        region: str,
+    ) -> list[LineItem]:
+        """Price a custom metric group; see :meth:`price_cloudwatch_metrics`."""
+        items: list[LineItem] = []
+        if metric_count:
+            rate = self._lookup(
+                "cloudwatch", region, "custom_metrics", "per_metric_month", default=0.0
+            )
+            items.append(
+                LineItem(
+                    usage_type=regional("CW:MetricMonitorUsage", region),
+                    operation="MetricStorage",
+                    unit="Metrics",
+                    quantity=Decimal(metric_count) / Decimal("730"),
+                    rate=Decimal(str(rate)),
+                    product_attributes={"region": region},
+                    meter="Custom Metrics",
+                    tiers=self._volume_tiers(
+                        "cloudwatch", region, "custom_metrics", "per_metric_month_above"
+                    ),
+                )
+            )
+        if monthly_requests:
+            rate = self._lookup(
+                "cloudwatch", region, "api_requests", "requests_per_thousand", default=0.0
+            )
+            items.append(
+                LineItem(
+                    usage_type=regional("CW:Requests", region),
+                    operation="PutMetricData",
+                    unit="Requests",
+                    quantity=Decimal(monthly_requests) / Decimal("730"),
+                    rate=Decimal(str(rate)) / Decimal("1000"),
+                    product_attributes={"region": region},
+                    meter="API Requests",
+                )
+            )
+        if monthly_metrics_requested:
+            rate = self._lookup(
+                "cloudwatch",
+                region,
+                "api_requests",
+                "get_metric_data_per_thousand_metrics",
+                default=0.0,
+            )
+            items.append(
+                LineItem(
+                    usage_type=regional("CW:GMD-Metrics", region),
+                    operation="GetMetricData",
+                    unit="Metrics",
+                    quantity=Decimal(monthly_metrics_requested) / Decimal("730"),
+                    rate=Decimal(str(rate)) / Decimal("1000"),
+                    product_attributes={"region": region},
+                    meter="Metrics Requested",
+                )
+            )
+        return items
+
+    def price_cloudwatch_alarm(
+        self, alarm_type: str, metric_count: int = 1, region: str = "us-east-1"
+    ) -> list[LineItem]:
+        """Get structured line items for a CloudWatch alarm.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+
+        Args:
+            alarm_type: ``"standard"``, ``"high_resolution"`` or ``"composite"``.
+            metric_count: Metrics a standard or high-resolution alarm evaluates, each billed
+                as one alarm. A composite alarm is billed once.
+            region: AWS region (default "us-east-1").
+
+        Returns:
+            The alarm's line item. A rate missing from the pricing file is recorded as a
+            fallback and bills nothing.
+        """
+        return list(self._price_cloudwatch_alarm_cache(alarm_type, metric_count, region))
+
+    def _price_cloudwatch_alarm_uncached(
+        self, alarm_type: str, metric_count: int, region: str
+    ) -> list[LineItem]:
+        """Price a CloudWatch alarm; see :meth:`price_cloudwatch_alarm`."""
+        billed_alarms = metric_count
+        if alarm_type == "composite":
+            usage_type = "CW:CompositeAlarmMonitorUsage"
+            rate = self._lookup("cloudwatch", region, "alarms", "composite_per_month", default=0.0)
+            billed_alarms = 1
+        elif alarm_type == "high_resolution":
+            usage_type = "CW:HighResAlarmMonitorUsage"
+            rate = self._lookup(
+                "cloudwatch", region, "alarms", "high_resolution_per_month", default=0.0
+            )
+        else:
+            usage_type = "CW:AlarmMonitorUsage"
+            rate = self._lookup("cloudwatch", region, "alarms", "standard_per_month", default=0.0)
+        return [
+            LineItem(
+                usage_type=regional(usage_type, region),
+                operation="Unknown",
+                unit="Alarms",
+                quantity=Decimal(billed_alarms) / Decimal("730"),
+                rate=Decimal(str(rate)),
+                product_attributes={"region": region, "alarm_type": alarm_type},
+                meter="Alarms",
+            )
+        ]
+
+    def price_cloudwatch_dashboard(self, metric_count: int = 100) -> list[LineItem]:
+        """Get structured line items for a CloudWatch dashboard, priced alike in every region.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+
+        Args:
+            metric_count: Metrics the dashboard shows. AWS meters a dashboard with up to
+                :data:`CLOUDWATCH_BASIC_DASHBOARD_METRICS` under a usage type of its own.
+
+        Returns:
+            The dashboard's line item. A rate missing from the pricing file is recorded as a
+            fallback and bills nothing.
+        """
+        return list(self._price_cloudwatch_dashboard_cache(metric_count))
+
+    def _price_cloudwatch_dashboard_uncached(self, metric_count: int) -> list[LineItem]:
+        """Price a CloudWatch dashboard; see :meth:`price_cloudwatch_dashboard`."""
+        found, reason, rate = self._traverse_root("global", "cloudwatch", "dashboard_per_month")
+        if not found or not _is_price(rate):
+            self._record_fallback(
+                "global",
+                "*",
+                "cloudwatch.dashboard_per_month",
+                0.0,
+                reason=f"invalid value: {rate!r}" if found else reason,
+            )
+            rate = 0.0
+        basic = metric_count <= CLOUDWATCH_BASIC_DASHBOARD_METRICS
+        return [
+            LineItem(
+                usage_type="DashboardsUsageHour-Basic" if basic else "DashboardsUsageHour",
+                operation="DashboardHour",
+                unit="Dashboards",
+                quantity=Decimal("1") / Decimal("730"),
+                rate=Decimal(str(rate)),
+                product_attributes={},
+                meter="Dashboards",
+            )
+        ]
 
     def price_cloudfront(
         self,

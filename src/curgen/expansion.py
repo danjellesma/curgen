@@ -40,6 +40,11 @@ from curgen.usage_types import (
 )
 from curgen.zones import resolve_availability_zone
 
+#: Resource types billed under AmazonCloudWatch beside log groups.
+_CLOUDWATCH_MONITORING_TYPES = frozenset(
+    {"cloudwatch_alarm", "cloudwatch_dashboard", "cloudwatch_metrics"}
+)
+
 
 def _ec2_interval_purchase_fields(
     interval: BillingInterval, key: tuple[Any, ...]
@@ -863,6 +868,22 @@ def get_interval_cur_metadata(
             billing_mode="",
         )
 
+    if svc in _CLOUDWATCH_MONITORING_TYPES:
+        items = _priced_interval_line_items(interval, pricing_loader)
+        rate = sum_line_items(items)
+        return _IntervalCURMetadata(
+            product_code="AmazonCloudWatch",
+            usage_type=items[0].usage_type if items else "",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
     if svc in ("cloudwatchlogs", "cloudwatch_logs", "logs"):
         stored_bytes = int(key[4]) if len(key) > 4 else 0
         ingested_bytes = int(key[5]) if len(key) > 5 else 0
@@ -1480,6 +1501,25 @@ def _priced_interval_line_items(
         return pricing_loader.price_transit_gateway_attachment(
             gb_per_hour=float(key[4]), region=interval.region
         )
+
+    if svc == "cloudwatch_metrics":
+        metric_count, monthly_requests, monthly_metrics_requested = key[4:]
+        return pricing_loader.price_cloudwatch_metrics(
+            metric_count=metric_count,
+            monthly_requests=monthly_requests,
+            monthly_metrics_requested=monthly_metrics_requested,
+            region=interval.region,
+        )
+
+    if svc == "cloudwatch_alarm":
+        alarm_type, metric_count = key[4:]
+        return pricing_loader.price_cloudwatch_alarm(
+            alarm_type=alarm_type, metric_count=metric_count, region=interval.region
+        )
+
+    if svc == "cloudwatch_dashboard":
+        (metric_count,) = key[4:]
+        return pricing_loader.price_cloudwatch_dashboard(metric_count=metric_count)
 
     if svc in ("cloudwatchlogs", "cloudwatch_logs", "logs"):
         stored_bytes = int(key[4]) if len(key) > 4 else 0

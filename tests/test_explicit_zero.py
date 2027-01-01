@@ -206,6 +206,20 @@ _ZERO_CREATE_CASES: list[tuple[str, list[dict[str, Any]], str, Any, Any]] = [
         (0, 0),
     ),
     (
+        "cloudwatch-metrics-metric-count",
+        [{"hour": 0, "action": "create_cloudwatch_metrics", "metric_count": 0}],
+        "cloudwatch_metrics",
+        lambda r: r.metric_count,
+        0,
+    ),
+    (
+        "cloudwatch-dashboards-metric-count",
+        [{"hour": 0, "action": "create_cloudwatch_dashboards", "metric_count": 0}],
+        "cloudwatch_dashboard",
+        lambda r: r.metric_count,
+        0,
+    ),
+    (
         "lambda-invocations-per-hour",
         [{"hour": 0, "action": "create_functions", "invocations_per_hour": 0}],
         "lambda",

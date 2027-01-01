@@ -33,7 +33,10 @@ from curgen.models import (
     AthenaWorkgroupResource,
     BedrockResource,
     CloudFrontDistributionResource,
+    CloudWatchAlarmResource,
+    CloudWatchDashboardResource,
     CloudWatchLogsResource,
+    CloudWatchMetricGroupResource,
     DynamoDBResource,
     EBSResource,
     EC2Resource,
@@ -311,6 +314,26 @@ RESOURCE_CASES: list[tuple[Resource, str | None]] = [
             log_group_arn=_arn("logs", "log-group:/aws/lambda/app"),
         ),
         "/aws/lambda/app",
+    ),
+    (
+        _mk(
+            CloudWatchMetricGroupResource,
+            f"cloudwatch-metrics:{REGION}:{ACCOUNT_ID}:Shop/Api",
+            metric_namespace="Shop/Api",
+        ),
+        "Shop/Api",
+    ),
+    (
+        _mk(CloudWatchAlarmResource, _arn("cloudwatch", "alarm:errors"), alarm_name="errors"),
+        "errors",
+    ),
+    (
+        _mk(
+            CloudWatchDashboardResource,
+            f"arn:aws:cloudwatch::{ACCOUNT_ID}:dashboard/ops",
+            dashboard_name="ops",
+        ),
+        "ops",
     ),
     # KMS key IDs are system-generated; an alias is not treated as a name.
     (

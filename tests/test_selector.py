@@ -29,8 +29,12 @@ from curgen.models import (
     CapacityReservationResource,
     CloudFrontDistributionResource,
     CloudFrontState,
+    CloudWatchAlarmResource,
+    CloudWatchDashboardResource,
     CloudWatchLogsResource,
     CloudWatchLogsState,
+    CloudWatchMetricGroupResource,
+    CloudWatchState,
     DynamoDBBillingMode,
     DynamoDBResource,
     DynamoDBTableClass,
@@ -272,6 +276,13 @@ _case("retention_days", CloudWatchLogsResource, None, 30)
 _case(
     "logs_state", CloudWatchLogsResource, CloudWatchLogsState.ACTIVE, CloudWatchLogsState.CREATING
 )
+_case("metric_namespace", CloudWatchMetricGroupResource, "Shop/Api", "Shop/Api2")
+_case("monthly_requests", CloudWatchMetricGroupResource, 1000, 10000)
+_case("alarm_name", CloudWatchAlarmResource, "errors", "errors-high")
+_case("alarm_type", CloudWatchAlarmResource, "standard", "composite")
+_case("dashboard_name", CloudWatchDashboardResource, "ops", "ops-eu")
+for _cls in (CloudWatchMetricGroupResource, CloudWatchAlarmResource, CloudWatchDashboardResource):
+    _case("cloudwatch_state", _cls, CloudWatchState.ACTIVE, CloudWatchState.CREATING)
 _case("distribution_id", CloudFrontDistributionResource, "E1", "E11")
 _case("origin_domain", CloudFrontDistributionResource, "a.example.com", "b.example.com")
 _case("price_class", CloudFrontDistributionResource, "PriceClass_100", "PriceClass_All")

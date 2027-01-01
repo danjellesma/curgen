@@ -62,6 +62,7 @@ from curgen.models import (
     AURORA_STANDARD,
     GLUE_MIN_CRAWLER_MINUTES,
     GLUE_MIN_JOB_DPUS,
+    CloudWatchAlarmType,
     PublicIPv4Status,
     SageMakerJobType,
 )
@@ -212,6 +213,16 @@ VALID_ACTIONS: frozenset[str] = frozenset(
         "create_log_groups",
         "delete_log_groups",
         "update_log_group_retention",
+        # CloudWatch metric, alarm and dashboard actions
+        "create_cloudwatch_metrics",
+        "update_cloudwatch_metrics",
+        "delete_cloudwatch_metrics",
+        "create_cloudwatch_alarms",
+        "update_cloudwatch_alarms",
+        "delete_cloudwatch_alarms",
+        "create_cloudwatch_dashboards",
+        "update_cloudwatch_dashboards",
+        "delete_cloudwatch_dashboards",
         # API Gateway actions
         "create_api_gateways",
         "delete_api_gateways",
@@ -665,6 +676,33 @@ class ScriptedEvent(BaseModel):
     ingested_bytes_per_month: int | None = Field(
         default=None, ge=0, description="CloudWatch Logs estimated monthly ingestion in bytes"
     )
+    # CloudWatch metric, alarm and dashboard fields
+    metric_namespace: str | None = Field(
+        default=None,
+        description="Namespace a group of custom metrics is published to. Batch creates suffix "
+        "it per group when count > 1.",
+    )
+    metric_count: int | None = Field(
+        default=None,
+        ge=0,
+        description="Custom metrics in a group (each unique set of dimensions counts), metrics a "
+        "standard or high-resolution alarm evaluates, or metrics a dashboard shows",
+    )
+    monthly_metrics_requested: int | None = Field(
+        default=None, ge=0, description="Metrics requested through GetMetricData per month"
+    )
+    alarm_name: str | None = Field(
+        default=None,
+        description="CloudWatch alarm name. Batch creates suffix it per alarm when count > 1.",
+    )
+    alarm_type: CloudWatchAlarmType | None = Field(
+        default=None, description="CloudWatch alarm type (standard, high_resolution, composite)"
+    )
+    dashboard_name: str | None = Field(
+        default=None,
+        description="CloudWatch dashboard name. Batch creates suffix it per dashboard when "
+        "count > 1.",
+    )
     # API Gateway-specific fields
     api_name: str | None = Field(default=None, description="API Gateway name")
     api_type: str | None = Field(default=None, description="API type (REST, HTTP, WEBSOCKET)")
@@ -991,6 +1029,26 @@ class ScriptedEvent(BaseModel):
             _validate_capacity_reservation(
                 self.instance_type, self.availability_zone, self.tenancy, self.action
             )
+        return self
+
+    @model_validator(mode="after")
+    def validate_cloudwatch_alarm(self) -> ScriptedEvent:
+        """Reject metric counts AWS could not bill an alarm for, and composite conversions."""
+        if self.action not in ("create_cloudwatch_alarms", "update_cloudwatch_alarms"):
+            return self
+        if self.metric_count == 0:
+            raise ValueError(f"{self.action}: metric_count must be at least 1")
+        if self.alarm_type == "composite":
+            if self.action == "update_cloudwatch_alarms":
+                raise ValueError(
+                    "update_cloudwatch_alarms: a metric alarm cannot become a composite alarm; "
+                    "delete it and create a composite one"
+                )
+            if self.metric_count is not None:
+                raise ValueError(
+                    "create_cloudwatch_alarms: metric_count does not apply to a composite alarm, "
+                    "which is billed once however many alarms it combines"
+                )
         return self
 
     @model_validator(mode="after")
@@ -2588,6 +2646,7 @@ class BaselineResource(BaseModel):
             "sqs",
             "sns",
             "nat_gateway",
+            "cloudwatch",
             "cloudwatch_logs",
             "api_gateway",
             "cloudfront",

@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.61
+**Version:** 3.62
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.62 | 2026-12-31 | CloudWatch custom metrics, alarms, dashboards and API requests are simulated, under `AmazonCloudWatch` beside CloudWatch Logs. Custom metrics are billed at AWS's [monthly volume tiers](#monthly-volume-tiers). Metric and API request rows leave `line_item_resource_id` and `resource_tags` blank in CUR 2.0, and `ResourceId`, `ResourceName`, `ResourceType` and `Tags` in FOCUS. Dashboard rows have no region. Ground truth records which metric group a charge came from. Scenarios without the new actions are unchanged. |
 | 3.61 | 2026-12-31 | EBS snapshots are simulated. CUR 2.0 and FOCUS add `AmazonEC2` rows with the usage types `EBS:SnapshotUsage`, `EBS:SnapshotArchiveStorage`, `EBS:SnapshotArchiveRetrieval` and `EBS:SnapshotArchiveEarlyDelete`, and the snapshot's ARN as the resource ID. Ground truth adds the resource type `ebs_snapshot` with its own fields. A run without snapshots is unchanged. See [EBS snapshots](#ebs-snapshots). |
 | 3.60 | 2026-12-31 | Aurora MySQL and Aurora PostgreSQL clusters are simulated. CUR 2.0 and FOCUS add `AmazonRDS` rows for instance hours (`InstanceUsage`, `InstanceUsageIOOptimized`), Serverless v2 capacity, cluster storage, I/O requests and backup storage. Ground truth adds the resource types `aurora_cluster` and `aurora_instance`. A run without Aurora is unchanged. |
 | 3.59 | 2026-12-31 | Amazon VPC is simulated. CUR 2.0 and FOCUS add `AmazonVPC` rows for public IPv4 addresses (`PublicIPv4:InUseAddress`, `PublicIPv4:IdleAddress`), interface endpoints (`VpcEndpoint-Hours`, `VpcEndpoint-Bytes`) and Transit Gateway VPC attachments (`TransitGateway-Hours`, `TransitGateway-Bytes`). Interface endpoint data is billed at [monthly volume tiers](#monthly-volume-tiers). Ground truth adds the resource types `public_ipv4`, `vpc_endpoint`, `transit_gateway` and `transit_gateway_attachment` with their [service-specific fields](#service-specific-fields). A run that declares none of them is unchanged. |
@@ -251,6 +252,7 @@ AWS prices some meters by monthly volume. CURGen bills these at the published ti
 | S3 data transfer out to the internet | `DataTransfer-Out-Bytes` | Region |
 | S3 storage in `STANDARD`, and in Intelligent-Tiering's Frequent Access tier | `TimedStorage-ByteHrs`, `TimedStorage-INT-FA-ByteHrs` (each counted separately) | Region |
 | Interface endpoint data processing | `VpcEndpoint-Bytes` | Region |
+| CloudWatch custom metrics, in metric-months | `CW:MetricMonitorUsage` | Region |
 
 - **The count is shared.** It adds up every account in the run, as AWS does for accounts on one
   bill, and starts again at each UTC month. A resource can therefore change rate because of what
@@ -601,7 +603,7 @@ From `src/curgen/parquet_writer.py` (`DEFAULT_COMPRESSION`, `DEFAULT_ZSTD_LEVEL`
 | SNS | `AmazonSNS` |
 | NAT Gateway | `AmazonEC2` (usage type `NatGateway-Hours`) |
 | CloudFront | `AmazonCloudFront` |
-| CloudWatch Logs | `AmazonCloudWatch` |
+| CloudWatch and CloudWatch Logs | `AmazonCloudWatch` |
 | KMS | `awskms` |
 | API Gateway | `AmazonApiGateway` |
 | Secrets Manager | `AWSSecretsManager` |
@@ -670,6 +672,19 @@ EBS is not an AWS product code. AWS bills EBS storage, provisioned IOPS and prov
   (`CrawlerRun`), all in `DPU-Hour` / `Catalog-Storage` (unit `Obj-Month`) / `Catalog-Request` (unit
   `Request`)
 - CloudWatch Logs: `DataProcessing-Bytes` / `TimedStorage-ByteHrs`
+- CloudWatch metrics: `CW:MetricMonitorUsage` (unit `Metrics`, operation `MetricStorage`),
+  `CW:Requests` (unit `Requests`, operation `PutMetricData`) and `CW:GMD-Metrics` (unit `Metrics`,
+  operation `GetMetricData`). AWS charges these to an account and region, so the rows have no
+  resource ID and no tags. Ground truth says which metric group each charge came from.
+  `MetricStorage` and `PutMetricData` are CURGen's choice, because AWS's price list leaves those
+  operations blank
+- CloudWatch alarms: `CW:AlarmMonitorUsage`, `CW:HighResAlarmMonitorUsage` and
+  `CW:CompositeAlarmMonitorUsage` (unit `Alarms`). A standard or high-resolution alarm's usage
+  counts the metrics it evaluates, a composite alarm's is one alarm. Their operation, `Unknown`, is
+  also CURGen's choice
+- CloudWatch dashboards: `DashboardsUsageHour`, or `DashboardsUsageHour-Basic` for up to 50
+  metrics (unit `Dashboards`, operation `DashboardHour`). A dashboard belongs to no region, so the
+  usage type has no prefix and `product_region_code` is null
 - API Gateway: `ApiGatewayRequest` (REST, operation `ApiGatewayRequest`),
   `ApiGatewayHttpRequest` (HTTP API, operation `ApiGatewayHttpApi`), `ApiGatewayMessage` /
   `ApiGatewayMinute` (WebSocket, operation `ApiGatewayWebSocket`)
@@ -1180,6 +1195,12 @@ first hour billed after an anomaly's own change, it is part of that anomaly's
 The checkpoint of that hour has `one_time_cost`, the sum of these amounts. They are included in
 `total_expected_cost` and, with commitments, in every other cost total. Other checkpoints do not
 have the field. An anomaly whose events caused the charge has it in `observed.one_time_cost`.
+
+**CloudWatch fields:** a metric group's `state_change` records carry `metric_namespace`,
+`metric_count`, `monthly_requests` and `monthly_metrics_requested`, with the `account_id` and
+`region` its bill rows are found by. Its `resource_id` and tags are CURGen's own and appear in no
+bill row. Alarm records carry `alarm_name`, `alarm_type` and `metric_count`, and dashboard records
+`dashboard_name` and `metric_count`.
 
 **EC2 Spot fields:** an EC2 `state_change` or `tag_change` record for a Spot instance adds
 `purchase_option: "spot"`. When the instance was terminated by `interrupt_spot_instances`, its

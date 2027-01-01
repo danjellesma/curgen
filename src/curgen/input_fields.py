@@ -320,6 +320,28 @@ ACTION_FIELDS: dict[str, frozenset[str]] = {
     ),
     "delete_log_groups": frozenset(["count", "selector"]),
     "update_log_group_retention": frozenset(["count", "retention_days", "selector"]),
+    "create_cloudwatch_metrics": frozenset(
+        [
+            "count",
+            "metric_count",
+            "metric_namespace",
+            "monthly_metrics_requested",
+            "monthly_requests",
+            "tags",
+        ]
+    ),
+    "update_cloudwatch_metrics": frozenset(
+        ["count", "metric_count", "monthly_metrics_requested", "monthly_requests", "selector"]
+    ),
+    "delete_cloudwatch_metrics": frozenset(["count", "selector"]),
+    "create_cloudwatch_alarms": frozenset(
+        ["alarm_name", "alarm_type", "count", "metric_count", "tags"]
+    ),
+    "update_cloudwatch_alarms": frozenset(["alarm_type", "count", "metric_count", "selector"]),
+    "delete_cloudwatch_alarms": frozenset(["count", "selector"]),
+    "create_cloudwatch_dashboards": frozenset(["count", "dashboard_name", "metric_count", "tags"]),
+    "update_cloudwatch_dashboards": frozenset(["count", "metric_count", "selector"]),
+    "delete_cloudwatch_dashboards": frozenset(["count", "selector"]),
     "create_api_gateways": frozenset(
         [
             "api_name",
@@ -542,6 +564,9 @@ NO_DEFAULT_UPDATE_ACTIONS: frozenset[str] = frozenset(
         "update_aurora_clusters",
         "update_aurora_instances",
         "update_bedrock_endpoints",
+        "update_cloudwatch_alarms",
+        "update_cloudwatch_dashboards",
+        "update_cloudwatch_metrics",
         "update_ecs_services",
         "update_eks_cluster_extended_support",
         "update_glue_catalogs",

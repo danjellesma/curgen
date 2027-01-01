@@ -1960,6 +1960,122 @@ class CloudWatchLogsResource(Resource):
     )
 
 
+# ========== CloudWatch Metrics, Alarms and Dashboards Models ==========
+
+
+class CloudWatchState(StrEnum):
+    """Lifecycle states shared by custom metric groups, alarms and dashboards.
+
+    AWS reports no lifecycle state for any of them (an alarm's ``OK``/``ALARM`` value does not
+    affect its price), so these only track whether the resource exists.
+    """
+
+    CREATING = "creating"
+    ACTIVE = "active"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class CloudWatchStateTransition(BaseModel):
+    """Represents a single state transition for a CloudWatch metric group, alarm or dashboard.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: CloudWatchState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+#: How often an alarm is evaluated, or that it combines other alarms.
+CloudWatchAlarmType = Literal["standard", "high_resolution", "composite"]
+
+
+class CloudWatchMetricGroupResource(Resource):
+    """Custom metrics published to one namespace, with the API requests made for them.
+
+    AWS has no such resource: it bills metrics and requests per account and region. The group
+    is what a scenario creates and deletes, and its ID appears in the ground truth only.
+
+    Attributes:
+        metric_namespace: Namespace the metrics are published to.
+        metric_count: Custom metrics, counting each unique set of dimensions.
+        monthly_requests: PutMetricData requests per month.
+        monthly_metrics_requested: Metrics requested through GetMetricData per month.
+        cloudwatch_state: Current lifecycle state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="cloudwatch_metrics",
+        description="Always 'cloudwatch_metrics' for custom metric groups",
+    )
+    metric_namespace: str = Field(..., description="Namespace the metrics are published to")
+    metric_count: int = Field(default=10, ge=0, description="Number of custom metrics")
+    monthly_requests: int = Field(default=0, ge=0, description="PutMetricData requests per month")
+    monthly_metrics_requested: int = Field(
+        default=0, ge=0, description="Metrics requested through GetMetricData per month"
+    )
+    cloudwatch_state: CloudWatchState = Field(
+        default=CloudWatchState.CREATING, description="Lifecycle state"
+    )
+    state_transitions: list[CloudWatchStateTransition] = Field(
+        default_factory=list, description="Ordered list of state transitions"
+    )
+
+
+class CloudWatchAlarmResource(Resource):
+    """CloudWatch alarm.
+
+    Attributes:
+        alarm_name: Name of the alarm.
+        alarm_type: Standard or high resolution, or composite.
+        metric_count: Metrics the alarm evaluates, each billed as one alarm. A composite
+            alarm is billed once whatever it combines, so it always has 1.
+        cloudwatch_state: Current lifecycle state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="cloudwatch_alarm",
+        description="Always 'cloudwatch_alarm' for CloudWatch alarms",
+    )
+    alarm_name: str = Field(..., description="CloudWatch alarm name")
+    alarm_type: CloudWatchAlarmType = Field(default="standard", description="Kind of alarm")
+    metric_count: int = Field(default=1, ge=1, description="Metrics the alarm evaluates")
+    cloudwatch_state: CloudWatchState = Field(
+        default=CloudWatchState.CREATING, description="Lifecycle state"
+    )
+    state_transitions: list[CloudWatchStateTransition] = Field(
+        default_factory=list, description="Ordered list of state transitions"
+    )
+
+
+class CloudWatchDashboardResource(Resource):
+    """CloudWatch dashboard. Dashboards are global, so ``region`` is empty.
+
+    Attributes:
+        dashboard_name: Name of the dashboard.
+        metric_count: Metrics the dashboard shows, which decides its usage type.
+        cloudwatch_state: Current lifecycle state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="cloudwatch_dashboard",
+        description="Always 'cloudwatch_dashboard' for CloudWatch dashboards",
+    )
+    dashboard_name: str = Field(..., description="CloudWatch dashboard name")
+    metric_count: int = Field(default=100, ge=0, description="Metrics the dashboard shows")
+    cloudwatch_state: CloudWatchState = Field(
+        default=CloudWatchState.CREATING, description="Lifecycle state"
+    )
+    state_transitions: list[CloudWatchStateTransition] = Field(
+        default_factory=list, description="Ordered list of state transitions"
+    )
+
+
 class NATGatewayResource(Resource):
     """NAT Gateway resource with NAT Gateway-specific attributes.
 

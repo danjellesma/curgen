@@ -540,6 +540,47 @@ _FIELD_CASES: list[tuple[str, list[dict[str, Any]], dict[str, Any], str, Any, An
         ("/custom/group", 14, 12345, 67890, "logs"),
     ),
     (
+        "create_cloudwatch_metrics",
+        [],
+        {
+            "metric_namespace": "Custom/Metrics",
+            "metric_count": 321,
+            "monthly_requests": 654,
+            "monthly_metrics_requested": 987,
+            "tags": {"team": "ops"},
+        },
+        "cloudwatch_metrics",
+        lambda r: (
+            r.metric_namespace,
+            r.metric_count,
+            r.monthly_requests,
+            r.monthly_metrics_requested,
+            r.tags["team"],
+        ),
+        ("Custom/Metrics", 321, 654, 987, "ops"),
+    ),
+    (
+        "create_cloudwatch_alarms",
+        [],
+        {
+            "alarm_name": "custom-alarm",
+            "alarm_type": "high_resolution",
+            "metric_count": 7,
+            "tags": {"team": "ops"},
+        },
+        "cloudwatch_alarm",
+        lambda r: (r.alarm_name, r.alarm_type, r.metric_count, r.tags["team"]),
+        ("custom-alarm", "high_resolution", 7, "ops"),
+    ),
+    (
+        "create_cloudwatch_dashboards",
+        [],
+        {"dashboard_name": "custom-board", "metric_count": 12, "tags": {"team": "ops"}},
+        "cloudwatch_dashboard",
+        lambda r: (r.dashboard_name, r.metric_count, r.tags["team"]),
+        ("custom-board", 12, "ops"),
+    ),
+    (
         "create_api_gateways",
         [],
         {

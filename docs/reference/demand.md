@@ -2,7 +2,7 @@
 
 # Demand Inventory
 
-Which metered usage dimensions the demand process varies and which it leaves flat — **19 variable resource types** (27 metered attributes) and **22 fixed resource types**.
+Which metered usage dimensions the demand process varies and which it leaves flat — **19 variable resource types** (27 metered attributes) and **25 fixed resource types**.
 
 Generated from `curgen.demand.DEMAND_VARIABLE_SERVICES`, `curgen.demand.DEMAND_FIXED_SERVICES` and `curgen.director.demand.DEMAND_ATTRIBUTES`. "Variable" means the demand curve is on by default and mutates the listed attribute's **quantity** before an hour is rendered, never its rate, so CUR 2.0, FOCUS and ground truth all see the same interval ledger. A "full curve" attribute follows the weekly/business-hours curve and daily noise; a "damped" attribute follows it at half the swing, because capacity autoscales without matching load; a "storage growth" attribute accumulates once per UTC day instead of following the working week. A fixed resource type keeps whatever value its create or update path gave it. Cadence and the other demand settings are described in [`docs/scenarios.md`](../scenarios.md#demand).
 
@@ -48,6 +48,9 @@ Fixed-fee components of a variable resource type — the ELB and NAT gateway hou
 | `aurora_cluster` | Storage, I/O requests and backup stay at the values the scenario declares, until update_aurora_clusters changes them. |
 | `aurora_instance` | Fixed instance class per hour, or the average ACUs the scenario declares for Serverless v2. |
 | `capacity_reservation` | Fixed instance count; the running instances that fill it decide what is unused. |
+| `cloudwatch_alarm` | Fixed monthly fee for each metric an alarm evaluates. |
+| `cloudwatch_dashboard` | Fixed monthly fee per dashboard. |
+| `cloudwatch_metrics` | The scenario sets the metric count and the API request volumes, which follow how often agents publish and tools poll rather than how busy the workload is. |
 | `data_transfer` | Billed per GB from the declared traffic flow's gb_per_hour, which the flow and its pattern already drive. |
 | `ebs` | Fixed volume size, IOPS and throughput; billed per GB-month with no request-volume attribute. |
 | `ebs_snapshot` | Fixed stored size; snapshot, archive, restore and delete events are what change it. |
