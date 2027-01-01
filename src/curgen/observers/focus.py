@@ -63,8 +63,8 @@ module consumes only its vendor-neutral output, the
 returns.
 
 v1.2 is the one version written as AWS's own export table rather than the plain
-specification, and the one exception to the vocabulary rule: its ``x_Operation``
-and ``x_ServiceCode`` columns hold AWS values, which the renderer carries in
+specification, and the one exception to the vocabulary rule: its ``SkuMeter``,
+``x_Operation`` and ``x_ServiceCode`` columns hold AWS values carried in
 internal columns no other version selects. :mod:`curgen.focus_aws` owns that
 table.
 
@@ -111,8 +111,10 @@ from curgen.billing_periods import (
 from curgen.commitments.adapter import (
     IntervalLineItem,
     aws_operation,
+    aws_usage_type,
     build_interval_line_items,
     build_window_usage_rows,
+    commitment_usage_type,
     resolve_ri_on_demand_rates,
     usage_join_key,
 )
@@ -153,6 +155,7 @@ from curgen.focus_aws import (
     PLAN_AMOUNT,
     PLAN_HOURS,
     SERVICE_CODE,
+    USAGE_TYPE,
     to_aws_table,
 )
 from curgen.focus_files import FOCUS_DIRNAME, focus_filename, manifest_filename
@@ -196,6 +199,7 @@ from curgen.schemas import SUPPORTED_FOCUS_VERSIONS, focus_schema
 from curgen.service_names import pricing_service_for_resource_type
 from curgen.split_hosts import build_split_context
 from curgen.support import (
+    SUPPORT_USAGE_TYPE,
     SupportCharge,
     SupportPolicy,
     compute_period_support,
@@ -546,6 +550,7 @@ _INTERVAL_USAGE_DTYPE: dict[str, Any] = {
     "pricing_rate": pl.String,
     "list_pricing_rate": pl.String,
     "x_operation": pl.String,
+    "x_usage_type": pl.String,
     "interval_idx": pl.Int64,
     "is_spot": pl.Boolean,
     "capacity_reservation_id": pl.String,
@@ -608,6 +613,7 @@ class _IntervalUsage:
             empty when the list pricing rate equals ``list_rate``.
         x_operation: The AWS operation behind the line item. It only ever reaches
             the ``x_Operation`` column of the AWS-shaped FOCUS 1.2 table.
+        x_usage_type: The AWS usage type for ``SkuMeter`` in FOCUS 1.2 only.
         interval_idx: Position of the source interval in the finalize-time
             ``intervals`` list, threaded through the Polars expansion so each
             hourly row can be traced back to the interval's tags (see
@@ -643,6 +649,7 @@ class _IntervalUsage:
     pricing_rate: str
     list_pricing_rate: str
     x_operation: str
+    x_usage_type: str
     interval_idx: int
     availability_zone_pin: str | None = None
     is_spot: bool = False
@@ -872,10 +879,8 @@ def _interval_usage_items(
     priced side (real quantity/unit/rate per component). By design,
     this only ever reads a :class:`~curgen.pricing.LineItem`'s ``meter``,
     ``unit``, ``quantity``, ``rate``, ``pricing_block``, ``focus_properties``
-    and vendor-neutral ``product_attributes`` -- never its
-    ``usage_type``, which is AWS/CUR vocabulary that must not leak into FOCUS
-    output. Its operation is carried separately, for the ``x_Operation`` column
-    of AWS's FOCUS 1.2 table alone.
+    and vendor-neutral ``product_attributes``. The adapter supplies the operation
+    and usage type separately for AWS's FOCUS 1.2 table alone.
 
     Args:
         interval: The closed billing interval to resolve.
@@ -943,6 +948,7 @@ def _interval_usage_items(
                 pricing_rate=pricing_rate,
                 list_pricing_rate=list_pricing_rate,
                 x_operation=aws_operation(item),
+                x_usage_type=aws_usage_type(item),
                 interval_idx=interval_idx,
                 availability_zone_pin=interval.availability_zone,
                 is_spot=(
@@ -1278,6 +1284,7 @@ def _render_line_items(
             for tags in map(tags_by_interval.get, interval_idxs)
         ],
         OPERATION: [v or None for v in anchored["x_operation"].to_list()],
+        USAGE_TYPE: [v or None for v in anchored["x_usage_type"].to_list()],
     }
 
     # A scenario-level discount is reduced pricing inside the charge: the billed,
@@ -1951,6 +1958,7 @@ Exports writes, instead of the plain specification:
 - Three AWS columns are added. `x_ServiceCode` and `x_Operation` hold the product
   code and operation CUR 2.0 reports, and `x_Discounts` holds what a negotiated
   discount took off the charge, as a negative amount.
+- `SkuMeter` holds the AWS usage type CUR 2.0 reports as `line_item_usage_type`.
 - Costs, prices and quantities are doubles. `Tags`, `SkuPriceDetails` and
   `x_Discounts` are maps.
 - `ProviderName` and `PublisherName` take the place of `ServiceProviderName` and
@@ -2506,6 +2514,7 @@ def _usage_row_values(
         **sku,
         SERVICE_CODE: row.product_code,
         OPERATION: aws_operation(row) or None,
+        USAGE_TYPE: aws_usage_type(row) or None,
         "CapacityReservationId": reservation,
         "CapacityReservationStatus": _capacity_reservation_status(row.resource_id, reservation),
         "ChargeCategory": _CHARGE_CATEGORY_USAGE,
@@ -2596,6 +2605,7 @@ def _unused_ri_row_values(
         **_sku_columns(identity, region=region, unit=unit, rate=_ZERO_COST),
         SERVICE_CODE: product_code_for_service(commitment.service),
         OPERATION: _reservation_operation(commitment),
+        USAGE_TYPE: commitment_usage_type(commitment),
         "ChargeCategory": _CHARGE_CATEGORY_USAGE,
         "ChargeDescription": charge_description(
             service_name=service.name,
@@ -2667,6 +2677,7 @@ def _unused_sp_row_values(
         ),
         **_sku_columns(identity, region=region, unit=_UNIT_SPEND, rate=_ZERO_COST),
         SERVICE_CODE: fee.product_code,
+        USAGE_TYPE: commitment_usage_type(fee),
         PLAN_AMOUNT: _quantize(unused),
         PLAN_HOURS: _ONE_HOUR,
         "ChargeCategory": _CHARGE_CATEGORY_USAGE,
@@ -2755,6 +2766,7 @@ def _purchase_row_values(
         ),
         **_sku_columns(identity, region=region, unit=unit, rate=_ZERO_COST),
         SERVICE_CODE: fee.product_code,
+        USAGE_TYPE: commitment_usage_type(fee),
         OPERATION: x_operation,
         PLAN_AMOUNT: _quantize(fee.unblended_cost) if is_hourly_plan_fee else None,
         PLAN_HOURS: _ONE_HOUR if is_hourly_plan_fee else None,
@@ -3034,6 +3046,7 @@ def _marketplace_row_values(
         "ServiceProviderName": subscription.seller,
         SERVICE_CODE: subscription.product_code,
         OPERATION: aws_operation(subscription) or None,
+        USAGE_TYPE: aws_usage_type(subscription) or None,
         "ChargeCategory": _CHARGE_CATEGORY_USAGE if hourly else _CHARGE_CATEGORY_PURCHASE,
         "ChargeDescription": charge_description(
             service_name=service.name,
@@ -3191,6 +3204,7 @@ def _support_row_values(
         **_sku_columns(identity, region=None, unit=unit, rate=amount),
         SERVICE_CODE: policy.product_code,
         OPERATION: _SUPPORT_OPERATION,
+        USAGE_TYPE: SUPPORT_USAGE_TYPE,
         "ChargeCategory": _DEFAULT_CHARGE_CATEGORY,
         "ChargeDescription": policy.line_item_description,
         "ChargeFrequency": _FREQUENCY_USAGE_BASED,

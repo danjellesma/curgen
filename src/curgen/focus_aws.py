@@ -7,11 +7,11 @@ and AWS's data types, all pinned in ``schemas/focus_v1_2_columns.json``.
 
 The renderer builds every row once, against the newest specification version. It
 adds the :data:`CARRIER_FIELDS` to that table so the AWS-only values reach this
-module; no other version's projection selects them, so AWS vocabulary never
-reaches a specification column.
+module. No other version's projection selects them.
 
 What differs from the newer versions:
 
+- ``SkuMeter`` carries the AWS usage type, as in CUR 2.0.
 - ``ProviderName`` and ``PublisherName`` replace ``ServiceProviderName`` and
   ``HostProviderName``. This is not a rename: FOCUS 1.2 names the *cloud* as the
   provider of a marketplace purchase and the seller as its publisher
@@ -47,6 +47,7 @@ AWS_FOCUS_VERSION = "1.2"
 DISCOUNT_AMOUNT = "x_DiscountAmount"
 SERVICE_CODE = "x_ServiceCode"
 OPERATION = "x_Operation"
+USAGE_TYPE = "x_UsageType"
 #: Internal columns set only on a Savings Plan's hourly fee and unused commitment:
 #: the amount before any discount, and the hours it covers. Both are sums, so a
 #: daily row holds the day's amount and hours.
@@ -60,6 +61,7 @@ CARRIER_FIELDS: tuple[pa.Field[Any], ...] = (
     pa.field(PLAN_AMOUNT, pa.decimal128(20, 10)),
     pa.field(PLAN_HOURS, pa.decimal128(20, 10)),
     pa.field(SERVICE_CODE, pa.string()),
+    pa.field(USAGE_TYPE, pa.string()),
 )
 
 #: ``ProviderName`` on every row: AWS makes each charge available for purchase,
@@ -91,6 +93,7 @@ def to_aws_table(table: pa.Table, *, discount_key: str | None) -> pa.Table:
         "PublisherName": _publisher_names(table),
         "SkuPriceDetails": _string_maps(table.column("SkuPriceDetails")),
         "Tags": _string_maps(table.column("Tags")),
+        "SkuMeter": table.column(USAGE_TYPE),
         "x_Discounts": _discount_maps(table.column(DISCOUNT_AMOUNT), discount_key),
         **_savings_plan_columns(table),
     }

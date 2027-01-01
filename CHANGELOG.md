@@ -229,6 +229,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **FOCUS 1.2 reports AWS usage types in `SkuMeter`**
+  ([#179](https://github.com/danjellesma/curgen/issues/179)). Queries can now filter on the
+  same usage types as CUR 2.0, including Savings Plan fees. Costs are unchanged. FOCUS 1.4
+  and 1.5 keep their generic meter labels.
 - **FOCUS 1.2 writes Savings Plan charges as AWS's export does**
   ([#180](https://github.com/danjellesma/curgen/issues/180)). `ServiceName` is
   `Savings Plans for AWS Compute usage`, and the hourly fee and unused commitment are priced in
