@@ -2,7 +2,7 @@
 
 # Pricing Reference
 
-Generated from `pricing/aws_pricing.json` (schema version `2.9.0`, `last_updated` **2026-12-31**).
+Generated from `pricing/aws_pricing.json` (schema version `2.10.0`, `last_updated` **2026-12-31**).
 
 This is a **snapshot**, not a live price list. It is produced outside this repository from the public AWS Price List offer files, in the layout `pricing/aws_pricing.schema.json` defines, and only replaces the bundled file through `make import-pricing`, which validates it first. Refresh it out of band; no run or test fetches prices.
 
@@ -15,8 +15,8 @@ This is a **snapshot**, not a live price list. It is produced outside this repos
 | Price type | On-demand list prices. No Savings Plans, Reserved, Spot (except where a service key says spot), negotiated rates, credits or free tier. |
 | Price effective date | `2026-12-01` |
 | Region policy | 36 standard AWS regions including GovCloud; Local Zones, Wavelength Zones and Outposts excluded |
-| Generator version | `0.6.0` |
-| Exported services | 24 |
+| Generator version | `0.11.0` |
+| Exported services | 26 |
 | Preserved services | none |
 
 ### Offer publication dates
@@ -49,6 +49,7 @@ Every AWS offer the artifact draws on is dated from its own offer file.
 | `AmazonS3` | `2026-12-14` |
 | `AmazonSNS` | `2026-12-15` |
 | `AmazonSageMaker` | `2026-12-29` |
+| `AmazonVPC` | `2026-12-14` |
 | `awskms` | `2026-12-10` |
 
 ### Deliberately omitted keys
@@ -174,13 +175,13 @@ sns.us-gov-west-1.publish.fifo_per_million
 <details>
 <summary>Curation notes</summary>
 
-Regions: 36 standard AWS regions including us-gov-east-1 and us-gov-west-1; Local Zones, Wavelength Zones and Outposts excluded; EC2: operatingSystem Linux, tenancy Shared, preInstalledSw NA, capacitystatus Used, licenseModel No License required, termType OnDemand; every instance type sold in the region carries its hourly_price only; EC2 Windows: the Windows/Shared on-demand rate minus the Linux/Shared rate depends on the instance type and not the region, so platform_premiums.ec2.Windows.Shared holds each type's most common difference across the regions that sell both, rounded to 6 dp with ties broken by the lower value, in USD per hour added to that type's Linux/Shared hourly_price. A type in the table has a Windows rate (license included, no pre-installed software) everywhere its Linux rate is sold and an absent type has none. 233 of 15086 Windows region entries differ from their type's value, in the families c1, c3, c4, c7i-flex, cr1, d2, g2, i2, m1, m2, m3, m7i-flex, r3, t1, t2. Types whose most common difference is zero carry no entry, because every price here is positive: t1.micro. RHEL, SUSE and Dedicated tenancy are not exported; EBS: first IOPS tier for io1/io2; gp3 throughput converted from GiBps-month to MiBps-month by dividing by 1024 (6 dp); gp3 baseline 3000 IOPS and 125 MiB/s are product constants; ELB: AWSELB offer; Application, Network and Gateway Load Balancer hourly and LCU rates; classic Load Balancer, IdleLCU-Hr, ReservedLCU-Hr and Trust Store rows excluded; NAT Gateway: operation NatGateway only; Regional NAT Gateway rows excluded; S3: first tier of each ByteHrs storage class; INTELLIGENT_TIERING uses the Frequent Access tier; request rates from Requests-Tier1 (PUT) and Requests-Tier2 (GET) multiplied by 1000; data_transfer.out_per_gb from AWSDataTransfer DataTransfer-Out-Bytes first tier (0-10 TB). DEEP_ARCHIVE is omitted: the AmazonS3 offer has no TimedStorage-GDA-ByteHrs row, only TimedStorage-GDA-Staging. per_gb_month_above holds the later monthly bands of TimedStorage-ByteHrs and TimedStorage-INT-FA-ByteHrs, keyed by starting GB. retrieval is Retrieval-SIA, Retrieval-ZIA, Retrieval-GIR and Standard-Retrieval-Bytes (operation RestoreObject); Glacier bulk retrieval is free in every region and expedited retrieval is not exported. early_delete is the EarlyDelete rate of each class. Lifecycle transitions (Requests-Tier3 and Requests-Tier4, by operation) and Monitoring-Automation-INT are multiplied by 1000; Athena: DataScannedInTB and ReservedCapacityInDPUHours; Spark and DuckDB engine rows excluded. Capacity reservations are not sold in every region; Glue: ETL-DPU-Hour, ETL-Flex-DPU-Hour and Crawler-DPU-Hour; the -Gen2 rates of Glue 6.0, memory-optimized, Ray, interactive session and DataBrew rows excluded. Catalog-Storage multiplied by 100000 and Catalog-Request by 1e6. Flex jobs are not sold in every region; SageMaker: Host, Notebk, Train, Processing and Tsform instance-hours for a representative set of 42 ml instance types. hourly_price means the type is sold for all five uses at that rate; otherwise each use sold has its own key. Studio, HyperPod, asynchronous and serverless inference, storage and Savings Plans excluded. A type or use absent from a region is availability, not a gap; RDS: deploymentOption Single-AZ exact; operation CreateDBInstance, RDS Custom operations excluded; mysql/postgres/mariadb licenseModel 'No license required'; oracle-ee licenseModel 'Bring your own license' with databaseEdition Enterprise; sqlserver-ee licenseModel 'License included' with databaseEdition Enterprise; storage, IOPS and backup rates are region-level. SQL Server classes whose price excludes the license fee are omitted: sqlserver-ee 75 classes / 1293 region-class pairs; DynamoDB: provisioned, on_demand and storage are the Standard table class, and standard_ia is Standard-IA; on-demand request rates multiplied by 1e6; storage gb_per_hour = GB-month price / 730 (6 dp); ElastiCache: Redis rows only for redis (Valkey rows excluded); Memcached rows for memcached; Lambda: x86 duration first tier (Lambda-GB-Second) and Request; base_hourly_rates are derived as memory_mb / 1024 x duration_price_per_gb_second x 3600, rounded to 4 dp; RDS Extended Support: ExtendedSupport:Yr1-Yr2 and ExtendedSupport:Yr3 per vCPU-hour for MySQL and PostgreSQL, per region; every engine version carries the same rate. Aurora is not exported. global.rds.instance_vcpus is the offer's vCPU attribute for each exported class, identical in every region; Inter-AZ data transfer: data_transfer.regional_per_gb is AWSDataTransfer DataTransfer-Regional-Bytes, charged in each direction and identical in every region; EKS: standard-support control plane (AmazonEKS-Hours:perCluster) and the extended-support surcharge (AmazonEKS-Hours:extendedSupport), which is identical in every region and stored once in the top-level global block; provisioned tiers, Auto Mode management fees and Hybrid Nodes are not exported; nodegroup is not exported because node groups are priced from ec2; ECS: Fargate Linux x86_64 vCPU and memory rates. The AmazonECS offer has no Fargate Spot rows, so fargate_spot is omitted rather than scraped; OpenSearch: on-demand *.search node types (ESInstance) and gp3/gp2 storage; API Gateway: first paid tier of REST and HTTP request rates and WebSocket message rate, multiplied by 1e6; WebSocket connection minutes multiplied by 1e6; CloudFront: requests_per_10000 = Requests-Tier2-HTTPS x 10000; data transfer out from the seven DataTransfer-Out-Bytes bands, the first six mapped to the six schema tiers and the over-5-PB band not represented. CloudFront is priced by edge geography, and this is the proposed region-to-geography table (pending approval on first delivery): United States = us-east-1, us-east-2, us-west-1, us-west-2, us-gov-east-1, us-gov-west-1, mx-central-1; Canada = ca-central-1, ca-west-1; Europe = eu-central-1, eu-central-2, eu-north-1, eu-south-1, eu-south-2, eu-west-1, eu-west-2, eu-west-3; Middle East = il-central-1, me-central-1, me-south-1; South Africa = af-south-1; South America = sa-east-1; Japan = ap-northeast-1, ap-northeast-3; India = ap-south-1, ap-south-2; Australia = ap-southeast-2, ap-southeast-4, ap-southeast-6; Asia Pacific = ap-east-1, ap-east-2, ap-northeast-2, ap-southeast-1, ap-southeast-3, ap-southeast-5, ap-southeast-7. The offer has no Mexico bucket, so mx-central-1 uses United States; New Zealand (ap-southeast-6) uses Australia; Israel (il-central-1) uses Middle East.; Redshift: provisioned on-demand Node:<type> hourly rates (dc2, ra3, rg); Serverless, Concurrency Scaling, Managed Storage, Storage Snapshot and Reserved terms excluded; SQS: standard and FIFO first paid tier, multiplied by 1e6; fair-queue meters excluded; SNS: publish Requests-Tier1 first paid tier (after the 1,000,000-request monthly free band) and FIFO F-Request-Tier1, both multiplied by 1e6. FIFO payload-GB (F-Ingress-Tier1) and delivery attempts are separate charges and are not exported; CloudWatch Logs: DataProcessing-Bytes Standard log class first tier for ingestion; TimedStorage-ByteHrs for archived log storage; the offer's other CloudWatch features are not part of this service; KMS: KMS-Keys for key_per_month; KMS-Requests for symmetric requests; KMS-Requests-Asymmetric for asymmetric requests (excluding RSA 2048 and GenerateDataKeyPair), multiplied by 10000. The RSA 2048 and GenerateDataKeyPair meters are separate and are not exported; Secrets Manager: AWSSecretsManager-Secrets for secret_per_month; the API request rate multiplied by 10000; Bedrock: AmazonBedrock, AmazonBedrockFoundationModels and AmazonBedrockService offers, on-demand token rates in USD per million tokens (1K-token rates multiplied by 1000, 6 dp); tier and metric come from usageType; flex, priority, latency-optimized, long-context, 1-hour and 30-minute cache write, speech, audio, image, video, customization, embedding, rerank and prompt-optimization rates are excluded, and provisioned throughput, custom model import, agents, flows, guardrails, knowledge bases, data automation and model evaluation are out of scope. A region block lists only the models the offers sell there, so a model absent from a region is availability, not a gap, and nothing for this service is in omitted. This is a curated representative set (request CG-29), not every model: it carries 22 models across 36 regions and leaves out 115 further model names the offers price, not counting those of TwelveLabs. A listed model that the offers stop selling fails the export rather than shrinking the set, as does a region where no listed model is sold. Model aliases: the (Amazon Bedrock Edition) suffix is removed; Cohere Command R to Command R; Cohere Command R+ to Command R+; Cohere Generate Model - Command to Command; Cohere Generate Model - Command-Light to Command Light; Meta Llama 2 Chat 13B to Llama 2 Chat 13B; Meta Llama 2 Chat 70B to Llama 2 Chat 70B; OpenAI GPT-6 Astra to GPT-6 Astra; usage types TitanTextG1-Express and TitanTextG1-Lite are exported as Titan Text G1 Express and Titan Text G1 Lite. Qwen3 Next 80B A3B and qwen3-next-80b-a3b stay separate keys because both are sold in ap-south-1 at different prices. Dropped SKUs: Claude, Claude (100K) and Claude Instant (100K) in AmazonBedrockFoundationModels, and custom-model token rows in AmazonBedrock. Inferred providers: Provider is blank on the AmazonBedrock rows for Nova and Titan (Amazon), Llama 3.1 to 3.3 (Meta), GPT-5.4 and GPT-5.6 (OpenAI) and Grok 4.3 and 4.6 (xAI), so it is inferred from the model and usageType; AmazonBedrockFoundationModels gives Provider Amazon for Llama 2 Chat 13B and 70B, which are exported under Meta. Duplicates: 1622 model, tier and metric keys appear on more than one offer row with agreeing prices, and each keeps the lexicographically smallest usageType. Half-priced tiers: 62 tiers with only an input or only an output rate are left out, as are 5 model and region pairs with no complete standard or global_standard tier. Zero rates: 61 in-scope offer rows priced at zero are not exported. Cache writes: the cache write key is the 5-minute rate; Amazon Ergo 1.0, Daybreak Blue: GPT-5.6 Sol, Daybreak Blue: GPT-6 Luna, Daybreak Blue: GPT-6 Sol, Daybreak Red: GPT-5.6 Cyber, Daybreak Red: GPT-6 Cyber, Daybreak Red: GPT-6.2 Cyber, GLM 5.4, GPT-5.6 Luna, GPT-5.6 Sol, GPT-5.6 Terra, GPT-6 Astra, GPT-6 Luna, GPT-6 Sol, GPT-6.1 Sol, GPT-6.1 Terra, GPT-6.2 Astra, GPT-6.2 Sol, GPT-6.3 Astra, Kimi K3, [AWS GovCloud (US)] OpenAI GPT-5.6 Cyber, [AWS GovCloud (US)] OpenAI GPT-5.6 Luna, [AWS GovCloud (US)] OpenAI GPT-5.6 Terra publish only a 30-minute cache write, so they carry cache read without cache write; Free tiers are never subtracted: the first paid tier is exported. omitted, constants and derived name the exceptions. Omitted: athena.ap-southeast-6.capacity_per_dpu_hour, athena.il-central-1.capacity_per_dpu_hour, athena.me-central-1.capacity_per_dpu_hour, athena.me-south-1.capacity_per_dpu_hour, athena.us-gov-east-1.capacity_per_dpu_hour, athena.us-gov-west-1.capacity_per_dpu_hour, ecs.*.fargate_spot.*, glue.ap-east-2.etl_flex_per_dpu_hour, glue.ap-south-2.etl_flex_per_dpu_hour, glue.ap-southeast-3.etl_flex_per_dpu_hour, glue.ap-southeast-4.etl_flex_per_dpu_hour, glue.ap-southeast-5.etl_flex_per_dpu_hour, glue.ap-southeast-6.etl_flex_per_dpu_hour, glue.ap-southeast-7.etl_flex_per_dpu_hour, glue.ca-west-1.etl_flex_per_dpu_hour, glue.eu-central-2.etl_flex_per_dpu_hour, glue.eu-south-2.etl_flex_per_dpu_hour, glue.il-central-1.etl_flex_per_dpu_hour, glue.me-central-1.etl_flex_per_dpu_hour, glue.mx-central-1.etl_flex_per_dpu_hour, glue.us-gov-east-1.etl_flex_per_dpu_hour, glue.us-gov-west-1.etl_flex_per_dpu_hour, rds.*.sqlserver-ee.db.m7i.12xlarge.*, rds.*.sqlserver-ee.db.m7i.16xlarge.*, rds.*.sqlserver-ee.db.m7i.24xlarge.*, rds.*.sqlserver-ee.db.m7i.2xlarge.*, rds.*.sqlserver-ee.db.m7i.48xlarge.*, rds.*.sqlserver-ee.db.m7i.4xlarge.*, rds.*.sqlserver-ee.db.m7i.8xlarge.*, rds.*.sqlserver-ee.db.m7i.xlarge.*, rds.*.sqlserver-ee.db.m8a.12xlarge.*, rds.*.sqlserver-ee.db.m8a.16xlarge.*, rds.*.sqlserver-ee.db.m8a.2xlarge.*, rds.*.sqlserver-ee.db.m8a.4xlarge.*, rds.*.sqlserver-ee.db.m8a.8xlarge.*, rds.*.sqlserver-ee.db.m8a.xlarge.*, rds.*.sqlserver-ee.db.m8i.12xlarge.*, rds.*.sqlserver-ee.db.m8i.16xlarge.*, rds.*.sqlserver-ee.db.m8i.24xlarge.*, rds.*.sqlserver-ee.db.m8i.2xlarge.*, rds.*.sqlserver-ee.db.m8i.32xlarge.*, rds.*.sqlserver-ee.db.m8i.48xlarge.*, rds.*.sqlserver-ee.db.m8i.4xlarge.*, rds.*.sqlserver-ee.db.m8i.8xlarge.*, rds.*.sqlserver-ee.db.m8i.96xlarge.*, rds.*.sqlserver-ee.db.m8i.xlarge.*, rds.*.sqlserver-ee.db.m8id.12xlarge.*, rds.*.sqlserver-ee.db.m8id.16xlarge.*, rds.*.sqlserver-ee.db.m8id.24xlarge.*, rds.*.sqlserver-ee.db.m8id.2xlarge.*, rds.*.sqlserver-ee.db.m8id.32xlarge.*, rds.*.sqlserver-ee.db.m8id.48xlarge.*, rds.*.sqlserver-ee.db.m8id.4xlarge.*, rds.*.sqlserver-ee.db.m8id.8xlarge.*, rds.*.sqlserver-ee.db.m8id.96xlarge.*, rds.*.sqlserver-ee.db.m8id.xlarge.*, rds.*.sqlserver-ee.db.r7i.12xlarge.*, rds.*.sqlserver-ee.db.r7i.16xlarge.*, rds.*.sqlserver-ee.db.r7i.24xlarge.*, rds.*.sqlserver-ee.db.r7i.2xlarge.*, rds.*.sqlserver-ee.db.r7i.48xlarge.*, rds.*.sqlserver-ee.db.r7i.4xlarge.*, rds.*.sqlserver-ee.db.r7i.8xlarge.*, rds.*.sqlserver-ee.db.r7i.xlarge.*, rds.*.sqlserver-ee.db.r8a.12xlarge.*, rds.*.sqlserver-ee.db.r8a.16xlarge.*, rds.*.sqlserver-ee.db.r8a.2xlarge.*, rds.*.sqlserver-ee.db.r8a.4xlarge.*, rds.*.sqlserver-ee.db.r8a.8xlarge.*, rds.*.sqlserver-ee.db.r8a.xlarge.*, rds.*.sqlserver-ee.db.r8i.12xlarge.*, rds.*.sqlserver-ee.db.r8i.16xlarge.*, rds.*.sqlserver-ee.db.r8i.24xlarge.*, rds.*.sqlserver-ee.db.r8i.2xlarge.*, rds.*.sqlserver-ee.db.r8i.32xlarge.*, rds.*.sqlserver-ee.db.r8i.48xlarge.*, rds.*.sqlserver-ee.db.r8i.4xlarge.*, rds.*.sqlserver-ee.db.r8i.8xlarge.*, rds.*.sqlserver-ee.db.r8i.96xlarge.*, rds.*.sqlserver-ee.db.r8i.xlarge.*, rds.*.sqlserver-ee.db.r8id.12xlarge.*, rds.*.sqlserver-ee.db.r8id.16xlarge.*, rds.*.sqlserver-ee.db.r8id.24xlarge.*, rds.*.sqlserver-ee.db.r8id.2xlarge.*, rds.*.sqlserver-ee.db.r8id.32xlarge.*, rds.*.sqlserver-ee.db.r8id.48xlarge.*, rds.*.sqlserver-ee.db.r8id.4xlarge.*, rds.*.sqlserver-ee.db.r8id.8xlarge.*, rds.*.sqlserver-ee.db.r8id.96xlarge.*, rds.*.sqlserver-ee.db.r8id.xlarge.*, rds.*.sqlserver-ee.db.x2m.16xlarge.*, rds.*.sqlserver-ee.db.x2m.24xlarge.*, rds.*.sqlserver-ee.db.x2m.2xlarge.*, rds.*.sqlserver-ee.db.x2m.32xlarge.*, rds.*.sqlserver-ee.db.x2m.4xlarge.*, rds.*.sqlserver-ee.db.x2m.8xlarge.*, rds.*.sqlserver-ee.db.x2m.xlarge.*, s3.*.storage.DEEP_ARCHIVE.per_gb_month, sns.us-gov-east-1.publish.fifo_per_million, sns.us-gov-west-1.publish.fifo_per_million Inter-region data transfer: AWSDataTransfer AWS-Out-Bytes rows with transferType InterRegion Outbound whose two ends are both of location type AWS Region, in USD per GB, one price with no volume tiers. data_transfer.inter_region_per_gb holds, per source region, the most common rate over its destinations (ties broken by the lower value) as default and every destination that differs in exceptions, so each published rate is reproduced exactly. Destinations with no outbound row are listed in unpriced and in omitted. Every InterRegion Inbound row is zero and is not exported. Volume tiers: API Gateway requests_per_million_above and messages_per_million_above hold every AmazonApiGateway tier after the first (ApiGatewayRequest, ApiGatewayHttpRequest and ApiGatewayMessage rows), keyed by the tier's starting monthly volume and multiplied by 1e6 to USD per million; S3 data_transfer.out_per_gb_above holds every later AWSDataTransfer DataTransfer-Out-Bytes tier (from location type AWS Region, destination External; Local Zone, Wavelength Zone, Global and non-artifact regions excluded), keyed by the tier's starting monthly GB. Each existing first tier is checked against its offer. CloudFront data_transfer_over_5120tb_per_gb is the AmazonCloudFront DataTransfer-Out-Bytes tier starting at 5242880 GB (over 5 PB/month) for the region's edge geography, and the six existing data transfer tiers are checked against the offer. DynamoDB standard_ia holds the Standard-IA table class from the AmazonDynamoDB IA- usage types: capacity units per hour, request rates multiplied by 1e6, and storage as the published GB-month price. AWS prices each in a single tier with no free allowance.
+Regions: 36 standard AWS regions including us-gov-east-1 and us-gov-west-1; Local Zones, Wavelength Zones and Outposts excluded; EC2: operatingSystem Linux, tenancy Shared, preInstalledSw NA, capacitystatus Used, licenseModel No License required, termType OnDemand; every instance type sold in the region carries its hourly_price only; EC2 Windows: the Windows/Shared on-demand rate minus the Linux/Shared rate depends on the instance type and not the region, so platform_premiums.ec2.Windows.Shared holds each type's most common difference across the regions that sell both, rounded to 6 dp with ties broken by the lower value, in USD per hour added to that type's Linux/Shared hourly_price. A type in the table has a Windows rate (license included, no pre-installed software) everywhere its Linux rate is sold and an absent type has none. 233 of 15086 Windows region entries differ from their type's value, in the families c1, c3, c4, c7i-flex, cr1, d2, g2, i2, m1, m2, m3, m7i-flex, r3, t1, t2. Types whose most common difference is zero carry no entry, because every price here is positive: t1.micro. RHEL, SUSE and Dedicated tenancy are not exported; EBS: first IOPS tier for io1/io2; gp3 throughput converted from GiBps-month to MiBps-month by dividing by 1024 (6 dp); gp3 baseline 3000 IOPS and 125 MiB/s are product constants; EBS snapshots: snapshot.standard is EBS:SnapshotUsage and snapshot.archive is EBS:SnapshotArchiveStorage, EBS:SnapshotArchiveRetrieval and EBS:SnapshotArchiveEarlyDelete, which AWS charges per GB-month of the 90-day archive minimum not served. Each has one untiered rate per region. Snapshots on Outposts, snapshot copy, Fast Snapshot Restore and the direct APIs are not exported; ELB: AWSELB offer; Application, Network and Gateway Load Balancer hourly and LCU rates; classic Load Balancer, IdleLCU-Hr, ReservedLCU-Hr and Trust Store rows excluded; NAT Gateway: operation NatGateway only; Regional NAT Gateway rows excluded; S3: first tier of each ByteHrs storage class; INTELLIGENT_TIERING uses the Frequent Access tier; request rates from Requests-Tier1 (PUT) and Requests-Tier2 (GET) multiplied by 1000; data_transfer.out_per_gb from AWSDataTransfer DataTransfer-Out-Bytes first tier (0-10 TB), and out_per_gb_above holds every later tier of that meter keyed by its starting monthly GB. DEEP_ARCHIVE is omitted: the AmazonS3 offer has no TimedStorage-GDA-ByteHrs row, only TimedStorage-GDA-Staging. per_gb_month_above holds the later monthly bands of TimedStorage-ByteHrs and TimedStorage-INT-FA-ByteHrs, keyed by starting GB. retrieval is Retrieval-SIA, Retrieval-ZIA, Retrieval-GIR and Standard-Retrieval-Bytes (operation RestoreObject); Glacier bulk retrieval is free in every region and expedited retrieval is not exported. early_delete is the EarlyDelete rate of each class. Lifecycle transitions (Requests-Tier3 and Requests-Tier4, by operation) and Monitoring-Automation-INT are multiplied by 1000; Athena: DataScannedInTB and ReservedCapacityInDPUHours; Spark and DuckDB engine rows excluded. Capacity reservations are not sold in every region; Glue: ETL-DPU-Hour, ETL-Flex-DPU-Hour and Crawler-DPU-Hour; the -Gen2 rates of Glue 6.0, memory-optimized, Ray, interactive session and DataBrew rows excluded. Catalog-Storage multiplied by 100000 and Catalog-Request by 1e6. Flex jobs are not sold in every region; SageMaker: Host, Notebk, Train, Processing and Tsform instance-hours for a representative set of 42 ml instance types. hourly_price means the type is sold for all five uses at that rate; otherwise each use sold has its own key. Studio, HyperPod, asynchronous and serverless inference, storage and Savings Plans excluded. A type or use absent from a region is availability, not a gap; RDS: deploymentOption Single-AZ exact; operation CreateDBInstance, RDS Custom operations excluded; mysql/postgres/mariadb licenseModel 'No license required'; oracle-ee licenseModel 'Bring your own license' with databaseEdition Enterprise; sqlserver-ee licenseModel 'License included' with databaseEdition Enterprise; storage, IOPS and backup rates are region-level. SQL Server classes whose price excludes the license fee are omitted: sqlserver-ee 75 classes / 1293 region-class pairs; DynamoDB: provisioned, on_demand and storage are the Standard table class, with storage gb_per_hour = GB-month price / 730 (6 dp); standard_ia is the Standard-IA table class from the IA- usage types, with storage as the published GB-month price; on-demand request rates of both are multiplied by 1e6; ElastiCache: Redis rows only for redis (Valkey rows excluded); Memcached rows for memcached; Lambda: x86 duration first tier (Lambda-GB-Second) and Request; base_hourly_rates are derived as memory_mb / 1024 x duration_price_per_gb_second x 3600, rounded to 4 dp; RDS Extended Support: ExtendedSupport:Yr1-Yr2 and ExtendedSupport:Yr3 per vCPU-hour for MySQL and PostgreSQL, per region; every engine version carries the same rate. Aurora's Extended Support is not exported. global.rds.instance_vcpus is the offer's vCPU attribute for each exported class, identical in every region; Aurora: rds aurora holds Aurora MySQL (operation CreateDBInstance:0016) and Aurora PostgreSQL (CreateDBInstance:0021). instances lists each class with the configurations sold in the region: hourly_price from InstanceUsage and io_optimized_hourly_price from InstanceUsageIOOptimized are the Aurora PostgreSQL rates, or the Aurora MySQL rates where only it sells the class and configuration, and a mysql_ key is present only where both sell it and the Aurora MySQL rate differs. A class or configuration absent from a region is not sold there and is not in omitted. Serverless v2, storage, I/O and backup rates are the same for both engines; I/O requests are multiplied by 1e6. Serverless v1, Limitless, Backtrack, Global Database and RDS Proxy rows are not exported; Inter-AZ data transfer: data_transfer.regional_per_gb is AWSDataTransfer DataTransfer-Regional-Bytes, charged in each direction and identical in every region; Inter-region data transfer: AWSDataTransfer AWS-Out-Bytes rows with transferType InterRegion Outbound whose two ends are both of location type AWS Region, one price per pair with no volume tiers. data_transfer.inter_region_per_gb holds, per source region, the most common rate over its destinations (ties broken by the lower value) as default and every destination that differs in exceptions, so each published rate is reproduced exactly. Destinations with no outbound row are listed in unpriced and in omitted. InterRegion Inbound rows are zero and are not exported; EKS: standard-support control plane (AmazonEKS-Hours:perCluster) and the extended-support surcharge (AmazonEKS-Hours:extendedSupport), which is identical in every region and stored once in the top-level global block; provisioned tiers, Auto Mode management fees and Hybrid Nodes are not exported; nodegroup is not exported because node groups are priced from ec2; ECS: Fargate Linux x86_64 vCPU and memory rates. The AmazonECS offer has no Fargate Spot rows, so fargate_spot is omitted rather than scraped; OpenSearch: on-demand *.search node types (ESInstance) and gp3/gp2 storage; API Gateway: ApiGatewayRequest, ApiGatewayHttpRequest and ApiGatewayMessage first tiers, with every later tier in requests_per_million_above and messages_per_million_above, keyed by its starting monthly volume; WebSocket connection minutes have one tier. All are multiplied by 1e6; CloudFront: requests_per_10000 = Requests-Tier2-HTTPS x 10000; data transfer out from the seven DataTransfer-Out-Bytes monthly tiers. CloudFront is priced by edge geography, and this is the proposed region-to-geography table (pending approval on first delivery): United States = us-east-1, us-east-2, us-west-1, us-west-2, us-gov-east-1, us-gov-west-1, mx-central-1; Canada = ca-central-1, ca-west-1; Europe = eu-central-1, eu-central-2, eu-north-1, eu-south-1, eu-south-2, eu-west-1, eu-west-2, eu-west-3; Middle East = il-central-1, me-central-1, me-south-1; South Africa = af-south-1; South America = sa-east-1; Japan = ap-northeast-1, ap-northeast-3; India = ap-south-1, ap-south-2; Australia = ap-southeast-2, ap-southeast-4, ap-southeast-6; Asia Pacific = ap-east-1, ap-east-2, ap-northeast-2, ap-southeast-1, ap-southeast-3, ap-southeast-5, ap-southeast-7. The offer has no Mexico bucket, so mx-central-1 uses United States; New Zealand (ap-southeast-6) uses Australia; Israel (il-central-1) uses Middle East.; Redshift: provisioned on-demand Node:<type> hourly rates (dc2, ra3, rg); Serverless, Concurrency Scaling, Managed Storage, Storage Snapshot and Reserved terms excluded; SQS: standard and FIFO first paid tier, multiplied by 1e6; fair-queue meters excluded; SNS: publish Requests-Tier1 first paid tier (after the 1,000,000-request monthly free band) and FIFO F-Request-Tier1, both multiplied by 1e6. FIFO payload-GB (F-Ingress-Tier1) and delivery attempts are separate charges and are not exported; CloudWatch: cloudwatch holds custom metrics, alarms and API requests from the CW: usage types. custom_metrics is CW:MetricMonitorUsage, with every later tier in per_metric_month_above keyed by its starting monthly metric count; alarms are CW:AlarmMonitorUsage, CW:HighResAlarmMonitorUsage and CW:CompositeAlarmMonitorUsage; api_requests are CW:Requests and CW:GMD-Metrics (operation GetMetricData), multiplied by 1000. Dashboards have one price for every region, so DashboardsUsageHour, which equals DashboardsUsageHour-Basic, is stored once in global.cloudwatch. The Global- free-tier rows, other alarm types, Container Insights, Synthetics, RUM and metric streams are not exported; CloudWatch Logs: DataProcessing-Bytes Standard log class first tier for ingestion; TimedStorage-ByteHrs for archived log storage; the offer's other CloudWatch features are not part of this service; KMS: KMS-Keys for key_per_month; KMS-Requests for symmetric requests; KMS-Requests-Asymmetric for asymmetric requests (excluding RSA 2048 and GenerateDataKeyPair), multiplied by 10000. The RSA 2048 and GenerateDataKeyPair meters are separate and are not exported; Secrets Manager: AWSSecretsManager-Secrets for secret_per_month; the API request rate multiplied by 10000; VPC: AmazonVPC rows of location type AWS Region. public_ipv4 is PublicIPv4:InUseAddress and PublicIPv4:IdleAddress per address-hour; interface_endpoint is operation VpcEndpoint, with VpcEndpoint-Hours per endpoint-hour in each Availability Zone and VpcEndpoint-Bytes per GB, every later tier keyed by its starting monthly GB; transit_gateway is operation TransitGatewayVPC only, TransitGateway-Hours per attachment-hour and TransitGateway-Bytes per GB. Gateway Load Balancer, resource, service and tunnel endpoints, contiguous IPv4 blocks and the other attachment types are not exported; Bedrock: AmazonBedrock, AmazonBedrockFoundationModels and AmazonBedrockService offers, on-demand token rates in USD per million tokens (1K-token rates multiplied by 1000, 6 dp); tier and metric come from usageType; flex, priority, latency-optimized, long-context, 1-hour and 30-minute cache write, speech, audio, image, video, customization, embedding, rerank and prompt-optimization rates are excluded, and provisioned throughput, custom model import, agents, flows, guardrails, knowledge bases, data automation and model evaluation are out of scope. A region block lists only the models the offers sell there, so a model absent from a region is availability, not a gap, and nothing for this service is in omitted. This is a curated representative set (request CG-29), not every model: it carries 22 models across 36 regions and leaves out 115 further model names the offers price, not counting those of TwelveLabs. A listed model that the offers stop selling fails the export rather than shrinking the set, as does a region where no listed model is sold. Model aliases: the (Amazon Bedrock Edition) suffix is removed; Cohere Command R to Command R; Cohere Command R+ to Command R+; Cohere Generate Model - Command to Command; Cohere Generate Model - Command-Light to Command Light; Meta Llama 2 Chat 13B to Llama 2 Chat 13B; Meta Llama 2 Chat 70B to Llama 2 Chat 70B; OpenAI GPT-6 Astra to GPT-6 Astra; usage types TitanTextG1-Express and TitanTextG1-Lite are exported as Titan Text G1 Express and Titan Text G1 Lite. Qwen3 Next 80B A3B and qwen3-next-80b-a3b stay separate keys because both are sold in ap-south-1 at different prices. Dropped SKUs: Claude, Claude (100K) and Claude Instant (100K) in AmazonBedrockFoundationModels, and custom-model token rows in AmazonBedrock. Inferred providers: Provider is blank on the AmazonBedrock rows for Nova and Titan (Amazon), Llama 3.1 to 3.3 (Meta), GPT-5.4 and GPT-5.6 (OpenAI) and Grok 4.3 and 4.6 (xAI), so it is inferred from the model and usageType; AmazonBedrockFoundationModels gives Provider Amazon for Llama 2 Chat 13B and 70B, which are exported under Meta. Duplicates: 1622 model, tier and metric keys appear on more than one offer row with agreeing prices, and each keeps the lexicographically smallest usageType. Half-priced tiers: 62 tiers with only an input or only an output rate are left out, as are 5 model and region pairs with no complete standard or global_standard tier. Zero rates: 61 in-scope offer rows priced at zero are not exported. Cache writes: the cache write key is the 5-minute rate; Amazon Ergo 1.0, Daybreak Blue: GPT-5.6 Sol, Daybreak Blue: GPT-6 Luna, Daybreak Blue: GPT-6 Sol, Daybreak Red: GPT-5.6 Cyber, Daybreak Red: GPT-6 Cyber, Daybreak Red: GPT-6.2 Cyber, GLM 5.4, GPT-5.6 Luna, GPT-5.6 Sol, GPT-5.6 Terra, GPT-6 Astra, GPT-6 Luna, GPT-6 Sol, GPT-6.1 Sol, GPT-6.1 Terra, GPT-6.2 Astra, GPT-6.2 Sol, GPT-6.3 Astra, Kimi K3, [AWS GovCloud (US)] OpenAI GPT-5.6 Cyber, [AWS GovCloud (US)] OpenAI GPT-5.6 Luna, [AWS GovCloud (US)] OpenAI GPT-5.6 Terra publish only a 30-minute cache write, so they carry cache read without cache write; Free tiers are never subtracted: the first paid tier is exported, and the later tiers only where a key names them. omitted, constants and derived name the exceptions. Omitted: athena.ap-southeast-6.capacity_per_dpu_hour, athena.il-central-1.capacity_per_dpu_hour, athena.me-central-1.capacity_per_dpu_hour, athena.me-south-1.capacity_per_dpu_hour, athena.us-gov-east-1.capacity_per_dpu_hour, athena.us-gov-west-1.capacity_per_dpu_hour, data_transfer.inter_region_per_gb.ap-southeast-3.ap-northeast-3, data_transfer.inter_region_per_gb.ap-southeast-3.sa-east-1, ecs.*.fargate_spot.*, glue.ap-east-2.etl_flex_per_dpu_hour, glue.ap-south-2.etl_flex_per_dpu_hour, glue.ap-southeast-3.etl_flex_per_dpu_hour, glue.ap-southeast-4.etl_flex_per_dpu_hour, glue.ap-southeast-5.etl_flex_per_dpu_hour, glue.ap-southeast-6.etl_flex_per_dpu_hour, glue.ap-southeast-7.etl_flex_per_dpu_hour, glue.ca-west-1.etl_flex_per_dpu_hour, glue.eu-central-2.etl_flex_per_dpu_hour, glue.eu-south-2.etl_flex_per_dpu_hour, glue.il-central-1.etl_flex_per_dpu_hour, glue.me-central-1.etl_flex_per_dpu_hour, glue.mx-central-1.etl_flex_per_dpu_hour, glue.us-gov-east-1.etl_flex_per_dpu_hour, glue.us-gov-west-1.etl_flex_per_dpu_hour, rds.*.sqlserver-ee.db.m7i.12xlarge.*, rds.*.sqlserver-ee.db.m7i.16xlarge.*, rds.*.sqlserver-ee.db.m7i.24xlarge.*, rds.*.sqlserver-ee.db.m7i.2xlarge.*, rds.*.sqlserver-ee.db.m7i.48xlarge.*, rds.*.sqlserver-ee.db.m7i.4xlarge.*, rds.*.sqlserver-ee.db.m7i.8xlarge.*, rds.*.sqlserver-ee.db.m7i.xlarge.*, rds.*.sqlserver-ee.db.m8a.12xlarge.*, rds.*.sqlserver-ee.db.m8a.16xlarge.*, rds.*.sqlserver-ee.db.m8a.2xlarge.*, rds.*.sqlserver-ee.db.m8a.4xlarge.*, rds.*.sqlserver-ee.db.m8a.8xlarge.*, rds.*.sqlserver-ee.db.m8a.xlarge.*, rds.*.sqlserver-ee.db.m8i.12xlarge.*, rds.*.sqlserver-ee.db.m8i.16xlarge.*, rds.*.sqlserver-ee.db.m8i.24xlarge.*, rds.*.sqlserver-ee.db.m8i.2xlarge.*, rds.*.sqlserver-ee.db.m8i.32xlarge.*, rds.*.sqlserver-ee.db.m8i.48xlarge.*, rds.*.sqlserver-ee.db.m8i.4xlarge.*, rds.*.sqlserver-ee.db.m8i.8xlarge.*, rds.*.sqlserver-ee.db.m8i.96xlarge.*, rds.*.sqlserver-ee.db.m8i.xlarge.*, rds.*.sqlserver-ee.db.m8id.12xlarge.*, rds.*.sqlserver-ee.db.m8id.16xlarge.*, rds.*.sqlserver-ee.db.m8id.24xlarge.*, rds.*.sqlserver-ee.db.m8id.2xlarge.*, rds.*.sqlserver-ee.db.m8id.32xlarge.*, rds.*.sqlserver-ee.db.m8id.48xlarge.*, rds.*.sqlserver-ee.db.m8id.4xlarge.*, rds.*.sqlserver-ee.db.m8id.8xlarge.*, rds.*.sqlserver-ee.db.m8id.96xlarge.*, rds.*.sqlserver-ee.db.m8id.xlarge.*, rds.*.sqlserver-ee.db.r7i.12xlarge.*, rds.*.sqlserver-ee.db.r7i.16xlarge.*, rds.*.sqlserver-ee.db.r7i.24xlarge.*, rds.*.sqlserver-ee.db.r7i.2xlarge.*, rds.*.sqlserver-ee.db.r7i.48xlarge.*, rds.*.sqlserver-ee.db.r7i.4xlarge.*, rds.*.sqlserver-ee.db.r7i.8xlarge.*, rds.*.sqlserver-ee.db.r7i.xlarge.*, rds.*.sqlserver-ee.db.r8a.12xlarge.*, rds.*.sqlserver-ee.db.r8a.16xlarge.*, rds.*.sqlserver-ee.db.r8a.2xlarge.*, rds.*.sqlserver-ee.db.r8a.4xlarge.*, rds.*.sqlserver-ee.db.r8a.8xlarge.*, rds.*.sqlserver-ee.db.r8a.xlarge.*, rds.*.sqlserver-ee.db.r8i.12xlarge.*, rds.*.sqlserver-ee.db.r8i.16xlarge.*, rds.*.sqlserver-ee.db.r8i.24xlarge.*, rds.*.sqlserver-ee.db.r8i.2xlarge.*, rds.*.sqlserver-ee.db.r8i.32xlarge.*, rds.*.sqlserver-ee.db.r8i.48xlarge.*, rds.*.sqlserver-ee.db.r8i.4xlarge.*, rds.*.sqlserver-ee.db.r8i.8xlarge.*, rds.*.sqlserver-ee.db.r8i.96xlarge.*, rds.*.sqlserver-ee.db.r8i.xlarge.*, rds.*.sqlserver-ee.db.r8id.12xlarge.*, rds.*.sqlserver-ee.db.r8id.16xlarge.*, rds.*.sqlserver-ee.db.r8id.24xlarge.*, rds.*.sqlserver-ee.db.r8id.2xlarge.*, rds.*.sqlserver-ee.db.r8id.32xlarge.*, rds.*.sqlserver-ee.db.r8id.48xlarge.*, rds.*.sqlserver-ee.db.r8id.4xlarge.*, rds.*.sqlserver-ee.db.r8id.8xlarge.*, rds.*.sqlserver-ee.db.r8id.96xlarge.*, rds.*.sqlserver-ee.db.r8id.xlarge.*, rds.*.sqlserver-ee.db.x2m.16xlarge.*, rds.*.sqlserver-ee.db.x2m.24xlarge.*, rds.*.sqlserver-ee.db.x2m.2xlarge.*, rds.*.sqlserver-ee.db.x2m.32xlarge.*, rds.*.sqlserver-ee.db.x2m.4xlarge.*, rds.*.sqlserver-ee.db.x2m.8xlarge.*, rds.*.sqlserver-ee.db.x2m.xlarge.*, s3.*.storage.DEEP_ARCHIVE.per_gb_month, sns.us-gov-east-1.publish.fifo_per_million, sns.us-gov-west-1.publish.fifo_per_million
 
 </details>
 
 ## Region coverage
 
-**All 24 services carry the same 36 standard AWS regions**, GovCloud included; Local Zones, Wavelength Zones and Outposts are excluded. A region block is complete or absent, so a service never half-covers a region.
+**All 26 services carry the same 36 standard AWS regions**, GovCloud included; Local Zones, Wavelength Zones and Outposts are excluded. A region block is complete or absent, so a service never half-covers a region.
 
 | Service | Regions | Priced fields (us-east-1) |
 |---|---|---|
@@ -188,9 +189,10 @@ Regions: 36 standard AWS regions including us-gov-east-1 and us-gov-west-1; Loca
 | `athena` | 36 | 2 |
 | `bedrock` | 36 | 246 |
 | `cloudfront` | 36 | 8 |
+| `cloudwatch` | 36 | 9 |
 | `cloudwatchlogs` | 36 | 2 |
 | `dynamodb` | 36 | 10 |
-| `ebs` | 36 | 12 |
+| `ebs` | 36 | 16 |
 | `ec2` | 36 | 1288 |
 | `ecs` | 36 | 2 |
 | `eks` | 36 | 1 |
@@ -201,13 +203,14 @@ Regions: 36 standard AWS regions including us-gov-east-1 and us-gov-west-1; Loca
 | `lambda` | 36 | 9 |
 | `natgateway` | 36 | 2 |
 | `opensearch` | 36 | 239 |
-| `rds` | 36 | 1258 |
+| `rds` | 36 | 1467 |
 | `redshift` | 36 | 10 |
 | `s3` | 36 | 35 |
 | `sagemaker` | 36 | 125 |
 | `secretsmanager` | 36 | 2 |
 | `sns` | 36 | 2 |
 | `sqs` | 36 | 2 |
+| `vpc` | 36 | 8 |
 
 <details>
 <summary>36 region codes</summary>
@@ -1182,6 +1185,7 @@ These values are identical in every region, so they are stored once in the top-l
 
 | Field | Value |
 |---|---|
+| `global.cloudwatch.dashboard_per_month` | 3 |
 | `global.eks.cluster.extended_support_hourly_price` | 0.5 |
 | `global.rds.instance_vcpus.db.m1.large` | 2 |
 | `global.rds.instance_vcpus.db.m1.medium` | 1 |
@@ -1894,6 +1898,22 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 | `data_transfer_over_5120tb_per_gb` | 0.02 |
 | `requests_per_10000` | 0.01 |
 
+### `cloudwatch`
+
+36 regions; 9 priced field(s) in `us-east-1`.
+
+| Field | Value |
+|---|---|
+| `alarms.composite_per_month` | 0.5 |
+| `alarms.high_resolution_per_month` | 0.3 |
+| `alarms.standard_per_month` | 0.1 |
+| `api_requests.get_metric_data_per_thousand_metrics` | 0.01 |
+| `api_requests.requests_per_thousand` | 0.01 |
+| `custom_metrics.per_metric_month` | 0.3 |
+| `custom_metrics.per_metric_month_above.10000` | 0.1 |
+| `custom_metrics.per_metric_month_above.1000000` | 0.02 |
+| `custom_metrics.per_metric_month_above.250000` | 0.05 |
+
 ### `cloudwatchlogs`
 
 36 regions; 2 priced field(s) in `us-east-1`.
@@ -1922,7 +1942,7 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 
 ### `ebs`
 
-36 regions; 12 priced field(s) in `us-east-1`.
+36 regions; 16 priced field(s) in `us-east-1`.
 
 | Field | Value |
 |---|---|
@@ -1937,6 +1957,10 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 | `io2.gb_month_price` | 0.125 |
 | `io2.iops_price_per_month` | 0.065 |
 | `sc1.gb_month_price` | 0.015 |
+| `snapshot.archive.early_delete_gb_month_price` | 0.0125 |
+| `snapshot.archive.gb_month_price` | 0.0125 |
+| `snapshot.archive.retrieval_price_per_gb` | 0.03 |
+| `snapshot.standard.gb_month_price` | 0.05 |
 | `st1.gb_month_price` | 0.045 |
 
 ### `ec2`
@@ -3727,10 +3751,219 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 
 ### `rds`
 
-36 regions; 1258 priced field(s) in `us-east-1`.
+36 regions; 1467 priced field(s) in `us-east-1`.
 
 | Field | Value |
 |---|---|
+| `aurora.backup_per_gb_month` | 0.021 |
+| `aurora.instances.db.r3.2xlarge.hourly_price` | 1.16 |
+| `aurora.instances.db.r3.4xlarge.hourly_price` | 2.32 |
+| `aurora.instances.db.r3.8xlarge.hourly_price` | 4.64 |
+| `aurora.instances.db.r3.large.hourly_price` | 0.29 |
+| `aurora.instances.db.r3.xlarge.hourly_price` | 0.58 |
+| `aurora.instances.db.r4.16xlarge.hourly_price` | 9.28 |
+| `aurora.instances.db.r4.2xlarge.hourly_price` | 1.16 |
+| `aurora.instances.db.r4.4xlarge.hourly_price` | 2.32 |
+| `aurora.instances.db.r4.8xlarge.hourly_price` | 4.64 |
+| `aurora.instances.db.r4.large.hourly_price` | 0.29 |
+| `aurora.instances.db.r4.xlarge.hourly_price` | 0.58 |
+| `aurora.instances.db.r5.12xlarge.hourly_price` | 6.96 |
+| `aurora.instances.db.r5.12xlarge.io_optimized_hourly_price` | 9.048 |
+| `aurora.instances.db.r5.16xlarge.hourly_price` | 9.28 |
+| `aurora.instances.db.r5.16xlarge.io_optimized_hourly_price` | 12.064 |
+| `aurora.instances.db.r5.24xlarge.hourly_price` | 13.92 |
+| `aurora.instances.db.r5.24xlarge.io_optimized_hourly_price` | 18.096 |
+| `aurora.instances.db.r5.2xlarge.hourly_price` | 1.16 |
+| `aurora.instances.db.r5.2xlarge.io_optimized_hourly_price` | 1.508 |
+| `aurora.instances.db.r5.4xlarge.hourly_price` | 2.32 |
+| `aurora.instances.db.r5.4xlarge.io_optimized_hourly_price` | 3.016 |
+| `aurora.instances.db.r5.8xlarge.hourly_price` | 4.64 |
+| `aurora.instances.db.r5.8xlarge.io_optimized_hourly_price` | 6.032 |
+| `aurora.instances.db.r5.large.hourly_price` | 0.29 |
+| `aurora.instances.db.r5.large.io_optimized_hourly_price` | 0.377 |
+| `aurora.instances.db.r5.xlarge.hourly_price` | 0.58 |
+| `aurora.instances.db.r5.xlarge.io_optimized_hourly_price` | 0.754 |
+| `aurora.instances.db.r6g.12xlarge.hourly_price` | 6.229 |
+| `aurora.instances.db.r6g.12xlarge.io_optimized_hourly_price` | 8.098 |
+| `aurora.instances.db.r6g.16xlarge.hourly_price` | 8.306 |
+| `aurora.instances.db.r6g.16xlarge.io_optimized_hourly_price` | 10.798 |
+| `aurora.instances.db.r6g.2xlarge.hourly_price` | 1.038 |
+| `aurora.instances.db.r6g.2xlarge.io_optimized_hourly_price` | 1.349 |
+| `aurora.instances.db.r6g.4xlarge.hourly_price` | 2.076 |
+| `aurora.instances.db.r6g.4xlarge.io_optimized_hourly_price` | 2.699 |
+| `aurora.instances.db.r6g.8xlarge.hourly_price` | 4.153 |
+| `aurora.instances.db.r6g.8xlarge.io_optimized_hourly_price` | 5.399 |
+| `aurora.instances.db.r6g.large.hourly_price` | 0.26 |
+| `aurora.instances.db.r6g.large.io_optimized_hourly_price` | 0.338 |
+| `aurora.instances.db.r6g.xlarge.hourly_price` | 0.519 |
+| `aurora.instances.db.r6g.xlarge.io_optimized_hourly_price` | 0.675 |
+| `aurora.instances.db.r6gd.12xlarge.hourly_price` | 7.488 |
+| `aurora.instances.db.r6gd.12xlarge.io_optimized_hourly_price` | 9.734 |
+| `aurora.instances.db.r6gd.16xlarge.hourly_price` | 9.984 |
+| `aurora.instances.db.r6gd.16xlarge.io_optimized_hourly_price` | 12.979 |
+| `aurora.instances.db.r6gd.2xlarge.hourly_price` | 1.248 |
+| `aurora.instances.db.r6gd.2xlarge.io_optimized_hourly_price` | 1.622 |
+| `aurora.instances.db.r6gd.4xlarge.hourly_price` | 2.496 |
+| `aurora.instances.db.r6gd.4xlarge.io_optimized_hourly_price` | 3.245 |
+| `aurora.instances.db.r6gd.8xlarge.hourly_price` | 4.992 |
+| `aurora.instances.db.r6gd.8xlarge.io_optimized_hourly_price` | 6.49 |
+| `aurora.instances.db.r6gd.xlarge.hourly_price` | 0.624 |
+| `aurora.instances.db.r6gd.xlarge.io_optimized_hourly_price` | 0.811 |
+| `aurora.instances.db.r6i.12xlarge.hourly_price` | 6.96 |
+| `aurora.instances.db.r6i.12xlarge.io_optimized_hourly_price` | 9.048 |
+| `aurora.instances.db.r6i.16xlarge.hourly_price` | 9.28 |
+| `aurora.instances.db.r6i.16xlarge.io_optimized_hourly_price` | 12.064 |
+| `aurora.instances.db.r6i.24xlarge.hourly_price` | 13.92 |
+| `aurora.instances.db.r6i.24xlarge.io_optimized_hourly_price` | 18.096 |
+| `aurora.instances.db.r6i.2xlarge.hourly_price` | 1.16 |
+| `aurora.instances.db.r6i.2xlarge.io_optimized_hourly_price` | 1.508 |
+| `aurora.instances.db.r6i.32xlarge.hourly_price` | 18.56 |
+| `aurora.instances.db.r6i.32xlarge.io_optimized_hourly_price` | 24.128 |
+| `aurora.instances.db.r6i.4xlarge.hourly_price` | 2.32 |
+| `aurora.instances.db.r6i.4xlarge.io_optimized_hourly_price` | 3.016 |
+| `aurora.instances.db.r6i.8xlarge.hourly_price` | 4.64 |
+| `aurora.instances.db.r6i.8xlarge.io_optimized_hourly_price` | 6.032 |
+| `aurora.instances.db.r6i.large.hourly_price` | 0.29 |
+| `aurora.instances.db.r6i.large.io_optimized_hourly_price` | 0.377 |
+| `aurora.instances.db.r6i.xlarge.hourly_price` | 0.58 |
+| `aurora.instances.db.r6i.xlarge.io_optimized_hourly_price` | 0.754 |
+| `aurora.instances.db.r6id.24xlarge.hourly_price` | 16.704 |
+| `aurora.instances.db.r6id.24xlarge.io_optimized_hourly_price` | 21.715 |
+| `aurora.instances.db.r6id.32xlarge.hourly_price` | 22.272 |
+| `aurora.instances.db.r6id.32xlarge.io_optimized_hourly_price` | 28.954 |
+| `aurora.instances.db.r7g.12xlarge.hourly_price` | 6.633 |
+| `aurora.instances.db.r7g.12xlarge.io_optimized_hourly_price` | 8.623 |
+| `aurora.instances.db.r7g.16xlarge.hourly_price` | 8.844 |
+| `aurora.instances.db.r7g.16xlarge.io_optimized_hourly_price` | 11.497 |
+| `aurora.instances.db.r7g.2xlarge.hourly_price` | 1.106 |
+| `aurora.instances.db.r7g.2xlarge.io_optimized_hourly_price` | 1.437 |
+| `aurora.instances.db.r7g.4xlarge.hourly_price` | 2.211 |
+| `aurora.instances.db.r7g.4xlarge.io_optimized_hourly_price` | 2.874 |
+| `aurora.instances.db.r7g.8xlarge.hourly_price` | 4.422 |
+| `aurora.instances.db.r7g.8xlarge.io_optimized_hourly_price` | 5.749 |
+| `aurora.instances.db.r7g.large.hourly_price` | 0.276 |
+| `aurora.instances.db.r7g.large.io_optimized_hourly_price` | 0.359 |
+| `aurora.instances.db.r7g.xlarge.hourly_price` | 0.553 |
+| `aurora.instances.db.r7g.xlarge.io_optimized_hourly_price` | 0.719 |
+| `aurora.instances.db.r7i.12xlarge.hourly_price` | 6.96 |
+| `aurora.instances.db.r7i.12xlarge.io_optimized_hourly_price` | 9.048 |
+| `aurora.instances.db.r7i.16xlarge.hourly_price` | 9.28 |
+| `aurora.instances.db.r7i.16xlarge.io_optimized_hourly_price` | 12.064 |
+| `aurora.instances.db.r7i.24xlarge.hourly_price` | 13.92 |
+| `aurora.instances.db.r7i.24xlarge.io_optimized_hourly_price` | 18.096 |
+| `aurora.instances.db.r7i.2xlarge.hourly_price` | 1.16 |
+| `aurora.instances.db.r7i.2xlarge.io_optimized_hourly_price` | 1.508 |
+| `aurora.instances.db.r7i.48xlarge.hourly_price` | 27.84 |
+| `aurora.instances.db.r7i.48xlarge.io_optimized_hourly_price` | 36.192 |
+| `aurora.instances.db.r7i.4xlarge.hourly_price` | 2.32 |
+| `aurora.instances.db.r7i.4xlarge.io_optimized_hourly_price` | 3.016 |
+| `aurora.instances.db.r7i.8xlarge.hourly_price` | 4.64 |
+| `aurora.instances.db.r7i.8xlarge.io_optimized_hourly_price` | 6.032 |
+| `aurora.instances.db.r7i.large.hourly_price` | 0.29 |
+| `aurora.instances.db.r7i.large.io_optimized_hourly_price` | 0.377 |
+| `aurora.instances.db.r7i.xlarge.hourly_price` | 0.58 |
+| `aurora.instances.db.r7i.xlarge.io_optimized_hourly_price` | 0.754 |
+| `aurora.instances.db.r8a.12xlarge.hourly_price` | 8.4048 |
+| `aurora.instances.db.r8a.12xlarge.io_optimized_hourly_price` | 10.9272 |
+| `aurora.instances.db.r8a.16xlarge.hourly_price` | 11.2064 |
+| `aurora.instances.db.r8a.16xlarge.io_optimized_hourly_price` | 14.5696 |
+| `aurora.instances.db.r8a.24xlarge.hourly_price` | 16.8096 |
+| `aurora.instances.db.r8a.24xlarge.io_optimized_hourly_price` | 21.8544 |
+| `aurora.instances.db.r8a.2xlarge.hourly_price` | 1.4008 |
+| `aurora.instances.db.r8a.2xlarge.io_optimized_hourly_price` | 1.8212 |
+| `aurora.instances.db.r8a.48xlarge.hourly_price` | 33.6192 |
+| `aurora.instances.db.r8a.48xlarge.io_optimized_hourly_price` | 43.7088 |
+| `aurora.instances.db.r8a.4xlarge.hourly_price` | 2.8016 |
+| `aurora.instances.db.r8a.4xlarge.io_optimized_hourly_price` | 3.6424 |
+| `aurora.instances.db.r8a.8xlarge.hourly_price` | 5.6032 |
+| `aurora.instances.db.r8a.8xlarge.io_optimized_hourly_price` | 7.2848 |
+| `aurora.instances.db.r8a.large.hourly_price` | 0.3502 |
+| `aurora.instances.db.r8a.large.io_optimized_hourly_price` | 0.4553 |
+| `aurora.instances.db.r8a.xlarge.hourly_price` | 0.7004 |
+| `aurora.instances.db.r8a.xlarge.io_optimized_hourly_price` | 0.9106 |
+| `aurora.instances.db.r8g.12xlarge.hourly_price` | 6.624 |
+| `aurora.instances.db.r8g.12xlarge.io_optimized_hourly_price` | 8.616 |
+| `aurora.instances.db.r8g.16xlarge.hourly_price` | 8.832 |
+| `aurora.instances.db.r8g.16xlarge.io_optimized_hourly_price` | 11.488 |
+| `aurora.instances.db.r8g.24xlarge.hourly_price` | 13.248 |
+| `aurora.instances.db.r8g.24xlarge.io_optimized_hourly_price` | 17.232 |
+| `aurora.instances.db.r8g.2xlarge.hourly_price` | 1.104 |
+| `aurora.instances.db.r8g.2xlarge.io_optimized_hourly_price` | 1.436 |
+| `aurora.instances.db.r8g.48xlarge.hourly_price` | 26.496 |
+| `aurora.instances.db.r8g.48xlarge.io_optimized_hourly_price` | 34.464 |
+| `aurora.instances.db.r8g.4xlarge.hourly_price` | 2.208 |
+| `aurora.instances.db.r8g.4xlarge.io_optimized_hourly_price` | 2.872 |
+| `aurora.instances.db.r8g.8xlarge.hourly_price` | 4.416 |
+| `aurora.instances.db.r8g.8xlarge.io_optimized_hourly_price` | 5.744 |
+| `aurora.instances.db.r8g.large.hourly_price` | 0.276 |
+| `aurora.instances.db.r8g.large.io_optimized_hourly_price` | 0.359 |
+| `aurora.instances.db.r8g.xlarge.hourly_price` | 0.552 |
+| `aurora.instances.db.r8g.xlarge.io_optimized_hourly_price` | 0.718 |
+| `aurora.instances.db.r8gd.12xlarge.hourly_price` | 7.488 |
+| `aurora.instances.db.r8gd.12xlarge.io_optimized_hourly_price` | 9.7344 |
+| `aurora.instances.db.r8gd.16xlarge.hourly_price` | 9.984 |
+| `aurora.instances.db.r8gd.16xlarge.io_optimized_hourly_price` | 12.9792 |
+| `aurora.instances.db.r8gd.24xlarge.hourly_price` | 14.976 |
+| `aurora.instances.db.r8gd.24xlarge.io_optimized_hourly_price` | 19.4688 |
+| `aurora.instances.db.r8gd.2xlarge.hourly_price` | 1.248 |
+| `aurora.instances.db.r8gd.2xlarge.io_optimized_hourly_price` | 1.6224 |
+| `aurora.instances.db.r8gd.48xlarge.hourly_price` | 29.952 |
+| `aurora.instances.db.r8gd.48xlarge.io_optimized_hourly_price` | 38.9376 |
+| `aurora.instances.db.r8gd.4xlarge.hourly_price` | 2.496 |
+| `aurora.instances.db.r8gd.4xlarge.io_optimized_hourly_price` | 3.2448 |
+| `aurora.instances.db.r8gd.8xlarge.hourly_price` | 4.992 |
+| `aurora.instances.db.r8gd.8xlarge.io_optimized_hourly_price` | 6.4896 |
+| `aurora.instances.db.r8gd.xlarge.hourly_price` | 0.624 |
+| `aurora.instances.db.r8gd.xlarge.io_optimized_hourly_price` | 0.8112 |
+| `aurora.instances.db.r9g.12xlarge.hourly_price` | 6.6576 |
+| `aurora.instances.db.r9g.12xlarge.io_optimized_hourly_price` | 8.6592 |
+| `aurora.instances.db.r9g.16xlarge.hourly_price` | 8.8768 |
+| `aurora.instances.db.r9g.16xlarge.io_optimized_hourly_price` | 11.5456 |
+| `aurora.instances.db.r9g.24xlarge.hourly_price` | 13.3152 |
+| `aurora.instances.db.r9g.24xlarge.io_optimized_hourly_price` | 17.3184 |
+| `aurora.instances.db.r9g.2xlarge.hourly_price` | 1.1096 |
+| `aurora.instances.db.r9g.2xlarge.io_optimized_hourly_price` | 1.4432 |
+| `aurora.instances.db.r9g.48xlarge.hourly_price` | 26.6304 |
+| `aurora.instances.db.r9g.48xlarge.io_optimized_hourly_price` | 34.6368 |
+| `aurora.instances.db.r9g.4xlarge.hourly_price` | 2.2192 |
+| `aurora.instances.db.r9g.4xlarge.io_optimized_hourly_price` | 2.8864 |
+| `aurora.instances.db.r9g.8xlarge.hourly_price` | 4.4384 |
+| `aurora.instances.db.r9g.8xlarge.io_optimized_hourly_price` | 5.7728 |
+| `aurora.instances.db.r9g.large.hourly_price` | 0.2774 |
+| `aurora.instances.db.r9g.large.io_optimized_hourly_price` | 0.3608 |
+| `aurora.instances.db.r9g.xlarge.hourly_price` | 0.5548 |
+| `aurora.instances.db.r9g.xlarge.io_optimized_hourly_price` | 0.7216 |
+| `aurora.instances.db.t2.medium.hourly_price` | 0.082 |
+| `aurora.instances.db.t2.small.hourly_price` | 0.041 |
+| `aurora.instances.db.t3.large.hourly_price` | 0.164 |
+| `aurora.instances.db.t3.large.io_optimized_hourly_price` | 0.213 |
+| `aurora.instances.db.t3.medium.hourly_price` | 0.082 |
+| `aurora.instances.db.t3.medium.io_optimized_hourly_price` | 0.107 |
+| `aurora.instances.db.t3.small.hourly_price` | 0.041 |
+| `aurora.instances.db.t3.small.io_optimized_hourly_price` | 0.053 |
+| `aurora.instances.db.t4g.large.hourly_price` | 0.146 |
+| `aurora.instances.db.t4g.large.io_optimized_hourly_price` | 0.19 |
+| `aurora.instances.db.t4g.medium.hourly_price` | 0.073 |
+| `aurora.instances.db.t4g.medium.io_optimized_hourly_price` | 0.095 |
+| `aurora.instances.db.x2g.12xlarge.hourly_price` | 9.048 |
+| `aurora.instances.db.x2g.12xlarge.io_optimized_hourly_price` | 11.762 |
+| `aurora.instances.db.x2g.16xlarge.hourly_price` | 12.064 |
+| `aurora.instances.db.x2g.16xlarge.io_optimized_hourly_price` | 15.683 |
+| `aurora.instances.db.x2g.2xlarge.hourly_price` | 1.508 |
+| `aurora.instances.db.x2g.2xlarge.io_optimized_hourly_price` | 1.96 |
+| `aurora.instances.db.x2g.4xlarge.hourly_price` | 3.016 |
+| `aurora.instances.db.x2g.4xlarge.io_optimized_hourly_price` | 3.921 |
+| `aurora.instances.db.x2g.8xlarge.hourly_price` | 6.032 |
+| `aurora.instances.db.x2g.8xlarge.io_optimized_hourly_price` | 7.842 |
+| `aurora.instances.db.x2g.large.hourly_price` | 0.377 |
+| `aurora.instances.db.x2g.large.io_optimized_hourly_price` | 0.49 |
+| `aurora.instances.db.x2g.xlarge.hourly_price` | 0.754 |
+| `aurora.instances.db.x2g.xlarge.io_optimized_hourly_price` | 0.98 |
+| `aurora.io_optimized_storage_per_gb_month` | 0.225 |
+| `aurora.io_requests_per_million` | 0.2 |
+| `aurora.serverless_v2_io_optimized_per_acu_hour` | 0.16 |
+| `aurora.serverless_v2_per_acu_hour` | 0.12 |
+| `aurora.storage_per_gb_month` | 0.1 |
 | `extended_support.mysql_yr1_yr2_per_vcpu_hour` | 0.1 |
 | `extended_support.mysql_yr3_per_vcpu_hour` | 0.2 |
 | `extended_support.postgres_yr1_yr2_per_vcpu_hour` | 0.1 |
@@ -5207,3 +5440,18 @@ Each service section shows its **`us-east-1`** block. Every other exported regio
 |---|---|
 | `fifo.requests_per_million` | 0.5 |
 | `standard.requests_per_million` | 0.4 |
+
+### `vpc`
+
+36 regions; 8 priced field(s) in `us-east-1`.
+
+| Field | Value |
+|---|---|
+| `interface_endpoint.data_processing_per_gb` | 0.01 |
+| `interface_endpoint.data_processing_per_gb_above.1048576` | 0.006 |
+| `interface_endpoint.data_processing_per_gb_above.5242880` | 0.004 |
+| `interface_endpoint.hourly_price` | 0.01 |
+| `public_ipv4.idle_hourly_price` | 0.005 |
+| `public_ipv4.in_use_hourly_price` | 0.005 |
+| `transit_gateway.attachment_hourly_price` | 0.05 |
+| `transit_gateway.data_processing_per_gb` | 0.02 |
