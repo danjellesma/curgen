@@ -135,10 +135,10 @@ AWS offer: `AmazonEC2`.
 
 | Path | Required | Unit | Bounds |
 |---|---|---|---|
-| `snapshot.standard.gb_month_price` | yes (planned) | USD per GB-month stored, standard tier (EBS:SnapshotUsage) | 0 < x < 10 |
-| `snapshot.archive.gb_month_price` | yes (planned) | USD per GB-month stored, archive tier (EBS:SnapshotArchiveStorage) | 0 < x < 10 |
-| `snapshot.archive.retrieval_price_per_gb` | yes (planned) | USD per GB restored from the archive tier (EBS:SnapshotArchiveRetrieval) | 0 < x < 10 |
-| `snapshot.archive.early_delete_gb_month_price` | yes (planned) | USD per GB-month of the 90-day archive minimum not served (EBS:SnapshotArchiveEarlyDelete) | 0 < x < 10 |
+| `snapshot.standard.gb_month_price` | yes | USD per GB-month stored, standard tier (EBS:SnapshotUsage) | 0 < x < 10 |
+| `snapshot.archive.gb_month_price` | yes | USD per GB-month stored, archive tier (EBS:SnapshotArchiveStorage) | 0 < x < 10 |
+| `snapshot.archive.retrieval_price_per_gb` | yes | USD per GB restored from the archive tier (EBS:SnapshotArchiveRetrieval) | 0 < x < 10 |
+| `snapshot.archive.early_delete_gb_month_price` | yes | USD per GB-month of the 90-day archive minimum not served (EBS:SnapshotArchiveEarlyDelete) | 0 < x < 10 |
 | `gp2.gb_month_price` | yes | USD per GB-month | 0 < x < 10 |
 | `st1.gb_month_price` | yes | USD per GB-month | 0 < x < 10 |
 | `sc1.gb_month_price` | yes | USD per GB-month | 0 < x < 10 |

@@ -39,12 +39,8 @@ FIXTURE_SCENARIO = Path(__file__).parent / "fixtures" / "cid" / "scenario.yaml"
 #: The tolerance is deliberately reported rather than hidden in an approx().
 RECONCILE_TOLERANCE = 1e-6
 
-EMPTY_VIEWS: dict[str, str] = {
-    "kpi_ebs_snap": (
-        "CURGen has no EBS snapshot resource or action and emits no "
-        "EBS:Snapshot usage type, so the view's filter matches no rows."
-    ),
-}
+#: Views expected to return no rows, each with the reason.
+EMPTY_VIEWS: dict[str, str] = {}
 
 #: Columns that are allowed to be blank on every row (or, for kpi_* numeric
 #: metrics, to sum to zero). Every entry is asserted to still be needed, so the
@@ -58,6 +54,12 @@ ALLOWED_BLANK: dict[str, dict[str, str]] = {
         "lambda_graviton_cost": (
             "A scenario cannot choose a Lambda function's architecture, so every "
             "duration row is x86 (AWS marks Arm usage types with -ARM)."
+        ),
+    },
+    "kpi_ebs_snap": {
+        "ebs_snapshots_over_1yr_cost": (
+            "The view dates a snapshot from its first row in the CUR, not from its "
+            "creation, so no snapshot is a year old in a three-day fixture."
         ),
     },
     "kpi_ebs_storage_all": {
@@ -1057,20 +1059,37 @@ def test_kpi_s3_storage_all_reconciles_with_its_filter(
         _assert_reconciles(label, float(view_value or 0.0), float(raw_value or 0.0))
 
 
-def test_kpi_ebs_snap_empty_matches_no_snapshot_rows(
+def test_kpi_ebs_snap_reconciles_with_raw_snapshot_rows(
     cid_conn: duckdb.DuckDBPyConnection,
 ) -> None:
-    """The documented empty view is empty because no snapshot rows exist."""
-    raw_rows = _scalar(
-        cid_conn,
+    """The snapshot view keeps every snapshot row, split by storage tier."""
+    view_rows = cid_conn.execute(
         """
-        SELECT count(*)
+        SELECT snapshot_type, count(DISTINCT resource_id), sum(usage_quantity),
+               sum(ebs_snapshot_cost)
+        FROM kpi_ebs_snap
+        GROUP BY 1
+        ORDER BY 1
+        """
+    ).fetchall()
+    raw_rows = cid_conn.execute(
+        """
+        SELECT CASE WHEN line_item_usage_type LIKE '%EBS:SnapshotArchive%'
+                    THEN 'Snapshot_Archive' ELSE 'Snapshot' END,
+               count(DISTINCT line_item_resource_id), sum(line_item_usage_amount),
+               sum(line_item_unblended_cost)
         FROM cur2
         WHERE line_item_usage_type LIKE '%EBS:Snapshot%'
-        """,
-    )
-    view_rows = _scalar(cid_conn, "SELECT count(*) FROM kpi_ebs_snap")
-    assert raw_rows == 0.0 and view_rows == 0.0
+        GROUP BY 1
+        ORDER BY 1
+        """
+    ).fetchall()
+    assert [row[:2] for row in view_rows] == [("Snapshot", 12), ("Snapshot_Archive", 1)]
+    for view_row, raw_row in zip(view_rows, raw_rows, strict=True):
+        assert view_row[:2] == raw_row[:2]
+        _assert_reconciles(f"kpi_ebs_snap {view_row[0]} usage", view_row[2], raw_row[2])
+        _assert_reconciles(f"kpi_ebs_snap {view_row[0]} cost", view_row[3], raw_row[3])
+        assert view_row[3] > 0
 
 
 def test_scad_cca_split_costs_reconcile_with_raw_split_rows(

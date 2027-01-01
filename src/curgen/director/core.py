@@ -62,6 +62,7 @@ from curgen.models import (
     AuroraStorageType,
     DynamoDBResource,
     EBSResource,
+    EBSSnapshotResource,
     EBSState,
     EBSVolumeType,
     EC2Resource,
@@ -247,6 +248,13 @@ class DirectorCoreMixin:
         # (see curgen.s3_storage).
         self._s3_young_data: dict[str, YoungData] = {}
 
+        # EBS snapshots that still exist, by source volume, oldest first; the one-time
+        # charges each snapshot still bills, as (time, retrieval GB, early-delete GB-hours);
+        # and the archived snapshots restored temporarily.
+        self._volume_snapshots: dict[str, list[str]] = {}
+        self._snapshot_charges: dict[str, list[tuple[datetime, float, float]]] = {}
+        self._temporary_restores: dict[str, EBSSnapshotResource] = {}
+
         # Suppress observer notifications during baseline initialization
         self._suppress_notifications: bool = False
 
@@ -405,6 +413,9 @@ class DirectorCoreMixin:
 
     def _grow_s3_data(self, bucket: S3BucketResource, timestamp: datetime) -> None:  # noqa: B027
         """Note data that demand added to a bucket; the S3 mixin overrides this."""
+
+    def _mark_source_volume_deleted(self, volume_id: str) -> None:  # noqa: B027
+        """Record a volume's deletion on its snapshots; the snapshot mixin overrides this."""
 
     def _notify_capacity_changes(  # noqa: B027
         self, changed: Sequence[Resource], trigger: Resource, timestamp: datetime
@@ -869,6 +880,7 @@ from curgen.director.services.commitments import CommitmentDirectorMixin  # noqa
 from curgen.director.services.data_transfer import TrafficDirectorMixin  # noqa: E402
 from curgen.director.services.dynamodb import DynamoDBDirectorMixin  # noqa: E402
 from curgen.director.services.ebs import EBSDirectorMixin  # noqa: E402
+from curgen.director.services.ebs_snapshots import EBSSnapshotDirectorMixin  # noqa: E402
 from curgen.director.services.ec2 import EC2DirectorMixin  # noqa: E402
 from curgen.director.services.ecs import ECSDirectorMixin  # noqa: E402
 from curgen.director.services.eks import EKSDirectorMixin  # noqa: E402
@@ -895,6 +907,7 @@ class FluxDirector(
     ELBDirectorMixin,
     LambdaDirectorMixin,
     EBSDirectorMixin,
+    EBSSnapshotDirectorMixin,
     DynamoDBDirectorMixin,
     EKSDirectorMixin,
     ECSDirectorMixin,
@@ -967,7 +980,9 @@ class FluxDirector(
             return len(self.world.resources)
         return 1
 
-    def _select_for_event(self, event: ScriptedEvent, count: int) -> list[Resource]:
+    def _select_for_event(
+        self, event: ScriptedEvent, count: int, *, min_age_days: int | None = None
+    ) -> list[Resource]:
         """Select a scripted event's targets, recording events that match nothing.
 
         An empty selection makes the event a silent no-op while ground truth may
@@ -977,12 +992,21 @@ class FluxDirector(
         Candidates are narrowed to the action's resource type first (see
         :mod:`curgen.director.targets`), so ``count`` picks among resources the
         action can operate on. A selector that matches only other types is
-        therefore a zero-match event, not a list of refusals.
+        therefore a zero-match event, not a list of refusals. ``min_age_days`` drops
+        younger resources before ``count`` applies, too.
         """
         resource_type = ACTION_TARGET_TYPES[event.action]
-        selected = select_resources(self.world, event.selector, count, resource_type)
+        if min_age_days:
+            matching = select_resources(
+                self.world, event.selector, len(self.world.resources), resource_type
+            )
+            selected = self._filter_by_lifetime(matching, min_age_days * 24)[:count]
+        else:
+            selected = select_resources(self.world, event.selector, count, resource_type)
         for resource in selected:
-            self._resource_origin[resource.id] = event._anomaly_index
+            # Taking a snapshot changes nothing about the volume it selects.
+            if event.action != "create_snapshots":
+                self._resource_origin[resource.id] = event._anomaly_index
         anomaly_stats = self._anomaly_stats_for(event)
         if not selected:
             self.zero_match_events.append(
@@ -1321,6 +1345,39 @@ class FluxDirector(
                         new_throughput=new_throughput,
                     )
                     self._record_refusal(event, resource, applied)
+
+            # EBS snapshot actions
+            elif event.action == "create_snapshots":
+                for resource in self._select_for_event(event, event.count or 1):
+                    snapshot_id = self.create_snapshot(
+                        resource.id,
+                        stored_size_gb=event.stored_size_gb,
+                        changed_percent=event.changed_percent,
+                        full_size_gb=event.full_size_gb,
+                        tags=event.tags or {},
+                    )
+                    self._record_refusal(event, resource, snapshot_id is not None)
+
+            elif event.action == "archive_snapshots":
+                selected = self._select_for_event(
+                    event, event.count or 1, min_age_days=event.min_age_days
+                )
+                for resource in selected:
+                    self._record_refusal(event, resource, self.archive_snapshot(resource.id))
+
+            elif event.action == "restore_snapshots":
+                selected = self._select_for_event(
+                    event, event.count or 1, min_age_days=event.min_age_days
+                )
+                for resource in selected:
+                    applied = self.restore_snapshot(resource.id, restore_days=event.restore_days)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "delete_snapshots":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count, min_age_days=event.min_age_days)
+                for resource in selected:
+                    self._record_refusal(event, resource, self.delete_snapshot(resource.id))
 
             elif event.action == "create_functions":
                 count = event.count or 1
@@ -3064,6 +3121,9 @@ class FluxDirector(
             # Re-price Spot instances for the UTC day before events and the snapshot.
             self._apply_spot_prices(current_time)
 
+            # Drop snapshot charges that billed the hour just ended, for the same reason.
+            self.settle_snapshots(current_time)
+
             # Execute any scripted events for this hour
             self._execute_scripted_events(hour)
 
@@ -3539,6 +3599,28 @@ class FluxDirector(
                 resource.ebs_state = EBSState.AVAILABLE
                 self.world.update_resource_state(resource_id, ResourceState.RUNNING, created_at)
 
+        elif service == "ebs_snapshot":
+            volume = self._baseline_snapshot_source(config.source_volume_name, account.id, region)
+            resource_id = self.create_snapshot(
+                volume.id,
+                stored_size_gb=config.stored_size_gb,
+                changed_percent=config.changed_percent,
+                full_size_gb=config.full_size_gb,
+                tags=tags,
+            )
+            snapshot = self.world.get_resource(resource_id or "")
+            if not isinstance(snapshot, EBSSnapshotResource):
+                raise ValueError(
+                    f"baseline service 'ebs_snapshot': no snapshot of the {volume.size_gb} GB "
+                    "volume can be taken with these sizes. The first snapshot of a volume is "
+                    "full; each later one needs stored_size_gb or changed_percent, and none can "
+                    "store more than the volume holds."
+                )
+            snapshot.created_at = created_at
+            if config.storage_tier == "archive":
+                self.archive_snapshot(snapshot.id)
+                snapshot.archived_at = created_at
+
         elif service == "elb":
             lcu_hours = config.lcu_hours if config.lcu_hours is not None else 0.0
             resource_id = self.create_load_balancer(
@@ -3782,6 +3864,33 @@ class FluxDirector(
                 created_at,
             )
 
+    def _baseline_snapshot_source(
+        self, volume_name: str | None, account_id: str, region: str
+    ) -> EBSResource:
+        """Return the baseline volume the next baseline snapshot is taken of.
+
+        Snapshots spread evenly over the volumes created so far in the same account and
+        region: each goes to the volume with the fewest, the earliest created first.
+
+        Raises:
+            ValueError: If no such volume exists.
+        """
+        volumes = [
+            resource
+            for resource in self.world.resources.values()
+            if isinstance(resource, EBSResource)
+            and (resource.account_id, resource.region) == (account_id, region)
+            and volume_name in (None, resource.tags.get("Name"))
+        ]
+        if not volumes:
+            named = f" named {volume_name!r}" if volume_name else ""
+            raise ValueError(
+                f"baseline service 'ebs_snapshot': account {account_id} has no baseline EBS "
+                f"volume{named} in {region} before this entry. Add the volume above it, or use "
+                "the waste type 'orphaned_snapshots' for a snapshot whose volume is gone."
+            )
+        return min(volumes, key=lambda volume: len(self._volume_snapshots.get(volume.id, ())))
+
     def _create_single_waste_resource(
         self,
         config: WastePattern,
@@ -3830,6 +3939,17 @@ class FluxDirector(
                 # Set final state: unattached volume
                 resource.ebs_state = EBSState.AVAILABLE
                 self.world.update_resource_state(resource_id, ResourceState.RUNNING, created_at)
+
+        elif waste_type == "orphaned_snapshots":
+            resource_id = self.create_orphaned_snapshot(
+                float(config.size_gb if config.size_gb is not None else 500),
+                account.id,
+                region,
+                tags=tags,
+            )
+            resource = self.world.get_resource(resource_id)
+            if resource is not None:
+                resource.created_at = created_at
 
         elif waste_type == "unused_alb":
             resource_id = self.create_load_balancer(

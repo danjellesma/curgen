@@ -518,6 +518,63 @@ refuses to be deleted.
 off. `teaching/vpc_networking.yaml` shows all of this across three accounts. What AWS bills as
 Amazon VPC and CURGen does not model is in [Limitations](limitations.md#cost-model).
 
+### EBS snapshots
+
+A snapshot is its own billed resource. It bills for the data it stores, and stays when its volume is
+deleted. Take one of an existing volume, then archive, restore or delete it:
+
+```yaml
+baseline:
+  resources:
+    - service: ebs
+      size_gb: 500
+      tags: {Name: orders-db}
+    - service: ebs_snapshot         # the volume must be listed above it
+      source_volume_name: orders-db # default: every volume of the account, in turn
+      stored_size_gb: 400           # default: the whole volume
+      age_days: 60
+
+scripted_events:
+  - hour: 24
+    action: create_snapshots
+    selector: "tag:Name=orders-db"  # selects volumes, not snapshots
+    changed_percent: 5              # stores 5% of 500 GB
+
+  - hour: 48
+    action: archive_snapshots
+    selector: "source_volume_name=orders-db"
+    min_age_days: 45                # only snapshots at least this old
+
+  - hour: 72
+    action: restore_snapshots
+    selector: "storage_tier=archive"
+    restore_days: 2                 # omit for a permanent restore
+
+  - hour: 96
+    action: delete_snapshots
+    selector: "source_volume_deleted=true"
+```
+
+**Size.** The first snapshot of a volume is full: it stores the whole volume, or `stored_size_gb` if
+less was written. `changed_percent` is ignored on it, so one repeated event can take the first
+snapshot and every later one. A later snapshot stores only what changed, so it needs
+`changed_percent` or `stored_size_gb`; without either, the event is refused and reported in
+`diagnostics.refused_actions`. `full_size_gb` sets what a full copy holds when that differs from the
+default, which is the previous snapshot's.
+
+**Archive.** The archive tier always stores the full copy. Restoring bills the data once, and a
+temporary restore bills in both tiers until it ends. Deleting or permanently restoring a snapshot
+before its 90 days in the archive are over bills the rest of them at once.
+
+**Choosing snapshots.** Select them by `source_volume_name`, `source_volume_id`, `snapshot_id`,
+`storage_tier`, `source_volume_deleted` or tag. A snapshot has only the tags its own event or entry
+gives it; `source_volume_name` is the volume's `Name` tag when the snapshot was taken. As with
+volumes, `delete_snapshots` with a selector and no `count` deletes every match, and the other
+actions default to one. A volume created in the same hour is not ready to be copied yet.
+
+Rows are in the [Output Format Spec](OUTPUT_FORMAT_SPEC.md#ebs-snapshots), and what is simplified in
+[Limitations](limitations.md#cost-model).
+
 ### Inter-AZ data transfer
 
 Zones only matter for cost once traffic crosses between them. A scenario declares those flows
@@ -684,7 +741,8 @@ tenancy).
 `sagemaker_endpoint` or `sagemaker_notebook`. The other sixteen are rejected with a message
 pointing you at `scripted_events`. Every service is fully usable via scripted events; only the
 baseline path is restricted. `service: capacity_reservation` is accepted too, for EC2
-[capacity reservations](#capacity-reservations). A SageMaker job cannot be a baseline resource: it
+[capacity reservations](#capacity-reservations), and so is `service: ebs_snapshot`, for
+[EBS snapshots](#ebs-snapshots) of volumes listed before it. A SageMaker job cannot be a baseline resource: it
 ends on its own, and one that started before the simulation has no stated time left to run.
 
 ### Three things that will surprise you
@@ -725,10 +783,11 @@ generated names. There are no per-service required fields.
 
 ### Waste
 
-`baseline.waste` adds resources representing common waste patterns. Exactly seven types:
-`stopped_instances`, `unattached_ebs`, `unused_alb`, `idle_rds`, `idle_sagemaker_endpoint`,
-`forgotten_sagemaker_notebook`, `idle_public_ipv4`. The two SageMaker types are in service and bill every hour. (Two
-others were removed because they were accepted here but silently produced nothing.)
+`baseline.waste` adds resources representing common waste patterns. Exactly eight types:
+`stopped_instances`, `unattached_ebs`, `orphaned_snapshots`, `unused_alb`, `idle_rds`,
+`idle_sagemaker_endpoint`, `forgotten_sagemaker_notebook`, `idle_public_ipv4`.
+`orphaned_snapshots` are full [EBS snapshots](#ebs-snapshots) whose source volume no longer exists.
+The two SageMaker types are in service and bill every hour.
 
 Waste is **metadata-free**: there is no `waste.json` and no waste records anywhere. Waste
 resources are indistinguishable from ordinary ones in the output except by their tags and state
@@ -1846,6 +1905,7 @@ not examples.
 | `teaching/simple_lifecycle.yaml` | The simplest possible launch/terminate case |
 | `teaching/ec2_ebs_lifecycle.yaml` | EC2 and EBS together, with mid-life volume resizing |
 | `teaching/aurora_clusters.yaml` | Aurora readers, Serverless v2, and a switch to I/O-Optimized |
+| `teaching/ebs_snapshots.yaml` | Full and incremental EBS snapshots, the archive tier with a temporary restore and an early delete, and a snapshot that outlives its volume |
 | `teaching/full_lifecycle_test.yaml` | Stop → change instance type → start |
 | `teaching/stochastic_ec2.yaml`, `stochastic_simple.yaml` | Seeded churn |
 | `teaching/multi_account_simple.yaml` | Several accounts in one bill |

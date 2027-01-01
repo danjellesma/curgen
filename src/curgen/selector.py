@@ -40,6 +40,12 @@ VALID_SELECTOR_KEYS: frozenset[str] = frozenset(
         # EBS
         "volume_type",
         "ebs_state",
+        # EBS snapshots
+        "snapshot_id",
+        "source_volume_id",
+        "source_volume_name",
+        "source_volume_deleted",
+        "storage_tier",
         # Lambda
         "runtime",
         "memory_mb",

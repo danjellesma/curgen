@@ -35,6 +35,8 @@ from curgen.models import (
     DynamoDBResource,
     DynamoDBTableClass,
     EBSResource,
+    EBSSnapshotResource,
+    EBSSnapshotTier,
     EBSState,
     EC2Resource,
     ECSClusterResource,
@@ -106,6 +108,8 @@ _NON_STRING_FIELDS: dict[str, Any] = {
     "volume_type": "gp3",
     "size_gb": 100,
     "ebs_state": EBSState.AVAILABLE,
+    "stored_size_gb": 100,
+    "full_size_gb": 100,
     "memory_mb": 128,
     "instance_count": 1,
     "duration_hours": 1,
@@ -170,6 +174,11 @@ _case("lb_type", ELBResource, "application", "network")
 _case("scheme", ELBResource, "internal", "internet-facing")
 _case("volume_type", EBSResource, "gp2", "gp3")
 _case("ebs_state", EBSResource, EBSState.IN_USE, EBSState.AVAILABLE)
+_case("snapshot_id", EBSSnapshotResource, "snap-1", "snap-12")
+_case("source_volume_id", EBSSnapshotResource, "vol-1", "vol-12")
+_case("source_volume_name", EBSSnapshotResource, "db", None)
+_case("source_volume_deleted", EBSSnapshotResource, True, False)
+_case("storage_tier", EBSSnapshotResource, *EBSSnapshotTier)
 _case("runtime", LambdaResource, "python3.12", "nodejs20.x")
 _case("memory_mb", LambdaResource, 128, 1280)
 _case("function_name", LambdaResource, "resize", "resize-large")

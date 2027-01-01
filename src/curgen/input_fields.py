@@ -66,6 +66,12 @@ ACTION_FIELDS: dict[str, frozenset[str]] = {
     "modify_volumes": frozenset(
         ["count", "iops", "new_size_gb", "selector", "size_gb", "throughput"]
     ),
+    "create_snapshots": frozenset(
+        ["changed_percent", "count", "full_size_gb", "selector", "stored_size_gb", "tags"]
+    ),
+    "archive_snapshots": frozenset(["count", "min_age_days", "selector"]),
+    "restore_snapshots": frozenset(["count", "min_age_days", "restore_days", "selector"]),
+    "delete_snapshots": frozenset(["count", "min_age_days", "selector"]),
     "create_functions": frozenset(
         [
             "avg_duration_ms",
@@ -565,6 +571,15 @@ BASELINE_SERVICE_FIELDS: dict[str, frozenset[str]] = {
         ["instance_count", "instance_type", "operating_system", "tenancy"]
     ),
     "ebs": frozenset(["iops", "size_gb", "throughput", "volume_type"]),
+    "ebs_snapshot": frozenset(
+        [
+            "changed_percent",
+            "full_size_gb",
+            "source_volume_name",
+            "storage_tier",
+            "stored_size_gb",
+        ]
+    ),
     "elb": frozenset(["lb_type", "lcu_hours", "scheme"]),
     "lambda": frozenset(
         [
@@ -621,6 +636,7 @@ BASELINE_SERVICE_FIELDS: dict[str, frozenset[str]] = {
 WASTE_TYPE_FIELDS: dict[str, frozenset[str]] = {
     "stopped_instances": frozenset(["instance_type"]),
     "unattached_ebs": frozenset(["size_gb", "volume_type"]),
+    "orphaned_snapshots": frozenset(["size_gb"]),
     "unused_alb": frozenset(["lb_type"]),
     "idle_rds": frozenset(["db_instance_class", "engine"]),
     "idle_sagemaker_endpoint": frozenset(["instance_type"]),

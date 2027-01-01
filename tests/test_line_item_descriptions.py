@@ -158,7 +158,26 @@ _CASES: list[tuple[dict[str, Any], str]] = [
         "AmazonEC2",
         "EBS:SnapshotUsage",
         0.05,
-        "$0.05 per GB-month of snapshot data stored - US East (N. Virginia)",
+        "$0.05 per GB-Month of snapshot data stored",
+    ),
+    _case(
+        "AmazonEC2",
+        "USW2-EBS:SnapshotArchiveStorage",
+        0.0125,
+        "$0.0125 per GB-Month of snapshot archive data stored",
+        region="us-west-2",
+    ),
+    _case(
+        "AmazonEC2",
+        "EBS:SnapshotArchiveRetrieval",
+        0.03,
+        "$0.03 per GB of snapshot archive data retrieved",
+    ),
+    _case(
+        "AmazonEC2",
+        "EBS:SnapshotArchiveEarlyDelete",
+        0.0125,
+        "$0.0125 per GB-Month of snapshot archive data deleted earlier than 90 days",
     ),
     # AmazonEC2 - NAT Gateway.
     _case(

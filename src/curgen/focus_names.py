@@ -81,6 +81,7 @@ _NAME_TAG_TYPES: frozenset[str] = frozenset(
         "ec2",
         "capacity_reservation",
         "ebs",
+        "ebs_snapshot",
         "public_ipv4",
         "vpc_endpoint",
         "transit_gateway_attachment",

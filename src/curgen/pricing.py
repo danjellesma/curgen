@@ -616,6 +616,9 @@ class PricingLoader:
             self._price_dynamodb_uncached
         )
         self._price_ebs_cache = functools.lru_cache(maxsize=None)(self._price_ebs_uncached)
+        self._price_ebs_snapshot_cache = functools.lru_cache(maxsize=None)(
+            self._price_ebs_snapshot_uncached
+        )
         self._price_elb_cache = functools.lru_cache(maxsize=None)(self._price_elb_uncached)
         self._price_eks_cluster_cache = functools.lru_cache(maxsize=None)(
             self._price_eks_cluster_uncached
@@ -1732,6 +1735,90 @@ class PricingLoader:
                 table_class=table_class,
             )
         )
+
+    def price_ebs_snapshot(
+        self,
+        standard_gb: float,
+        archive_gb: float = 0.0,
+        retrieval_gb: float = 0.0,
+        early_delete_gb_hours: float = 0.0,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for one hour of an EBS snapshot.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+
+        Args:
+            standard_gb: GB stored in the standard tier.
+            archive_gb: GB stored in the archive tier.
+            retrieval_gb: GB restored from the archive tier in this hour.
+            early_delete_gb_hours: GB-hours of the archive tier's minimum storage period
+                left when the snapshot left the tier in this hour.
+            region: AWS region of the snapshot.
+
+        Returns:
+            One line item for each charge that applies. A rate missing from the pricing
+            data is zero and recorded as a pricing fallback.
+        """
+        return list(
+            self._price_ebs_snapshot_cache(
+                standard_gb, archive_gb, retrieval_gb, early_delete_gb_hours, region
+            )
+        )
+
+    def _price_ebs_snapshot_uncached(
+        self,
+        standard_gb: float,
+        archive_gb: float,
+        retrieval_gb: float,
+        early_delete_gb_hours: float,
+        region: str,
+    ) -> list[LineItem]:
+        """Price the charges :meth:`price_ebs_snapshot` describes."""
+        items: list[LineItem] = []
+
+        def bill(component: str, meter: str, quantity: Decimal, rate: float) -> None:
+            usage_type, operation, unit = usage_types.EBS_SNAPSHOT_CHARGES[component]
+            items.append(
+                LineItem(
+                    usage_type=usage_types.regional(usage_type, region),
+                    operation=operation,
+                    unit=unit,
+                    quantity=quantity,
+                    rate=Decimal(str(rate)),
+                    product_attributes={"region": region, "service": "ebs"},
+                    meter=meter,
+                )
+            )
+
+        hours_per_month = Decimal("730")
+        if standard_gb > 0:
+            rate = self._lookup(
+                "ebs", region, "snapshot", "standard", "gb_month_price", default=0.0
+            )
+            quantity = Decimal(str(standard_gb)) / hours_per_month
+            bill("standard", "EBS Snapshot Storage", quantity, rate)
+        if archive_gb > 0:
+            rate = self._lookup("ebs", region, "snapshot", "archive", "gb_month_price", default=0.0)
+            quantity = Decimal(str(archive_gb)) / hours_per_month
+            bill("archive", "EBS Snapshot Archive Storage", quantity, rate)
+        if retrieval_gb > 0:
+            rate = self._lookup(
+                "ebs", region, "snapshot", "archive", "retrieval_price_per_gb", default=0.0
+            )
+            quantity = Decimal(str(retrieval_gb))
+            bill("retrieval", "EBS Snapshot Archive Retrieval", quantity, rate)
+        if early_delete_gb_hours > 0:
+            rate = self._lookup(
+                "ebs", region, "snapshot", "archive", "early_delete_gb_month_price", default=0.0
+            )
+            quantity = (
+                Decimal(str(early_delete_gb_hours))
+                / usage_types.EBS_SNAPSHOT_EARLY_DELETE_MONTH_HOURS
+            )
+            bill("early_delete", "EBS Snapshot Archive Early Delete", quantity, rate)
+        return items
 
     def price_ebs(
         self,

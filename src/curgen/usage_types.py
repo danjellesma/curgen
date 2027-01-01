@@ -27,6 +27,7 @@ Local Zones, Wavelength Zones and Outposts are not modeled.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Final
 
 #: Short region code used as the usage-type prefix, for the 36 standard regions.
 #: us-east-1 is empty (AWS usually emits no prefix there).
@@ -509,6 +510,23 @@ def ebs_iops(volume_type: str, region: str) -> str:
 def ebs_throughput(volume_type: str, region: str) -> str:
     """Return the EBS provisioned-throughput usage type, e.g. ``EBS:VolumeP-Throughput.gp3``."""
     return regional(f"EBS:VolumeP-Throughput.{_EBS_SUFFIX.get(volume_type, volume_type)}", region)
+
+
+#: Usage type, CUR operation and unit of each EBS snapshot charge, by pricing component.
+#:
+#: The usage types and units are AWS's price list's. It leaves the operation blank on all
+#: four, so the archive charges do too, and ``CreateSnapshot`` is an assumption.
+EBS_SNAPSHOT_CHARGES: Final[dict[str, tuple[str, str, str]]] = {
+    "standard": ("EBS:SnapshotUsage", "CreateSnapshot", "GB-Mo"),
+    "archive": ("EBS:SnapshotArchiveStorage", "", "GB-Mo"),
+    "retrieval": ("EBS:SnapshotArchiveRetrieval", "", "GB"),
+    "early_delete": ("EBS:SnapshotArchiveEarlyDelete", "", "GB-Mo"),
+}
+
+#: Hours in the month that turns an early delete's unserved hours into GB-months. The
+#: price list does not say, so this is an assumption: AWS's worked example uses 30 days
+#: (https://docs.aws.amazon.com/ebs/latest/userguide/snapshot-archive-pricing.html).
+EBS_SNAPSHOT_EARLY_DELETE_MONTH_HOURS: Final = 720
 
 
 def rds_instance(db_instance_class: str, *, multi_az: bool = False) -> str:

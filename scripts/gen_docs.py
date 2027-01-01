@@ -238,6 +238,7 @@ def gen_cli() -> Path:
 SERVICE_LABELS = {
     "ec2": "EC2",
     "ebs": "EBS",
+    "ebs_snapshots": "EBS Snapshots",
     "elb": "ELB",
     "lambda_function": "Lambda",
     "dynamodb": "DynamoDB",

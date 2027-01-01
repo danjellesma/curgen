@@ -109,6 +109,7 @@ from curgen.models import (
     DataTransferResource,
     DynamoDBResource,
     EBSResource,
+    EBSSnapshotResource,
     EC2Resource,
     ECSServiceResource,
     ECSTaskResource,
@@ -725,6 +726,16 @@ class GroundTruthObserver(Observer):
                     size_gb=resource.size_gb,
                     iops=resource.iops,
                     throughput=resource.throughput,
+                    region=resource.region,
+                )
+            )
+        if isinstance(resource, EBSSnapshotResource):
+            return sum_line_items(
+                self.pricing_loader.price_ebs_snapshot(
+                    standard_gb=resource.standard_tier_gb,
+                    archive_gb=resource.archive_tier_gb,
+                    retrieval_gb=resource.pending_retrieval_gb,
+                    early_delete_gb_hours=resource.pending_early_delete_gb_hours,
                     region=resource.region,
                 )
             )
@@ -2133,6 +2144,18 @@ class GroundTruthObserver(Observer):
         if isinstance(resource, EBSResource):
             record["volume_type"] = resource.volume_type
             record["size_gb"] = resource.size_gb
+
+        if isinstance(resource, EBSSnapshotResource):
+            record["source_volume_id"] = resource.source_volume_id
+            record["source_volume_deleted"] = resource.source_volume_deleted
+            record["storage_tier"] = resource.storage_tier.value
+            record["standard_tier_gb"] = resource.standard_tier_gb
+            record["archive_tier_gb"] = resource.archive_tier_gb
+            # Billed once, in the hour that starts at or after this record.
+            if resource.pending_retrieval_gb:
+                record["retrieved_gb"] = resource.pending_retrieval_gb
+            if resource.pending_early_delete_gb_hours:
+                record["early_delete_gb_hours"] = resource.pending_early_delete_gb_hours
 
         # Add Lambda-specific fields
         if isinstance(resource, LambdaResource):

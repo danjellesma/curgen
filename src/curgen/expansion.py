@@ -27,6 +27,7 @@ from curgen.models import AURORA_IO_OPTIMIZED, AuroraClusterState, RDSState
 from curgen.pricing import LineItem, PricingLoader, sum_line_items
 from curgen.usage_tiers import apply_tier_mixes
 from curgen.usage_types import (
+    EBS_SNAPSHOT_CHARGES,
     RDS_INSTANCE_USAGE_PREFIXES,
     UNUSED_RESERVATION_USAGE,
     always_short,
@@ -420,6 +421,22 @@ def get_interval_cur_metadata(
             instance_type="",
             region=interval.region,
             lb_type=lb_type,
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
+    if svc == "ebs_snapshot":
+        items = _priced_interval_line_items(interval, pricing_loader)
+        cost = float(sum(item.quantity * item.rate for item in items))
+        return _IntervalCURMetadata(
+            product_code="AmazonEC2",
+            usage_type=EBS_SNAPSHOT_CHARGES[str(key[1].value)][0],
+            base_rate=cost,
+            base_cost=cost,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
             volume_type="",
             memory_size="",
             billing_mode="",
@@ -1261,6 +1278,15 @@ def _priced_interval_line_items(
         lcu_hours = float(key[4]) if len(key) > 4 else 0.0
         return pricing_loader.price_elb(
             lb_type=lb_type, lcu_hours=lcu_hours, region=interval.region
+        )
+
+    if svc == "ebs_snapshot":
+        return pricing_loader.price_ebs_snapshot(
+            standard_gb=key[4],
+            archive_gb=key[5],
+            retrieval_gb=key[6],
+            early_delete_gb_hours=key[7],
+            region=interval.region,
         )
 
     if svc == "ebs":

@@ -26,6 +26,7 @@ from curgen.models import (
     CloudWatchLogsResource,
     DynamoDBResource,
     EBSResource,
+    EBSSnapshotResource,
     EC2Resource,
     ECSClusterResource,
     ECSServiceResource,
@@ -77,6 +78,10 @@ ACTION_TARGET_TYPES: dict[str, type[Resource] | None] = {
     "attach_volumes": EBSResource,
     "detach_volumes": EBSResource,
     "modify_volumes": EBSResource,
+    "create_snapshots": EBSResource,
+    "archive_snapshots": EBSSnapshotResource,
+    "restore_snapshots": EBSSnapshotResource,
+    "delete_snapshots": EBSSnapshotResource,
     # Lambda
     "delete_functions": LambdaResource,
     "invoke_functions": LambdaResource,

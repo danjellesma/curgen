@@ -2,7 +2,7 @@
 
 # Scripted Event Actions
 
-Every action a `scripted_events` entry may use — **132 in total** across 25 services.
+Every action a `scripted_events` entry may use — **136 in total** across 26 services.
 
 Generated from `curgen.scenario.VALID_ACTIONS`, the same vocabulary the scenario loader validates against, so an action listed here cannot be rejected as invalid. Descriptions come from the docstring of the director method that implements the action. Every action here is asserted to have a dispatch branch in `FluxDirector._execute_scripted_event` by `tests/test_scenario_action_coverage.py`.
 
@@ -95,6 +95,15 @@ Which resources an action applies to is chosen by its `selector`; see [selectors
 | `delete_volumes` | EBS | Delete an EBS volume. |
 | `detach_volumes` | EBS | Detach an EBS volume from an EC2 instance. |
 | `modify_volumes` | EBS | Modify an EBS volume's size, IOPS, or throughput. |
+
+## EBS Snapshots
+
+| Action | Targets | Description |
+|---|---|---|
+| `archive_snapshots` | EBS Snapshot | Move a standard-tier snapshot to the archive tier, which stores a full copy. |
+| `create_snapshots` | EBS | Take a snapshot of a volume, complete and billed at once. |
+| `delete_snapshots` | EBS Snapshot | Delete a snapshot, billing the rest of an archived one's minimum period once. |
+| `restore_snapshots` | EBS Snapshot | Restore an archived snapshot to the standard tier, billing its retrieval once. |
 
 ## EC2
 

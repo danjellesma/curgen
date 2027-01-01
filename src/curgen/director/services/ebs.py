@@ -192,6 +192,7 @@ class EBSDirectorMixin(DirectorCoreMixin):
 
         current_time = self._get_simulation_time()
         old_state = resource.state
+        self._mark_source_volume_deleted(volume_id)
 
         # Transition to DELETING
         resource.ebs_state = EBSState.DELETING
