@@ -29,9 +29,14 @@ from curgen.focus_names import (
 )
 from curgen.models import (
     APIGatewayResource,
+    AthenaCapacityReservationResource,
+    AthenaWorkgroupResource,
     BedrockResource,
     CloudFrontDistributionResource,
+    CloudWatchAlarmResource,
+    CloudWatchDashboardResource,
     CloudWatchLogsResource,
+    CloudWatchMetricGroupResource,
     DynamoDBResource,
     EBSResource,
     EC2Resource,
@@ -42,18 +47,26 @@ from curgen.models import (
     EKSNodeGroupResource,
     ElastiCacheResource,
     ELBResource,
+    GlueCatalogResource,
+    GlueCrawlerResource,
+    GlueJobResource,
     KMSKeyResource,
     LambdaResource,
     NATGatewayResource,
     OpenSearchResource,
+    PublicIPv4AddressResource,
     RDSResource,
     RedshiftResource,
     Resource,
     ResourceState,
     S3BucketResource,
+    SageMakerEndpointResource,
+    SageMakerJobResource,
+    SageMakerNotebookResource,
     SecretsManagerResource,
     SNSTopicResource,
     SQSQueueResource,
+    TransitGatewayResource,
 )
 from curgen.scenario import load_scenario
 
@@ -64,7 +77,7 @@ ACCOUNT_ID = "123456789012"
 REGION = "us-east-1"
 
 #: Resource types that genuinely have no display name in the data model.
-_NO_NAME_TYPES = frozenset({"data_transfer", "ecs_task", "kms", "natgateway"})
+_NO_NAME_TYPES = frozenset({"data_transfer", "ecs_task", "glue_catalog", "kms", "natgateway"})
 
 
 def _mk(cls: type[Resource], resource_id: str, **extra: object) -> Resource:
@@ -275,12 +288,52 @@ RESOURCE_CASES: list[tuple[Resource, str | None]] = [
     ),
     (
         _mk(
+            PublicIPv4AddressResource,
+            _arn("ec2", "elastic-ip/eipalloc-0a1b2c3d4e5f"),
+            allocation_id="eipalloc-0a1b2c3d4e5f",
+            public_ipv4_arn=_arn("ec2", "elastic-ip/eipalloc-0a1b2c3d4e5f"),
+            tags={"Name": "ingress-1"},
+        ),
+        "ingress-1",
+    ),
+    (
+        _mk(
+            TransitGatewayResource,
+            _arn("ec2", "transit-gateway/tgw-0a1b2c3d4e5f"),
+            transit_gateway_id="tgw-0a1b2c3d4e5f",
+            transit_gateway_arn=_arn("ec2", "transit-gateway/tgw-0a1b2c3d4e5f"),
+            transit_gateway_name="core",
+        ),
+        "core",
+    ),
+    (
+        _mk(
             CloudWatchLogsResource,
             _arn("logs", "log-group:/aws/lambda/app"),
             log_group_name="/aws/lambda/app",
             log_group_arn=_arn("logs", "log-group:/aws/lambda/app"),
         ),
         "/aws/lambda/app",
+    ),
+    (
+        _mk(
+            CloudWatchMetricGroupResource,
+            f"cloudwatch-metrics:{REGION}:{ACCOUNT_ID}:Shop/Api",
+            metric_namespace="Shop/Api",
+        ),
+        "Shop/Api",
+    ),
+    (
+        _mk(CloudWatchAlarmResource, _arn("cloudwatch", "alarm:errors"), alarm_name="errors"),
+        "errors",
+    ),
+    (
+        _mk(
+            CloudWatchDashboardResource,
+            f"arn:aws:cloudwatch::{ACCOUNT_ID}:dashboard/ops",
+            dashboard_name="ops",
+        ),
+        "ops",
     ),
     # KMS key IDs are system-generated; an alias is not treated as a name.
     (
@@ -333,6 +386,65 @@ RESOURCE_CASES: list[tuple[Resource, str | None]] = [
         ),
         "chat-app",
     ),
+    (
+        _mk(SageMakerEndpointResource, _arn("sagemaker", "endpoint/rank"), endpoint_name="rank"),
+        "rank",
+    ),
+    (
+        _mk(
+            SageMakerNotebookResource,
+            _arn("sagemaker", "notebook-instance/lab"),
+            notebook_name="lab",
+        ),
+        "lab",
+    ),
+    (
+        _mk(
+            SageMakerJobResource,
+            _arn("sagemaker", "training-job/fit-1"),
+            job_name="fit-1",
+            duration_hours=2,
+        ),
+        "fit-1",
+    ),
+    (
+        _mk(
+            AthenaWorkgroupResource,
+            _arn("athena", "workgroup/ad-hoc"),
+            workgroup_name="ad-hoc",
+            workgroup_arn=_arn("athena", "workgroup/ad-hoc"),
+        ),
+        "ad-hoc",
+    ),
+    (
+        _mk(
+            AthenaCapacityReservationResource,
+            _arn("athena", "capacity-reservation/dashboards"),
+            reservation_name="dashboards",
+            reservation_arn=_arn("athena", "capacity-reservation/dashboards"),
+        ),
+        "dashboards",
+    ),
+    (
+        _mk(
+            GlueJobResource,
+            _arn("glue", "job/nightly"),
+            job_name="nightly",
+            job_arn=_arn("glue", "job/nightly"),
+        ),
+        "nightly",
+    ),
+    (
+        _mk(
+            GlueCrawlerResource,
+            _arn("glue", "crawler/lake"),
+            crawler_name="lake",
+            crawler_arn=_arn("glue", "crawler/lake"),
+        ),
+        "lake",
+    ),
+    # A Data Catalog has no name of its own.
+    (_mk(GlueCatalogResource, _arn("glue", "catalog"), catalog_arn=_arn("glue", "catalog")), None),
 ]
 
 

@@ -16,12 +16,20 @@ from __future__ import annotations
 
 from curgen.models import (
     APIGatewayResource,
+    AthenaCapacityReservationResource,
+    AthenaWorkgroupResource,
+    AuroraClusterResource,
+    AuroraInstanceResource,
     BedrockResource,
     CapacityReservationResource,
     CloudFrontDistributionResource,
+    CloudWatchAlarmResource,
+    CloudWatchDashboardResource,
     CloudWatchLogsResource,
+    CloudWatchMetricGroupResource,
     DynamoDBResource,
     EBSResource,
+    EBSSnapshotResource,
     EC2Resource,
     ECSClusterResource,
     ECSServiceResource,
@@ -30,17 +38,27 @@ from curgen.models import (
     EKSNodeGroupResource,
     ElastiCacheResource,
     ELBResource,
+    GlueCatalogResource,
+    GlueCrawlerResource,
+    GlueJobResource,
     KMSKeyResource,
     LambdaResource,
     NATGatewayResource,
     OpenSearchResource,
+    PublicIPv4AddressResource,
     RDSResource,
     RedshiftResource,
     Resource,
     S3BucketResource,
+    SageMakerEndpointResource,
+    SageMakerJobResource,
+    SageMakerNotebookResource,
     SecretsManagerResource,
     SNSTopicResource,
     SQSQueueResource,
+    TransitGatewayAttachmentResource,
+    TransitGatewayResource,
+    VPCEndpointResource,
 )
 
 ACTION_TARGET_TYPES: dict[str, type[Resource] | None] = {
@@ -63,6 +81,10 @@ ACTION_TARGET_TYPES: dict[str, type[Resource] | None] = {
     "attach_volumes": EBSResource,
     "detach_volumes": EBSResource,
     "modify_volumes": EBSResource,
+    "create_snapshots": EBSResource,
+    "archive_snapshots": EBSSnapshotResource,
+    "restore_snapshots": EBSSnapshotResource,
+    "delete_snapshots": EBSSnapshotResource,
     # Lambda
     "delete_functions": LambdaResource,
     "invoke_functions": LambdaResource,
@@ -74,6 +96,14 @@ ACTION_TARGET_TYPES: dict[str, type[Resource] | None] = {
     "stop_rds_instances": RDSResource,
     "start_rds_instances": RDSResource,
     "update_rds_extended_support": RDSResource,
+    # Aurora
+    "delete_aurora_clusters": AuroraClusterResource,
+    "stop_aurora_clusters": AuroraClusterResource,
+    "start_aurora_clusters": AuroraClusterResource,
+    "update_aurora_clusters": AuroraClusterResource,
+    "add_aurora_readers": AuroraClusterResource,
+    "remove_aurora_readers": AuroraClusterResource,
+    "update_aurora_instances": AuroraInstanceResource,
     # EKS
     "delete_eks_clusters": EKSClusterResource,
     "update_eks_cluster_extended_support": EKSClusterResource,
@@ -93,6 +123,8 @@ ACTION_TARGET_TYPES: dict[str, type[Resource] | None] = {
     # S3
     "delete_s3_buckets": S3BucketResource,
     "update_s3_bucket_storage": S3BucketResource,
+    "update_s3_bucket_access": S3BucketResource,
+    "transition_s3_buckets": S3BucketResource,
     # SQS
     "delete_sqs_queues": SQSQueueResource,
     "update_sqs_queues": SQSQueueResource,
@@ -102,9 +134,24 @@ ACTION_TARGET_TYPES: dict[str, type[Resource] | None] = {
     # NAT Gateway
     "delete_nat_gateways": NATGatewayResource,
     "update_nat_gateways": NATGatewayResource,
+    # Amazon VPC
+    "delete_public_ipv4_addresses": PublicIPv4AddressResource,
+    "update_public_ipv4_addresses": PublicIPv4AddressResource,
+    "delete_vpc_endpoints": VPCEndpointResource,
+    "update_vpc_endpoints": VPCEndpointResource,
+    "delete_transit_gateways": TransitGatewayResource,
+    "delete_transit_gateway_attachments": TransitGatewayAttachmentResource,
+    "update_transit_gateway_attachments": TransitGatewayAttachmentResource,
     # CloudWatch Logs
     "delete_log_groups": CloudWatchLogsResource,
     "update_log_group_retention": CloudWatchLogsResource,
+    # CloudWatch metrics, alarms and dashboards
+    "update_cloudwatch_metrics": CloudWatchMetricGroupResource,
+    "delete_cloudwatch_metrics": CloudWatchMetricGroupResource,
+    "update_cloudwatch_alarms": CloudWatchAlarmResource,
+    "delete_cloudwatch_alarms": CloudWatchAlarmResource,
+    "update_cloudwatch_dashboards": CloudWatchDashboardResource,
+    "delete_cloudwatch_dashboards": CloudWatchDashboardResource,
     # API Gateway
     "delete_api_gateways": APIGatewayResource,
     "update_api_gateways": APIGatewayResource,
@@ -124,4 +171,24 @@ ACTION_TARGET_TYPES: dict[str, type[Resource] | None] = {
     # Amazon Bedrock
     "delete_bedrock_endpoints": BedrockResource,
     "update_bedrock_endpoints": BedrockResource,
+    # Amazon SageMaker
+    "delete_sagemaker_endpoints": SageMakerEndpointResource,
+    "update_sagemaker_endpoints": SageMakerEndpointResource,
+    "delete_sagemaker_notebooks": SageMakerNotebookResource,
+    "stop_sagemaker_notebooks": SageMakerNotebookResource,
+    "start_sagemaker_notebooks": SageMakerNotebookResource,
+    "update_sagemaker_notebooks": SageMakerNotebookResource,
+    "stop_sagemaker_jobs": SageMakerJobResource,
+    # Amazon Athena
+    "delete_athena_workgroups": AthenaWorkgroupResource,
+    "update_athena_workgroups": AthenaWorkgroupResource,
+    "delete_athena_capacity_reservations": AthenaCapacityReservationResource,
+    "update_athena_capacity_reservations": AthenaCapacityReservationResource,
+    # AWS Glue
+    "delete_glue_jobs": GlueJobResource,
+    "update_glue_jobs": GlueJobResource,
+    "delete_glue_crawlers": GlueCrawlerResource,
+    "update_glue_crawlers": GlueCrawlerResource,
+    "delete_glue_catalogs": GlueCatalogResource,
+    "update_glue_catalogs": GlueCatalogResource,
 }

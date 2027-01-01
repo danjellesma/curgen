@@ -52,6 +52,7 @@ from curgen.director.demand import DEMAND_ATTRIBUTES
 from curgen.focus_files import read_focus_table
 from curgen.models import (
     APIGatewayResource,
+    AthenaWorkgroupResource,
     BedrockResource,
     CloudFrontDistributionResource,
     CloudWatchLogsResource,
@@ -59,6 +60,7 @@ from curgen.models import (
     ECSServiceResource,
     EKSNodeGroupResource,
     ELBResource,
+    GlueCatalogResource,
     KMSKeyResource,
     LambdaResource,
     NATGatewayResource,
@@ -67,6 +69,8 @@ from curgen.models import (
     SecretsManagerResource,
     SNSTopicResource,
     SQSQueueResource,
+    TransitGatewayAttachmentResource,
+    VPCEndpointResource,
 )
 from curgen.observers.base import Observer
 from curgen.observers.cur2 import CUR2Observer
@@ -1023,10 +1027,21 @@ def _create_rebase_resource(director: FluxDirector, kind: str) -> str:
         )
     elif kind == "natgateway":
         resource_id = director.create_nat_gateway(account_id=_ACCOUNT, region=_REGION)
+    elif kind == "vpc_endpoint":
+        resource_id = director.create_vpc_endpoint(account_id=_ACCOUNT, region=_REGION)
+    elif kind == "transit_gateway_attachment":
+        director.create_transit_gateway(_ACCOUNT, _REGION, "core")
+        gateway = director.find_transit_gateway(_REGION, "core")
+        assert gateway is not None
+        resource_id = director.create_transit_gateway_attachment(_ACCOUNT, gateway)
     elif kind == "secretsmanager":
         resource_id = director.create_secret(
             secret_name="secret", account_id=_ACCOUNT, region=_REGION
         )
+    elif kind == "athena_workgroup":
+        resource_id = director.create_athena_workgroup("ad-hoc", _ACCOUNT, _REGION)
+    elif kind == "glue_catalog":
+        resource_id = director.create_glue_catalog(_ACCOUNT, _REGION)
     else:  # pragma: no cover - guarded by the parametrised table below
         raise AssertionError(f"unknown resource kind {kind!r}")
     director.env.run(until=director.env.now + 1000)
@@ -1198,6 +1213,24 @@ def _create_rebase_resource(director: FluxDirector, kind: str) -> str:
             id="nat-gateway-no-data",
         ),
         pytest.param(
+            "vpc_endpoint",
+            lambda d, rid: d.update_vpc_endpoint(rid, gb_per_hour=50.5),
+            ("gb_per_hour",),
+            id="vpc-endpoint",
+        ),
+        pytest.param(
+            "vpc_endpoint",
+            lambda d, rid: d.update_vpc_endpoint(rid, availability_zone_count=2),
+            None,
+            id="vpc-endpoint-only-zones",
+        ),
+        pytest.param(
+            "transit_gateway_attachment",
+            lambda d, rid: d.update_transit_gateway_attachment(rid, gb_per_hour=50.5),
+            ("gb_per_hour",),
+            id="transit-gateway-attachment",
+        ),
+        pytest.param(
             "secretsmanager",
             lambda d, rid: d.update_secret(rid, monthly_api_calls=900),
             ("monthly_api_calls",),
@@ -1208,6 +1241,18 @@ def _create_rebase_resource(director: FluxDirector, kind: str) -> str:
             lambda d, rid: d.update_secret(rid),
             None,
             id="secrets-manager-no-calls",
+        ),
+        pytest.param(
+            "athena_workgroup",
+            lambda d, rid: d.update_athena_workgroup(rid, monthly_tb_scanned=9),
+            ("monthly_tb_scanned",),
+            id="athena-workgroup",
+        ),
+        pytest.param(
+            "glue_catalog",
+            lambda d, rid: d.update_glue_catalog(rid, stored_objects=9, monthly_requests=9),
+            ("stored_objects", "monthly_requests"),
+            id="glue-catalog",
         ),
     ],
 )
@@ -1253,6 +1298,8 @@ def test_service_lifecycle_writes_do_not_rebase_demand(tmp_path: Path) -> None:
 #: The model each ``Resource.resource_type`` the demand process varies is stored in.
 _MODELS: dict[str, type[Resource]] = {
     "apigateway": APIGatewayResource,
+    "athena_workgroup": AthenaWorkgroupResource,
+    "glue_catalog": GlueCatalogResource,
     "bedrock": BedrockResource,
     "cloudfront": CloudFrontDistributionResource,
     "cloudwatchlogs": CloudWatchLogsResource,
@@ -1267,6 +1314,8 @@ _MODELS: dict[str, type[Resource]] = {
     "secretsmanager": SecretsManagerResource,
     "sns": SNSTopicResource,
     "sqs": SQSQueueResource,
+    "transit_gateway_attachment": TransitGatewayAttachmentResource,
+    "vpc_endpoint": VPCEndpointResource,
 }
 
 

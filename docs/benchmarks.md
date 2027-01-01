@@ -19,7 +19,7 @@ re-run for this page, and your hardware will differ. All are CUR only (`--no-gro
 |---|---|---|---|---|---|
 | `scale/1k_resources` | 1K | 1 week | 157,700 → 67,900 | 0.7 → 0.4 MB | 460 MB |
 | `scale/10k_resources` | 10K | 1 week | 1,577,000 → 679,000 | 10.1 → 4.4 MB | ~1.0 GB |
-| `scale/large_multi_service` | 20 services (all but Bedrock) | 2 weeks | 1,320,219 → 481,369 | 6.1 → 2.2 MB | ~1.0 GB |
+| `scale/large_multi_service` | 20 services (all but Bedrock, Athena and Glue) | 2 weeks | 1,320,219 → 481,369 | 6.1 → 2.2 MB | ~1.0 GB |
 
 `50k_resources` and `100k_resources` have not been re-measured since the monthly-partition and aggregation changes, so
 there are no current figures for them.
@@ -121,11 +121,11 @@ runtime.
 
 ## FOCUS cost
 
-FOCUS is now streamed and partitioned by calendar month like CUR 2.0, so it no longer raises peak
-memory. On `scale/10k_resources --fidelity full --no-ground-truth`, CUR-only took 25.2 s and
-peaked at 1.37 GB (13.8 MB, 1,577,000 rows); CUR + FOCUS took 57.0 s and also peaked at 1.37 GB
-(13.8 MB CUR + 10.4 MB FOCUS, 1,577,000 rows each). Rendering FOCUS adds CPU and output size, not
-memory; the old 4.55 GB figure described the pre-streaming renderer.
+FOCUS is streamed and partitioned by calendar month like CUR 2.0, so it does not raise peak memory.
+On `scale/10k_resources --fidelity full --no-ground-truth`, measured 2026-12-30 on a 10-core Linux
+machine, CUR only took 16.1 s and CUR + FOCUS took 21.7 s. Both peaked near 2.15 GiB and wrote
+1,577,000 rows per format. FOCUS values are computed once per billed line item rather than once per
+hour, so FOCUS costs most when prices or usage change often.
 `tests/test_focus_scale.py` re-runs this scenario and asserts the partition layout and CUR/FOCUS
 reconciliation, not RSS.
 

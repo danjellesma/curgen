@@ -5,9 +5,11 @@ real CUR.
 
 ## What is simulated
 
-CURGen simulates 21 AWS services: EC2, EBS, ELB, Lambda, DynamoDB, EKS, ECS, ElastiCache, Redshift,
-OpenSearch, RDS, S3, SNS, SQS, NAT Gateway, CloudFront, CloudWatch Logs, KMS, API Gateway,
-Secrets Manager, and Amazon Bedrock.
+CURGen simulates 25 AWS services: EC2, EBS, ELB, Lambda, DynamoDB, EKS, ECS, ElastiCache, Redshift,
+OpenSearch, RDS (including Aurora), S3, SNS, SQS, NAT Gateway, CloudFront, CloudWatch (custom metrics,
+alarms, dashboards, API requests and Logs), KMS,
+API Gateway, Secrets Manager, Amazon Bedrock, Amazon SageMaker, Amazon Athena, AWS Glue, and Amazon VPC
+(public IPv4 addresses, interface endpoints and Transit Gateway).
 
 Lifecycle depth varies by service. [Actions](reference/actions.md) lists what each one supports.
 
@@ -36,6 +38,44 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   modelled:** targeted reservations, reservations shared between accounts, future-dated
   reservations and their minimum commitment, end dates, Capacity Blocks, Dedicated tenancy, and
   the capacity EKS node groups and ECS hosts would use.
+- **Amazon VPC charges exist only when a scenario asks for them.** AWS bills the public IPv4
+  address of an EC2 instance, an internet-facing load balancer or a public NAT gateway. CURGen does
+  not add one to those resources: declare each address with
+  [`create_public_ipv4_addresses`](scenarios.md#amazon-vpc-networking). Each is modelled as an
+  Elastic IP address. **Not modelled:** VPN connections, VPC Lattice, IPAM, Gateway Load Balancer
+  endpoints, VPC peering, and Transit Gateway attachments other than VPCs (VPN, Direct Connect,
+  peering and Connect).
+- **A Transit Gateway bills the accounts attached to it, not its owner.**
+  [AWS](https://aws.amazon.com/transit-gateway/pricing/) bills attachment hours to the owner of the
+  attached VPC, and data processing to the owner of the VPC that sends the traffic. `gb_per_hour`
+  on an attachment is therefore the traffic its own VPC sends; nothing is billed for what it
+  receives, and CURGen does not follow traffic to its destination.
+- **Some Amazon VPC details are assumptions.**
+  - Resource IDs are full ARNs (`elastic-ip/`, `vpc-endpoint/` and `transit-gateway-attachment/`),
+    and an attachment's ARN names the account of its VPC.
+  - An address's `line_item_operation` is `AssociateAddressVPC` in use and `AllocateAddressVPC`
+    idle, the values AWS gives for Elastic IP addresses in its
+    [public IPv4 usage guide](https://aws.amazon.com/blogs/networking-and-content-delivery/identify-and-optimize-public-ipv4-address-usage-on-aws/).
+  - Addresses bill in whole hours, like everything else in a run.
+    [AWS](https://aws.amazon.com/vpc/pricing/) bills them by the second, with a 60-second minimum.
+  - `line_item_availability_zone` is null. An interface endpoint has one row for its hours in all
+    its zones, with the number of zones as the quantity.
+  - A VPC can attach to a Transit Gateway that is still being created in the same hour, so a
+    scenario can declare both at once.
+- **EBS snapshots store the size the scenario gives them.** CURGen does not track blocks, so a
+  snapshot keeps its size when an earlier one is deleted or archived. On AWS the next snapshot takes
+  over the data it still needs, so the cost falls by less. Creating, archiving and restoring take
+  effect at once, where AWS takes up to 72 hours to archive or restore. A temporary restore cannot
+  be extended or made permanent.
+  Usage types, units and descriptions follow AWS's price list, with its us-east-1 wording in every
+  region. The list leaves the operation blank on all four charges. It is `CreateSnapshot` on
+  `EBS:SnapshotUsage`, which is an assumption, and empty on the three archive charges, where AWS's
+  bill may name one. Two more assumptions: the resource ID has the form of AWS's
+  [snapshot ARN](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html),
+  which has no account ID, and the early-delete charge counts a month as 720 hours, as in
+  [AWS's example](https://docs.aws.amazon.com/ebs/latest/userguide/snapshot-archive-pricing.html).
+  **Not modelled:** fast snapshot restore, the EBS direct APIs, copies to another region or account,
+  Data Lifecycle Manager, the recycle bin, and snapshots of RDS databases.
 - **DynamoDB reserved capacity covers Standard tables only.** It is bought in blocks of 100 read or
   write capacity units for a region and shared across the payer family. On-demand tables,
   Standard-Infrequent Access tables, storage and global table replication are never covered.
@@ -56,9 +96,18 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   is numbered from the Availability Zone letter, which AWS does not guarantee.
 - **AWS's Cloud Intelligence Dashboards queries are tested, in DuckDB rather than Athena.** A test
   runs 14 of AWS's dashboard views on CURGen output and fails on blank columns or wrong totals. It
-  does not deploy a dashboard. The EBS snapshot view stays empty because CURGen generates no
-  snapshots. Columns for SageMaker, S3 requests and retrievals, Arm Lambda functions and magnetic
-  EBS volumes stay blank or zero for the same kind of reason.
+  does not deploy a dashboard. Columns for SageMaker Savings Plan savings, S3 requests, Arm Lambda
+  functions and magnetic EBS volumes stay blank or zero, because CURGen does not generate that usage.
+- **SageMaker covers instance hours only.** Endpoints, notebook instances, and training, processing
+  and batch transform jobs bill at On-Demand rates. Hours are whole, where AWS bills by the second.
+  An update to an endpoint bills the new instances from the hour of the request, without the overlap
+  AWS has while it replaces them. Changing a notebook instance's type takes no time. Line item
+  descriptions use AWS's us-east-1 wording in every region, where AWS's own varies.
+  **Not modelled:** ML storage volumes (AWS charges for the disk of endpoints, jobs and notebook
+  instances, and keeps charging for a notebook instance's while it is stopped), SageMaker Savings
+  Plans, endpoint auto scaling, endpoints with several variants, serverless and asynchronous
+  inference, managed Spot training, training plans, warm pools, data processed by endpoints, Studio
+  and HyperPod.
 - **EDP and private-pricing discounts are a scenario-level rate.** A scenario may declare a
   default percentage off every service's public rate, per-service overrides, and whether it reaches
   AWS Marketplace spend. CUR 2.0 keeps the gross in `line_item_unblended_cost` and adds the discount
@@ -134,6 +183,19 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   CUR 2.0, credit and refund rows bill usage amount `0`, tax rows carry no rates or flat product
   detail, and no adjustment row carries a resource ID. See [Credits, refunds and tax](OUTPUT_FORMAT_SPEC.md#credit-refund-and-tax-line-items).
 - **Amazon Bedrock prompt caching uses one cache price per model.** Each model, tier and region carries at most one cache-read and one cache-write rate in the snapshot, so a separate 1-hour cache price is not modelled; cache writes use the snapshot's cache-write rate. Cache tokens with no published price for that model, tier and region are not billed: the row is omitted and the run reports a pricing fallback (which `--strict` rejects) instead of dropping them silently. `hourly_input_tokens` means tokens neither read from nor written to the prompt cache (AWS's `inputTokens`), so uncached input, cache reads and cache writes never count the same token twice.
+- **Athena covers SQL queries and capacity reservations.** A workgroup declares the data its queries
+  scan, so CURGen models neither single queries nor AWS's 10 MB minimum for each one. Reservations
+  bill whole hours from the first hour boundary after creation, where AWS bills by the minute.
+  Queries on a reservation are not linked to it, and AWS's account quota on DPUs is not enforced.
+  Athena for Apache Spark and the DuckDB engine are not modelled. Federated queries, and the S3
+  requests and Glue Data Catalog calls that real queries make, are not derived from a workgroup.
+- **Glue covers Spark ETL jobs, crawlers and the Data Catalog.** Runs start on the hour, on a fixed
+  daily schedule, and always take their declared length. Rates are for Glue 5.1 and earlier; the
+  lower Glue 6.0 rates are not modelled. AWS bills at least one minute and 2 DPUs for a Spark job and
+  10 minutes for a crawler run, and CURGen rejects anything smaller instead of rounding it up. The
+  Data Catalog is billed from the first object and request, because free tiers are never subtracted.
+  Ray and Python shell jobs, interactive sessions, development endpoints, DataBrew, zero-ETL,
+  Data Quality, and table optimization and statistics are not modelled.
 - **AWS Support fees are opt-in and monthly.** A scenario can declare a `support:` plan (see
   [Scenarios](scenarios.md#support)); CUR 2.0 then gains one plan-fee `Usage` row per billing
   period. The fee is the greater of the plan minimum or the tiered percentage of the period's gross
@@ -147,16 +209,53 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
 - **`line_item_line_item_type` is `Usage` for on-demand and Spot usage, plus the commitment and
   adjustment line-item types.** That covers `Fee`, `RIFee`, `DiscountedUsage`, the
   `SavingsPlan*` rows, and `Credit`, `Refund` and `Tax` when declared.
-- **Volume tiers cover API Gateway, CloudFront data transfer and S3 data transfer out.** Usage is
+- **Volume tiers cover API Gateway, CloudFront data transfer, S3 data transfer out, S3 storage,
+  interface endpoint data processing and CloudWatch custom metrics.** The storage tiers are those of
+  `STANDARD` and of Intelligent-Tiering's Frequent Access. Usage is
   counted across all accounts in the run, per region or edge geography, from the start of the
   month or of the run, whichever is later: CURGen does not know what was used before the run
   began. Usage is counted before any free tier, which is not modelled. Other meters AWS prices by
-  volume are billed at their first tier, including S3 storage, Lambda duration, SQS, SNS,
+  volume are billed at their first tier, including Lambda duration, SQS, SNS,
   CloudWatch Logs and Bedrock. S3 is the only source of internet data transfer, so AWS's sharing
   of that tier with EC2 and other services does not arise.
+- **An S3 bucket keeps all its data in one storage class**, and bills what the scenario declares:
+  - **Minimum storage duration.** The bill charges for the rest of it when data is deleted, shrunk
+    or moved to another class too soon. CURGen records when data arrived in a class, and removes the
+    oldest first. Data in a `baseline` bucket is past the minimum when the run starts. The daily rise and fall of the [`demand`](scenarios.md#demand) curve
+    counts as new data only when a bucket holds more than it has before, and never as a deletion.
+    Data that is overwritten in place is not modelled.
+  - **Intelligent-Tiering shares are declared, not simulated.** Data does not move between access
+    tiers by itself, and every declared object is charged for monitoring, although AWS does not
+    monitor objects under 128 KB.
+  - **Lifecycle transitions are events, not rules.** `transition_s3_buckets` moves every object in
+    the bucket at once, in the directions AWS allows. Size limits, the 40 KB of index data AWS adds
+    to each `GLACIER` object, and restore requests are not modelled.
+  - **`object_count` is fixed** until an event changes it. It does not follow `storage_gb`.
+  - **`DEEP_ARCHIVE` has no retrieval or early-deletion charge**, because CURGen has no price for
+    them. Asking for retrieval from it is an error. Expedited retrieval is not available.
+- **CloudWatch metrics are billed as groups, and some row details are assumptions.** A
+  `create_cloudwatch_metrics` resource is a number of custom metrics in one namespace, with the
+  requests made for them. AWS [bills them to an account and
+  region](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_billing.html),
+  so their rows have no resource ID. They have no tags either, because
+  [only some CloudWatch resources can be tagged](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-Tagging.html).
+  AWS does not document the following, so they are CURGen's reading:
+  - each group has its own row, where AWS may add up an account's usage of a type in one row an hour;
+  - custom metric rows have the operation `MetricStorage`, API request rows `PutMetricData` and
+    alarm rows `Unknown`, where AWS's price list leaves the operation blank;
+  - dashboard rows name no region and have `product_location` `Any`, as the price list does. A
+    dashboard with up to 50 metrics bills `DashboardsUsageHour-Basic`, and a larger one
+    `DashboardsUsageHour`, at the same price.
+
+  A month is 730 hours: a metric, alarm or dashboard bills 1/730 of its monthly price for each hour
+  it exists. Counts and request volumes stay as declared and do not follow the demand curve.
+  **Not modelled:** the free tier, requests other than PutMetricData and GetMetricData, metric
+  streams, Metrics Insights and anomaly detection alarms, Contributor Insights, Container
+  Insights, Logs Insights, Synthetics and RUM.
 - **Usage types are region-prefixed.** Outside us-east-1, `line_item_usage_type` carries the
   AWS region code (`USW2-BoxUsage:...`, `EU-Requests-Tier1`, `APS1-NatGateway-Hours`);
-  us-east-1 is unprefixed except API Gateway, Secrets Manager, EKS and Fargate (`USE1-`) and KMS
+  us-east-1 is unprefixed except API Gateway, Athena, Glue, Secrets Manager, EKS, Fargate, SageMaker
+  and Amazon VPC (`USE1-`) and KMS
   (the full region name, `us-east-1-KMS-Keys`). CloudFront carries an edge-geography prefix
   instead (`US-DataTransfer-Out-Bytes`, `EU-Requests-Tier2-HTTPS`). Each distribution bills all
   its traffic to the one geography its region maps to; a mix of viewer geographies is not modelled.
@@ -243,7 +342,6 @@ These CUR 2.0 columns are in the file with the right name and type, and null on 
 |---|---|
 | `discount_bundled_discount` | CURGen models none of the service pairs AWS bundles, such as Shield Advanced with WAF |
 | `line_item_user_identifier` | AWS fills it for per-user subscriptions assigned through IAM Identity Center; CURGen bills none |
-| `product_fee_code`, `product_fee_description` | AWS's price list sets them on a few S3 meters only, such as early deletion, retrieval and Storage Lens; CURGen bills none of those |
 | `product_comment` | AWS's price list has no comment on any meter CURGen bills |
 | `product_instancesku`, `product_pricing_unit` | Left blank by design; the unit is in `pricing_unit` |
 
@@ -275,6 +373,29 @@ These CUR 2.0 columns are in the file with the right name and type, and null on 
   days the instance restarts automatically and bills instance hours again. For a baseline entry
   the scenario does not say when it was stopped, so the seven days count from simulation start
   rather than from the backdated `age_days` creation date.
+- **Aurora usage is what the scenario declares.** CURGen does not grow the cluster volume, derive
+  I/O from traffic or work out the
+  [free backup allowance](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-storage-backup.html):
+  `backup_storage_gb` is the billed amount, and a Serverless v2 instance bills one average
+  capacity rather than a scaling curve. Demand variation leaves all of it flat. **Not modelled:**
+  Backtrack, Global Database, Aurora Extended Support, Aurora DSQL, failover, snapshot export, and
+  the restart AWS needs to switch the storage configuration of NVMe-based instance classes.
+- **Aurora prices do not say which engine sells an instance class.** A class that only one of
+  Aurora MySQL and Aurora PostgreSQL offers is priced for the other too. A class or storage
+  configuration with no price in a region is never priced from the other configuration: it bills
+  zero and is recorded as a pricing fallback.
+- **AWS lists Aurora PostgreSQL's Standard storage and I/O under two operations.** CURGen's
+  Aurora operations are the ones in AWS's price list: the plain `CreateDBInstance` for Standard
+  storage and I/O, and the engine's code for every other Aurora row. The price list also has Standard
+  storage and I/O under Aurora PostgreSQL's own `CreateDBInstance:0021`, at the same price, so
+  AWS may use either. CURGen always writes the plain form.
+- **Aurora's other CUR conventions follow AWS's documentation.** An I/O-Optimized instance's normalization factor is 1.3 times its size's, following
+  AWS's [table of normalized units](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/USER_WorkingWithReservedDBInstances.html).
+  Cluster rows have no Availability Zone, because the volume spans three.
+- **Aurora is never covered by a commitment.** AWS sells Aurora reserved DB instances, but CURGen
+  has no rates for them, so a reservation with an Aurora engine is rejected when the scenario
+  loads. Reservations for other RDS engines never match Aurora usage. Compute and EC2 Instance
+  Savings Plans do not cover RDS, and Database Savings Plans are not modelled.
 - **Commitment rates come from a separate dated pricing artifact (`pricing/commitments/`),
   with optional per-scenario `discount_rate` / `effective_rate` overrides.** The bundled
   files carry public AWS list rates for EC2, RDS, ElastiCache, OpenSearch and Redshift RIs plus

@@ -8,6 +8,63 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **S3 retrieval, early deletion, Intelligent-Tiering and lifecycle transitions**
+  ([#208](https://github.com/danjellesma/curgen/issues/208)). New optional
+  [S3 settings](docs/scenarios.md#s3-storage-classes) bill what AWS charges beyond stored GB, in
+  CUR 2.0, FOCUS and ground truth.
+  - `retrieval_gb` and `retrieval_speed` bill reads from the cold classes.
+  - `access_tiers` divides an Intelligent-Tiering bucket between its access tiers, and
+    `object_count` bills its monitoring fee.
+  - The `transition_s3_buckets` action moves a bucket to another class and bills one request per
+    object. `update_s3_bucket_access` changes retrieval and access tiers during a run.
+  - Data that leaves a class before its minimum storage duration is billed for the rest of it. This
+    applies to existing scenarios that create a bucket in such a class and delete, shrink or move
+    it during the run.
+  - Ground truth records transitions and early deletion as `one_time_charge`.
+  - `teaching/s3_storage_classes.yaml` shows all of them, with a labelled retrieval-spike anomaly.
+- **Amazon SageMaker instance hours** ([#207](https://github.com/danjellesma/curgen/issues/207)).
+  Scenarios can [create](docs/scenarios.md#sagemaker) real-time endpoints that bill until they are
+  deleted, notebook instances that stop and start, and training, processing and batch transform jobs
+  that run for a set time. They bill under `AmazonSageMaker` in CUR 2.0, FOCUS and ground truth.
+  - Endpoints and notebook instances can be baseline resources. Two new waste types,
+    `idle_sagemaker_endpoint` and `forgotten_sagemaker_notebook`, add ones nobody uses.
+  - `teaching/sagemaker_instance_hours.yaml` shows all of them.
+- **Amazon Athena** ([#209](https://github.com/danjellesma/curgen/issues/209)). Scenarios create,
+  update and delete [workgroups and capacity reservations](docs/scenarios.md#athena). Workgroups
+  bill the data their queries scan, and reservations bill their DPUs for every hour they are active,
+  in CUR 2.0, FOCUS and ground truth. `teaching/athena_queries.yaml` shows both, with a labelled
+  runaway scan.
+- **AWS Glue** ([#210](https://github.com/danjellesma/curgen/issues/210)). Scenarios create, update
+  and delete [Spark jobs, crawlers and the Data Catalog](docs/scenarios.md#glue). Standard and Flex
+  jobs and crawlers run on a declared schedule and bill DPU-hours only in the hours they run. The
+  catalog bills its stored objects and requests. All three appear in CUR 2.0, FOCUS and ground
+  truth. `teaching/glue_etl.yaml` shows them, with a labelled schedule mistake.
+- **Amazon VPC: public IPv4 addresses, interface endpoints and Transit Gateway**
+  ([#203](https://github.com/danjellesma/curgen/issues/203)). Scenarios
+  [script them](docs/scenarios.md#amazon-vpc-networking), and they bill as `AmazonVPC` in CUR 2.0,
+  FOCUS and ground truth. An address can be in use or idle and change between the two, an endpoint
+  bills per Availability Zone with monthly volume tiers on its data, and a Transit Gateway shared
+  across accounts bills each attachment to the account of its VPC. `idle_public_ipv4` is a new
+  baseline waste type. Nothing is added to existing scenarios: an EC2 instance, load balancer or
+  NAT gateway gets no address of its own. `teaching/vpc_networking.yaml` shows all three.
+- **Aurora MySQL and Aurora PostgreSQL clusters**
+  ([#204](https://github.com/danjellesma/curgen/issues/204)).
+  [New actions](docs/scenarios.md#aurora-clusters) create, stop, start, update and delete a
+  cluster, add and remove its readers, and switch it between Aurora Standard and I/O-Optimized.
+  Storage, I/O and backup bill on the cluster's ARN; instance hours and Serverless v2 capacity
+  bill on each instance's. `teaching/aurora_clusters.yaml` shows them.
+- **EBS snapshots** ([#205](https://github.com/danjellesma/curgen/issues/205)). Scenarios
+  [take, archive, restore and delete them](docs/scenarios.md#ebs-snapshots) with four new actions.
+  Snapshots bill for the data they store, outlive a deleted volume, and carry the archive tier's
+  retrieval charge and 90-day minimum in CUR 2.0, FOCUS and ground truth. The `ebs_snapshot`
+  baseline service, the `orphaned_snapshots` waste type and `teaching/ebs_snapshots.yaml` are new
+  too. Existing scenarios are unchanged.
+- **CloudWatch custom metrics, alarms, dashboards and API requests**
+  ([#206](https://github.com/danjellesma/curgen/issues/206)). Nine new actions
+  [create, update and delete them](docs/scenarios.md#cloudwatch-metrics-alarms-and-dashboards) in
+  CUR 2.0, FOCUS and ground truth, with AWS's monthly volume tiers for custom metrics.
+  `teaching/cloudwatch_metric_spike.yaml` has a labelled high-cardinality metric spike. Existing
+  scenarios are unchanged.
 - **EC2 On-Demand Capacity Reservations**
   ([#19](https://github.com/danjellesma/curgen/issues/19)). Scenarios
   [declare or script them](docs/scenarios.md#capacity-reservations). Matching instances fill them,
@@ -47,6 +104,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **S3 storage is billed at AWS's monthly volume tiers**
+  ([#208](https://github.com/danjellesma/curgen/issues/208)). `STANDARD` and Intelligent-Tiering's
+  Frequent Access storage get the later tiers' lower rates once a month's storage, added up across
+  accounts, passes the first tier. Scenarios that store less than that are unchanged.
+- The `data-platform` preset queries its data lake with Athena (three workgroups, about
+  $520 a month) and prepares it with Glue (four scheduled jobs, a crawler and a Data Catalog, about
+  $1,000 a month).
+- An `aurora-*` engine on a plain RDS instance, or on an RDS Reserved Instance, is now an error
+  when the scenario loads. Both used to run on default prices that are not Aurora's.
 - **Breaking: FOCUS fee, tax and adjustment rows match CUR 2.0's region and charge period**
   ([#169](https://github.com/danjellesma/curgen/issues/169)). Costs, row counts, CUR 2.0 and ground
   truth are unchanged; queries that filter these rows by region or period may need updating.
@@ -140,6 +206,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `curgen-focus-v1_5.zstd.parquet` instead of `curgen-focus-v1_5.parquet`; its contents are
   unchanged. Update anything that pins the old name, or read the paths from `focus_files` in
   `manifest.json`. `curgen query` still reads runs written with the old names.
+- **FOCUS output is much faster to write.** Each value is computed once per billed line item instead
+  of once per hour, and worker threads now speed FOCUS up instead of slowing it down. With `--focus`,
+  `scale/10k_resources` takes about 20 s instead of 70 s, and `scale/large_multi_service` about 17 s
+  instead of 43 s. Runs with Reserved Instances or Savings Plans render their FOCUS rows as before.
+  Output is unchanged.
 - **CUR 2.0 rendering needs less memory on dense bills**
   ([#163](https://github.com/danjellesma/curgen/issues/163)). Charge identities are prepared for
   about one 65,536-row chunk at a time instead of a whole row group. `scale/10k_resources` peaks
@@ -148,12 +219,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the scenario's three hourly days were too few rows for it to notice a render that had stopped
   streaming; its ceiling is 2.75 GiB.
 
+- **Bundled prices come from AWS's offers up to December 30, 2026** (schema 2.10.0). No existing
+  price changed. New are newer EC2 instance types, and rates for S3 volume tiers, retrieval, early
+  delete, Intelligent-Tiering and lifecycle transitions, SageMaker, Athena, Glue, Amazon VPC,
+  Aurora, EBS snapshots, and CloudWatch metrics, alarms, dashboards and API requests.
+- **Claude 3 Haiku is no longer in the bundled prices**, because AWS stopped publishing its output
+  rate. A scenario that uses it falls back to a default rate and reports a pricing fallback. The
+  `ai-app` preset's evaluation endpoint uses Claude Haiku 5.5 instead.
+
 ### Fixed
 
 - **FOCUS 1.2 reports AWS usage types in `SkuMeter`**
   ([#179](https://github.com/danjellesma/curgen/issues/179)). Queries can now filter on the
   same usage types as CUR 2.0, including Savings Plan fees. Costs are unchanged. FOCUS 1.4
   and 1.5 keep their generic meter labels.
+- **FOCUS 1.2 writes Savings Plan charges as AWS's export does**
+  ([#180](https://github.com/danjellesma/curgen/issues/180)). `ServiceName` is
+  `Savings Plans for AWS Compute usage`, and the hourly fee and unused commitment are priced in
+  `Hours` with their own amount in `ListCost` and `ContractedCost` instead of 0. `SUM(ListCost)` in
+  the 1.2 file now includes those amounts, so it no longer equals CUR 2.0's public On-Demand total
+  when there is a Savings Plan. Billed and effective costs, FOCUS 1.4 and 1.5, and CUR 2.0 are
+  unchanged.
+- **An EKS node has the same FOCUS SKU as the EC2 instance it is.** `SkuId` and `SkuPriceId` change
+  for node groups, and their `SkuPriceDetails` use `InstanceType` instead of `x_InstanceType`.
+  Costs and CUR 2.0 are unchanged.
+- **Selectors match every service that has the field.** `engine`, `node_type` and `engine_version`
+  never matched ElastiCache, `engine_version` never matched RDS, `instance_type` never matched
+  OpenSearch, and `monthly_requests` never matched SQS or CloudFront, although the
+  [selector reference](docs/reference/selectors.md) listed them. An event using one was logged as
+  matching nothing. `tenancy` on capacity reservations, `domain_name` on CloudFront and `kms_key_id`
+  on log groups now match too. The reference also lists the ECS services, ECS tasks and EKS node
+  groups that `cluster_name`, `ecs_state`, `eks_state` and `task_definition` already matched.
+- **An EKS cluster with node groups can no longer be deleted.** The cluster stopped billing while
+  its nodes kept running and billing without it. As on AWS, `delete_eks_clusters` now refuses the
+  cluster and reports it in `manifest.json`, so `--strict` runs fail. Delete the node groups first;
+  the same hour is enough.
 - **DynamoDB Standard-IA tables bill at Standard-IA rates**
   ([#172](https://github.com/danjellesma/curgen/issues/172)). A table with
   `table_class: STANDARD_IA` was priced and labelled as a Standard table. CUR 2.0 and FOCUS now
@@ -161,8 +261,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   provisioned and on-demand tables in all 36 regions. Costs change for scenarios that use the
   class; Standard tables bill as before. Ground truth records of DynamoDB tables add `table_class`,
   and the pricing snapshot's schema is 2.8.0.
+- **`--days` works when a traffic flow or Marketplace subscription starts after the new end.** The
+  run stopped with a validation error. They are now dropped like later events and anomalies, and
+  the note counts each kind that was dropped.
+- **Random EC2 stops, starts and terminations always pick an EC2 instance.** With other services in
+  the scenario, a draw could pick a database or container task instead. Nothing happened, and the
+  summary did not count the draw as skipped. Scenarios that mix `stochastic_events.ec2` stops, starts or
+  terminations with other services now have the churn they ask for, so their bills change.
+- **A bad value in a pattern or anomaly action is reported like any other scenario error.** `curgen`
+  printed a Python traceback; it now names the pattern or anomaly, the action and the field.
 - **Ground truth prices a Reserved Instance bought mid-run from its first hour.** One with a
   `discount_rate` and nothing to cover was recorded at no cost, while CUR 2.0 and FOCUS billed it.
+- **Terminating an EC2 instance detaches its EBS volumes.** They stayed attached to an instance that
+  no longer existed, so `delete_volumes` and `attach_volumes` refused them for the rest of the run.
+  They now become available, keep billing until deleted, and ground truth records the change. A
+  volume can no longer be attached to a terminated instance.
+- **A price that is not a number falls back on its own.** In a custom pricing file, one bad value
+  stopped the run for S3, RDS, API Gateway and CloudFront. For other services it replaced the
+  resource's other prices too, turned on-demand DynamoDB usage into provisioned, or, for an AWS
+  managed KMS key, went unreported. Now only that price uses its default, and `pricing_fallbacks`
+  names it. The bundled prices are unaffected.
 
 ## [0.10.0] - 2026-12-27
 

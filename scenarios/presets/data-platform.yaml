@@ -1,10 +1,10 @@
 # Preset: data-platform
 # Who: Driftledger Analytics (invented), about 40 people selling analytics to other businesses.
 # What: prod and dev accounts under one management account where warehouse, search and the lake
-# dominate: Redshift, OpenSearch, a large S3 data lake, ElastiCache, and a small set of
-# orchestration instances. The dev warehouse pauses at weekends, nightly loads add a batch fleet,
-# and day 15 resizes the warehouse onto a larger cluster. Waste includes an abandoned dev
-# database and orphaned volumes.
+# dominate: Redshift, OpenSearch, a large S3 data lake prepared with Glue and queried with
+# Athena, ElastiCache, and a small set of orchestration instances. The dev warehouse pauses at
+# weekends, nightly loads add a batch fleet, and day 15 resizes the warehouse onto a larger
+# cluster. Waste includes an abandoned dev database and orphaned volumes.
 
 scenario_name: "Data Platform Workload Preset"
 version: "1.0"
@@ -107,6 +107,17 @@ scripted_events:
   - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:service=lake-raw', storage_gb: 300000}
   - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:service=lake-curated', storage_gb: 120000}
   - {hour: 0, action: update_s3_bucket_storage, count: 1, selector: 'resource_type=s3,tag:service=lake-sandbox', storage_gb: 20000}
+  # SQL over the lake
+  - {hour: 0, action: create_athena_workgroups, account_id: '139240070512', workgroup_name: analysts, monthly_tb_scanned: 90, tags: {team: data, env: prod, service: lake-query, CostCenter: CC-910}}
+  - {hour: 0, action: create_athena_workgroups, account_id: '139240070512', workgroup_name: customer-reports, monthly_tb_scanned: 45, tags: {team: data, env: prod, service: lake-query, CostCenter: CC-910}}
+  - {hour: 0, action: create_athena_workgroups, account_id: '305695411973', workgroup_name: sandbox, monthly_tb_scanned: 6, tags: {team: data, env: dev, service: lake-query, CostCenter: CC-990}}
+  # Lake preparation: ingest twice a day, then the nightly curation and compaction
+  - {hour: 0, action: create_glue_jobs, account_id: '139240070512', job_name: ingest-events, dpus: 10, start_hour_utc: 0, run_every_hours: 12, run_minutes: 90, tags: {team: data, env: prod, service: lake-etl, CostCenter: CC-910}}
+  - {hour: 0, action: create_glue_jobs, account_id: '139240070512', job_name: curate-lake, dpus: 20, start_hour_utc: 2, run_minutes: 105, tags: {team: data, env: prod, service: lake-etl, CostCenter: CC-910}}
+  - {hour: 0, action: create_glue_jobs, account_id: '139240070512', job_name: compact-lake, execution_class: FLEX, dpus: 10, start_hour_utc: 4, run_minutes: 60, tags: {team: data, env: prod, service: lake-etl, CostCenter: CC-910}}
+  - {hour: 0, action: create_glue_crawlers, account_id: '139240070512', crawler_name: lake, dpus: 2, start_hour_utc: 5, run_every_hours: 12, run_minutes: 15, tags: {team: data, env: prod, service: lake-etl, CostCenter: CC-910}}
+  - {hour: 0, action: create_glue_catalogs, account_id: '139240070512', stored_objects: 1500000, monthly_requests: 20000000, tags: {team: data, env: prod, service: lake-etl, CostCenter: CC-910}}
+  - {hour: 0, action: create_glue_jobs, account_id: '305695411973', job_name: sandbox, dpus: 4, start_hour_utc: 14, run_minutes: 30, tags: {team: data, env: dev, service: lake-etl, CostCenter: CC-990}}
   # Ingest egress
   - {hour: 0, action: create_nat_gateways, account_id: '139240070512', count: 2, tags: {team: data, env: prod, service: network, CostCenter: CC-910}}
   - {hour: 0, action: create_log_groups, account_id: '139240070512', count: 6, retention_days: 30, stored_bytes: 536870912000, ingested_bytes_per_month: 429496729600, tags: {team: data, env: prod, service: observability, CostCenter: CC-910}}

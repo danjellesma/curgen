@@ -1,0 +1,108 @@
+# Aurora Clusters Teaching Scenario
+#
+# Purpose: show how an Aurora cluster bills: storage, I/O and backup on the cluster's
+# ARN, compute on each DB instance's ARN, and what changes on both when the cluster
+# switches storage configuration.
+#
+# What this scenario declares:
+#   - 21 days from 2026-03-01T00:00:00;
+#   - "orders", Aurora MySQL with a provisioned writer and one reader:
+#       * a second reader is added on March 6 and removed on March 11;
+#       * it starts on Aurora Standard and switches to I/O-Optimized on March 15;
+#   - "reports", Aurora PostgreSQL with one Serverless v2 instance:
+#       * its average capacity rises from 2 to 6 ACUs on March 9;
+#       * it is stopped for the weekend of March 14-15 and deleted on March 20.
+#
+# What to look for:
+#   - Before the switch "orders" bills `InstanceUsage`, `Aurora:StorageUsage` and
+#     `Aurora:StorageIOUsage`. After it, `InstanceUsageIOOptimized` and
+#     `Aurora:IO-OptimizedStorageUsage`, and no I/O rows.
+#   - While "reports" is stopped only its storage and backup bill.
+#   - Ground truth records the switch once for the cluster and once for each instance,
+#     all at the same hour, each with its own cost change.
+
+scenario_name: "Aurora clusters"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2026-03-01T00:00:00"
+  duration_hours: 504  # 21 days
+  accounts:
+    - id: "100000000001"
+      name: "Production"
+      regions:
+        - "us-east-1"
+
+# Flat usage, so every cost step comes from a scripted event.
+demand:
+  enabled: false
+
+scripted_events:
+  - hour: 0
+    action: create_aurora_clusters
+    db_cluster_identifier: orders
+    engine: aurora-mysql
+    db_instance_class: db.r6g.large
+    reader_count: 1
+    storage_gb: 500
+    monthly_io_requests: 2000000000
+    backup_storage_gb: 200
+    tags:
+      Team: "orders"
+
+  - hour: 0
+    action: create_aurora_clusters
+    db_cluster_identifier: reports
+    engine: aurora-postgresql
+    average_acu: 2
+    storage_gb: 100
+    monthly_io_requests: 50000000
+    backup_storage_gb: 40
+    tags:
+      Team: "analytics"
+
+  # March 6: a second reader for a busy week.
+  - hour: 120
+    action: add_aurora_readers
+    selector: "db_cluster_identifier=orders"
+    reader_count: 1
+    tags:
+      Team: "orders"
+
+  # March 9: month-to-date reporting needs more capacity.
+  - hour: 192
+    action: update_aurora_instances
+    selector: "db_cluster_identifier=reports,instance_role=writer"
+    average_acu: 6
+
+  # March 11: the busy week is over. The newest reader is the one removed.
+  - hour: 240
+    action: remove_aurora_readers
+    selector: "db_cluster_identifier=orders"
+    reader_count: 1
+
+  # March 14-15: nobody reads reports at the weekend.
+  - hour: 312
+    action: stop_aurora_clusters
+    selector: "db_cluster_identifier=reports"
+
+  # March 15: "orders" moves to I/O-Optimized, writer and reader included.
+  - hour: 336
+    action: update_aurora_clusters
+    selector: "db_cluster_identifier=orders"
+    storage_type: aurora-iopt1
+
+  - hour: 360
+    action: start_aurora_clusters
+    selector: "db_cluster_identifier=reports"
+
+  # March 20: "reports" is retired. Its instance is deleted with it.
+  - hour: 456
+    action: delete_aurora_clusters
+    selector: "db_cluster_identifier=reports"
+
+output:
+  cur:
+    aggregation_enabled: false

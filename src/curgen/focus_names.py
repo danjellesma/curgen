@@ -45,8 +45,15 @@ if TYPE_CHECKING:
 #: ``instance_type``/``volume_type`` as a name would be wrong.
 _NAME_FIELD_BY_TYPE: dict[str, str] = {
     "apigateway": "api_name",
+    "athena_capacity_reservation": "reservation_name",
+    "athena_workgroup": "workgroup_name",
+    "aurora_cluster": "db_cluster_identifier",
+    "aurora_instance": "db_instance_identifier",
     "bedrock": "endpoint_name",
     "cloudfront": "domain_name",
+    "cloudwatch_alarm": "alarm_name",
+    "cloudwatch_dashboard": "dashboard_name",
+    "cloudwatch_metrics": "metric_namespace",
     "cloudwatchlogs": "log_group_name",
     "dynamodb": "table_name",
     "eks_cluster": "cluster_name",
@@ -55,18 +62,34 @@ _NAME_FIELD_BY_TYPE: dict[str, str] = {
     "ecs_cluster": "cluster_name",
     "ecs_service": "service_name",
     "elb": "load_balancer_name",
+    "glue_crawler": "crawler_name",
+    "glue_job": "job_name",
     "lambda": "function_name",
     "opensearch": "domain_name",
     "rds": "db_instance_identifier",
     "redshift": "cluster_identifier",
     "s3": "bucket_name",
+    "sagemaker_endpoint": "endpoint_name",
+    "sagemaker_job": "job_name",
+    "sagemaker_notebook": "notebook_name",
     "secretsmanager": "secret_name",
     "sns": "topic_name",
     "sqs": "queue_name",
+    "transit_gateway": "transit_gateway_name",
 }
 
 #: Resource types whose display name is the ``Name`` tag rather than a field.
-_NAME_TAG_TYPES: frozenset[str] = frozenset({"ec2", "capacity_reservation", "ebs"})
+_NAME_TAG_TYPES: frozenset[str] = frozenset(
+    {
+        "ec2",
+        "capacity_reservation",
+        "ebs",
+        "ebs_snapshot",
+        "public_ipv4",
+        "vpc_endpoint",
+        "transit_gateway_attachment",
+    }
+)
 
 #: Resource type -> the ARN service segment that can yield a name fallback.
 #:
@@ -100,9 +123,9 @@ def resource_display_name(
 
     * Explicit model fields are preferred (for example DynamoDB's
       ``table_name`` or Lambda's ``function_name``).
-    * EC2 instances, capacity reservations and EBS volumes use the ``Name`` tag. The ``tags``
-      argument is authoritative when it carries a non-empty ``Name``; the
-      resource's own tags are used as a fallback.
+    * EC2 instances, capacity reservations, EBS volumes and the billed Amazon VPC
+      resources use the ``Name`` tag. The ``tags`` argument is authoritative when it
+      carries a non-empty ``Name``; the resource's own tags are used as a fallback.
     * When ``resource`` is ``None``, a well-understood ARN may yield the
       user-assigned name (S3 bucket, SQS queue, SNS topic, DynamoDB table,
       Lambda function, CloudWatch Logs log group).

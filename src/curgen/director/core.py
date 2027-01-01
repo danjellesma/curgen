@@ -55,8 +55,14 @@ from curgen.input_fields import (
     missing_update_fields,
 )
 from curgen.models import (
+    ATHENA_MIN_RESERVED_DPUS,
+    AURORA_STANDARD,
+    GLUE_MIN_CRAWLER_MINUTES,
+    AuroraEngine,
+    AuroraStorageType,
     DynamoDBResource,
     EBSResource,
+    EBSSnapshotResource,
     EBSState,
     EBSVolumeType,
     EC2Resource,
@@ -67,16 +73,21 @@ from curgen.models import (
     ELBResource,
     LambdaResource,
     LambdaState,
+    PublicIPv4AddressResource,
     RDSResource,
     RDSState,
     Resource,
     ResourceState,
     S3BucketResource,
     S3BucketState,
+    SageMakerResource,
+    SageMakerState,
+    VPCResourceState,
 )
 from curgen.naming import batch_names, friendly_name
 from curgen.observers.base import DemandChangeDetail, Observer
 from curgen.pricing import PricingLoader
+from curgen.s3_storage import YoungData
 from curgen.scenario import (
     AccountConfig,
     BaselineResource,
@@ -184,6 +195,8 @@ class DirectorCoreMixin:
                 },
             )
             stats["events_scheduled"] += 1
+        #: Glue jobs and crawlers in creation order, whose runs the hour tick starts and ends.
+        self._glue_scheduled_ids: list[str] = []
         #: UTC day the Spot instances were last priced for.
         self._spot_price_day: str | None = None
         #: Stochastic terminate/stop/delete draws that found no eligible resource. Normal
@@ -226,6 +239,21 @@ class DirectorCoreMixin:
         # Active capacity reservation IDs in creation order, by the attributes an
         # instance must match (see curgen.director.services.capacity_reservations).
         self._capacity_pools: dict[tuple[str, str, str | None, str, str], list[str]] = {}
+
+        # Volume IDs attached to each instance, in attachment order, so a termination
+        # finds its volumes without scanning every resource.
+        self._attached_volumes: dict[str, list[str]] = {}
+
+        # How much of each S3 bucket's data is under its class's minimum storage duration
+        # (see curgen.s3_storage).
+        self._s3_young_data: dict[str, YoungData] = {}
+
+        # EBS snapshots that still exist, by source volume, oldest first; the one-time
+        # charges each snapshot still bills, as (time, retrieval GB, early-delete GB-hours);
+        # and the archived snapshots restored temporarily.
+        self._volume_snapshots: dict[str, list[str]] = {}
+        self._snapshot_charges: dict[str, list[tuple[datetime, float, float]]] = {}
+        self._temporary_restores: dict[str, EBSSnapshotResource] = {}
 
         # Suppress observer notifications during baseline initialization
         self._suppress_notifications: bool = False
@@ -380,6 +408,15 @@ class DirectorCoreMixin:
         """Match an instance to a capacity reservation; the service mixin overrides this."""
         return []
 
+    def _detach_volumes_from(self, instance_id: str) -> None:  # noqa: B027
+        """Detach a terminated instance's volumes; the EBS mixin overrides this."""
+
+    def _grow_s3_data(self, bucket: S3BucketResource, timestamp: datetime) -> None:  # noqa: B027
+        """Note data that demand added to a bucket; the S3 mixin overrides this."""
+
+    def _mark_source_volume_deleted(self, volume_id: str) -> None:  # noqa: B027
+        """Record a volume's deletion on its snapshots; the snapshot mixin overrides this."""
+
     def _notify_capacity_changes(  # noqa: B027
         self, changed: Sequence[Resource], trigger: Resource, timestamp: datetime
     ) -> None:
@@ -474,6 +511,8 @@ class DirectorCoreMixin:
         if self._suppress_notifications:
             return
         self._interval_ledger.record_demand_change(resource, timestamp)
+        if isinstance(resource, S3BucketResource):
+            self._grow_s3_data(resource, timestamp)
         for observer in self.observers:
             if _accepts_demand_detail(type(observer)):
                 observer.on_demand_change(resource, timestamp, detail)
@@ -829,21 +868,26 @@ class DirectorCoreMixin:
 
 from curgen.director.demand import DemandDirectorMixin  # noqa: E402
 from curgen.director.services.api_gateway import APIGatewayDirectorMixin  # noqa: E402
+from curgen.director.services.athena import AthenaDirectorMixin  # noqa: E402
+from curgen.director.services.aurora import AuroraDirectorMixin  # noqa: E402
 from curgen.director.services.bedrock import BedrockDirectorMixin  # noqa: E402
 from curgen.director.services.capacity_reservations import (  # noqa: E402
     CapacityReservationDirectorMixin,
 )
 from curgen.director.services.cloudfront import CloudFrontDirectorMixin  # noqa: E402
+from curgen.director.services.cloudwatch import CloudWatchDirectorMixin  # noqa: E402
 from curgen.director.services.cloudwatch_logs import CloudWatchLogsDirectorMixin  # noqa: E402
 from curgen.director.services.commitments import CommitmentDirectorMixin  # noqa: E402
 from curgen.director.services.data_transfer import TrafficDirectorMixin  # noqa: E402
 from curgen.director.services.dynamodb import DynamoDBDirectorMixin  # noqa: E402
 from curgen.director.services.ebs import EBSDirectorMixin  # noqa: E402
+from curgen.director.services.ebs_snapshots import EBSSnapshotDirectorMixin  # noqa: E402
 from curgen.director.services.ec2 import EC2DirectorMixin  # noqa: E402
 from curgen.director.services.ecs import ECSDirectorMixin  # noqa: E402
 from curgen.director.services.eks import EKSDirectorMixin  # noqa: E402
 from curgen.director.services.elasticache import ElastiCacheDirectorMixin  # noqa: E402
 from curgen.director.services.elb import ELBDirectorMixin  # noqa: E402
+from curgen.director.services.glue import GlueDirectorMixin  # noqa: E402
 from curgen.director.services.kms import KMSDirectorMixin  # noqa: E402
 from curgen.director.services.lambda_function import LambdaDirectorMixin  # noqa: E402
 from curgen.director.services.nat_gateway import NATGatewayDirectorMixin  # noqa: E402
@@ -851,9 +895,11 @@ from curgen.director.services.opensearch import OpenSearchDirectorMixin  # noqa:
 from curgen.director.services.rds import RDSDirectorMixin  # noqa: E402
 from curgen.director.services.redshift import RedshiftDirectorMixin  # noqa: E402
 from curgen.director.services.s3 import S3DirectorMixin  # noqa: E402
+from curgen.director.services.sagemaker import SageMakerDirectorMixin  # noqa: E402
 from curgen.director.services.secrets_manager import SecretsManagerDirectorMixin  # noqa: E402
 from curgen.director.services.sns import SNSDirectorMixin  # noqa: E402
 from curgen.director.services.sqs import SQSDirectorMixin  # noqa: E402
+from curgen.director.services.vpc import VPCDirectorMixin  # noqa: E402
 
 
 class FluxDirector(
@@ -862,6 +908,7 @@ class FluxDirector(
     ELBDirectorMixin,
     LambdaDirectorMixin,
     EBSDirectorMixin,
+    EBSSnapshotDirectorMixin,
     DynamoDBDirectorMixin,
     EKSDirectorMixin,
     ECSDirectorMixin,
@@ -872,10 +919,16 @@ class FluxDirector(
     SQSDirectorMixin,
     SNSDirectorMixin,
     NATGatewayDirectorMixin,
+    VPCDirectorMixin,
     RDSDirectorMixin,
+    AuroraDirectorMixin,
     CloudWatchLogsDirectorMixin,
+    CloudWatchDirectorMixin,
     APIGatewayDirectorMixin,
     BedrockDirectorMixin,
+    SageMakerDirectorMixin,
+    AthenaDirectorMixin,
+    GlueDirectorMixin,
     CloudFrontDirectorMixin,
     SecretsManagerDirectorMixin,
     KMSDirectorMixin,
@@ -929,7 +982,9 @@ class FluxDirector(
             return len(self.world.resources)
         return 1
 
-    def _select_for_event(self, event: ScriptedEvent, count: int) -> list[Resource]:
+    def _select_for_event(
+        self, event: ScriptedEvent, count: int, *, min_age_days: int | None = None
+    ) -> list[Resource]:
         """Select a scripted event's targets, recording events that match nothing.
 
         An empty selection makes the event a silent no-op while ground truth may
@@ -939,12 +994,21 @@ class FluxDirector(
         Candidates are narrowed to the action's resource type first (see
         :mod:`curgen.director.targets`), so ``count`` picks among resources the
         action can operate on. A selector that matches only other types is
-        therefore a zero-match event, not a list of refusals.
+        therefore a zero-match event, not a list of refusals. ``min_age_days`` drops
+        younger resources before ``count`` applies, too.
         """
         resource_type = ACTION_TARGET_TYPES[event.action]
-        selected = select_resources(self.world, event.selector, count, resource_type)
+        if min_age_days:
+            matching = select_resources(
+                self.world, event.selector, len(self.world.resources), resource_type
+            )
+            selected = self._filter_by_lifetime(matching, min_age_days * 24)[:count]
+        else:
+            selected = select_resources(self.world, event.selector, count, resource_type)
         for resource in selected:
-            self._resource_origin[resource.id] = event._anomaly_index
+            # Taking a snapshot changes nothing about the volume it selects.
+            if event.action != "create_snapshots":
+                self._resource_origin[resource.id] = event._anomaly_index
         anomaly_stats = self._anomaly_stats_for(event)
         if not selected:
             self.zero_match_events.append(
@@ -1284,6 +1348,39 @@ class FluxDirector(
                     )
                     self._record_refusal(event, resource, applied)
 
+            # EBS snapshot actions
+            elif event.action == "create_snapshots":
+                for resource in self._select_for_event(event, event.count or 1):
+                    snapshot_id = self.create_snapshot(
+                        resource.id,
+                        stored_size_gb=event.stored_size_gb,
+                        changed_percent=event.changed_percent,
+                        full_size_gb=event.full_size_gb,
+                        tags=event.tags or {},
+                    )
+                    self._record_refusal(event, resource, snapshot_id is not None)
+
+            elif event.action == "archive_snapshots":
+                selected = self._select_for_event(
+                    event, event.count or 1, min_age_days=event.min_age_days
+                )
+                for resource in selected:
+                    self._record_refusal(event, resource, self.archive_snapshot(resource.id))
+
+            elif event.action == "restore_snapshots":
+                selected = self._select_for_event(
+                    event, event.count or 1, min_age_days=event.min_age_days
+                )
+                for resource in selected:
+                    applied = self.restore_snapshot(resource.id, restore_days=event.restore_days)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "delete_snapshots":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count, min_age_days=event.min_age_days)
+                for resource in selected:
+                    self._record_refusal(event, resource, self.delete_snapshot(resource.id))
+
             elif event.action == "create_functions":
                 count = event.count or 1
                 runtime = getattr(event, "runtime", None) or "python3.12"
@@ -1450,6 +1547,96 @@ class FluxDirector(
                         resource.id,
                         extended_support=event.extended_support,
                         extended_support_tier=event.extended_support_tier,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            # Aurora actions
+            elif event.action == "create_aurora_clusters":
+                count = event.count or 1
+                for resolved_name in batch_names(
+                    event.db_cluster_identifier,
+                    count,
+                    self._generate_aurora_cluster_identifier,
+                    self.world.random,
+                ):
+                    self.create_aurora_cluster(
+                        db_cluster_identifier=resolved_name,
+                        account_id=account_id,
+                        region=region,
+                        engine=cast(AuroraEngine, event.engine or "aurora-mysql"),
+                        db_instance_class=event.db_instance_class,
+                        average_acu=event.average_acu,
+                        reader_count=event.reader_count or 0,
+                        storage_type=cast(AuroraStorageType, event.storage_type or AURORA_STANDARD),
+                        storage_gb=10 if event.storage_gb is None else event.storage_gb,
+                        monthly_io_requests=event.monthly_io_requests or 0,
+                        backup_storage_gb=event.backup_storage_gb or 0,
+                        tags=event.tags or {},
+                    )
+
+            elif event.action == "delete_aurora_clusters":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_aurora_cluster(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "stop_aurora_clusters":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.stop_aurora_cluster(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "start_aurora_clusters":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.start_aurora_cluster(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "update_aurora_clusters":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_aurora_cluster(
+                        resource.id,
+                        storage_type=cast(AuroraStorageType | None, event.storage_type),
+                        storage_gb=event.storage_gb,
+                        monthly_io_requests=event.monthly_io_requests,
+                        backup_storage_gb=event.backup_storage_gb,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "add_aurora_readers":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.add_aurora_readers(
+                        resource.id,
+                        reader_count=1 if event.reader_count is None else event.reader_count,
+                        db_instance_class=event.db_instance_class,
+                        average_acu=event.average_acu,
+                        tags=event.tags,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "remove_aurora_readers":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.remove_aurora_readers(
+                        resource.id,
+                        reader_count=1 if event.reader_count is None else event.reader_count,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "update_aurora_instances":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_aurora_instance(
+                        resource.id, average_acu=event.average_acu
                     )
                     self._record_refusal(event, resource, applied)
 
@@ -1876,6 +2063,10 @@ class FluxDirector(
                         encryption_enabled=event.encryption_enabled or False,
                         storage_gb=event.storage_gb,
                         data_transfer_gb=data_transfer_gb,
+                        object_count=event.object_count or 0,
+                        retrieval_gb=event.retrieval_gb or 0.0,
+                        retrieval_speed=event.retrieval_speed,
+                        access_tiers=event.access_tiers,
                     )
 
             elif event.action == "delete_s3_buckets":
@@ -1894,9 +2085,39 @@ class FluxDirector(
                     applied = self.update_s3_bucket_storage(
                         resource.id,
                         storage_bytes=storage_bytes,
+                        object_count=event.object_count,
                         storage_class=event.storage_class,
                     )
                     self._record_refusal(event, resource, applied)
+
+            elif event.action == "update_s3_bucket_access":
+                selected = self._select_for_event(event, event.count or 1)
+                for resource in selected:
+                    applied = self.update_s3_bucket_access(
+                        resource.id,
+                        retrieval_gb=event.retrieval_gb,
+                        retrieval_speed=event.retrieval_speed,
+                        access_tiers=event.access_tiers,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "transition_s3_buckets":
+                selected = self._select_for_event(event, event.count or 1)
+                for resource in selected:
+                    # Validated at load: a transition names the class to move into.
+                    applied = self.transition_s3_bucket(resource.id, event.storage_class or "")
+                    self._record_refusal(event, resource, applied)
+                    if (
+                        applied
+                        and isinstance(resource, S3BucketResource)
+                        and resource.storage_bytes
+                        and not resource.object_count
+                    ):
+                        self._record_event_warning(
+                            event,
+                            f"bucket {resource.aws_id} has no object_count, so its "
+                            "transition requests are not billed",
+                        )
 
             # SQS actions
             elif event.action == "create_sqs_queues":
@@ -2024,6 +2245,116 @@ class FluxDirector(
                     )
                     self._record_refusal(event, resource, applied)
 
+            # Amazon VPC actions
+            elif event.action == "create_public_ipv4_addresses":
+                account, region = self._resolve_placement(event.account_id)
+                for _ in range(event.count or 1):
+                    self.create_public_ipv4_address(
+                        account_id=account.id,
+                        region=region,
+                        address_status=event.address_status or "in_use",
+                        tags=event.tags or {},
+                    )
+
+            elif event.action == "update_public_ipv4_addresses":
+                for resource in self._select_for_event(event, event.count or 1):
+                    applied = self.update_public_ipv4_address(
+                        resource.id, address_status=event.address_status
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "delete_public_ipv4_addresses":
+                count = self._resolve_terminate_count(event)
+                for resource in self._select_for_event(event, count):
+                    applied = self.delete_public_ipv4_address(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "create_vpc_endpoints":
+                account, region = self._resolve_placement(event.account_id)
+                for _ in range(event.count or 1):
+                    self.create_vpc_endpoint(
+                        account_id=account.id,
+                        region=region,
+                        vpc_id=event.vpc_id,
+                        endpoint_service=event.endpoint_service or "secretsmanager",
+                        availability_zone_count=event.availability_zone_count or 1,
+                        gb_per_hour=event.gb_per_hour or 0.0,
+                        tags=event.tags or {},
+                    )
+
+            elif event.action == "update_vpc_endpoints":
+                for resource in self._select_for_event(event, event.count or 1):
+                    applied = self.update_vpc_endpoint(
+                        resource.id,
+                        availability_zone_count=event.availability_zone_count,
+                        gb_per_hour=event.gb_per_hour,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "delete_vpc_endpoints":
+                count = self._resolve_terminate_count(event)
+                for resource in self._select_for_event(event, count):
+                    applied = self.delete_vpc_endpoint(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "create_transit_gateways":
+                account, region = self._resolve_placement(event.account_id)
+                for resolved_name in batch_names(
+                    event.transit_gateway_name,
+                    event.count or 1,
+                    lambda: friendly_name(
+                        self.world.random.randint(100000, 999999), "transit-gateway"
+                    ),
+                    self.world.random,
+                ):
+                    self.create_transit_gateway(
+                        account_id=account.id,
+                        region=region,
+                        transit_gateway_name=resolved_name,
+                        tags=event.tags or {},
+                    )
+
+            elif event.action == "delete_transit_gateways":
+                count = self._resolve_terminate_count(event)
+                for resource in self._select_for_event(event, count):
+                    applied = self.delete_transit_gateway(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "create_transit_gateway_attachments":
+                account, region = self._resolve_placement(event.account_id)
+                transit_gateway = self.find_transit_gateway(region, event.transit_gateway_name)
+                if transit_gateway is None:
+                    wanted = (
+                        f"Transit Gateway named {event.transit_gateway_name!r}"
+                        if event.transit_gateway_name
+                        else "Transit Gateway"
+                    )
+                    self._record_event_warning(
+                        event, f"no {wanted} in {region}; no VPC was attached"
+                    )
+                    return
+                for _ in range(event.count or 1):
+                    self.create_transit_gateway_attachment(
+                        account_id=account.id,
+                        transit_gateway=transit_gateway,
+                        vpc_id=event.vpc_id,
+                        gb_per_hour=event.gb_per_hour or 0.0,
+                        tags=event.tags or {},
+                    )
+
+            elif event.action == "update_transit_gateway_attachments":
+                for resource in self._select_for_event(event, event.count or 1):
+                    applied = self.update_transit_gateway_attachment(
+                        resource.id, gb_per_hour=event.gb_per_hour
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "delete_transit_gateway_attachments":
+                count = self._resolve_terminate_count(event)
+                for resource in self._select_for_event(event, count):
+                    applied = self.delete_transit_gateway_attachment(resource.id)
+                    self._record_refusal(event, resource, applied)
+
             # CloudWatch Logs actions
             elif event.action == "create_log_groups":
                 count = event.count or 1
@@ -2067,6 +2398,114 @@ class FluxDirector(
                             event.retention_days if event.retention_days is not None else 30
                         ),
                     )
+                    self._record_refusal(event, resource, applied)
+
+            # CloudWatch metric, alarm and dashboard actions
+            elif event.action == "create_cloudwatch_metrics":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                for resolved_name in batch_names(
+                    event.metric_namespace,
+                    count,
+                    lambda: friendly_name(self.world.random.randint(100000, 999999), "metrics"),
+                    self.world.random,
+                ):
+                    self.create_cloudwatch_metrics(
+                        metric_namespace=resolved_name,
+                        account_id=account.id,
+                        region=region,
+                        tags=event.tags or {},
+                        metric_count=event.metric_count if event.metric_count is not None else 10,
+                        monthly_requests=event.monthly_requests or 0,
+                        monthly_metrics_requested=event.monthly_metrics_requested or 0,
+                    )
+
+            elif event.action == "update_cloudwatch_metrics":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_cloudwatch_metrics(
+                        resource.id,
+                        metric_count=event.metric_count,
+                        monthly_requests=event.monthly_requests,
+                        monthly_metrics_requested=event.monthly_metrics_requested,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "delete_cloudwatch_metrics":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_cloudwatch_metrics(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "create_cloudwatch_alarms":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                for resolved_name in batch_names(
+                    event.alarm_name,
+                    count,
+                    lambda: friendly_name(self.world.random.randint(100000, 999999), "alarm"),
+                    self.world.random,
+                ):
+                    self.create_cloudwatch_alarm(
+                        alarm_name=resolved_name,
+                        account_id=account.id,
+                        region=region,
+                        tags=event.tags or {},
+                        alarm_type=event.alarm_type or "standard",
+                        metric_count=event.metric_count if event.metric_count is not None else 1,
+                    )
+
+            elif event.action == "update_cloudwatch_alarms":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_cloudwatch_alarm(
+                        resource.id,
+                        alarm_type=event.alarm_type,
+                        metric_count=event.metric_count,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "delete_cloudwatch_alarms":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_cloudwatch_alarm(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "create_cloudwatch_dashboards":
+                count = event.count or 1
+                account, _ = self._resolve_placement(event.account_id)
+                for resolved_name in batch_names(
+                    event.dashboard_name,
+                    count,
+                    lambda: friendly_name(self.world.random.randint(100000, 999999), "dashboard"),
+                    self.world.random,
+                ):
+                    self.create_cloudwatch_dashboard(
+                        dashboard_name=resolved_name,
+                        account_id=account.id,
+                        tags=event.tags or {},
+                        metric_count=event.metric_count if event.metric_count is not None else 100,
+                    )
+
+            elif event.action == "update_cloudwatch_dashboards":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_cloudwatch_dashboard(
+                        resource.id,
+                        metric_count=event.metric_count,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "delete_cloudwatch_dashboards":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_cloudwatch_dashboard(resource.id)
                     self._record_refusal(event, resource, applied)
 
             # API Gateway actions
@@ -2299,6 +2738,196 @@ class FluxDirector(
                     )
                     self._record_refusal(event, resource, applied)
 
+            # Amazon Athena actions
+            elif event.action == "create_athena_workgroups":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                monthly_tb_scanned = event.monthly_tb_scanned
+                if monthly_tb_scanned is None:
+                    monthly_tb_scanned = 1.0
+                for resolved_name in batch_names(
+                    event.workgroup_name,
+                    count,
+                    lambda: friendly_name(self.world.random.randint(100000, 999999), "workgroup"),
+                    self.world.random,
+                ):
+                    self.create_athena_workgroup(
+                        workgroup_name=resolved_name,
+                        account_id=account.id,
+                        region=region,
+                        monthly_tb_scanned=monthly_tb_scanned,
+                        tags=event.tags or {},
+                    )
+
+            elif event.action == "delete_athena_workgroups":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_athena_workgroup(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "update_athena_workgroups":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_athena_workgroup(
+                        resource.id, monthly_tb_scanned=event.monthly_tb_scanned
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "create_athena_capacity_reservations":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                for resolved_name in batch_names(
+                    event.reservation_name,
+                    count,
+                    lambda: friendly_name(
+                        self.world.random.randint(100000, 999999), "athena-capacity"
+                    ),
+                    self.world.random,
+                ):
+                    self.create_athena_capacity_reservation(
+                        reservation_name=resolved_name,
+                        account_id=account.id,
+                        region=region,
+                        dpus=event.dpus or ATHENA_MIN_RESERVED_DPUS,
+                        tags=event.tags or {},
+                    )
+
+            elif event.action == "delete_athena_capacity_reservations":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_athena_capacity_reservation(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "update_athena_capacity_reservations":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_athena_capacity_reservation(resource.id, dpus=event.dpus)
+                    self._record_refusal(event, resource, applied)
+
+            # AWS Glue actions
+            elif event.action == "create_glue_jobs":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                for resolved_name in batch_names(
+                    event.job_name,
+                    count,
+                    lambda: friendly_name(self.world.random.randint(100000, 999999), "glue-job"),
+                    self.world.random,
+                ):
+                    self.create_glue_job(
+                        job_name=resolved_name,
+                        account_id=account.id,
+                        region=region,
+                        execution_class=event.execution_class or "STANDARD",
+                        dpus=event.dpus or 10,
+                        start_hour_utc=event.start_hour_utc or 0,
+                        run_every_hours=event.run_every_hours or 24,
+                        run_minutes=event.run_minutes or 60,
+                        tags=event.tags or {},
+                    )
+
+            elif event.action == "delete_glue_jobs":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_glue_job(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "update_glue_jobs":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_glue_job(
+                        resource.id,
+                        execution_class=event.execution_class,
+                        dpus=event.dpus,
+                        start_hour_utc=event.start_hour_utc,
+                        run_every_hours=event.run_every_hours,
+                        run_minutes=event.run_minutes,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "create_glue_crawlers":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                for resolved_name in batch_names(
+                    event.crawler_name,
+                    count,
+                    lambda: friendly_name(
+                        self.world.random.randint(100000, 999999), "glue-crawler"
+                    ),
+                    self.world.random,
+                ):
+                    self.create_glue_crawler(
+                        crawler_name=resolved_name,
+                        account_id=account.id,
+                        region=region,
+                        dpus=event.dpus or 2,
+                        start_hour_utc=event.start_hour_utc or 0,
+                        run_every_hours=event.run_every_hours or 24,
+                        run_minutes=event.run_minutes or GLUE_MIN_CRAWLER_MINUTES,
+                        tags=event.tags or {},
+                    )
+
+            elif event.action == "delete_glue_crawlers":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_glue_crawler(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "update_glue_crawlers":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_glue_crawler(
+                        resource.id,
+                        dpus=event.dpus,
+                        start_hour_utc=event.start_hour_utc,
+                        run_every_hours=event.run_every_hours,
+                        run_minutes=event.run_minutes,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "create_glue_catalogs":
+                # An account has one Data Catalog per region, so there is no count.
+                account, region = self._resolve_placement(event.account_id)
+                stored_objects = event.stored_objects
+                if stored_objects is None:
+                    stored_objects = 100_000
+                monthly_requests = event.monthly_requests
+                if monthly_requests is None:
+                    monthly_requests = 1_000_000
+                self.create_glue_catalog(
+                    account_id=account.id,
+                    region=region,
+                    stored_objects=stored_objects,
+                    monthly_requests=monthly_requests,
+                    tags=event.tags or {},
+                )
+
+            elif event.action == "delete_glue_catalogs":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_glue_catalog(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "update_glue_catalogs":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_glue_catalog(
+                        resource.id,
+                        stored_objects=event.stored_objects,
+                        monthly_requests=event.monthly_requests,
+                    )
+                    self._record_refusal(event, resource, applied)
+
             # Redshift actions
             elif event.action == "create_redshift_clusters":
                 count = event.count or 1
@@ -2337,6 +2966,122 @@ class FluxDirector(
                 selected = self._select_for_event(event, count)
                 for resource in selected:
                     applied = self.resume_redshift_cluster(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            # Amazon SageMaker actions
+            elif event.action == "create_sagemaker_endpoints":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                for resolved_name in batch_names(
+                    event.endpoint_name,
+                    count,
+                    lambda: friendly_name(
+                        self.world.random.randint(100000, 999999), "sagemaker-endpoint"
+                    ),
+                    self.world.random,
+                ):
+                    self.create_sagemaker_endpoint(
+                        endpoint_name=resolved_name,
+                        account_id=account.id,
+                        region=region,
+                        instance_type=event.instance_type or "ml.m5.xlarge",
+                        instance_count=event.instance_count or 1,
+                        tags=event.tags or {},
+                    )
+
+            elif event.action == "delete_sagemaker_endpoints":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_sagemaker_endpoint(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "update_sagemaker_endpoints":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_sagemaker_endpoint(
+                        resource.id,
+                        instance_type=event.instance_type,
+                        instance_count=event.instance_count,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "create_sagemaker_notebooks":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                for resolved_name in batch_names(
+                    event.notebook_name,
+                    count,
+                    lambda: friendly_name(
+                        self.world.random.randint(100000, 999999), "sagemaker-notebook"
+                    ),
+                    self.world.random,
+                ):
+                    self.create_sagemaker_notebook(
+                        notebook_name=resolved_name,
+                        account_id=account.id,
+                        region=region,
+                        instance_type=event.instance_type or "ml.t3.medium",
+                        tags=event.tags or {},
+                    )
+
+            elif event.action == "delete_sagemaker_notebooks":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_sagemaker_notebook(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "stop_sagemaker_notebooks":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.stop_sagemaker_notebook(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "start_sagemaker_notebooks":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.start_sagemaker_notebook(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "update_sagemaker_notebooks":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_sagemaker_notebook(
+                        resource.id, instance_type=event.instance_type
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "create_sagemaker_jobs":
+                if event.duration_hours is None:
+                    self._record_event_warning(
+                        event, "create_sagemaker_jobs has no duration_hours; no job was created"
+                    )
+                else:
+                    count = event.count or 1
+                    account, region = self._resolve_placement(event.account_id)
+                    job_type = event.job_type or "training"
+                    for _ in range(count):
+                        self.create_sagemaker_job(
+                            job_name=self._generate_sagemaker_job_name(event.job_name, job_type),
+                            duration_hours=event.duration_hours,
+                            account_id=account.id,
+                            region=region,
+                            job_type=job_type,
+                            instance_type=event.instance_type or "ml.m5.xlarge",
+                            instance_count=event.instance_count or 1,
+                            tags=event.tags or {},
+                        )
+
+            elif event.action == "stop_sagemaker_jobs":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.stop_sagemaker_job(resource.id)
                     self._record_refusal(event, resource, applied)
 
             # Commitment actions
@@ -2486,8 +3231,14 @@ class FluxDirector(
             # Re-price Spot instances for the UTC day before events and the snapshot.
             self._apply_spot_prices(current_time)
 
+            # Drop snapshot charges that billed the hour just ended, for the same reason.
+            self.settle_snapshots(current_time)
+
             # Execute any scripted events for this hour
             self._execute_scripted_events(hour)
+
+            # Start, continue or end scheduled Glue runs, with the hour's changes in force
+            self._run_glue_schedules(current_time)
 
             # Re-price declared traffic for this hour
             self._update_traffic(hour, current_time)
@@ -2550,7 +3301,12 @@ class FluxDirector(
 
                 elif event.action in ("terminate", "stop", "start"):
                     # Select eligible resources at execution time
-                    candidates = select_resources(self.world, event.selector, count=999)
+                    candidates = select_resources(
+                        self.world,
+                        event.selector,
+                        count=len(self.world.resources),
+                        resource_type=EC2Resource,
+                    )
                     # Filter by min_lifetime_hours
                     if event.min_lifetime_hours > 0:
                         current_time = self._get_simulation_time()
@@ -2953,6 +3709,28 @@ class FluxDirector(
                 resource.ebs_state = EBSState.AVAILABLE
                 self.world.update_resource_state(resource_id, ResourceState.RUNNING, created_at)
 
+        elif service == "ebs_snapshot":
+            volume = self._baseline_snapshot_source(config.source_volume_name, account.id, region)
+            resource_id = self.create_snapshot(
+                volume.id,
+                stored_size_gb=config.stored_size_gb,
+                changed_percent=config.changed_percent,
+                full_size_gb=config.full_size_gb,
+                tags=tags,
+            )
+            snapshot = self.world.get_resource(resource_id or "")
+            if not isinstance(snapshot, EBSSnapshotResource):
+                raise ValueError(
+                    f"baseline service 'ebs_snapshot': no snapshot of the {volume.size_gb} GB "
+                    "volume can be taken with these sizes. The first snapshot of a volume is "
+                    "full; each later one needs stored_size_gb or changed_percent, and none can "
+                    "store more than the volume holds."
+                )
+            snapshot.created_at = created_at
+            if config.storage_tier == "archive":
+                self.archive_snapshot(snapshot.id)
+                snapshot.archived_at = created_at
+
         elif service == "elb":
             lcu_hours = config.lcu_hours if config.lcu_hours is not None else 0.0
             resource_id = self.create_load_balancer(
@@ -3094,6 +3872,10 @@ class FluxDirector(
                 storage_class=config.storage_class or "STANDARD",
                 storage_gb=config.storage_gb,
                 data_transfer_gb=data_transfer_gb,
+                object_count=config.object_count or 0,
+                retrieval_gb=config.retrieval_gb or 0.0,
+                retrieval_speed=config.retrieval_speed,
+                access_tiers=config.access_tiers,
             )
             resource = self.world.get_resource(resource_id)
             if resource is not None and isinstance(resource, S3BucketResource):
@@ -3101,6 +3883,23 @@ class FluxDirector(
                 # Set final state: s3_state=ACTIVE, base state=ACTIVE
                 resource.s3_state = S3BucketState.ACTIVE
                 self.world.update_resource_state(resource_id, ResourceState.ACTIVE, created_at)
+                # Data that predates the window is past any minimum storage duration.
+                self._s3_young_data[resource_id] = YoungData(resource.storage_bytes)
+
+        elif service == "sagemaker_endpoint":
+            resource_id = self._create_baseline_sagemaker_endpoint(
+                account, region, created_at, tags, config.instance_type, config.instance_count
+            )
+
+        elif service == "sagemaker_notebook":
+            resource_id = self._create_baseline_sagemaker_notebook(
+                account,
+                region,
+                created_at,
+                tags,
+                config.instance_type,
+                stopped=config.state == "stopped",
+            )
 
         else:
             raise ValueError(
@@ -3112,6 +3911,95 @@ class FluxDirector(
             )
 
         return resource_id
+
+    def _create_baseline_sagemaker_endpoint(
+        self,
+        account: AccountConfig,
+        region: str,
+        created_at: datetime,
+        tags: dict[str, str],
+        instance_type: str | None,
+        instance_count: int | None,
+    ) -> str:
+        """Create an endpoint that was in service before the simulation started."""
+        resource_id = self.create_sagemaker_endpoint(
+            endpoint_name=friendly_name(
+                self.world.random.randint(100000, 999999), "sagemaker-endpoint"
+            ),
+            account_id=account.id,
+            region=region,
+            instance_type=instance_type or "ml.m5.xlarge",
+            instance_count=instance_count or 1,
+            tags=tags,
+        )
+        self._settle_baseline_sagemaker(resource_id, created_at)
+        return resource_id
+
+    def _create_baseline_sagemaker_notebook(
+        self,
+        account: AccountConfig,
+        region: str,
+        created_at: datetime,
+        tags: dict[str, str],
+        instance_type: str | None,
+        *,
+        stopped: bool = False,
+    ) -> str:
+        """Create a notebook instance that existed before the simulation started."""
+        resource_id = self.create_sagemaker_notebook(
+            notebook_name=friendly_name(
+                self.world.random.randint(100000, 999999), "sagemaker-notebook"
+            ),
+            account_id=account.id,
+            region=region,
+            instance_type=instance_type or "ml.t3.medium",
+            tags=tags,
+        )
+        self._settle_baseline_sagemaker(resource_id, created_at, stopped=stopped)
+        return resource_id
+
+    def _settle_baseline_sagemaker(
+        self, resource_id: str, created_at: datetime, *, stopped: bool = False
+    ) -> None:
+        """Put a backdated SageMaker resource straight into its final state."""
+        resource = self.world.get_resource(resource_id)
+        if resource is not None and isinstance(resource, SageMakerResource):
+            resource.created_at = created_at
+            resource.sagemaker_state = (
+                SageMakerState.STOPPED if stopped else SageMakerState.IN_SERVICE
+            )
+            self.world.update_resource_state(
+                resource_id,
+                ResourceState.STOPPED if stopped else ResourceState.ACTIVE,
+                created_at,
+            )
+
+    def _baseline_snapshot_source(
+        self, volume_name: str | None, account_id: str, region: str
+    ) -> EBSResource:
+        """Return the baseline volume the next baseline snapshot is taken of.
+
+        Snapshots spread evenly over the volumes created so far in the same account and
+        region: each goes to the volume with the fewest, the earliest created first.
+
+        Raises:
+            ValueError: If no such volume exists.
+        """
+        volumes = [
+            resource
+            for resource in self.world.resources.values()
+            if isinstance(resource, EBSResource)
+            and (resource.account_id, resource.region) == (account_id, region)
+            and volume_name in (None, resource.tags.get("Name"))
+        ]
+        if not volumes:
+            named = f" named {volume_name!r}" if volume_name else ""
+            raise ValueError(
+                f"baseline service 'ebs_snapshot': account {account_id} has no baseline EBS "
+                f"volume{named} in {region} before this entry. Add the volume above it, or use "
+                "the waste type 'orphaned_snapshots' for a snapshot whose volume is gone."
+            )
+        return min(volumes, key=lambda volume: len(self._volume_snapshots.get(volume.id, ())))
 
     def _create_single_waste_resource(
         self,
@@ -3162,6 +4050,17 @@ class FluxDirector(
                 resource.ebs_state = EBSState.AVAILABLE
                 self.world.update_resource_state(resource_id, ResourceState.RUNNING, created_at)
 
+        elif waste_type == "orphaned_snapshots":
+            resource_id = self.create_orphaned_snapshot(
+                float(config.size_gb if config.size_gb is not None else 500),
+                account.id,
+                region,
+                tags=tags,
+            )
+            resource = self.world.get_resource(resource_id)
+            if resource is not None:
+                resource.created_at = created_at
+
         elif waste_type == "unused_alb":
             resource_id = self.create_load_balancer(
                 lb_type=config.lb_type or "application",
@@ -3192,6 +4091,25 @@ class FluxDirector(
                 resource.created_at = created_at
                 # Set final state: available idle RDS
                 resource.rds_state = RDSState.AVAILABLE
+                self.world.update_resource_state(resource_id, ResourceState.ACTIVE, created_at)
+
+        elif waste_type == "idle_sagemaker_endpoint":
+            self._create_baseline_sagemaker_endpoint(
+                account, region, created_at, tags, config.instance_type, None
+            )
+
+        elif waste_type == "forgotten_sagemaker_notebook":
+            self._create_baseline_sagemaker_notebook(
+                account, region, created_at, tags, config.instance_type
+            )
+        elif waste_type == "idle_public_ipv4":
+            resource_id = self.create_public_ipv4_address(
+                account_id=account.id, region=region, address_status="idle", tags=tags
+            )
+            resource = self.world.get_resource(resource_id)
+            if resource is not None and isinstance(resource, PublicIPv4AddressResource):
+                resource.created_at = created_at
+                resource.vpc_state = VPCResourceState.AVAILABLE
                 self.world.update_resource_state(resource_id, ResourceState.ACTIVE, created_at)
 
         else:

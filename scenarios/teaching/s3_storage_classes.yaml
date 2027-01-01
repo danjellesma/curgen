@@ -1,0 +1,130 @@
+# S3 Storage Classes Teaching Scenario
+#
+# Purpose: show what an S3 bill contains besides a flat price per stored GB, and how reading
+# data back from a cold class can cost more than storing it.
+#
+# What this scenario declares, over 10 days:
+#   - a 300,000 GB data lake in STANDARD, whose storage passes the first monthly volume
+#     tier (51,200 GB-months) during day 4;
+#   - a media library in INTELLIGENT_TIERING, divided between four access tiers, with a
+#     monitoring fee for each object;
+#   - raw logs in STANDARD that a lifecycle rule moves to GLACIER_IR on day 2, billing one
+#     transition request per object;
+#   - an export written to STANDARD_IA on day 1 and deleted on day 4. The class has a 30-day
+#     minimum, so the bill charges the other 27 days at once;
+#   - a compliance archive in GLACIER_IR that is rarely read, until a labelled anomaly on
+#     day 6: a job scans it for one day.
+#
+# In ground truth: the tier change is a `usage_tier` record, and the transition and the early
+# delete are `one_time_charge` records. The anomaly is in anomalies.json.
+
+scenario_name: "S3 storage classes"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2026-03-01T00:00:00"
+  duration_hours: 240  # 10 days
+  accounts:
+    - id: "100000000001"
+      name: "Data"
+      regions:
+        - "us-east-1"
+
+# Flat usage, so every cost change comes from a declared event or a tier.
+demand:
+  enabled: false
+
+baseline:
+  resources:
+    - service: s3
+      bucket_name: "data-lake"
+      storage_gb: 300000
+      tags:
+        Name: "data-lake"
+
+    - service: s3
+      bucket_name: "media-library"
+      storage_class: INTELLIGENT_TIERING
+      storage_gb: 80000
+      object_count: 40000000
+      access_tiers:
+        frequent: 0.25
+        infrequent: 0.35
+        archive_instant: 0.3
+        archive: 0.1
+      tags:
+        Name: "media-library"
+
+    - service: s3
+      bucket_name: "raw-logs"
+      storage_gb: 60000
+      object_count: 15000000
+      tags:
+        Name: "raw-logs"
+
+    - service: s3
+      bucket_name: "compliance-archive"
+      storage_class: GLACIER_IR
+      storage_gb: 90000
+      object_count: 2000000
+      retrieval_gb: 730  # 1 GB an hour
+      tags:
+        Name: "compliance-archive"
+
+scripted_events:
+  # 20,000 GB x $0.0125 / 730 = $0.34 an hour while it exists
+  - hour: 24
+    action: create_s3_buckets
+    count: 1
+    bucket_name: "quarterly-export"
+    storage_class: STANDARD_IA
+    storage_gb: 20000
+    object_count: 50000
+    tags:
+      Name: "quarterly-export"
+
+  # 15,000,000 transition requests, then storage at the GLACIER_IR rate
+  - hour: 48
+    action: transition_s3_buckets
+    count: 1
+    selector: "tag:Name=raw-logs"
+    storage_class: GLACIER_IR
+
+  # Billed for 71 hours, so the other 649 of its 30-day minimum are charged at once
+  - hour: 96
+    action: delete_s3_buckets
+    count: 1
+    selector: "tag:Name=quarterly-export"
+
+  # The scan that the anomaly below starts ends a day later
+  - hour: 174
+    action: update_s3_bucket_access
+    count: 1
+    selector: "tag:Name=compliance-archive"
+    retrieval_gb: 730
+
+anomalies:
+  - name: cold_archive_scan
+    day: 6
+    hour: 6
+    description: "A reporting job was pointed at the compliance archive and read it for a day"
+    severity: critical
+    events:
+      - action: update_s3_bucket_access
+        count: 1
+        selector: "tag:Name=compliance-archive"
+        retrieval_gb: 1460730
+    expected_detection:
+      cost_delta_per_hour: 60.0
+      explanation: >-
+        Retrieval rises from 1 to 2,001 GB an hour. At the GLACIER_IR retrieval fee of $0.03
+        per GB, the extra 2,000 GB cost $60.00 an hour, while the archive's storage costs
+        under $0.50 an hour.
+      affected_service: s3
+      affected_team: compliance
+
+output:
+  cur:
+    aggregation_enabled: false

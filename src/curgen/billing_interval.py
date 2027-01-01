@@ -15,24 +15,38 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, get_args
 
 from curgen.lifetimes import lifetime_id, split_lifetime_id
 from curgen.models import (
     APIGatewayResource,
     APIGatewayState,
+    AthenaCapacityReservationResource,
+    AthenaCapacityReservationState,
+    AthenaWorkgroupResource,
+    AthenaWorkgroupState,
+    AuroraClusterResource,
+    AuroraClusterState,
+    AuroraInstanceResource,
+    AuroraInstanceState,
     BedrockResource,
     BedrockState,
     CapacityReservationResource,
     CloudFrontDistributionResource,
     CloudFrontState,
+    CloudWatchAlarmResource,
+    CloudWatchDashboardResource,
     CloudWatchLogsResource,
     CloudWatchLogsState,
+    CloudWatchMetricGroupResource,
+    CloudWatchState,
     DataTransferResource,
     DynamoDBResource,
     DynamoDBTableClass,
     EBSResource,
+    EBSSnapshotResource,
+    EBSSnapshotTier,
     EBSState,
     EBSVolumeType,
     EC2Resource,
@@ -49,6 +63,12 @@ from curgen.models import (
     ElastiCacheResource,
     ElastiCacheState,
     ELBResource,
+    GlueCatalogResource,
+    GlueCatalogState,
+    GlueCrawlerResource,
+    GlueCrawlerState,
+    GlueJobResource,
+    GlueJobState,
     KMSKeyResource,
     KMSKeyState,
     LambdaResource,
@@ -57,6 +77,7 @@ from curgen.models import (
     NATGatewayState,
     OpenSearchResource,
     OpenSearchState,
+    PublicIPv4AddressResource,
     RDSResource,
     RDSState,
     RedshiftResource,
@@ -66,13 +87,22 @@ from curgen.models import (
     S3BucketResource,
     S3BucketState,
     S3StorageClass,
+    SageMakerResource,
+    SageMakerState,
     SecretsManagerResource,
     SecretsManagerState,
     SNSTopicResource,
     SNSTopicState,
     SQSQueueResource,
     SQSQueueState,
+    TransitGatewayAttachmentResource,
+    TransitGatewayResource,
+    VPCEndpointResource,
+    VPCResourceState,
 )
+from curgen.s3_storage import usage_key_slots
+from curgen.service_names import UNIDENTIFIED_RESOURCE_TYPES
+from curgen.timestamps import as_utc
 
 if TYPE_CHECKING:
     from curgen.tagging import TaggingProjector
@@ -163,6 +193,18 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             resource.throughput,
         )
 
+    if isinstance(resource, EBSSnapshotResource):
+        return (
+            resource.state,
+            resource.storage_tier,
+            resource.account_id,
+            resource.region,
+            resource.standard_tier_gb,
+            resource.archive_tier_gb,
+            resource.pending_retrieval_gb,
+            resource.pending_early_delete_gb_hours,
+        )
+
     if isinstance(resource, S3BucketResource):
         storage_class_val = (
             resource.storage_class.value
@@ -176,11 +218,7 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             storage_class_val,
             resource.storage_bytes,
         )
-        # Append the transfer volume only when it is billed, so buckets without
-        # outbound transfer keep their existing five-slot key.
-        if resource.data_transfer_gb > 0:
-            return (*s3_key, resource.data_transfer_gb)
-        return s3_key
+        return (*s3_key, *usage_key_slots(resource))
 
     if isinstance(resource, DynamoDBResource):
         billing_mode_val = (
@@ -219,6 +257,31 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             resource.engine_version,
             resource.extended_support,
             resource.extended_support_tier,
+        )
+
+    if isinstance(resource, AuroraClusterResource):
+        return (
+            resource.state,
+            resource.aurora_state,
+            resource.account_id,
+            resource.region,
+            resource.engine,
+            resource.storage_type,
+            resource.storage_gb,
+            resource.monthly_io_requests,
+            resource.backup_storage_gb,
+        )
+
+    if isinstance(resource, AuroraInstanceResource):
+        return (
+            resource.state,
+            resource.aurora_state,
+            resource.account_id,
+            resource.region,
+            resource.engine,
+            resource.db_instance_class,
+            resource.storage_type,
+            resource.average_acu,
         )
 
     if isinstance(resource, EKSNodeGroupResource):
@@ -361,6 +424,37 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             resource.data_processed_gb,
         )
 
+    if isinstance(resource, PublicIPv4AddressResource):
+        return (
+            resource.state,
+            resource.vpc_state,
+            resource.account_id,
+            resource.region,
+            resource.address_status,
+        )
+
+    if isinstance(resource, VPCEndpointResource):
+        return (
+            resource.state,
+            resource.vpc_state,
+            resource.account_id,
+            resource.region,
+            resource.availability_zone_count,
+            resource.gb_per_hour,
+        )
+
+    if isinstance(resource, TransitGatewayResource):
+        return (resource.state, resource.vpc_state, resource.account_id, resource.region)
+
+    if isinstance(resource, TransitGatewayAttachmentResource):
+        return (
+            resource.state,
+            resource.vpc_state,
+            resource.account_id,
+            resource.region,
+            resource.gb_per_hour,
+        )
+
     if isinstance(resource, CloudWatchLogsResource):
         return (
             resource.state,
@@ -369,6 +463,36 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             resource.region,
             resource.stored_bytes,
             resource.ingested_bytes_per_month,
+        )
+
+    if isinstance(resource, CloudWatchMetricGroupResource):
+        return (
+            resource.state,
+            resource.cloudwatch_state,
+            resource.account_id,
+            resource.region,
+            resource.metric_count,
+            resource.monthly_requests,
+            resource.monthly_metrics_requested,
+        )
+
+    if isinstance(resource, CloudWatchAlarmResource):
+        return (
+            resource.state,
+            resource.cloudwatch_state,
+            resource.account_id,
+            resource.region,
+            resource.alarm_type,
+            resource.metric_count,
+        )
+
+    if isinstance(resource, CloudWatchDashboardResource):
+        return (
+            resource.state,
+            resource.cloudwatch_state,
+            resource.account_id,
+            resource.region,
+            resource.metric_count,
         )
 
     if isinstance(resource, CloudFrontDistributionResource):
@@ -434,6 +558,64 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             *(() if resource.iam_principal is None else (resource.iam_principal,)),
         )
 
+    if isinstance(resource, SageMakerResource):
+        return (
+            resource.state,
+            resource.sagemaker_state,
+            resource.account_id,
+            resource.region,
+            resource.use,
+            resource.instance_type,
+            resource.instance_count,
+        )
+
+    if isinstance(resource, AthenaWorkgroupResource):
+        return (
+            resource.state,
+            resource.workgroup_state,
+            resource.account_id,
+            resource.region,
+            resource.monthly_tb_scanned,
+        )
+
+    if isinstance(resource, AthenaCapacityReservationResource):
+        return (
+            resource.state,
+            resource.reservation_state,
+            resource.account_id,
+            resource.region,
+            resource.dpus,
+        )
+
+    if isinstance(resource, GlueJobResource):
+        return (
+            resource.state,
+            resource.job_state,
+            resource.account_id,
+            resource.region,
+            resource.active_run_class,
+            resource.billed_dpu_minutes,
+        )
+
+    if isinstance(resource, GlueCrawlerResource):
+        return (
+            resource.state,
+            resource.crawler_state,
+            resource.account_id,
+            resource.region,
+            resource.billed_dpu_minutes,
+        )
+
+    if isinstance(resource, GlueCatalogResource):
+        return (
+            resource.state,
+            resource.catalog_state,
+            resource.account_id,
+            resource.region,
+            resource.stored_objects,
+            resource.monthly_requests,
+        )
+
     # Fallback for unknown / generic resources
     return (resource.state, resource.account_id, resource.region)
 
@@ -486,6 +668,11 @@ def customer_tags_key(tags: Mapping[str, str]) -> tuple[tuple[str, str], ...]:
 _EBS_VOLUME_TYPES: frozenset[str] = frozenset(get_args(EBSVolumeType))
 _ELB_LB_TYPES: frozenset[str] = frozenset({"application", "network", "gateway"})
 _S3_STORAGE_CLASSES: frozenset[str] = frozenset(item.value for item in S3StorageClass)
+
+#: SageMaker states that bill instance hours. Starting up, stopping and being stopped do not.
+_SAGEMAKER_BILLABLE_STATES: frozenset[SageMakerState] = frozenset(
+    {SageMakerState.IN_SERVICE, SageMakerState.UPDATING, SageMakerState.IN_PROGRESS}
+)
 
 #: RDS sub-states whose provisioned storage and IOPS (and any backup storage)
 #: still bill. Instance hours and RDS Extended Support bill only in AVAILABLE,
@@ -569,6 +756,30 @@ def _is_rds_key(key: tuple[Any, ...]) -> bool:
     )
 
 
+#: Aurora cluster states in which the shared volume bills. A stopped cluster keeps paying
+#: for storage and backup until it is deleted.
+_AURORA_CLUSTER_BILLABLE_STATES: frozenset[AuroraClusterState] = frozenset(
+    {
+        AuroraClusterState.AVAILABLE,
+        AuroraClusterState.STOPPING,
+        AuroraClusterState.STOPPED,
+        AuroraClusterState.STARTING,
+    }
+)
+
+
+def _aurora_billable(
+    aurora_state: AuroraClusterState | AuroraInstanceState, base_state: ResourceState | str
+) -> bool:
+    """Return whether an Aurora cluster or instance bills anything in these states."""
+    base_value = base_state.value if isinstance(base_state, ResourceState) else str(base_state)
+    if base_value.lower() in _RDS_NON_BILLABLE_BASE_STATES:
+        return False
+    if isinstance(aurora_state, AuroraClusterState):
+        return aurora_state in _AURORA_CLUSTER_BILLABLE_STATES
+    return aurora_state is AuroraInstanceState.AVAILABLE
+
+
 def capacity_reservation_arn(interval: BillingInterval) -> str | None:
     """Return the capacity reservation an interval belongs to, or ``None``.
 
@@ -598,6 +809,10 @@ def is_billable(
       A stopped instance still bills provisioned storage and IOPS; instance
       hours and Extended Support bill only while rds_state == AVAILABLE
       (see :func:`rds_instance_hours_billable`)
+    - Aurora cluster: aurora_state in (AVAILABLE, STOPPING, STOPPED, STARTING); I/O
+      bills only while AVAILABLE
+    - Aurora instance: aurora_state == AVAILABLE
+    - EBS snapshot: it stores data, or a one-time archive charge is due, even once deleted
     - EKS NodeGroup: ResourceState.ACTIVE and nodegroup_state in (ACTIVE, UPDATING)
     - EKS Cluster: ResourceState.ACTIVE and eks_state == ACTIVE
     - ECS Service: ResourceState.ACTIVE and ecs_service_state == ACTIVE and running_count > 0
@@ -611,11 +826,19 @@ def is_billable(
     - SQS: ResourceState.ACTIVE and sqs_state == ACTIVE
     - SNS: ResourceState.ACTIVE and sns_state == ACTIVE
     - NAT Gateway: ResourceState.ACTIVE and nat_state == AVAILABLE
+    - Amazon VPC: ResourceState.ACTIVE and vpc_state == AVAILABLE (a Transit Gateway never bills)
     - CloudWatch Logs: ResourceState.ACTIVE and logs_state == ACTIVE
+    - CloudWatch metrics, alarms, dashboards: ResourceState.ACTIVE and cloudwatch_state == ACTIVE
     - CloudFront: ResourceState.ACTIVE and cloudfront_state == DEPLOYED and enabled == True
     - KMS: ResourceState.ACTIVE and kms_state == ENABLED
     - Secrets Manager: ResourceState.ACTIVE and secrets_state == ACTIVE
     - API Gateway: ResourceState.ACTIVE and api_state in (ACTIVE, UPDATING)
+    - SageMaker: ResourceState.ACTIVE or UPDATING and sagemaker_state in (IN_SERVICE,
+      UPDATING) for endpoints and notebook instances, or IN_PROGRESS for jobs
+    - Athena workgroup: ResourceState.ACTIVE and workgroup_state == ACTIVE
+    - Athena capacity reservation: ResourceState.ACTIVE and reservation_state == ACTIVE
+    - Glue job or crawler: ResourceState.ACTIVE, its sub-state ACTIVE and a run in progress
+    - Glue Data Catalog: ResourceState.ACTIVE and catalog_state == ACTIVE
 
     An in-place update keeps billing. AWS bills provisioned
     DynamoDB capacity, node-group instances, cache nodes, search domains and API
@@ -651,6 +874,9 @@ def is_billable(
                 "in-use",
             )
 
+        if isinstance(resource, EBSSnapshotResource):
+            return any(extract_billing_key(resource)[4:])
+
         if isinstance(resource, S3BucketResource):
             return resource.state in (
                 ResourceState.ACTIVE,
@@ -667,6 +893,9 @@ def is_billable(
 
         if isinstance(resource, RDSResource):
             return _rds_billable(resource.rds_state, resource.state)
+
+        if isinstance(resource, AuroraClusterResource | AuroraInstanceResource):
+            return _aurora_billable(resource.aurora_state, resource.state)
 
         if isinstance(resource, EKSNodeGroupResource):
             return resource.state in (
@@ -759,11 +988,32 @@ def is_billable(
                 "active",
             ) and resource.nat_state in (NATGatewayState.AVAILABLE, "available")
 
+        if isinstance(resource, TransitGatewayResource):
+            return False
+
+        if isinstance(
+            resource,
+            (PublicIPv4AddressResource, VPCEndpointResource, TransitGatewayAttachmentResource),
+        ):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.vpc_state in (VPCResourceState.AVAILABLE, "available")
+
         if isinstance(resource, CloudWatchLogsResource):
             return resource.state in (
                 ResourceState.ACTIVE,
                 "active",
             ) and resource.logs_state in (CloudWatchLogsState.ACTIVE, "active")
+
+        if isinstance(
+            resource,
+            CloudWatchMetricGroupResource | CloudWatchAlarmResource | CloudWatchDashboardResource,
+        ):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.cloudwatch_state in (CloudWatchState.ACTIVE, "active")
 
         if isinstance(resource, CloudFrontDistributionResource):
             return (
@@ -804,6 +1054,44 @@ def is_billable(
                 "active",
             )
 
+        if isinstance(resource, SageMakerResource):
+            return (
+                resource.state in (ResourceState.ACTIVE, ResourceState.UPDATING)
+                and resource.sagemaker_state in _SAGEMAKER_BILLABLE_STATES
+            )
+
+        if isinstance(resource, AthenaWorkgroupResource):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.workgroup_state in (AthenaWorkgroupState.ACTIVE, "active")
+
+        if isinstance(resource, AthenaCapacityReservationResource):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.reservation_state in (AthenaCapacityReservationState.ACTIVE, "active")
+
+        if isinstance(resource, GlueJobResource):
+            return (
+                resource.state in (ResourceState.ACTIVE, "active")
+                and resource.job_state in (GlueJobState.ACTIVE, "active")
+                and resource.billed_dpu_minutes > 0
+            )
+
+        if isinstance(resource, GlueCrawlerResource):
+            return (
+                resource.state in (ResourceState.ACTIVE, "active")
+                and resource.crawler_state in (GlueCrawlerState.ACTIVE, "active")
+                and resource.billed_dpu_minutes > 0
+            )
+
+        if isinstance(resource, GlueCatalogResource):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.catalog_state in (GlueCatalogState.ACTIVE, "active")
+
         # Fallback
         return resource.state in (
             ResourceState.ACTIVE,
@@ -826,8 +1114,23 @@ def is_billable(
         if _is_rds_key(key):
             return _rds_billable(key[1], state)
 
-        # UPDATING is only ever a top-level state for DynamoDB (an in-place
-        # capacity update, which keeps billing); services
+        # Aurora cluster: (state, aurora_state, account_id, region, engine, storage_type,
+        #                  storage_gb, monthly_io_requests, backup_storage_gb)
+        # Aurora instance: (state, aurora_state, account_id, region, engine,
+        #                   db_instance_class, storage_type, average_acu)
+        # Before the gate for the same reason as RDS.
+        if isinstance(substate, AuroraClusterState | AuroraInstanceState):
+            return _aurora_billable(substate, state)
+
+        # EBS snapshot: (state, storage_tier, account_id, region, standard_gb, archive_gb,
+        #                retrieval_gb, early_delete_gb_hours)
+        # Dispatch before the state gate: deleting a snapshot early bills a charge in the
+        # hour it is deleted. The key already holds no storage for a deleted snapshot.
+        if isinstance(substate, EBSSnapshotTier):
+            return any(key[4:])
+
+        # UPDATING is only ever a top-level state for DynamoDB and SageMaker
+        # endpoints (an in-place update, which keeps billing); services
         # with a sub-state are decided by it below.
         if state not in (
             ResourceState.RUNNING,
@@ -905,9 +1208,18 @@ def is_billable(
         if isinstance(substate, NATGatewayState):
             return substate == NATGatewayState.AVAILABLE
 
+        # Amazon VPC: (state, vpc_state, account_id, region, <priced attributes>). A Transit
+        # Gateway has no priced attribute, so its key stops at the region and never bills.
+        if isinstance(substate, VPCResourceState):
+            return substate == VPCResourceState.AVAILABLE and len(key) > 4
+
         # CloudWatch Logs: (state, logs_state, account_id, region, stored_bytes, ingested_bytes_per_month)
         if isinstance(substate, CloudWatchLogsState):
             return substate == CloudWatchLogsState.ACTIVE
+
+        # CloudWatch metrics, alarms and dashboards: (state, cloudwatch_state, account_id, region, ...)
+        if isinstance(substate, CloudWatchState):
+            return substate == CloudWatchState.ACTIVE
 
         # Secrets Manager: (state, secrets_state, account_id, region, monthly_api_calls)
         if isinstance(substate, SecretsManagerState):
@@ -924,6 +1236,30 @@ def is_billable(
         # Bedrock: (state, bedrock_state, account_id, region, provider, model_id, tier, ...)
         if isinstance(substate, BedrockState):
             return substate == BedrockState.ACTIVE
+
+        # SageMaker: (state, sagemaker_state, account_id, region, use, instance_type, instance_count)
+        if isinstance(substate, SageMakerState):
+            return substate in _SAGEMAKER_BILLABLE_STATES
+
+        # Athena workgroup: (state, workgroup_state, account_id, region, monthly_tb_scanned)
+        if isinstance(substate, AthenaWorkgroupState):
+            return substate == AthenaWorkgroupState.ACTIVE
+
+        # Athena capacity reservation: (state, reservation_state, account_id, region, dpus)
+        if isinstance(substate, AthenaCapacityReservationState):
+            return substate == AthenaCapacityReservationState.ACTIVE
+
+        # Glue job: (state, job_state, account_id, region, run_class, dpu_minutes)
+        if isinstance(substate, GlueJobState):
+            return substate == GlueJobState.ACTIVE and len(key) > 5 and int(key[5]) > 0
+
+        # Glue crawler: (state, crawler_state, account_id, region, dpu_minutes)
+        if isinstance(substate, GlueCrawlerState):
+            return substate == GlueCrawlerState.ACTIVE and len(key) > 4 and int(key[4]) > 0
+
+        # Glue Data Catalog: (state, catalog_state, account_id, region, objects, requests)
+        if isinstance(substate, GlueCatalogState):
+            return substate == GlueCatalogState.ACTIVE
 
         # SQS: (state, sqs_state, account_id, region, fifo_queue, monthly_requests)
         if isinstance(substate, SQSQueueState):
@@ -967,10 +1303,11 @@ def is_billable(
             return True
 
         # S3 key: (state, account_id, region, storage_class, storage_bytes
-        # [, data_transfer_gb]). Storage class in key[3] separates it from an
+        # [, data_transfer_gb[, retrieval_gb, retrieval_speed, access_tiers,
+        # monitored_objects]]). Storage class in key[3] separates it from an
         # EC2 key, which is also six slots long. It still has no s3_state.
         if (
-            len(key) in (5, 6)
+            len(key) in (5, 6, 10)
             and isinstance(substate, str)
             and isinstance(key[3], str)
             and key[3] in _S3_STORAGE_CLASSES
@@ -991,7 +1328,7 @@ class BillingInterval:
     """Represents a closed billing interval for a resource.
 
     Attributes:
-        resource_id: The resource's AWS ID, as it appears in the bill.
+        resource_id: The resource's AWS ID. Bills show :attr:`billed_resource_id`.
         resource_type: AWS service type of the resource (e.g. 'ec2', 's3').
         account_id: AWS account ID owning the resource.
         region: AWS region where the resource is located.
@@ -1031,6 +1368,11 @@ class BillingInterval:
     def world_id(self) -> str:
         """Return the ``Resource.id`` of the resource that billed, unique per lifetime."""
         return lifetime_id(self.resource_id, self.lifetime)
+
+    @property
+    def billed_resource_id(self) -> str:
+        """Return the resource ID the bill shows, empty when AWS charges without naming one."""
+        return "" if self.resource_type in UNIDENTIFIED_RESOURCE_TYPES else self.resource_id
 
     @property
     def duration_hours(self) -> float:
@@ -1114,6 +1456,7 @@ class IntervalLedger:
     def __init__(self, tag_projector: TaggingProjector | None = None) -> None:
         self._active_intervals: dict[str, ActiveInterval] = {}
         self._closed_intervals: list[BillingInterval] = []
+        self._one_time: dict[datetime, dict[str, BillingInterval]] = {}
         self._tag_projector = tag_projector
 
     @property
@@ -1125,6 +1468,37 @@ class IntervalLedger:
     def active_intervals(self) -> dict[str, ActiveInterval]:
         """Return dictionary of currently active intervals keyed by resource_id."""
         return self._active_intervals
+
+    def record_one_time(self, resource: Resource, hour: datetime, key: tuple[Any, ...]) -> None:
+        """Bill ``key`` for one hour, beside whatever else the resource bills.
+
+        For a charge that happens once, such as deleting stored data early. It is billed
+        whether or not the resource still is, and never splits the resource's own interval.
+        A second call for the same resource and hour replaces the first.
+
+        Args:
+            resource: The resource the charge belongs to.
+            hour: The start of the hour that bills it.
+            key: The billing key the charge is priced from.
+        """
+        aws_id, lifetime = split_lifetime_id(resource.id)
+        self._one_time.setdefault(as_utc(hour), {})[resource.id] = BillingInterval(
+            resource_id=aws_id,
+            resource_type=resource.resource_type,
+            account_id=resource.account_id,
+            region=resource.region,
+            start_time=hour,
+            end_time=hour + timedelta(hours=1),
+            key=key,
+            is_billable=True,
+            tags=self._tags_at(resource, hour),
+            availability_zone=resource.availability_zone,
+            lifetime=lifetime,
+        )
+
+    def one_time_intervals(self, hour: datetime) -> dict[str, BillingInterval]:
+        """Return the one-time charges of the hour starting at ``hour``, by ``Resource.id``."""
+        return self._one_time.get(as_utc(hour), {})
 
     def _tags_at(self, resource: Resource, timestamp: datetime) -> tuple[tuple[str, str], ...]:
         """Return the customer-tags key in force for ``resource`` at ``timestamp``.
@@ -1140,6 +1514,8 @@ class IntervalLedger:
         Returns:
             Sorted customer-tag pairs for the billing interval ledger.
         """
+        if resource.resource_type in UNIDENTIFIED_RESOURCE_TYPES:
+            return ()
         if self._tag_projector is None:
             return customer_tags_key(resource.tags)
         return customer_tags_key(self._tag_projector.project_tags(resource, timestamp))
@@ -1153,7 +1529,7 @@ class IntervalLedger:
         Returns:
             Sorted full tag pairs when a projector is configured, else ``None``.
         """
-        if self._tag_projector is None:
+        if self._tag_projector is None or resource.resource_type in UNIDENTIFIED_RESOURCE_TYPES:
             return None
         return tuple(sorted(resource.tags.items()))
 
@@ -1363,7 +1739,7 @@ class IntervalLedger:
             resource = resources.get(resource_id)
             if resource is None:
                 continue
-            current_tags = customer_tags_key(projector.project_tags(resource, timestamp))
+            current_tags = self._tags_at(resource, timestamp)
             if current_tags == active.tags:
                 continue
             boundary = projector.latest_activation_boundary(timestamp)
@@ -1408,6 +1784,9 @@ class IntervalLedger:
     def close_all(self, end_time: datetime) -> list[BillingInterval]:
         """Close all currently active intervals at end_time.
 
+        One-time charges join the closed intervals here. One that would bill an hour outside
+        the simulation is dropped, like any other usage that starts after its last hour.
+
         Args:
             end_time: Simulation end timestamp.
 
@@ -1420,6 +1799,14 @@ class IntervalLedger:
             closed_pieces = self._close_active(active, end_time)
             self._closed_intervals.extend(closed_pieces)
             closed_list.extend(closed_pieces)
+        for hour in sorted(self._one_time):
+            if hour < as_utc(end_time):
+                one_time = self._one_time[hour]
+                closed_list.extend(one_time[resource_id] for resource_id in sorted(one_time))
+                self._closed_intervals.extend(
+                    one_time[resource_id] for resource_id in sorted(one_time)
+                )
+        self._one_time.clear()
         return closed_list
 
     def get_intervals(self, resource_id: str | None = None) -> list[BillingInterval]:

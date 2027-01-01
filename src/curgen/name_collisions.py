@@ -34,11 +34,23 @@ _NAME_FIELDS: dict[str, str] = {
     "create_sqs_queues": "queue_name",
     "create_sns_topics": "topic_name",
     "create_log_groups": "log_group_name",
+    "create_cloudwatch_metrics": "metric_namespace",
+    "create_cloudwatch_alarms": "alarm_name",
+    "create_cloudwatch_dashboards": "dashboard_name",
     "create_eks_clusters": "cluster_name",
+    "create_aurora_clusters": "db_cluster_identifier",
     "create_opensearch_domains": "domain_name",
     "create_ecs_clusters": "cluster_name",
     "create_ecs_services": "service_name",
     "create_bedrock_endpoints": "endpoint_name",
+    "create_sagemaker_endpoints": "endpoint_name",
+    "create_sagemaker_notebooks": "notebook_name",
+    "create_athena_workgroups": "workgroup_name",
+    "create_athena_capacity_reservations": "reservation_name",
+    "create_glue_jobs": "job_name",
+    "create_glue_crawlers": "crawler_name",
+    # An account has one Data Catalog per region, so its ID needs no name.
+    "create_glue_catalogs": "catalog",
 }
 
 
@@ -219,7 +231,7 @@ def _resolve_event(
     count = event.count or 1
     if count > 1:
         return None
-    raw_name = getattr(event, name_field, None)
+    raw_name = name_field if name_field == "catalog" else getattr(event, name_field, None)
     if not raw_name:
         return None
     placement = _placement(config, event.account_id)
@@ -240,8 +252,16 @@ def _resolve_event(
         return name, _sns_topic_id(actual, account_id, region)
     if action == "create_log_groups":
         return name, _log_group_id(name, account_id, region)
+    if action in (
+        "create_cloudwatch_metrics",
+        "create_cloudwatch_alarms",
+        "create_cloudwatch_dashboards",
+    ):
+        return name, _cloudwatch_id(action, name, account_id, region)
     if action == "create_eks_clusters":
         return name, _eks_cluster_id(name, account_id, region)
+    if action == "create_aurora_clusters":
+        return name, _aurora_cluster_id(name, account_id, region)
     if action == "create_opensearch_domains":
         return name, _opensearch_domain_id(name, account_id, region)
     if action == "create_ecs_clusters":
@@ -253,6 +273,20 @@ def _resolve_event(
         return name, _ecs_service_id(cluster_name, name, account_id, region)
     if action == "create_bedrock_endpoints":
         return name, _bedrock_endpoint_id(name, account_id, region)
+    if action == "create_sagemaker_endpoints":
+        return name, _sagemaker_id("endpoint", name, account_id, region)
+    if action == "create_sagemaker_notebooks":
+        return name, _sagemaker_id("notebook-instance", name, account_id, region)
+    if action == "create_athena_workgroups":
+        return name, _athena_id("workgroup", name, account_id, region)
+    if action == "create_athena_capacity_reservations":
+        return name, _athena_id("capacity-reservation", name, account_id, region)
+    if action == "create_glue_jobs":
+        return name, _glue_id(f"job/{name}", account_id, region)
+    if action == "create_glue_crawlers":
+        return name, _glue_id(f"crawler/{name}", account_id, region)
+    if action == "create_glue_catalogs":
+        return name, _glue_id("catalog", account_id, region)
     return None
 
 
@@ -303,12 +337,28 @@ def _log_group_id(log_group_name: str, account_id: str, region: str) -> str:
     )
 
 
+def _cloudwatch_id(action: str, name: str, account_id: str, region: str) -> str:
+    from curgen.director.services.cloudwatch import alarm_arn, dashboard_arn, metric_group_id
+
+    if action == "create_cloudwatch_metrics":
+        return metric_group_id(name, account_id, region)
+    if action == "create_cloudwatch_alarms":
+        return alarm_arn(name, account_id, region)
+    return dashboard_arn(name, account_id)
+
+
 def _eks_cluster_id(cluster_name: str, account_id: str, region: str) -> str:
     from curgen.director.services.eks import EKSDirectorMixin
 
     return object.__new__(EKSDirectorMixin)._generate_eks_cluster_arn(
         cluster_name, account_id, region
     )
+
+
+def _aurora_cluster_id(identifier: str, account_id: str, region: str) -> str:
+    from curgen.director.services.aurora import aurora_cluster_arn
+
+    return aurora_cluster_arn(identifier, account_id, region)
 
 
 def _opensearch_domain_id(domain_name: str, account_id: str, region: str) -> str:
@@ -343,6 +393,14 @@ def _bedrock_endpoint_id(endpoint_name: str, account_id: str, region: str) -> st
     )
 
 
+def _sagemaker_id(resource_path: str, name: str, account_id: str, region: str) -> str:
+    from curgen.director.services.sagemaker import SageMakerDirectorMixin
+
+    return object.__new__(SageMakerDirectorMixin)._generate_sagemaker_arn(
+        resource_path, name, account_id, region
+    )
+
+
 def _format_error(first: _Create, second: _Create) -> str:
     """Build one collision message naming both creations."""
     if second.baseline_index is not None:
@@ -353,6 +411,12 @@ def _format_error(first: _Create, second: _Create) -> str:
         first_label = f"before hour 0 by baseline.resources[{first.baseline_index}]"
     else:
         first_label = f"at hour {first.hour}{_origin_text(first.origin)}"
+    if second.action == "create_glue_catalogs":
+        return (
+            f"{second_label} creates the Data Catalog {second.resource_id}, already created "
+            f"{first_label}. An account has one per region: change it with "
+            "update_glue_catalogs, or delete it in an hour between them."
+        )
     message = (
         f"{second_label} reuses {second.name_field} {second.name!r} "
         f"({second.resource_id}), already created {first_label}. "
@@ -369,3 +433,15 @@ def _format_error(first: _Create, second: _Create) -> str:
 
 def _origin_text(origin: str | None) -> str:
     return f" ({origin})" if origin else ""
+
+
+def _athena_id(kind: str, name: str, account_id: str, region: str) -> str:
+    from curgen.director.services.athena import AthenaDirectorMixin
+
+    return object.__new__(AthenaDirectorMixin)._generate_athena_arn(kind, name, account_id, region)
+
+
+def _glue_id(resource: str, account_id: str, region: str) -> str:
+    from curgen.director.services.glue import GlueDirectorMixin
+
+    return object.__new__(GlueDirectorMixin)._generate_glue_arn(resource, account_id, region)

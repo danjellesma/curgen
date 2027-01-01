@@ -1,0 +1,125 @@
+# Amazon Athena Teaching Scenario
+#
+# Purpose: show the two ways Athena bills SQL queries, and what a runaway scan
+# looks like on the bill.
+#
+# What this scenario teaches:
+#   1. A workgroup bills the data its queries scan (`DataScannedInTB`).
+#      `monthly_tb_scanned` is a monthly figure, billed in even hourly shares of
+#      a 730-hour month.
+#   2. A capacity reservation bills its data processing units for every hour it
+#      is active (`ReservedCapacityInDPUHours`), whether or not a query runs.
+#   3. AWS does not charge for data scanned by queries on reserved capacity.
+#      CURGen does not link the two, so the event that moves the dashboards onto
+#      the reservation also sets their scanned data to zero.
+#   4. A query that stops filtering on a partition costs more without any new
+#      resource appearing: the anomaly below changes one number.
+#
+# On-demand references for us-east-1:
+#   Data scanned       = $5.00 per TB
+#   Reserved capacity  = $0.30 per DPU-hour
+#
+# Expected cost behavior:
+#   Hours   0-95:  ad hoc 40 TB ($0.27/hr), dashboards 1,500 TB ($10.27/hr) and
+#                  the sandbox 2 TB ($0.01/hr) per month.
+#   Hour   96:     the dashboards move onto 24 reserved DPUs: $7.20/hr instead of
+#                  $10.27/hr.
+#   Hour  168:     the reservation grows to 32 DPUs: $9.60/hr.
+#   Hour  202:     the runaway scan adds $10.00/hr for six hours.
+#   Hour  240:     the reservation is deleted and the dashboards pay per TB again.
+#   Hour  264:     the sandbox is deleted.
+
+scenario_name: "Athena Queries"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2026-06-01T00:00:00"
+  duration_hours: 288  # 12 days
+  accounts:
+    - id: "300000000001"
+      name: "Analytics"
+      regions:
+        - "us-east-1"
+
+# Flat usage, so every cost change comes from an event.
+demand:
+  enabled: false
+
+scripted_events:
+  - hour: 0
+    action: create_athena_workgroups
+    workgroup_name: "ad-hoc"
+    monthly_tb_scanned: 40
+    tags: {Team: "data-science"}
+
+  - hour: 0
+    action: create_athena_workgroups
+    workgroup_name: "dashboards"
+    monthly_tb_scanned: 1500
+    tags: {Team: "bi"}
+
+  - hour: 0
+    action: create_athena_workgroups
+    workgroup_name: "sandbox"
+    monthly_tb_scanned: 2
+    tags: {Team: "data-science"}
+
+  # The dashboards move onto reserved capacity, so their scans stop billing.
+  - hour: 95
+    action: create_athena_capacity_reservations
+    reservation_name: "dashboards"
+    dpus: 24
+    tags: {Team: "bi"}
+
+  - hour: 96
+    action: update_athena_workgroups
+    selector: "workgroup_name=dashboards"
+    monthly_tb_scanned: 0
+
+  - hour: 168
+    action: update_athena_capacity_reservations
+    selector: "reservation_name=dashboards"
+    dpus: 32
+
+  # The runaway query is found and fixed six hours after it started.
+  - hour: 208
+    action: update_athena_workgroups
+    selector: "workgroup_name=ad-hoc"
+    monthly_tb_scanned: 40
+
+  - hour: 240
+    action: delete_athena_capacity_reservations
+    selector: "reservation_name=dashboards"
+
+  - hour: 240
+    action: update_athena_workgroups
+    selector: "workgroup_name=dashboards"
+    monthly_tb_scanned: 1500
+
+  - hour: 264
+    action: delete_athena_workgroups
+    selector: "workgroup_name=sandbox"
+
+anomalies:
+  - name: runaway_partition_scan
+    day: 8
+    hour: 10
+    description: "A scheduled query lost its partition filter and reads the whole table every run"
+    severity: high
+    events:
+      - action: update_athena_workgroups
+        selector: "workgroup_name=ad-hoc"
+        monthly_tb_scanned: 1500
+    expected_detection:
+      cost_delta_per_hour: 10.0
+      explanation: >-
+        The ad hoc workgroup's rate of scanning rises from 40 to 1,500 TB per
+        month: 1,460 TB / 730 hours x $5.00 = $10.00/hr. No resource was created.
+      affected_service: athena
+      affected_team: data-science
+
+output:
+  cur:
+    aggregation_enabled: false

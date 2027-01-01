@@ -68,10 +68,16 @@ def teaching_scenario(name: str) -> dict[str, Any]:
     return config
 
 
-def run_bill(config: dict[str, Any], output_dir: Path) -> BillRun:
-    """Run ``config`` with all three observers."""
-    scenario = ScenarioConfig.model_validate(config)
-    director = FluxDirector(scenario=scenario, output_dir=output_dir)
+def run_bill(
+    config: dict[str, Any] | ScenarioConfig, output_dir: Path, pricing_file: Path | None = None
+) -> BillRun:
+    """Run ``config`` with all three observers, on the bundled prices unless told otherwise.
+
+    A parsed YAML file has not had its anomalies turned into events yet; pass what
+    :func:`curgen.scenario.load_scenario` returns to include them.
+    """
+    scenario = ScenarioConfig.model_validate(config) if isinstance(config, dict) else config
+    director = FluxDirector(scenario=scenario, output_dir=output_dir, pricing_file=pricing_file)
     for bill in (CUR2Observer, FocusObserver):
         director.add_observer(
             bill(
@@ -83,15 +89,16 @@ def run_bill(config: dict[str, Any], output_dir: Path) -> BillRun:
                 scenario=scenario,
             )
         )
-    director.add_observer(
-        GroundTruthObserver(
-            output_dir=output_dir,
-            world_state=director.world,
-            pricing_loader=director.pricing_loader,
-            commitment_ledger=director.commitment_ledger,
-            payer_account_ids=resolve_payer_account_ids(scenario.simulation.accounts),
-        )
+    truth_observer = GroundTruthObserver(
+        output_dir=output_dir,
+        world_state=director.world,
+        pricing_loader=director.pricing_loader,
+        commitment_ledger=director.commitment_ledger,
+        payer_account_ids=resolve_payer_account_ids(scenario.simulation.accounts),
     )
+    if scenario.anomalies:
+        truth_observer.set_anomaly_definitions(scenario.anomalies)
+    director.add_observer(truth_observer)
     director.run()
     truth = [
         json.loads(line)

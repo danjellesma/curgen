@@ -75,7 +75,8 @@ def resolve_availability_zone(resource_id: str, region: str, pinned: str | None)
     """Return the zone a zonal resource bills in.
 
     Callers decide whether the row is zonal (by product code or resource type); this
-    only decides which zone.
+    only decides which zone. An Aurora cluster bills under the same product code as its
+    zonal instances but its volume spans three zones, so it never has one.
 
     Args:
         resource_id: The resource's ID.
@@ -83,11 +84,14 @@ def resolve_availability_zone(resource_id: str, region: str, pinned: str | None)
         pinned: The scenario-pinned zone, or ``None`` to derive one.
 
     Returns:
-        ``pinned`` if set, else the seed-derived zone, or ``None`` without a region.
+        ``pinned`` if set, else the seed-derived zone. ``None`` without a region, for an
+        Aurora cluster, or for an EBS snapshot, which is stored in a region, not a zone.
     """
+    if resource_id.startswith("arn:aws:rds:") and ":cluster:" in resource_id:
+        return None
     if pinned:
         return pinned
-    if not region:
+    if not region or "::snapshot/" in resource_id:
         return None
     return default_availability_zone(resource_id, region)
 

@@ -2,10 +2,10 @@
 
 AWS prefixes ``line_item_usage_type`` with a region code outside us-east-1
 (``USW2-BoxUsage:m5.large``, ``EU-BoxUsage:m5.large``, ``APS1-NatGateway-Hours``)
-and usually leaves us-east-1 unprefixed. Four services are different:
+and usually leaves us-east-1 unprefixed. Some services are different:
 
-* API Gateway, Secrets Manager, EKS and Fargate prefix us-east-1 too
-  (``USE1-...``).
+* API Gateway, Athena, Glue, Secrets Manager, EKS, Fargate, SageMaker and Amazon VPC prefix
+  us-east-1 too (``USE1-...``).
 * KMS uses the full region name for every region (``us-east-1-KMS-Keys``).
 * Bedrock usage types already carry the exporter's prefix and must not be
   prefixed again.
@@ -25,6 +25,9 @@ Local Zones, Wavelength Zones and Outposts are not modeled.
 """
 
 from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Final
 
 #: Short region code used as the usage-type prefix, for the 36 standard regions.
 #: us-east-1 is empty (AWS usually emits no prefix there).
@@ -134,8 +137,8 @@ def regional(base: str, region: str) -> str:
 def always_short(base: str, region: str) -> str:
     """Prefix ``base`` with the short region code, including ``USE1`` in us-east-1.
 
-    Used by API Gateway, Secrets Manager, EKS and Fargate, whose us-east-1
-    price-list usage types carry the ``USE1-`` prefix.
+    Used by API Gateway, Athena, Glue, Secrets Manager, EKS, Fargate, SageMaker and Amazon
+    VPC, whose us-east-1 price-list usage types carry the ``USE1-`` prefix.
 
     Args:
         base: The AWS usage-type base name, e.g. ``ApiGatewayRequest``.
@@ -199,6 +202,42 @@ S3_STORAGE_USAGE: dict[str, tuple[str, str]] = {
     "GLACIER_IR": ("TimedStorage-GIR-ByteHrs", "Archive Instant Retrieval"),
     "DEEP_ARCHIVE": ("TimedStorage-GDA-ByteHrs", "Archive"),
     "INTELLIGENT_TIERING": ("TimedStorage-INT-FA-ByteHrs", "Intelligent-Tiering"),
+}
+
+#: Usage-type base name and operation per Intelligent-Tiering access
+#: tier below Frequent Access. The offer leaves the operation blank. It names one in the
+#: price descriptions of the two archive tiers; the others take the operation every S3
+#: storage row has here.
+S3_ACCESS_TIER_USAGE: dict[str, tuple[str, str]] = {
+    "infrequent": ("TimedStorage-INT-IA-ByteHrs", "StandardStorage"),
+    "archive_instant": ("TimedStorage-INT-AIA-ByteHrs", "StandardStorage"),
+    "archive": ("TimedStorage-INT-AA-ByteHrs", "IntelligentTieringAAStorage"),
+    "deep_archive": ("TimedStorage-INT-DAA-ByteHrs", "IntelligentTieringDAAStorage"),
+}
+
+#: Retrieval usage type per storage class with one retrieval speed.
+S3_RETRIEVAL_USAGE: dict[str, str] = {
+    "STANDARD_IA": "Retrieval-SIA",
+    "ONEZONE_IA": "Retrieval-ZIA",
+    "GLACIER_IR": "Retrieval-GIR",
+}
+
+#: Early-delete usage type per storage class with a minimum storage duration.
+S3_EARLY_DELETE_USAGE: dict[str, str] = {
+    "STANDARD_IA": "EarlyDelete-SIA",
+    "ONEZONE_IA": "EarlyDelete-ZIA",
+    "GLACIER_IR": "EarlyDelete-GIR",
+    "GLACIER": "EarlyDelete-ByteHrs",
+}
+
+#: Lifecycle transition usage type and operation per class objects move into.
+S3_TRANSITION_USAGE: dict[str, tuple[str, str]] = {
+    "STANDARD_IA": ("Requests-Tier4", "S3-SIATransition"),
+    "ONEZONE_IA": ("Requests-Tier4", "S3-ZIATransition"),
+    "INTELLIGENT_TIERING": ("Requests-Tier4", "S3-INTTransition"),
+    "GLACIER_IR": ("Requests-Tier4", "S3-GIRTransition"),
+    "GLACIER": ("Requests-Tier3", "S3-GlacierTransition"),
+    "DEEP_ARCHIVE": ("Requests-Tier3", "S3-GDATransition"),
 }
 
 #: EBS volume types whose usage-type suffix differs from the volume type name.
@@ -473,6 +512,23 @@ def ebs_throughput(volume_type: str, region: str) -> str:
     return regional(f"EBS:VolumeP-Throughput.{_EBS_SUFFIX.get(volume_type, volume_type)}", region)
 
 
+#: Usage type, CUR operation and unit of each EBS snapshot charge, by pricing component.
+#:
+#: The usage types and units are AWS's price list's. It leaves the operation blank on all
+#: four, so the archive charges do too, and ``CreateSnapshot`` is an assumption.
+EBS_SNAPSHOT_CHARGES: Final[dict[str, tuple[str, str, str]]] = {
+    "standard": ("EBS:SnapshotUsage", "CreateSnapshot", "GB-Mo"),
+    "archive": ("EBS:SnapshotArchiveStorage", "", "GB-Mo"),
+    "retrieval": ("EBS:SnapshotArchiveRetrieval", "", "GB"),
+    "early_delete": ("EBS:SnapshotArchiveEarlyDelete", "", "GB-Mo"),
+}
+
+#: Hours in the month that turns an early delete's unserved hours into GB-months. The
+#: price list does not say, so this is an assumption: AWS's worked example uses 30 days
+#: (https://docs.aws.amazon.com/ebs/latest/userguide/snapshot-archive-pricing.html).
+EBS_SNAPSHOT_EARLY_DELETE_MONTH_HOURS: Final = 720
+
+
 def rds_instance(db_instance_class: str, *, multi_az: bool = False) -> str:
     """Return the RDS instance usage-type base name for a deployment option.
 
@@ -536,6 +592,44 @@ def rds_iops(storage_type: str, region: str, *, multi_az: bool = False) -> str |
     return regional(base, region) if base else None
 
 
+#: Usage-type prefix of an Aurora I/O-Optimized instance hour. Aurora Standard uses the
+#: single-AZ RDS prefix.
+AURORA_IO_OPTIMIZED_INSTANCE = "InstanceUsageIOOptimized:"
+
+#: Aurora Serverless v2 usage types, for Standard and I/O-Optimized.
+_AURORA_SERVERLESS = "Aurora:ServerlessV2Usage"
+_AURORA_SERVERLESS_IO_OPTIMIZED = "Aurora:ServerlessV2IOOptimizedUsage"
+
+
+@dataclass(frozen=True)
+class ClusterMeters:
+    """The usage types of a database cluster whose instances share one storage volume."""
+
+    storage: str
+    io_optimized_storage: str
+    io_requests: str
+    backup: str
+
+
+AURORA_CLUSTER_METERS = ClusterMeters(
+    storage="Aurora:StorageUsage",
+    io_optimized_storage="Aurora:IO-OptimizedStorageUsage",
+    io_requests="Aurora:StorageIOUsage",
+    backup="Aurora:BackupUsage",
+)
+
+
+def aurora_instance(db_instance_class: str, region: str, *, io_optimized: bool) -> str:
+    """Return the usage type of a provisioned Aurora instance hour."""
+    prefix = AURORA_IO_OPTIMIZED_INSTANCE if io_optimized else _RDS_INSTANCE_SINGLE_AZ
+    return regional(f"{prefix}{rds_instance_class(db_instance_class)}", region)
+
+
+def aurora_serverless(region: str, *, io_optimized: bool) -> str:
+    """Return the usage type of an Aurora Serverless v2 ACU-hour."""
+    return regional(_AURORA_SERVERLESS_IO_OPTIMIZED if io_optimized else _AURORA_SERVERLESS, region)
+
+
 #: RDS Extended Support engine labels: the CUR usage-type spelling of each
 #: engine that offers extended support.
 _RDS_EXTENDED_SUPPORT_ENGINES: dict[str, str] = {
@@ -587,6 +681,37 @@ def opensearch_instance(instance_type: str, region: str) -> str:
 def opensearch_storage(volume_type: str, region: str) -> str:
     """Return the OpenSearch EBS storage usage type, e.g. ``ES:GP3-Storage``."""
     return regional(_ES_STORAGE.get(volume_type, f"ES:{volume_type.upper()}-Storage"), region)
+
+
+#: SageMaker use -> (usage-type base, suffix AWS appends to the instance type in the
+#: ``instanceType`` attribute).
+_SAGEMAKER_USES: dict[str, tuple[str, str]] = {
+    "inference": ("Host", "Hosting"),
+    "notebook": ("Notebk", "Notebook"),
+    "training": ("Train", "Training"),
+    "processing": ("Processing", "Processing"),
+    "transform": ("Tsform", "BatchTransform"),
+}
+
+#: Families whose training rows spell the suffix ``-training`` in the price list.
+_SAGEMAKER_LOWER_CASE_TRAINING: frozenset[str] = frozenset({"g6", "p5"})
+
+
+def sagemaker_instance(use: str, instance_type: str, region: str) -> str:
+    """Return the SageMaker instance usage type, e.g. ``USE1-Host:ml.m5.xlarge``."""
+    return always_short(f"{_SAGEMAKER_USES[use][0]}:{instance_type}", region)
+
+
+def sagemaker_instance_attribute(use: str, instance_type: str) -> str:
+    """Return AWS's ``instanceType`` attribute, e.g. ``ml.m5.xlarge-Hosting``.
+
+    The attribute names the use as well as the size, unlike every other service's.
+    """
+    suffix = _SAGEMAKER_USES[use][1]
+    family = instance_type.removeprefix("ml.").partition(".")[0]
+    if use == "training" and family in _SAGEMAKER_LOWER_CASE_TRAINING:
+        suffix = suffix.lower()
+    return f"{instance_type}-{suffix}"
 
 
 def sqs_requests(fifo: bool, region: str) -> str:

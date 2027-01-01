@@ -84,6 +84,7 @@ Or individually:
 | `make test-fast` | Skips `slow`-marked scale tests — use this while iterating |
 | `make test-serial` | Full suite in one process — for debugging a failure, not for the gate |
 | `make ci` | Lint, typecheck, the fast suite, the wheel check and the docs build, as CI does on a pull request |
+| `make compare-output` | Compare every output file with `origin/main`'s, for a change that should not alter output |
 | `make clean` | Remove caches |
 
 Scale tests are marked `slow`. `make test` runs everything in parallel and takes a couple of
@@ -348,6 +349,14 @@ checks; don't use it to replace the bundled file.
   with `uv run pytest tests/test_golden_focus.py --regen-golden-focus`, and quote the
   `focus_summary.json` diff in the commit message. `make focus-check` runs it together with the
   FOCUS conformance and reconciliation suites.
+- **`make compare-output`** checks that a change leaves output alone, which the golden tests
+  cannot do for most services: they cover two scenarios. It runs every teaching and template
+  scenario, plus one that uses the remaining actions, with your tree and with `origin/main`
+  (`BASE=<ref>` for another commit), at hourly, daily and split-cost settings. It then compares
+  every file byte for byte. Run it for any refactor or speedup. For an intended output change it
+  shows which scenarios and columns the change reaches. `scripts/compare_output.py --help` lists
+  the options. A new action must appear in one of those scenarios;
+  `tests/test_compare_output.py` fails otherwise.
 - **`tests/test_scenario_determinism.py`** re-runs scenarios and diffs the output.
 - **`tests/test_generated_docs.py`** fails if anything under `docs/reference/` is stale.
 - **`tests/test_service_lifecycles.py`** drives every service's lifecycle through the director.
@@ -399,11 +408,11 @@ trusted publishing, so no token is stored anywhere.
 In rough priority order, since this is a one-person project:
 
 1. **Bug reports against real CUR data** — especially pricing or schema mismatches.
-2. **Service coverage.** All 21 services have create/delete and some lifecycle, but depth varies
+2. **Service coverage.** All 25 services have create/delete and some lifecycle, but depth varies
    a lot. The [actions reference](docs/reference/actions.md) shows where.
 3. **Realistic scenario YAMLs.** Different topologies, regions and account structures are more
    valuable than more features.
-4. **Pricing coverage for omitted keys.** All 21 services cover the 36 standard regions, but a
+4. **Pricing coverage for omitted keys.** All 25 services cover the 36 standard regions, but a
    few individual keys have no AWS source (listed in `provenance.omitted`). Closing one needs a
    published price and an exporter row, not engineering effort; until then the fallback is
    recorded rather than silently guessed.

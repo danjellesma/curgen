@@ -57,11 +57,13 @@ from curgen.demand import (
 )
 from curgen.models import (
     APIGatewayResource,
+    AthenaWorkgroupResource,
     BedrockResource,
     CloudWatchLogsResource,
     DynamoDBResource,
     EKSNodeGroupResource,
     ELBResource,
+    GlueCatalogResource,
     KMSKeyResource,
     LambdaResource,
     NATGatewayResource,
@@ -69,6 +71,8 @@ from curgen.models import (
     SecretsManagerResource,
     SNSTopicResource,
     SQSQueueResource,
+    TransitGatewayAttachmentResource,
+    VPCEndpointResource,
 )
 from curgen.observers.base import DemandChangeDetail
 
@@ -85,11 +89,13 @@ from curgen.director.core import DirectorCoreMixin
 _STATE_BILLABLE_TYPES: frozenset[type[Resource]] = frozenset(
     {
         APIGatewayResource,
+        AthenaWorkgroupResource,
         BedrockResource,
         CloudWatchLogsResource,
         DynamoDBResource,
         EKSNodeGroupResource,
         ELBResource,
+        GlueCatalogResource,
         KMSKeyResource,
         LambdaResource,
         NATGatewayResource,
@@ -97,6 +103,8 @@ _STATE_BILLABLE_TYPES: frozenset[type[Resource]] = frozenset(
         SecretsManagerResource,
         SNSTopicResource,
         SQSQueueResource,
+        TransitGatewayAttachmentResource,
+        VPCEndpointResource,
     }
 )
 
@@ -150,11 +158,16 @@ DEMAND_ATTRIBUTES: dict[str, tuple[DemandAttribute, ...]] = {
         DemandAttribute("ingested_bytes_per_month", "elastic", False, True, 1.0),
         DemandAttribute("stored_bytes", "storage", False, True, 0.0),
     ),
+    "athena_workgroup": (DemandAttribute("monthly_tb_scanned", "elastic", False, False, 0.0),),
     "bedrock": (
         DemandAttribute("hourly_input_tokens", "elastic", False, True, 0.0),
         DemandAttribute("hourly_output_tokens", "elastic", False, True, 0.0),
         DemandAttribute("hourly_cache_read_tokens", "elastic", False, True, 0.0),
         DemandAttribute("hourly_cache_write_tokens", "elastic", False, True, 0.0),
+    ),
+    "glue_catalog": (
+        DemandAttribute("monthly_requests", "elastic", False, True, 1.0),
+        DemandAttribute("stored_objects", "storage", False, True, 0.0),
     ),
     "elb": (DemandAttribute("lcu_hours", "elastic", False, False, 0.0),),
     "dynamodb": (
@@ -167,6 +180,8 @@ DEMAND_ATTRIBUTES: dict[str, tuple[DemandAttribute, ...]] = {
     ),
     "eks_nodegroup": (DemandAttribute("desired_size", "elastic", True, True, 1.0),),
     "s3": (DemandAttribute("storage_bytes", "storage", False, True, 0.0),),
+    "vpc_endpoint": (DemandAttribute("gb_per_hour", "elastic", False, False, 0.0),),
+    "transit_gateway_attachment": (DemandAttribute("gb_per_hour", "elastic", False, False, 0.0),),
 }
 
 

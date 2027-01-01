@@ -227,6 +227,7 @@ from curgen.support import (
 from curgen.tagging import normalized_key_name
 from curgen.usage_tiers import apply_usage_tiers
 from curgen.usage_types import (
+    AURORA_IO_OPTIMIZED_INSTANCE,
     RESERVATION_USAGE,
     S3_STORAGE_USAGE,
     UNUSED_RESERVATION_USAGE,
@@ -703,7 +704,7 @@ def _interval_usage_items(
     ) = template
     start_time = _ensure_utc(interval.start_time)
     end_time = _ensure_utc(interval.end_time)
-    resource_id = interval.resource_id
+    resource_id = interval.billed_resource_id
     account_id = interval.account_id
     region = interval.region
     service = pricing_service_for_resource_type(interval.resource_type)
@@ -963,7 +964,7 @@ def _anchored_intervals_columnar(
                 for target, value in zip(scalar_lists, scalar[: len(scalar_names)], strict=True):
                     target.append(value)
         append_interval_idx(idx)
-        append_resource_id(interval.resource_id)
+        append_resource_id(interval.billed_resource_id)
         append_account_id(interval.account_id)
         append_region(interval.region)
         append_availability_zone(interval.availability_zone)
@@ -1876,7 +1877,7 @@ def _with_product_attributes(frame: pl.DataFrame) -> pl.DataFrame:
     Returns:
         The frame with ``product_product_family``, ``product_servicecode``,
         ``product_location``, ``product_location_type``,
-        ``product_instance_family``, the endpoints of internet data transfer
+        ``product_instance_family``, the two fee columns, the endpoints of internet data transfer
         rows (:data:`_EGRESS_COLUMNS`) and the two internal attribute-list columns
         used by :func:`_product_map_column` added.
     """
@@ -1886,6 +1887,8 @@ def _with_product_attributes(frame: pl.DataFrame) -> pl.DataFrame:
         "product_location": pl.String,
         "product_location_type": pl.String,
         "product_instance_family": pl.String,
+        "product_fee_code": pl.String,
+        "product_fee_description": pl.String,
         **dict.fromkeys(_EGRESS_COLUMNS, pl.String),
         "__product_attr_keys": pl.List(pl.String),
         "__product_attr_values": pl.List(pl.String),
@@ -1928,6 +1931,8 @@ def _with_product_attributes(frame: pl.DataFrame) -> pl.DataFrame:
                 "product_location": result.location,
                 "product_location_type": result.location_type,
                 "product_instance_family": result.instance_family,
+                "product_fee_code": result.fee_code,
+                "product_fee_description": result.fee_description,
                 **dict(zip(_EGRESS_COLUMNS, result.internet_egress or (), strict=False)),
                 "__product_attr_keys": [key for key, _ in attributes],
                 "__product_attr_values": [value for _, value in attributes],
@@ -2303,7 +2308,8 @@ def _with_usage_normalization(hourly: pl.DataFrame) -> pl.DataFrame:
     AWS publishes ``line_item_normalization_factor`` and
     ``line_item_normalized_usage_amount`` on EC2 instance-hour and RDS
     instance-hour usage rows. The factor comes from the row's ``instance_type``
-    column; RDS Multi-AZ rows double it. Only ``line_item_type == "Usage"``
+    column; RDS Multi-AZ rows double it and Aurora I/O-Optimized rows use 30% more, as
+    AWS's table of normalized units does. Only ``line_item_type == "Usage"``
     rows are rewritten -- ``DiscountedUsage`` normalization allocated by the
     commitment engine is preserved -- and Spot, non-instance and unknown-size
     rows stay null.
@@ -2358,7 +2364,12 @@ def _with_usage_normalization(hourly: pl.DataFrame) -> pl.DataFrame:
         & ~spot_usage
     )
     rds_instance_hour = (product_code == "AmazonRDS") & (pricing_unit == "Hrs") & ~spot_usage
-    rds_factor = factor_expr * pl.when(multi_az).then(pl.lit(2.0)).otherwise(pl.lit(1.0))
+    aurora_io_optimized = usage_type.str.contains(AURORA_IO_OPTIMIZED_INSTANCE, literal=True)
+    rds_factor = (
+        factor_expr
+        * pl.when(multi_az).then(pl.lit(2.0)).otherwise(pl.lit(1.0))
+        * pl.when(aurora_io_optimized).then(pl.lit(1.3)).otherwise(pl.lit(1.0))
+    )
     computed_factor = (
         pl.when(ec2_box_usage)
         .then(factor_expr)
@@ -3170,7 +3181,13 @@ def _build_cur2_table(
     product_codes = hourly["product_code"].to_arrow().cast(pa.string())
     usage_types = hourly["usage_type"].to_arrow().cast(pa.string())
     product_usagetype_col = usage_types
-    region_codes = hourly["region"].to_arrow().cast(pa.string())
+    # A global product, such as a CloudWatch dashboard, has no region code.
+    region_codes = (
+        hourly.select(pl.when(pl.col("region") != "").then(pl.col("region")))
+        .to_series()
+        .to_arrow()
+        .cast(pa.string())
+    )
     starts = hourly["usage_start"].to_arrow()
     ends = hourly["usage_end"].to_arrow()
     cost_array = hourly["hourly_cost"].to_arrow()

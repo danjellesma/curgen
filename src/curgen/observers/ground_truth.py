@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from curgen.commitments.engine import HourAllocationResult, HourCommitmentSummary
     from curgen.commitments.models import Commitment
 
+from curgen import s3_storage
 from curgen.adjustments import (
     AWS_BILLING_ENTITY,
     EMPTY_ADJUSTMENTS,
@@ -94,14 +95,24 @@ from curgen.marketplace import (
     marketplace_charges,
 )
 from curgen.models import (
+    AURORA_IO_OPTIMIZED,
     APIGatewayResource,
+    AthenaCapacityReservationResource,
+    AthenaWorkgroupResource,
+    AuroraClusterResource,
+    AuroraClusterState,
+    AuroraInstanceResource,
     BedrockResource,
     CapacityReservationResource,
     CloudFrontDistributionResource,
+    CloudWatchAlarmResource,
+    CloudWatchDashboardResource,
     CloudWatchLogsResource,
+    CloudWatchMetricGroupResource,
     DataTransferResource,
     DynamoDBResource,
     EBSResource,
+    EBSSnapshotResource,
     EC2Resource,
     ECSServiceResource,
     ECSTaskResource,
@@ -109,18 +120,25 @@ from curgen.models import (
     EKSNodeGroupResource,
     ElastiCacheResource,
     ELBResource,
+    GlueCatalogResource,
+    GlueCrawlerResource,
+    GlueJobResource,
     KMSKeyResource,
     LambdaResource,
     NATGatewayResource,
     OpenSearchResource,
+    PublicIPv4AddressResource,
     RDSResource,
     RedshiftResource,
     Resource,
     ResourceState,
     S3BucketResource,
+    SageMakerResource,
     SecretsManagerResource,
     SNSTopicResource,
     SQSQueueResource,
+    TransitGatewayAttachmentResource,
+    VPCEndpointResource,
 )
 from curgen.observers.base import DemandChangeDetail, Observer
 from curgen.pricing import LineItem, PricingLoader, sum_line_items
@@ -200,11 +218,13 @@ _DEMAND_RECORD_CACHE_LIMIT = 8192
 _DIRECT_DEMAND_RECORD_TYPES: frozenset[type[Resource]] = frozenset(
     {
         APIGatewayResource,
+        AthenaWorkgroupResource,
         BedrockResource,
         CloudFrontDistributionResource,
         CloudWatchLogsResource,
         ECSServiceResource,
         EKSNodeGroupResource,
+        GlueCatalogResource,
         KMSKeyResource,
         LambdaResource,
         NATGatewayResource,
@@ -273,6 +293,7 @@ class _AnomalyObservation:
     fired: bool = False
     first_change_at: datetime | None = None
     cost_delta_per_hour: float = 0.0
+    one_time_cost: float = 0.0
     ended_at: datetime | None = None
     resource_ids: set[str] = field(default_factory=set)
     # resource_id -> (resource_type, account_id), captured while it exists.
@@ -711,6 +732,16 @@ class GroundTruthObserver(Observer):
                     region=resource.region,
                 )
             )
+        if isinstance(resource, EBSSnapshotResource):
+            return sum_line_items(
+                self.pricing_loader.price_ebs_snapshot(
+                    standard_gb=resource.standard_tier_gb,
+                    archive_gb=resource.archive_tier_gb,
+                    retrieval_gb=resource.pending_retrieval_gb,
+                    early_delete_gb_hours=resource.pending_early_delete_gb_hours,
+                    region=resource.region,
+                )
+            )
         if isinstance(resource, LambdaResource):
             if use_lambda_cache:
                 return self.pricing_loader.get_lambda_hourly_price_cached(
@@ -754,6 +785,28 @@ class GroundTruthObserver(Observer):
                         engine_version=resource.engine_version,
                     ),
                     resource.rds_state,
+                )
+            )
+        if isinstance(resource, AuroraClusterResource):
+            return sum_line_items(
+                self.pricing_loader.price_aurora_cluster(
+                    engine=resource.engine,
+                    storage_gb=resource.storage_gb,
+                    monthly_io_requests=resource.monthly_io_requests,
+                    backup_storage_gb=resource.backup_storage_gb,
+                    io_optimized=resource.storage_type == AURORA_IO_OPTIMIZED,
+                    region=resource.region,
+                    serving=resource.aurora_state is AuroraClusterState.AVAILABLE,
+                )
+            )
+        if isinstance(resource, AuroraInstanceResource):
+            return sum_line_items(
+                self.pricing_loader.price_aurora_instance(
+                    engine=resource.engine,
+                    db_instance_class=resource.db_instance_class,
+                    average_acu=resource.average_acu,
+                    io_optimized=resource.storage_type == AURORA_IO_OPTIMIZED,
+                    region=resource.region,
                 )
             )
         if isinstance(resource, EKSClusterResource):
@@ -849,6 +902,18 @@ class GroundTruthObserver(Observer):
                     region=resource.region,
                 )
             )
+        if isinstance(resource, PublicIPv4AddressResource):
+            return sum_line_items(
+                self.pricing_loader.price_public_ipv4(
+                    address_status=resource.address_status, region=resource.region
+                )
+            )
+        if isinstance(resource, TransitGatewayAttachmentResource):
+            return sum_line_items(
+                self.pricing_loader.price_transit_gateway_attachment(
+                    gb_per_hour=resource.gb_per_hour, region=resource.region
+                )
+            )
         if isinstance(resource, CloudWatchLogsResource):
             stored_gb = resource.stored_bytes / (1024**3)
             ingested_gb_per_month = resource.ingested_bytes_per_month / (1024**3)
@@ -858,6 +923,18 @@ class GroundTruthObserver(Observer):
                     ingested_gb_per_month=ingested_gb_per_month,
                     region=resource.region,
                 )
+            )
+        if isinstance(resource, CloudWatchAlarmResource):
+            return sum_line_items(
+                self.pricing_loader.price_cloudwatch_alarm(
+                    alarm_type=resource.alarm_type,
+                    metric_count=resource.metric_count,
+                    region=resource.region,
+                )
+            )
+        if isinstance(resource, CloudWatchDashboardResource):
+            return sum_line_items(
+                self.pricing_loader.price_cloudwatch_dashboard(metric_count=resource.metric_count)
             )
         if isinstance(resource, SecretsManagerResource):
             return sum_line_items(
@@ -888,17 +965,59 @@ class GroundTruthObserver(Observer):
                     region=resource.region,
                 )
             )
+        if isinstance(resource, SageMakerResource):
+            return sum_line_items(
+                self.pricing_loader.price_sagemaker(
+                    instance_type=resource.instance_type,
+                    use=resource.use,
+                    instance_count=resource.instance_count,
+                    region=resource.region,
+                )
+            )
+        if isinstance(resource, AthenaWorkgroupResource):
+            return sum_line_items(
+                self.pricing_loader.price_athena_workgroup(
+                    monthly_tb_scanned=resource.monthly_tb_scanned,
+                    region=resource.region,
+                )
+            )
+        if isinstance(resource, AthenaCapacityReservationResource):
+            return sum_line_items(
+                self.pricing_loader.price_athena_capacity_reservation(
+                    dpus=resource.dpus,
+                    region=resource.region,
+                )
+            )
+        if isinstance(resource, GlueJobResource):
+            return sum_line_items(
+                self.pricing_loader.price_glue_job(
+                    execution_class=resource.active_run_class.value,
+                    dpu_minutes=resource.billed_dpu_minutes,
+                    region=resource.region,
+                )
+            )
+        if isinstance(resource, GlueCrawlerResource):
+            return sum_line_items(
+                self.pricing_loader.price_glue_crawler(
+                    dpu_minutes=resource.billed_dpu_minutes,
+                    region=resource.region,
+                )
+            )
+        if isinstance(resource, GlueCatalogResource):
+            return sum_line_items(
+                self.pricing_loader.price_glue_catalog(
+                    stored_objects=resource.stored_objects,
+                    monthly_requests=resource.monthly_requests,
+                    region=resource.region,
+                )
+            )
         return 0.0
 
     def _first_tier_items(self, resource: Resource) -> list[LineItem]:
         """Price a resource of a :data:`TIERED_SERVICES` type before volume tiers apply."""
         if isinstance(resource, S3BucketResource):
-            return self.pricing_loader.price_s3(
-                storage_class=resource.storage_class.value,
-                storage_gb=resource.storage_bytes / (1024**3),
-                region=resource.region,
-                data_transfer_gb=resource.data_transfer_gb,
-            )
+            usage = s3_storage.usage_from_key(extract_billing_key(resource))
+            return self.pricing_loader.price_s3(**usage._asdict(), region=resource.region)
         if isinstance(resource, CloudFrontDistributionResource):
             return self.pricing_loader.price_cloudfront(
                 monthly_requests=resource.monthly_requests,
@@ -909,6 +1028,19 @@ class GroundTruthObserver(Observer):
             return self.pricing_loader.price_apigateway(
                 api_type=resource.api_type,
                 monthly_requests=resource.monthly_requests,
+                region=resource.region,
+            )
+        if isinstance(resource, VPCEndpointResource):
+            return self.pricing_loader.price_vpc_endpoint(
+                availability_zone_count=resource.availability_zone_count,
+                gb_per_hour=resource.gb_per_hour,
+                region=resource.region,
+            )
+        if isinstance(resource, CloudWatchMetricGroupResource):
+            return self.pricing_loader.price_cloudwatch_metrics(
+                metric_count=resource.metric_count,
+                monthly_requests=resource.monthly_requests,
+                monthly_metrics_requested=resource.monthly_metrics_requested,
                 region=resource.region,
             )
         return []
@@ -1371,10 +1503,8 @@ class GroundTruthObserver(Observer):
             The hour's uncovered usage rows.
         """
         rows: list[HourlyUsageRow] = []
-        for resource in self.world_state.get_all_resources():
-            if not is_billable(resource=resource):
-                continue
-            interval = BillingInterval(
+        intervals = [
+            BillingInterval(
                 resource_id=resource.aws_id,
                 resource_type=resource.resource_type,
                 account_id=resource.account_id,
@@ -1386,10 +1516,15 @@ class GroundTruthObserver(Observer):
                 availability_zone=resource.availability_zone,
                 tier_mixes=self._interval_tier_mixes(resource),
             )
+            for resource in self.world_state.get_all_resources()
+            if is_billable(resource=resource)
+        ]
+        intervals.extend(self._one_time_intervals(hour_start).values())
+        for interval in intervals:
             meta = get_interval_cur_metadata(interval, self.pricing_loader, include_pricing=False)
             region = interval.region
             availability_zone = (
-                resolve_availability_zone(resource.aws_id, region, resource.availability_zone)
+                resolve_availability_zone(interval.resource_id, region, interval.availability_zone)
                 if meta.product_code in _ZONAL_PRODUCT_CODES and region
                 else None
             )
@@ -1405,7 +1540,7 @@ class GroundTruthObserver(Observer):
                     HourlyUsageRow(
                         usage_start=hour_start,
                         usage_end=hour_end,
-                        resource_id=interval.resource_id,
+                        resource_id=interval.billed_resource_id,
                         account_id=interval.account_id,
                         region=region,
                         availability_zone=availability_zone,
@@ -1968,7 +2103,8 @@ class GroundTruthObserver(Observer):
                 for a demand-driven re-pricing, ``"spot_price"`` for a daily Spot re-pricing,
                 ``"usage_tier"`` when the month's usage reaches another volume tier,
                 ``"capacity_reservation"`` when an instance enters or leaves an EC2
-                capacity reservation.
+                capacity reservation, ``"schedule"`` when a scheduled AWS Glue run starts,
+                ends or reaches its last, partly used hour.
             demand: The ``demand`` object for a demand re-pricing, or ``None`` for other
                 causes.
             known_cost_now: The resource's already-computed hourly billed cost, when the
@@ -1982,11 +2118,16 @@ class GroundTruthObserver(Observer):
         cost_delta = self._billed_cost_delta(resource, known_cost_now=known_cost_now)
         self._settlement_costs[resource.id] = self._settlement_cost(resource)
         old_state = self._last_recorded_state.get(resource.id, old_state)
-        if cause in ("demand", "spot_price", "usage_tier", "capacity_reservation"):
+        if cause in ("demand", "spot_price", "usage_tier", "capacity_reservation", "schedule"):
             new_state = old_state
         if cause not in ("demand", "spot_price", "usage_tier"):
             self._track_anomaly_state_change(
-                resource, timestamp, cost_delta, settled_before, origin_id=origin_id
+                resource,
+                timestamp,
+                cost_delta,
+                settled_before,
+                origin_id=origin_id,
+                scheduled=cause == "schedule",
             )
         self._last_recorded_state[resource.id] = new_state
 
@@ -2026,6 +2167,18 @@ class GroundTruthObserver(Observer):
             record["volume_type"] = resource.volume_type
             record["size_gb"] = resource.size_gb
 
+        if isinstance(resource, EBSSnapshotResource):
+            record["source_volume_id"] = resource.source_volume_id
+            record["source_volume_deleted"] = resource.source_volume_deleted
+            record["storage_tier"] = resource.storage_tier.value
+            record["standard_tier_gb"] = resource.standard_tier_gb
+            record["archive_tier_gb"] = resource.archive_tier_gb
+            # Billed once, in the hour that starts at or after this record.
+            if resource.pending_retrieval_gb:
+                record["retrieved_gb"] = resource.pending_retrieval_gb
+            if resource.pending_early_delete_gb_hours:
+                record["early_delete_gb_hours"] = resource.pending_early_delete_gb_hours
+
         # Add Lambda-specific fields
         if isinstance(resource, LambdaResource):
             record["function_name"] = resource.function_name
@@ -2048,6 +2201,55 @@ class GroundTruthObserver(Observer):
             record["db_instance_class"] = resource.db_instance_class
             record["engine"] = resource.engine
             record["multi_az"] = resource.multi_az
+
+        if isinstance(resource, PublicIPv4AddressResource):
+            record["address_status"] = resource.address_status
+
+        if isinstance(resource, VPCEndpointResource):
+            record["endpoint_service"] = resource.endpoint_service
+            record["availability_zone_count"] = resource.availability_zone_count
+            record["gb_per_hour"] = resource.gb_per_hour
+
+        if isinstance(resource, TransitGatewayAttachmentResource):
+            record["transit_gateway_id"] = resource.transit_gateway_id
+            record["gb_per_hour"] = resource.gb_per_hour
+
+        # Add Aurora-specific fields
+        if isinstance(resource, AuroraClusterResource):
+            record["db_cluster_identifier"] = resource.db_cluster_identifier
+            record["engine"] = resource.engine
+            record["storage_type"] = resource.storage_type
+            record["storage_gb"] = resource.storage_gb
+            record["monthly_io_requests"] = resource.monthly_io_requests
+            record["backup_storage_gb"] = resource.backup_storage_gb
+        if isinstance(resource, AuroraInstanceResource):
+            record["db_cluster_identifier"] = resource.db_cluster_identifier
+            record["db_instance_identifier"] = resource.db_instance_identifier
+            record["db_instance_class"] = resource.db_instance_class
+            record["engine"] = resource.engine
+            record["instance_role"] = resource.instance_role
+            record["storage_type"] = resource.storage_type
+            if resource.average_acu is not None:
+                record["average_acu"] = resource.average_acu
+
+        # The bill names no resource for metrics and requests, so the record carries the
+        # account and region their rows are found by.
+        if isinstance(resource, CloudWatchMetricGroupResource):
+            record["account_id"] = resource.account_id
+            record["region"] = resource.region
+            record["metric_namespace"] = resource.metric_namespace
+            record["metric_count"] = resource.metric_count
+            record["monthly_requests"] = resource.monthly_requests
+            record["monthly_metrics_requested"] = resource.monthly_metrics_requested
+
+        if isinstance(resource, CloudWatchAlarmResource):
+            record["alarm_name"] = resource.alarm_name
+            record["alarm_type"] = resource.alarm_type
+            record["metric_count"] = resource.metric_count
+
+        if isinstance(resource, CloudWatchDashboardResource):
+            record["dashboard_name"] = resource.dashboard_name
+            record["metric_count"] = resource.metric_count
 
         # A new caller changes no cost, so without this its record would explain nothing.
         if isinstance(resource, BedrockResource) and resource.iam_principal is not None:
@@ -2097,10 +2299,11 @@ class GroundTruthObserver(Observer):
         hour_start = self._ensure_utc(timestamp)
         hour_end = hour_start + timedelta(hours=1)
         demand_variation_cost = self._demand_variation_total()
+        one_time_cost = self._record_one_time_charges(timestamp)
 
         if self.commitment_ledger.is_empty:
             self._accumulate_resources(hour_start, hour_end)
-            plain_cost = self._calculate_total_expected_cost()
+            plain_cost = self._calculate_total_expected_cost() + one_time_cost
             self._contract_tracker.record_plain_hour(hour_start, hour_end, plain_cost)
             total_expected_cost = plain_cost + marketplace_cost
             cost_delta_from_previous = total_expected_cost - self.previous_hour_cost
@@ -2117,6 +2320,8 @@ class GroundTruthObserver(Observer):
             }
             if self._marketplace:
                 record["marketplace_cost"] = marketplace_cost
+            if one_time_cost:
+                record["one_time_cost"] = one_time_cost
             record["demand_variation_cost"] = demand_variation_cost
 
             self._write_record(record)
@@ -2165,6 +2370,8 @@ class GroundTruthObserver(Observer):
         }
         if self._marketplace:
             record["marketplace_cost"] = marketplace_cost
+        if one_time_cost:
+            record["one_time_cost"] = one_time_cost
         record["demand_variation_cost"] = demand_variation_cost
 
         self._write_record(record)
@@ -2172,6 +2379,66 @@ class GroundTruthObserver(Observer):
         # Update tracking for next hour
         self.previous_hour_cost = total_expected_cost
         self.changes_this_hour = 0
+
+    def _one_time_intervals(self, hour: datetime) -> dict[str, BillingInterval]:
+        """Return the charges billed once in the hour starting at ``hour``, by resource."""
+        if self._interval_ledger is None:
+            return {}
+        return self._interval_ledger.one_time_intervals(hour)
+
+    def _record_one_time_charges(self, timestamp: datetime) -> float:
+        """Record what resources are billed for once in the coming hour; return its cost.
+
+        Each is a ``one_time_charge`` event. It is not a change in the hourly run rate, so it
+        has an ``amount`` and no ``cost_delta``. An anomaly whose event caused the charge has
+        it added to its observed one-time cost.
+
+        Args:
+            timestamp: The start of the hour.
+
+        Returns:
+            The cost of the hour's one-time charges.
+        """
+        charges = self._one_time_intervals(self._ensure_utc(timestamp))
+        total = Decimal(0)
+        for resource_id, interval in sorted(charges.items()):
+            items = get_interval_line_items(interval, self.pricing_loader)
+            kinds = [charge.kind for charge in s3_storage.charges_from_key(interval.key)]
+            for kind, item in zip(kinds, items, strict=True):
+                self._write_record(
+                    {
+                        "timestamp": format_utc(timestamp),
+                        "event_type": "one_time_charge",
+                        "resource_id": interval.resource_id,
+                        "resource_type": interval.resource_type,
+                        "account_id": interval.account_id,
+                        "charge_type": kind,
+                        "usage_type": item.usage_type,
+                        "operation": item.operation,
+                        "quantity": float(item.quantity),
+                        "unit": item.unit,
+                        "rate": float(item.rate),
+                        "amount": float(item.cost),
+                        "cause": self.world_state.change_cause(resource_id),
+                    }
+                )
+                self.changes_this_hour += 1
+            cost = sum((item.cost for item in items), Decimal(0))
+            total += cost
+            origin = (self._resource_origin or {}).get(resource_id)
+            if origin is not None and cost:
+                observation = self._observation_for(origin)
+                observation.one_time_cost += float(cost)
+                observation.fired = True
+                observation.resource_ids.add(resource_id)
+                observation.resource_meta[resource_id] = (
+                    interval.resource_type,
+                    interval.account_id,
+                )
+                moment = self._ensure_utc(timestamp)
+                if observation.first_change_at is None:
+                    observation.first_change_at = moment
+        return float(total)
 
     def _record_marketplace_events(self, timestamp: datetime) -> float:
         """Record the Marketplace events on this hour boundary; return the hour's run rate.
@@ -2424,7 +2691,7 @@ class GroundTruthObserver(Observer):
         interval_ledger: IntervalLedger,
         simulation_start: datetime,
     ) -> None:
-        """Keep the director's ledger for the ``extended_support`` records.
+        """Keep the director's ledger for ``extended_support`` and ``one_time_charge`` records.
 
         Args:
             interval_ledger: The ledger every bill renderer expands.
@@ -2448,12 +2715,24 @@ class GroundTruthObserver(Observer):
         cost_delta: float,
         settled_before: float,
         origin_id: str | None = None,
+        scheduled: bool = False,
     ) -> None:
-        """Attribute a non-demand state change and refresh settlement tracking."""
+        """Attribute a non-demand state change and refresh settlement tracking.
+
+        A scheduled run (``scheduled``) costs money only while it lasts, so an anomaly on a
+        job is measured by the first rise it causes. Counting each later start and end too
+        would bring the total back to zero. Once a later event has taken the job over, its
+        ordinary runs no longer reopen an anomaly that has ended.
+        """
         if self._resource_origin is None:
             return
         origin = self._resource_origin.get(origin_id or resource.id)
-        if origin is not None:
+        if scheduled and origin is not None:
+            raised = self._observation_for(origin).raised
+            counts = cost_delta > 0 and resource.id not in raised
+        else:
+            counts = True
+        if origin is not None and counts:
             observation = self._observation_for(origin)
             observation.resource_ids.add(resource.id)
             observation.resource_meta[resource.id] = (
@@ -2473,7 +2752,9 @@ class GroundTruthObserver(Observer):
                         observation.raised[resource.id] = override
                     else:
                         observation.raised[resource.id] = settled_before
-        for observation in self._anomaly_states.values():
+        for index, observation in self._anomaly_states.items():
+            if scheduled and index != origin and observation.ended_at is not None:
+                continue
             if resource.id in observation.raised:
                 self._refresh_anomaly_ended(observation, timestamp)
 
@@ -2559,6 +2840,11 @@ class GroundTruthObserver(Observer):
                 else []
             )
 
+        one_time = (
+            {"one_time_cost": observation.one_time_cost}
+            if observation is not None and observation.one_time_cost
+            else {}
+        )
         return {
             "status": status,
             "events_scheduled": events_scheduled,
@@ -2567,6 +2853,7 @@ class GroundTruthObserver(Observer):
             "refused_actions": refused_actions,
             "first_change_at": first_change_at,
             "cost_delta_per_hour": cost_delta_per_hour,
+            **one_time,
             "ended_at": ended_at,
             "resource_ids": sorted(
                 {split_lifetime_id(resource_id)[0] for resource_id in resource_ids}

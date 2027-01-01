@@ -72,7 +72,7 @@ writing output. Detection only — no prices or behaviour change.
 
 ### Resource
 A simulated piece of infrastructure: `EC2Resource`, `RDSResource`, `S3BucketResource`, and so on for
-21 services. Each lives in `models.py` and carries its own state, attributes, account, region and tags.
+25 services. Each lives in `models.py` and carries its own state, attributes, account, region and tags.
 
 ### Resource state
 Where a resource is in its lifecycle (`PENDING`, `RUNNING`, `STOPPING`, `STOPPED`, `DELETING`, …).
@@ -145,6 +145,12 @@ difference is a one-time **true-up**.
 Read or write capacity units reserved for a region in blocks of 100, for an upfront fee plus an hourly
 fee. It bills like a Reserved Instance but is measured in capacity units, so it has no normalization
 factor.
+
+### EBS snapshot
+A copy of an EBS volume, billed for the data it stores. The first is full and later ones store only
+what changed. It does not depend on its volume: one whose volume was deleted keeps billing, and is
+called orphaned. The archive tier stores a full copy at a lower rate, with a charge for retrieval and
+a 90-day minimum.
 
 ### Capacity reservation (ODCR)
 An EC2 On-Demand Capacity Reservation holds capacity for an instance type in one Availability Zone. It
@@ -302,8 +308,8 @@ something running at the start rather than an empty world that fills up. Each de
 `resource_type` and `count`.
 
 ### Baseline waste
-The subset of baseline resources that represent cost leakage (e.g. `old_snapshots`). ⚠️ Two waste types
-were removed as unimplemented; the director now raises rather than silently skipping.
+The subset of baseline resources that represent cost leakage (e.g. `orphaned_snapshots`). An unknown
+waste type is a load error.
 
 ### Payer / member account
 AWS Organizations consolidated billing. `AccountConfig.payer_account_id` points a member account at its

@@ -67,6 +67,13 @@ METER_CASES: list[tuple[str, str]] = [
     # NAT Gateway.
     ("NatGateway-Hours", "Network Connectivity"),
     ("NatGateway-Bytes", "Data Transfer"),
+    # Amazon VPC.
+    ("USE1-PublicIPv4:InUseAddress", "Public IPv4 Address"),
+    ("USE1-PublicIPv4:IdleAddress", "Public IPv4 Address"),
+    ("USE1-VpcEndpoint-Hours", "Network Connectivity"),
+    ("USE1-VpcEndpoint-Bytes", "Data Transfer"),
+    ("USE1-TransitGateway-Hours", "Network Connectivity"),
+    ("USE1-TransitGateway-Bytes", "Data Transfer"),
     # CloudWatch Logs. The storage meter is passed explicitly at construction
     # because TimedStorage-ByteHrs is shared with S3 and DynamoDB.
     ("DataProcessing-Bytes", "Log Ingestion"),
@@ -175,7 +182,16 @@ def _price_calls(loader: PricingLoader) -> list[tuple[str, list[LineItem]]]:
         ),
         ("price_sns", loader.price_sns(500_000, "us-east-1", fifo_topic=False)),
         ("price_natgateway", loader.price_natgateway(10.0, "us-east-1")),
+        ("price_public_ipv4", loader.price_public_ipv4("idle", "us-east-1")),
+        ("price_vpc_endpoint", loader.price_vpc_endpoint(2, 10.0, "us-east-1")),
+        (
+            "price_transit_gateway_attachment",
+            loader.price_transit_gateway_attachment(10.0, "us-east-1"),
+        ),
         ("price_cloudwatchlogs", loader.price_cloudwatchlogs(50.0, 10.0, "us-east-1")),
+        ("price_cloudwatch_metrics", loader.price_cloudwatch_metrics(50, 1_000, 2_000)),
+        ("price_cloudwatch_alarm", loader.price_cloudwatch_alarm("standard", 2)),
+        ("price_cloudwatch_dashboard", loader.price_cloudwatch_dashboard(60)),
         ("price_cloudfront", loader.price_cloudfront(100_000, 50.0, "us-east-1")),
         ("price_kms", loader.price_kms("SYMMETRIC_DEFAULT", 50_000, "us-east-1")),
         ("price_apigateway_rest", loader.price_apigateway("REST", 100_000, "us-east-1")),
@@ -184,6 +200,14 @@ def _price_calls(loader: PricingLoader) -> list[tuple[str, list[LineItem]]]:
             loader.price_apigateway("WEBSOCKET", 100_000, "us-east-1"),
         ),
         ("price_secretsmanager", loader.price_secretsmanager(10_000, "us-east-1")),
+        ("price_athena_workgroup", loader.price_athena_workgroup(10.0, "us-east-1")),
+        (
+            "price_athena_capacity_reservation",
+            loader.price_athena_capacity_reservation(4, "us-east-1"),
+        ),
+        ("price_glue_job", loader.price_glue_job("FLEX", 600, "us-east-1")),
+        ("price_glue_crawler", loader.price_glue_crawler(20, "us-east-1")),
+        ("price_glue_catalog", loader.price_glue_catalog(1_000, 1_000, "us-east-1")),
         (
             "price_bedrock",
             loader.price_bedrock(
@@ -206,7 +230,7 @@ class TestPricedLineItemMeters:
         self, pricing_loader: PricingLoader
     ) -> None:
         calls = _price_calls(pricing_loader)
-        assert len(calls) == 26, f"Expected all price_* entry points, got {len(calls)}"
+        assert len(calls) == 37, f"Expected all price_* entry points, got {len(calls)}"
 
         for name, items in calls:
             assert items, f"{name}: expected at least one line item"

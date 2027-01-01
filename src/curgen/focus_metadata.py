@@ -84,6 +84,14 @@ FOCUS_SERVICE_INFO: dict[str, FocusServiceInfo] = {
     "AmazonApiGateway": FocusServiceInfo("Amazon API Gateway", "Integration", "API Management"),
     "AWSSecretsManager": FocusServiceInfo("AWS Secrets Manager", "Security", "Secret Management"),
     "AmazonBedrock": FocusServiceInfo("Amazon Bedrock", "AI and Machine Learning", "Generative AI"),
+    "AmazonSageMaker": FocusServiceInfo(
+        "Amazon SageMaker", "AI and Machine Learning", "Machine Learning"
+    ),
+    "AmazonAthena": FocusServiceInfo("Amazon Athena", "Analytics", "Data Processing"),
+    "AWSGlue": FocusServiceInfo("AWS Glue", "Analytics", "Data Processing"),
+    "AmazonVPC": FocusServiceInfo(
+        "Amazon Virtual Private Cloud", "Networking", "Network Infrastructure"
+    ),
     "AWSSupportDeveloper": FocusServiceInfo(
         "AWS Support (Developer)", "Management and Governance", "Support"
     ),
@@ -201,6 +209,7 @@ ZONAL_RESOURCE_TYPES: frozenset[str] = frozenset(
         "capacity_reservation",
         "ebs",
         "rds",
+        "aurora_instance",
         "elasticache",
         "opensearch",
         "redshift",
@@ -245,25 +254,37 @@ def focus_availability_zone(
 #: AWS CUR usage-type unit spelling -> FOCUS v1.4 Unit Format. Every
 #: ``unit=`` spelling in ``src/curgen/pricing.py`` must appear here.
 FOCUS_UNIT_MAP: dict[str, str] = {
+    "ACU-Hr": "ACU-Hours",
     "API Requests": "Requests",
+    "Alarms": "Alarms",
+    "Dashboards": "Dashboards",
+    "DPU-Hour": "DPU-Hours",
     "GB": "GB",
+    "GigaBytes": "GB",
     "GB-Hours": "GB-Hours",
     "GB-Hrs": "GB-Hours",
     "GB-Mo": "GB-Months",
     "GB-Second": "GB-Seconds",
     "Hrs": "Hours",
     "Hours": "Hours",
+    "hour": "Hours",
     "IOPS-Mo": "IOPS-Months",
+    "IOs": "IOs",
     "Keys": "Keys",
     "Lambda-GB-Second": "GB-Seconds",
     "LCU-Hrs": "LCU-Hours",
+    "Metrics": "Metrics",
     "GiBps-mo": "GiBps-Months",
     "Minutes": "Minutes",
     "Months": "Months",
+    "Obj-Month": "Object-Months",
+    "Objects": "Objects",
     "ReadCapacityUnit-Hrs": "ReadCapacityUnit-Hours",
     "ReadRequestUnits": "ReadRequestUnits",
+    "Request": "Requests",
     "Requests": "Requests",
     "Secrets": "Secrets",
+    "Terabytes": "TB",
     "Tokens": "Tokens",
     "WriteCapacityUnit-Hrs": "WriteCapacityUnit-Hours",
     "WriteRequestUnits": "WriteRequestUnits",

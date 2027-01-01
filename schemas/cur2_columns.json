@@ -435,7 +435,7 @@
     "column_name": "product_fee_code",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "product",
     "description": "The code that refers to the fee."
   },
@@ -443,7 +443,7 @@
     "column_name": "product_fee_description",
     "type": "string",
     "nullable": true,
-    "in_scope": false,
+    "in_scope": true,
     "group": "product",
     "description": "The description for the product fee."
   },

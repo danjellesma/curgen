@@ -75,8 +75,8 @@ presets:
     team: "~40 people"
     summary: "An analytics business where Redshift, the S3 lake and OpenSearch dominate the bill."
     duration_days: 30
-    monthly_spend_usd: 40000
-    resources: 366
+    monthly_spend_usd: 42000
+    resources: 375
   - name: cost-spike
     file: cost-spike.yaml
     category: workload

@@ -180,7 +180,8 @@ only requests, and cannot be disabled or deleted, so those actions are refused a
 usual. `create_s3_buckets` accepts `data_transfer_gb` (monthly GB sent out to the internet,
 default 0), billed on the S3 `DataTransfer-Out-Bytes` line at AWS's
 [volume tiers](OUTPUT_FORMAT_SPEC.md#monthly-volume-tiers); S3 baseline entries take the same field.
-It does not follow the [`demand`](#demand) curve.
+It does not follow the [`demand`](#demand) curve. S3 has more optional usage in
+[S3 storage classes](#s3-storage-classes).
 
 `create_bedrock_endpoints` and `update_bedrock_endpoints` accept `iam_principal`, the ARN of the IAM
 user, role or assumed-role session that calls the model. It fills `line_item_iam_principal` on the
@@ -206,6 +207,9 @@ patterns and anomalies as well as scripted events and baseline resources. When t
 what a delete's `selector` or `count` picks, the scenario loads, and the run stops with an error
 naming the event if the resource is still there.
 
+`delete_eks_clusters` refuses a cluster that still has node groups, as AWS does. Script
+`delete_eks_nodegroups` first; the same hour is enough.
+
 Every action, with descriptions: [`reference/actions.md`](reference/actions.md).
 Every selector key: [`reference/selectors.md`](reference/selectors.md).
 
@@ -218,6 +222,141 @@ Two kinds of action are easy to miss, because neither creates or destroys anythi
   `templates/rightsizing.yaml` does.
 - `update_*` actions change a usage-volume attribute mid-life, which models cost drift with no
   infrastructure change at all.
+
+### S3 storage classes
+
+A bucket bills storage for its `storage_class`, and nothing else until you declare more. These
+fields work on `create_s3_buckets` and on `baseline` S3 entries:
+
+| Field | Meaning |
+|---|---|
+| `retrieval_gb` | GB read per month from `STANDARD_IA`, `ONEZONE_IA`, `GLACIER_IR` or `GLACIER`, which charge for it. Any other class is an error |
+| `retrieval_speed` | `standard` (default) or `bulk`, on `GLACIER` only. Bulk retrieval is free |
+| `access_tiers` | How an `INTELLIGENT_TIERING` bucket's data is divided: shares of `frequent`, `infrequent`, `archive_instant`, `archive` and `deep_archive` that add up to 1. The default is all `frequent` |
+| `object_count` | Number of objects. Intelligent-Tiering charges a monitoring fee for each, and a lifecycle transition charges a request for each. The default, 0, bills neither |
+
+Three actions change a bucket later:
+
+- `transition_s3_buckets` moves the objects to `storage_class` as a lifecycle rule does, and bills
+  one transition request per object, once. A move AWS does not allow, such as `GLACIER` to
+  `STANDARD_IA`, is a refused action.
+- `update_s3_bucket_access` changes `retrieval_gb`, `retrieval_speed` or `access_tiers`. A
+  setting the bucket's class does not have is a refused action.
+- `update_s3_bucket_storage` changes `storage_gb`, `object_count` or `storage_class`. A new class
+  here means the data was rewritten, so no transition requests are billed.
+
+**Deleting early costs money.** The four classes in the `retrieval_gb` row have a minimum storage
+duration: 30 days for the two infrequent-access classes and 90 for the two Glacier ones. Data that
+leaves sooner, because the bucket is deleted, shrunk or moved to another class, is billed at once
+for the rest. Data in a `baseline` bucket is already past the minimum. See
+[Limitations](limitations.md#cost-model) for how CURGen tracks age.
+
+```yaml
+baseline:
+  resources:
+    - service: s3
+      bucket_name: "media-library"
+      storage_class: INTELLIGENT_TIERING
+      storage_gb: 80000
+      object_count: 40000000
+      access_tiers: {frequent: 0.25, infrequent: 0.35, archive_instant: 0.4}
+
+    - service: s3
+      bucket_name: "raw-logs"
+      storage_gb: 60000
+      object_count: 15000000
+      tags: {Name: raw-logs}
+
+scripted_events:
+  - hour: 48
+    action: transition_s3_buckets
+    selector: "tag:Name=raw-logs"
+    storage_class: GLACIER_IR
+```
+
+`teaching/s3_storage_classes.yaml` is the worked example, with an early delete and a labelled
+retrieval spike.
+
+### Athena
+
+Athena bills SQL queries in two ways, each with its own resource:
+
+```yaml
+  - hour: 0
+    action: create_athena_workgroups
+    workgroup_name: "ad-hoc"
+    monthly_tb_scanned: 40
+  - hour: 0
+    action: create_athena_capacity_reservations
+    reservation_name: "dashboards"
+    dpus: 24
+```
+
+- **A workgroup** bills `monthly_tb_scanned`, the data its queries scan, in even hourly shares of a
+  730-hour month. The default is 1 TB. It follows the [`demand`](#demand) curve.
+- **A capacity reservation** bills its `dpus` (data processing units) for every hour it is active,
+  whether or not a query runs. AWS sells reservations of 4 DPUs or more in steps of 4, and CURGen
+  rejects any other size. The default is 4.
+
+AWS does not charge for data scanned by queries that run on a reservation. CURGen does not link the
+two, so when you move a workgroup onto a reservation, lower its `monthly_tb_scanned` with
+`update_athena_workgroups` as well.
+
+To script a runaway scan, raise `monthly_tb_scanned` in an [anomaly](#anomalies) and restore it in a
+later scripted event. The value is always a monthly rate: 730 TB a month is 1 TB an hour, however
+long it lasts.
+
+AWS does not sell reservations in every region. In the regions where it does not, CURGen uses a
+default rate and reports a pricing fallback in `manifest.json`, which `--strict` turns into an error.
+
+### Glue
+
+Glue bills Spark jobs and crawlers by the DPU-hour (data processing unit) while they run, and the
+Data Catalog for what it holds:
+
+```yaml
+  - hour: 0
+    action: create_glue_jobs
+    job_name: "nightly-etl"
+    dpus: 20
+    start_hour_utc: 1
+    run_minutes: 90
+  - hour: 0
+    action: create_glue_crawlers
+    crawler_name: "lake"
+    start_hour_utc: 3
+    run_every_hours: 6
+    run_minutes: 15
+  - hour: 0
+    action: create_glue_catalogs
+    stored_objects: 2000000
+    monthly_requests: 10000000
+```
+
+**Jobs and crawlers run on a fixed daily schedule.** A run starts on the hour at `start_hour_utc`
+(default 0) and every `run_every_hours` after it (default 24, and always a divisor of 24), and lasts
+`run_minutes`. Only the hours a run touches are billed, each for its share of the run: the 90-minute
+job above bills 20 DPU-hours at 01:00 and 10 at 02:00. The [`demand`](#demand) curve does not change
+runs.
+
+| | `dpus` | `run_minutes` |
+|---|---|---|
+| Job | 2 or more, default 10 | 1 or more, default 60 |
+| Crawler | 1 or more, default 2 | 10 or more (AWS's billing minimum), default 10 |
+
+- A run must end before the next one starts. A scenario that says otherwise is rejected, and an
+  update that would cause it is refused.
+- A resource created in an hour when a run is due starts at its next scheduled hour.
+- An update applies from the next run, including one that starts in the same hour. A run in progress
+  keeps its settings. Deleting the resource ends the charge at once.
+- `execution_class: FLEX` bills a job at the lower Flex rate. AWS does not sell Flex in every region.
+  Where it does not, CURGen uses a default rate and reports a pricing fallback in `manifest.json`,
+  which `--strict` turns into an error.
+
+**An account has one Data Catalog per region**, so `create_glue_catalogs` takes no name or count, and
+creating a second one is an error. It bills `stored_objects` (default 100,000) and
+`monthly_requests` (default 1,000,000) in even hourly shares of a 730-hour month. AWS's free first
+million of each is not subtracted. Jobs, crawlers and Athena queries do not add requests to it.
 
 ### Placement: Availability Zone
 
@@ -280,6 +419,203 @@ tag.
 
 Rows and columns are in the [Output Format Spec](OUTPUT_FORMAT_SPEC.md#ec2-capacity-reservations);
 the matching rules AWS leaves open are in [Limitations](limitations.md#cost-model).
+
+### SageMaker
+
+SageMaker bills by the instance hour, at a price that depends on the ML instance type and on what it
+is used for. Three resources cover it, each with its own
+[actions](reference/actions.md#sagemaker):
+
+| Resource | Bills | Ends |
+|---|---|---|
+| Real-time endpoint | every hour it exists, for each of its `instance_count` instances, used or not | when it is deleted |
+| Notebook instance | while it is running | when it is stopped or deleted |
+| Job (`job_type: training`, `processing` or `transform`) | while it runs | on its own, after `duration_hours` |
+
+```yaml
+scripted_events:
+  - hour: 0
+    action: create_sagemaker_endpoints
+    endpoint_name: ranker
+    instance_type: ml.m5.xlarge
+    instance_count: 2
+  - hour: 2
+    action: create_sagemaker_jobs
+    job_name: fit-ranker
+    job_type: training
+    instance_type: ml.g5.xlarge
+    duration_hours: 6
+  - hour: 48
+    action: update_sagemaker_endpoints
+    selector: "endpoint_name=ranker"
+    instance_count: 4
+```
+
+- **A job needs `duration_hours`**, and bills that many hours starting with the hour after it is
+  created, because starting up is free. `stop_sagemaker_jobs` ends one early. AWS has no way to
+  change or delete a job, so there is no such action.
+- **`job_name` is a base name.** AWS never lets a job name be used twice in an account and region,
+  so every job gets a suffix.
+- **A running notebook instance can't be changed or deleted.** As in AWS, stop it first and wait for
+  the next hour; otherwise the event is refused and reported.
+- **Not every type is sold for every use.** When the bundled prices have no rate for a type and use,
+  the run records a pricing fallback instead of using another use's rate. The bundled types and
+  uses are in the [pricing reference](reference/pricing.md).
+
+`teaching/sagemaker_instance_hours.yaml` runs all three beside an idle endpoint and a forgotten
+notebook.
+
+### Amazon VPC networking
+
+AWS bills public IPv4 addresses, interface endpoints (AWS PrivateLink) and Transit Gateways as
+Amazon VPC. Nothing else in a scenario creates them, so each one is a scripted event:
+
+```yaml
+scripted_events:
+  - hour: 0
+    action: create_public_ipv4_addresses
+    count: 4
+    address_status: in_use           # or idle; default in_use
+    tags: {app: web}
+
+  - hour: 24
+    action: update_public_ipv4_addresses
+    selector: "tag:app=web"
+    count: 1
+    address_status: idle             # kept, but attached to nothing
+
+  - hour: 0
+    action: create_vpc_endpoints
+    endpoint_service: ecr.dkr        # default secretsmanager
+    availability_zone_count: 3       # 1 to 6, each billed hourly; default 1
+    gb_per_hour: 20.0                # data it processes; default 0
+
+  - hour: 0
+    action: create_transit_gateways
+    account_id: "111122223333"       # the owner, who pays nothing for it
+    transit_gateway_name: core
+
+  - hour: 0
+    action: create_transit_gateway_attachments
+    account_id: "222233334444"       # the VPC's account, which pays
+    transit_gateway_name: core
+    gb_per_hour: 5.0                 # data this VPC sends; default 0
+```
+
+**An idle address still costs money.** AWS charges for an address whether or not it is in use and
+reports the two under different usage types. To start a run with idle ones, use the
+`idle_public_ipv4` [waste type](#waste).
+
+**A Transit Gateway can be shared across accounts.** An attachment finds the Transit Gateway by
+`transit_gateway_name` in its own region, in any account, or takes the first one created there when
+the name is left out. [AWS](https://aws.amazon.com/transit-gateway/pricing/) bills the attachment's
+hours to the account that owns the attached VPC, and the data to the account whose VPC sends it, so
+both land on the attachment's `account_id`. An attachment with no Transit Gateway to join is
+reported in `diagnostics.event_warnings`, and a Transit Gateway that still has attachments
+refuses to be deleted.
+
+**`gb_per_hour` follows the [demand curve](#demand)** on endpoints and attachments, unless demand is
+off. `teaching/vpc_networking.yaml` shows all of this across three accounts. What AWS bills as
+Amazon VPC and CURGen does not model is in [Limitations](limitations.md#cost-model).
+
+### EBS snapshots
+
+A snapshot is its own billed resource. It bills for the data it stores, and stays when its volume is
+deleted. Take one of an existing volume, then archive, restore or delete it:
+
+```yaml
+baseline:
+  resources:
+    - service: ebs
+      size_gb: 500
+      tags: {Name: orders-db}
+    - service: ebs_snapshot         # the volume must be listed above it
+      source_volume_name: orders-db # default: every volume of the account, in turn
+      stored_size_gb: 400           # default: the whole volume
+      age_days: 60
+
+scripted_events:
+  - hour: 24
+    action: create_snapshots
+    selector: "tag:Name=orders-db"  # selects volumes, not snapshots
+    changed_percent: 5              # stores 5% of 500 GB
+
+  - hour: 48
+    action: archive_snapshots
+    selector: "source_volume_name=orders-db"
+    min_age_days: 45                # only snapshots at least this old
+
+  - hour: 72
+    action: restore_snapshots
+    selector: "storage_tier=archive"
+    restore_days: 2                 # omit for a permanent restore
+
+  - hour: 96
+    action: delete_snapshots
+    selector: "source_volume_deleted=true"
+```
+
+**Size.** The first snapshot of a volume is full: it stores the whole volume, or `stored_size_gb` if
+less was written. `changed_percent` is ignored on it, so one repeated event can take the first
+snapshot and every later one. A later snapshot stores only what changed, so it needs
+`changed_percent` or `stored_size_gb`; without either, the event is refused and reported in
+`diagnostics.refused_actions`. `full_size_gb` sets what a full copy holds when that differs from the
+default, which is the previous snapshot's.
+
+**Archive.** The archive tier always stores the full copy. Restoring bills the data once, and a
+temporary restore bills in both tiers until it ends. Deleting or permanently restoring a snapshot
+before its 90 days in the archive are over bills the rest of them at once.
+
+**Choosing snapshots.** Select them by `source_volume_name`, `source_volume_id`, `snapshot_id`,
+`storage_tier`, `source_volume_deleted` or tag. A snapshot has only the tags its own event or entry
+gives it; `source_volume_name` is the volume's `Name` tag when the snapshot was taken. As with
+volumes, `delete_snapshots` with a selector and no `count` deletes every match, and the other
+actions default to one. A volume created in the same hour is not ready to be copied yet.
+
+Rows are in the [Output Format Spec](OUTPUT_FORMAT_SPEC.md#ebs-snapshots), and what is simplified in
+[Limitations](limitations.md#cost-model).
+
+### CloudWatch metrics, alarms and dashboards
+
+```yaml
+scripted_events:
+  - hour: 0
+    action: create_cloudwatch_metrics
+    metric_namespace: "Shop/Checkout"
+    metric_count: 400
+    monthly_requests: 2000000            # PutMetricData
+    monthly_metrics_requested: 5000000   # read through GetMetricData
+
+  - hour: 0
+    action: create_cloudwatch_alarms
+    alarm_name: "checkout-errors"
+    alarm_type: high_resolution          # or standard (the default), or composite
+    metric_count: 2
+
+  - hour: 0
+    action: create_cloudwatch_dashboards
+    dashboard_name: "checkout"
+    metric_count: 120
+
+  - hour: 30
+    action: update_cloudwatch_metrics
+    selector: "metric_namespace=Shop/Checkout"
+    metric_count: 250000
+```
+
+- **A metric group is one resource.** `metric_count` is how many custom metrics it holds. AWS counts
+  every distinct set of dimensions as a metric, so adding a dimension such as a customer ID
+  multiplies it. Custom metrics reach cheaper [volume
+  tiers](OUTPUT_FORMAT_SPEC.md#monthly-volume-tiers) as the month's usage grows.
+- **The bill does not name a metric group.** Its rows have no resource ID and no tags, so tags on a
+  group only help selectors and ground truth. Tags on alarms and dashboards reach the bill.
+- **Alarms bill by what they evaluate.** A standard or high-resolution alarm is billed once for each
+  metric in `metric_count`. A composite alarm is billed once, takes no `metric_count`, and cannot be
+  updated.
+- **A dashboard has no region.** An event's `region` does not apply to it.
+
+`teaching/cloudwatch_metric_spike.yaml` shows all of them. For log groups, use `create_log_groups`.
+[Limitations](limitations.md#cost-model) lists what is not modelled.
 
 ### Inter-AZ data transfer
 
@@ -441,28 +777,33 @@ That key is how you make a zonal RI's zone line up with the estate it covers —
 `purchase_option: spot` (default `on_demand`; requires the [`spot`](#spot) block and Shared
 tenancy).
 
-### Only 8 of the 21 services can be baseline resources
+### Only 9 of the 25 services can be baseline resources
 
-`ec2`, `ebs`, `elb`, `lambda`, `dynamodb`, `rds`, `elasticache`, `s3`. The other thirteen are
-rejected with a message pointing you at `scripted_events`. Every service is fully usable via
-scripted events; only the baseline path is restricted. `service: capacity_reservation` is accepted
-too, for EC2 [capacity reservations](#capacity-reservations).
+`ec2`, `ebs`, `elb`, `lambda`, `dynamodb`, `rds`, `elasticache`, `s3`, and SageMaker as
+`sagemaker_endpoint` or `sagemaker_notebook`. The other sixteen are rejected with a message
+pointing you at `scripted_events`. Every service is fully usable via scripted events; only the
+baseline path is restricted. `service: capacity_reservation` is accepted too, for EC2
+[capacity reservations](#capacity-reservations), and so is `service: ebs_snapshot`, for
+[EBS snapshots](#ebs-snapshots) of volumes listed before it. A SageMaker job cannot be a baseline resource: it
+ends on its own, and one that started before the simulation has no stated time left to run.
 
 ### Three things that will surprise you
 
-1. **`state` is only behaviour on EC2 and RDS.** The literal string `stopped` is real there —
+1. **`state` is only behaviour on EC2, RDS and SageMaker notebooks.** The literal string `stopped` is real there —
    for EC2 it creates a stopped instance, and for RDS the instance starts stopped (billing like
    one stopped by `stop_rds_instances`) and can be started later with `start_rds_instances`.
+   A `sagemaker_notebook` starts stopped too, and `start_sagemaker_notebooks` starts it.
    A stopped RDS instance is automatically restarted after seven continuous days; for a baseline
    `state: stopped` entry the seven days count from simulation start, not from `age_days`.
-   On the other six services `stopped` does nothing and is reported as an ignored field. The
+   On every other service `stopped` does nothing and is reported as an ignored field. The
    readability annotations `running`, `active`, `available` and `in-use` are accepted on any
    service without being reported; any other value is a load error listing the valid values. Set
    it for humans, not for behaviour.
 
    Usage settings are honoured on baseline entries too: `lcu_hours` on ELB, `iops` on RDS, and
    on S3 `storage_gb`, `storage_class`, `data_transfer_gb` and `bucket_name` (`bucket_name` only
-   when `count: 1`). On S3 `data_transfer_gb` is monthly GB sent out to the internet (default 0).
+   when `count: 1`). On S3 `data_transfer_gb` is monthly GB sent out to the internet (default 0),
+   and the [storage class fields](#s3-storage-classes) work too.
    On DynamoDB `storage_gb` is a synonym for `storage_gb_ddb`; setting both to different values
    is a load error. Any declared field a service never reads (for example `instance_type` on an
    RDS entry) is reported in `diagnostics.ignored_fields` and fails `--strict`.
@@ -484,9 +825,11 @@ generated names. There are no per-service required fields.
 
 ### Waste
 
-`baseline.waste` adds resources representing common waste patterns. Exactly four types:
-`stopped_instances`, `unattached_ebs`, `unused_alb`, `idle_rds`. (Two others were removed
-because they were accepted here but silently produced nothing.)
+`baseline.waste` adds resources representing common waste patterns. Exactly eight types:
+`stopped_instances`, `unattached_ebs`, `orphaned_snapshots`, `unused_alb`, `idle_rds`,
+`idle_sagemaker_endpoint`, `forgotten_sagemaker_notebook`, `idle_public_ipv4`.
+`orphaned_snapshots` are full [EBS snapshots](#ebs-snapshots) whose source volume no longer exists.
+The two SageMaker types are in service and bill every hour.
 
 Waste is **metadata-free**: there is no `waste.json` and no waste records anywhere. Waste
 resources are indistinguishable from ordinary ones in the output except by their tags and state
@@ -688,7 +1031,7 @@ score` uses it.
    `mid_size_saas/dynamodb_capacity_explosion` hit stochastic tables this way.
 3. **For your own scenarios, `expected_detection` is annotation.** Nothing at run time compares
    `cost_delta_per_hour` to the actual delta. A wrong value produces a wrong answer key, not an
-   error. For the shipped archetypes it *is* checked: `TestAnomalyCostDelta` in
+   error. For the shipped archetypes, `teaching/athena_queries.yaml` and `teaching/glue_etl.yaml` it *is* checked: `TestAnomalyCostDelta` in
    `tests/test_anomaly_verification.py` asserts each one exactly, and `TestCommitmentAnomalies`
    asserts the annotations in `teaching/commitment_anomalies.yaml` the same way. The `events` list
    is **not** written to the file.
@@ -1115,15 +1458,15 @@ shorter-term curve alone.
 ### What varies, and what stays flat
 
 The curve moves the usage attributes that a real estate does not hold constant: Lambda
-invocations per hour; NAT gateway data processed; CloudFront requests and data transfer; API
+invocations per hour; NAT gateway, interface endpoint and Transit Gateway data processed; CloudFront requests and data transfer; API
 Gateway, SQS, SNS, KMS and Secrets Manager request or API volumes; CloudWatch Logs ingestion;
-Bedrock token counts; ELB LCU-hours; DynamoDB provisioned capacity units and on-demand request
+Athena data scanned; Glue Data Catalog requests and stored objects; Bedrock token counts; ELB LCU-hours; DynamoDB provisioned capacity units and on-demand request
 units; an ECS service's task count; an EKS node group's desired size.
 
 Everything priced by a flat fee or a fixed count stays exactly where the scenario put it: EC2
 (already driven by fleet events and `patterns`), EBS, RDS, ElastiCache, OpenSearch, Redshift,
-DynamoDB storage, the EKS cluster fee, the ECS task itself (a service's task *count* is what
-bills), the KMS key monthly fee, Secrets Manager's per-secret fee and every RI/SP row. There is
+DynamoDB storage, CloudWatch metrics, alarms and dashboards, Athena capacity reservations, Glue job and crawler runs, the EKS cluster fee, the ECS task itself (a service's task *count* is what
+bills), public IPv4 addresses, the KMS key monthly fee, Secrets Manager's per-secret fee and every RI/SP row. There is
 nothing for a curve to move in a flat fee or a fixed instance count, and an EKS node group's
 `desired_size` is still clamped to its own `min_size`/`max_size` window. The full
 per-resource-type inventory of what varies and what stays flat, with the reason for each, is in
@@ -1234,6 +1577,51 @@ standard cluster hour. Ground truth summarises it in
 [`extended_support` records](OUTPUT_FORMAT_SPEC.md#2-ground-truth).
 `teaching/extended_support.yaml` is the worked example. ElastiCache and OpenSearch Extended Support
 are not modelled.
+
+## Aurora clusters
+
+`create_aurora_clusters` creates an Aurora MySQL or Aurora PostgreSQL cluster with a writer and
+`reader_count` readers. Use it instead of `create_rds_instances`, which rejects Aurora engines.
+
+```yaml
+scripted_events:
+  - hour: 0
+    action: create_aurora_clusters
+    db_cluster_identifier: orders
+    engine: aurora-mysql
+    db_instance_class: db.r6g.large
+    reader_count: 1
+    storage_gb: 500
+    monthly_io_requests: 2000000000
+  - hour: 336
+    action: update_aurora_clusters
+    selector: "db_cluster_identifier=orders"
+    storage_type: aurora-iopt1
+```
+
+Storage, I/O and backup bill on the cluster's ARN. Each instance bills its own hours on its own
+ARN. Instances are named `<cluster>-instance-<n>`, and the event's `tags` go on the cluster and
+all of them.
+
+- **Storage configuration.** `storage_type` takes the RDS API's values: `aurora` for Aurora
+  Standard (the default) and `aurora-iopt1` for I/O-Optimized, which has higher instance and
+  storage rates and no I/O charge. Changing it re-prices the cluster and every instance at the
+  same hour. AWS allows one switch to I/O-Optimized
+  [every 30 days](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.Overview.StorageReliability.html),
+  so a second one is refused; switching back is always allowed.
+- **Serverless v2.** Set `average_acu` to the capacity an instance uses on average. It makes the
+  instance class `db.serverless`. `update_aurora_instances` changes it later. One cluster can mix
+  Serverless v2 and provisioned instances.
+- **Readers.** `add_aurora_readers` and `remove_aurora_readers` select clusters, and `reader_count`
+  says how many readers each one gains or loses (default 1). New readers copy the writer's class
+  unless the event names one, and take the event's tags. The newest readers are removed first.
+- **Stopping.** A [stopped cluster](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-cluster-stop-start.html)
+  bills only storage and backup, refuses changes and deletion, and starts again by itself after
+  seven days.
+- **Deleting** a cluster deletes its instances too.
+
+`teaching/aurora_clusters.yaml` is the worked example. Reserved Instances cannot cover Aurora;
+see [Limitations](limitations.md#cost-model).
 
 ## `support`
 
@@ -1558,6 +1946,8 @@ not examples.
 | `teaching/short_lived_resources.yaml` | Resources that live and die within hours |
 | `teaching/simple_lifecycle.yaml` | The simplest possible launch/terminate case |
 | `teaching/ec2_ebs_lifecycle.yaml` | EC2 and EBS together, with mid-life volume resizing |
+| `teaching/aurora_clusters.yaml` | Aurora readers, Serverless v2, and a switch to I/O-Optimized |
+| `teaching/ebs_snapshots.yaml` | Full and incremental EBS snapshots, the archive tier with a temporary restore and an early delete, and a snapshot that outlives its volume |
 | `teaching/full_lifecycle_test.yaml` | Stop → change instance type → start |
 | `teaching/stochastic_ec2.yaml`, `stochastic_simple.yaml` | Seeded churn |
 | `teaching/multi_account_simple.yaml` | Several accounts in one bill |
@@ -1565,10 +1955,14 @@ not examples.
 | `teaching/multi_region.yaml` | Two regions at their different real published rates |
 | `teaching/inter_az_traffic.yaml` | A traffic flow between two Availability Zones, billed on both sides |
 | `teaching/inter_region_traffic.yaml` | Three flows between regions at three different pair rates, charged to the sending side only |
+| `teaching/vpc_networking.yaml` | Idle and in-use public IPv4 addresses, interface endpoints, and a Transit Gateway shared by three accounts that each pay for their own VPC, with a labelled idle-address anomaly |
 | `teaching/volume_tiers.yaml` | API Gateway, CloudFront and S3 usage passing monthly volume tiers across two accounts and a month boundary, plus an AWS managed KMS key |
+| `teaching/s3_storage_classes.yaml` | S3 storage passing a volume tier, Intelligent-Tiering access tiers, a lifecycle transition, an early delete, and a labelled retrieval spike on a cold archive |
+| `teaching/cloudwatch_metric_spike.yaml` | CloudWatch metrics, alarms, dashboards and API requests in two accounts, with a labelled anomaly: a new dimension turns 400 custom metrics into 250,000 for three days |
 | `teaching/reserved_instances.yaml` | Regional and zonal EC2 RIs, an upfront `Fee`, monthly `RIFee`, and expiry |
 | `teaching/convertible_exchange.yaml` | A convertible RI exchanged after its workload changed instance type, with a true-up, then merged with a second one |
 | `teaching/capacity_reservations.yaml` | A capacity reservation partly used, full, idle, resized and cancelled, with a regional RI covering unused capacity |
+| `teaching/sagemaker_instance_hours.yaml` | A busy and an idle SageMaker endpoint, a forgotten notebook instance, and nightly processing, training and batch transform jobs, then a clean-up |
 | `teaching/dynamodb_reserved_capacity.yaml` | Reserved read and write capacity shared across a payer family, with a mid-run purchase and unused units |
 | `teaching/dynamodb_table_classes.yaml` | The same DynamoDB workloads in the Standard and Standard-IA table classes, beside a reservation that covers only the Standard ones |
 | `teaching/savings_plans.yaml` | EC2 Instance and Compute SPs, covered/negation pairs, a finite hourly commitment |
@@ -1579,6 +1973,8 @@ not examples.
 | `teaching/edp_discount.yaml` | An EDP discount with a per-service override, applied to usage and a Savings Plan fee but not to Marketplace |
 | `teaching/spot_instances.yaml` | On-demand baseline with a Savings Plan, a Spot fleet with daily price variation, and an interruption plus replacement launch |
 | `teaching/commitment_anomalies.yaml` | Three labelled commitment anomalies: RI expiry, underutilised RI after rightsizing, instance-family drift missing an EC2 Instance SP |
+| `teaching/athena_queries.yaml` | Athena workgroups billed per TB, a move onto a capacity reservation and back, and a labelled runaway scan |
+| `teaching/glue_etl.yaml` | Scheduled Glue jobs and a crawler that bill only while they run, a move to Flex, the Data Catalog, and a labelled schedule mistake |
 | `teaching/support_plans.yaml` | Enterprise support on a payer family, with a 5% EDP that nets the support line but not the fee base |
 | `teaching/cost_categories.yaml` | Four cost categories over usage, a Savings Plan, a credit and tax, plus Bedrock callers and internet transfer endpoints |
 | `archetypes/saas_startup.yaml` | Baseline + waste + patterns + anomalies + stochastic, all together |
@@ -1586,7 +1982,7 @@ not examples.
 | `scale/1k_resources.yaml` | Fastest non-trivial smoke test |
 | `scale/10k_resources.yaml` | Medium scale; also the `--no-ground-truth` benchmark |
 | `scale/50k_resources.yaml`, `scale/100k_resources.yaml` | Performance and enterprise scale |
-| `scale/large_multi_service.yaml` | Every service except Bedrock in one run |
-| `production_realistic_full.yaml` | Every supported service at once |
+| `scale/large_multi_service.yaml` | Every service except Bedrock, Athena and Glue in one run |
+| `production_realistic_full.yaml` | Every supported service except Bedrock, Athena and Glue at once |
 
 `archetypes/saas_startup.yaml` is the one to read if you want to see every section in context.

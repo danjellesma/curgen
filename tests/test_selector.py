@@ -8,6 +8,7 @@ resource types it applies to and what it matches.
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -15,17 +16,31 @@ import pytest
 from curgen.models import (
     APIGatewayResource,
     APIGatewayState,
+    AthenaCapacityReservationResource,
+    AthenaCapacityReservationState,
+    AthenaWorkgroupResource,
+    AthenaWorkgroupState,
+    AuroraClusterResource,
+    AuroraClusterState,
+    AuroraInstanceResource,
+    AuroraInstanceState,
     BedrockResource,
     BedrockState,
     CapacityReservationResource,
     CloudFrontDistributionResource,
     CloudFrontState,
+    CloudWatchAlarmResource,
+    CloudWatchDashboardResource,
     CloudWatchLogsResource,
     CloudWatchLogsState,
+    CloudWatchMetricGroupResource,
+    CloudWatchState,
     DynamoDBBillingMode,
     DynamoDBResource,
     DynamoDBTableClass,
     EBSResource,
+    EBSSnapshotResource,
+    EBSSnapshotTier,
     EBSState,
     EC2Resource,
     ECSClusterResource,
@@ -39,7 +54,16 @@ from curgen.models import (
     EKSClusterState,
     EKSNodeGroupResource,
     EKSNodeGroupState,
+    ElastiCacheResource,
+    ElastiCacheState,
     ELBResource,
+    GlueCatalogResource,
+    GlueCatalogState,
+    GlueCrawlerResource,
+    GlueCrawlerState,
+    GlueExecutionClass,
+    GlueJobResource,
+    GlueJobState,
     KMSKeyResource,
     KMSKeyState,
     LambdaResource,
@@ -47,6 +71,7 @@ from curgen.models import (
     NATGatewayState,
     OpenSearchResource,
     OpenSearchState,
+    PublicIPv4AddressResource,
     RDSResource,
     RDSState,
     RedshiftResource,
@@ -56,15 +81,28 @@ from curgen.models import (
     S3BucketResource,
     S3BucketState,
     S3StorageClass,
+    SageMakerEndpointResource,
+    SageMakerJobResource,
+    SageMakerNotebookResource,
+    SageMakerState,
     SecretsManagerResource,
     SecretsManagerState,
     SNSTopicResource,
     SNSTopicState,
     SQSQueueResource,
     SQSQueueState,
+    TransitGatewayAttachmentResource,
+    TransitGatewayResource,
+    VPCEndpointResource,
 )
-from curgen.selector import VALID_SELECTOR_KEYS, select_resources, validate_selector_string
+from curgen.selector import (
+    VALID_SELECTOR_KEYS,
+    select_resources,
+    selector_applies_to,
+    validate_selector_string,
+)
 from curgen.world import WorldState
+from tests.service_helpers import make_director
 
 _NOW = datetime(2024, 1, 1)
 _NON_STRING_FIELDS: dict[str, Any] = {
@@ -74,8 +112,13 @@ _NON_STRING_FIELDS: dict[str, Any] = {
     "volume_type": "gp3",
     "size_gb": 100,
     "ebs_state": EBSState.AVAILABLE,
+    "stored_size_gb": 100,
+    "full_size_gb": 100,
     "memory_mb": 128,
     "instance_count": 1,
+    "duration_hours": 1,
+    "engine": "aurora-mysql",
+    "instance_role": "reader",
 }
 
 
@@ -135,6 +178,11 @@ _case("lb_type", ELBResource, "application", "network")
 _case("scheme", ELBResource, "internal", "internet-facing")
 _case("volume_type", EBSResource, "gp2", "gp3")
 _case("ebs_state", EBSResource, EBSState.IN_USE, EBSState.AVAILABLE)
+_case("snapshot_id", EBSSnapshotResource, "snap-1", "snap-12")
+_case("source_volume_id", EBSSnapshotResource, "vol-1", "vol-12")
+_case("source_volume_name", EBSSnapshotResource, "db", None)
+_case("source_volume_deleted", EBSSnapshotResource, True, False)
+_case("storage_tier", EBSSnapshotResource, *EBSSnapshotTier)
 _case("runtime", LambdaResource, "python3.12", "nodejs20.x")
 _case("memory_mb", LambdaResource, 128, 1280)
 _case("function_name", LambdaResource, "resize", "resize-large")
@@ -183,6 +231,24 @@ _case("engine", RDSResource, "postgres", "mysql")
 _case("storage_type", RDSResource, "gp2", "gp3")
 _case("multi_az", RDSResource, True, False)
 _case("rds_state", RDSResource, RDSState.AVAILABLE, RDSState.STOPPED)
+_case("db_cluster_identifier", AuroraClusterResource, "orders", "orders-dev")
+_case("engine", AuroraClusterResource, "aurora-mysql", "aurora-postgresql")
+_case("storage_type", AuroraClusterResource, "aurora", "aurora-iopt1")
+_case(
+    "aurora_state", AuroraClusterResource, AuroraClusterState.AVAILABLE, AuroraClusterState.STOPPED
+)
+_case("db_cluster_identifier", AuroraInstanceResource, "orders", "orders-dev")
+_case("db_instance_identifier", AuroraInstanceResource, "orders-1", "orders-10")
+_case("db_instance_class", AuroraInstanceResource, "db.r6g.large", "db.r6g.xlarge")
+_case("engine", AuroraInstanceResource, "aurora-mysql", "aurora-postgresql")
+_case("storage_type", AuroraInstanceResource, "aurora", "aurora-iopt1")
+_case("instance_role", AuroraInstanceResource, "reader", "writer")
+_case(
+    "aurora_state",
+    AuroraInstanceResource,
+    AuroraInstanceState.AVAILABLE,
+    AuroraInstanceState.DELETING,
+)
 _case("queue_name", SQSQueueResource, "jobs", "jobs-dlq")
 _case("fifo_queue", SQSQueueResource, True, False)
 _case("sqs_state", SQSQueueResource, SQSQueueState.ACTIVE, SQSQueueState.CREATING)
@@ -192,6 +258,13 @@ _case("sns_state", SNSTopicResource, SNSTopicState.ACTIVE, SNSTopicState.CREATIN
 _case("nat_gateway_id", NATGatewayResource, "nat-1", "nat-11")
 _case("vpc_id", NATGatewayResource, "vpc-1", "vpc-11")
 _case("subnet_id", NATGatewayResource, "subnet-1", "subnet-11")
+_case("vpc_id", VPCEndpointResource, "vpc-1", "vpc-11")
+_case("vpc_id", TransitGatewayAttachmentResource, "vpc-1", "vpc-11")
+_case("address_status", PublicIPv4AddressResource, "in_use", "idle")
+_case("endpoint_service", VPCEndpointResource, "com.a", "com.ab")
+for _cls in (TransitGatewayResource, TransitGatewayAttachmentResource):
+    _case("transit_gateway_id", _cls, "tgw-1", "tgw-11")
+    _case("transit_gateway_name", _cls, "core", "core-dev")
 _case("connectivity_type", NATGatewayResource, "public", "private")
 _case("nat_state", NATGatewayResource, NATGatewayState.AVAILABLE, NATGatewayState.PENDING)
 _case("bucket_name", S3BucketResource, "assets", "assets-dev")
@@ -203,6 +276,13 @@ _case("retention_days", CloudWatchLogsResource, None, 30)
 _case(
     "logs_state", CloudWatchLogsResource, CloudWatchLogsState.ACTIVE, CloudWatchLogsState.CREATING
 )
+_case("metric_namespace", CloudWatchMetricGroupResource, "Shop/Api", "Shop/Api2")
+_case("monthly_requests", CloudWatchMetricGroupResource, 1000, 10000)
+_case("alarm_name", CloudWatchAlarmResource, "errors", "errors-high")
+_case("alarm_type", CloudWatchAlarmResource, "standard", "composite")
+_case("dashboard_name", CloudWatchDashboardResource, "ops", "ops-eu")
+for _cls in (CloudWatchMetricGroupResource, CloudWatchAlarmResource, CloudWatchDashboardResource):
+    _case("cloudwatch_state", _cls, CloudWatchState.ACTIVE, CloudWatchState.CREATING)
 _case("distribution_id", CloudFrontDistributionResource, "E1", "E11")
 _case("origin_domain", CloudFrontDistributionResource, "a.example.com", "b.example.com")
 _case("price_class", CloudFrontDistributionResource, "PriceClass_100", "PriceClass_All")
@@ -239,6 +319,52 @@ _case("model_id", BedrockResource, "model-a", "model-b")
 _case("provider", BedrockResource, "amazon", "meta")
 _case("tier", BedrockResource, "standard", "priority")
 _case("bedrock_state", BedrockResource, BedrockState.ACTIVE, BedrockState.CREATING)
+_case("endpoint_name", SageMakerEndpointResource, "ep-a", "ep-b")
+_case("notebook_name", SageMakerNotebookResource, "nb-a", "nb-b")
+_case("job_name", SageMakerJobResource, "job-a", "job-b")
+_case("job_type", SageMakerJobResource, "training", "transform")
+for _sagemaker in (SageMakerEndpointResource, SageMakerNotebookResource, SageMakerJobResource):
+    _case("instance_type", _sagemaker, "ml.m5.xlarge", "ml.g5.xlarge")
+    _case("sagemaker_state", _sagemaker, SageMakerState.IN_SERVICE, SageMakerState.STOPPED)
+_case("workgroup_name", AthenaWorkgroupResource, "ad-hoc", "ad-hoc-2")
+_case(
+    "workgroup_state",
+    AthenaWorkgroupResource,
+    AthenaWorkgroupState.ACTIVE,
+    AthenaWorkgroupState.CREATING,
+)
+_case("reservation_name", AthenaCapacityReservationResource, "bi", "bi-2")
+_case(
+    "reservation_state",
+    AthenaCapacityReservationResource,
+    AthenaCapacityReservationState.ACTIVE,
+    AthenaCapacityReservationState.CREATING,
+)
+_case("dpus", AthenaCapacityReservationResource, 4, 40)
+_case("dpus", GlueJobResource, 10, 100)
+_case("dpus", GlueCrawlerResource, 2, 20)
+_case("job_name", GlueJobResource, "nightly", "nightly-2")
+_case("job_state", GlueJobResource, GlueJobState.ACTIVE, GlueJobState.CREATING)
+_case(
+    "execution_class",
+    GlueJobResource,
+    GlueExecutionClass.FLEX,
+    GlueExecutionClass.STANDARD,
+)
+_case("crawler_name", GlueCrawlerResource, "lake", "lake-2")
+_case("crawler_state", GlueCrawlerResource, GlueCrawlerState.ACTIVE, GlueCrawlerState.CREATING)
+_case("catalog_state", GlueCatalogResource, GlueCatalogState.ACTIVE, GlueCatalogState.CREATING)
+_case("tenancy", CapacityReservationResource, "Shared", "Dedicated")
+_case("instance_type", OpenSearchResource, "m5.large.search", "r5.large.search")
+_case("engine_version", RDSResource, "8.0", "8.0.36")
+_case("engine", ElastiCacheResource, "redis", "memcached")
+_case("engine_version", ElastiCacheResource, "7.0", "7.1")
+_case("node_type", ElastiCacheResource, "cache.t3.micro", "cache.m5.large")
+_case("domain_name", CloudFrontDistributionResource, "a.cloudfront.net", "b.cloudfront.net")
+_case("monthly_requests", CloudFrontDistributionResource, 1000, 10000)
+_case("monthly_requests", SQSQueueResource, 1000, 10000)
+_case("monthly_requests", GlueCatalogResource, 1000, 10000)
+_case("kms_key_id", CloudWatchLogsResource, None, "k-1")
 # ECS services and tasks hold the cluster's ARN rather than its name.
 KEY_CASES += [
     ("cluster_name", cls, "cluster_arn", (_ecs_arn("prod"), "prod"), (_ecs_arn("dev"), "dev"))
@@ -246,12 +372,21 @@ KEY_CASES += [
 ]
 
 
-def test_every_selector_key_has_a_case() -> None:
-    """A new key needs a row saying what it matches and on which resource type.
+def test_every_key_and_resource_type_has_a_case() -> None:
+    """Each service a key applies to needs a row, so none can be advertised but never match.
 
-    ``resource_type`` compares types rather than a field, so it has its own test.
+    ``state`` and ``resource_type`` apply to every service: the first has two rows and the
+    second, which compares types rather than a field, its own test.
     """
-    assert {case[0] for case in KEY_CASES} | {"resource_type"} == VALID_SELECTOR_KEYS
+    shared = {"state", "resource_type"}
+    applicable = {
+        (key, cls)
+        for key in VALID_SELECTOR_KEYS - shared
+        for cls in Resource.__subclasses__()
+        if selector_applies_to(key, cls)
+    }
+    assert {(case[0], case[1]) for case in KEY_CASES if case[0] not in shared} == applicable
+    assert {key for key, _cls in applicable} == VALID_SELECTOR_KEYS - shared
 
 
 @pytest.mark.parametrize(
@@ -271,6 +406,26 @@ def test_key_selects_only_its_own_value_and_type(
 
     assert selected(world, f"{key}={first[1]}") == ["first"]
     assert selected(world, f"{key}={second[1]}") == ["second"]
+
+
+def test_scripted_delete_by_elasticache_engine_takes_effect(tmp_path: Path) -> None:
+    """The scripted path end to end: this selector used to match nothing."""
+    events = [
+        {"hour": 0, "action": "create_elasticache_clusters", "engine": engine}
+        for engine in ("redis", "memcached")
+    ]
+    events.append({"hour": 5, "action": "delete_elasticache_clusters", "selector": "engine=redis"})
+    director = make_director(tmp_path, events, hours=8)
+    director.run()
+
+    assert director.zero_match_events == []
+    states = {
+        r.engine: r.elasticache_state
+        for r in director.world.get_all_resources()
+        if isinstance(r, ElastiCacheResource)
+    }
+    assert states["memcached"] == ElastiCacheState.AVAILABLE
+    assert states["redis"] != ElastiCacheState.AVAILABLE
 
 
 def test_resource_type_selects_by_service() -> None:

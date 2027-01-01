@@ -14,6 +14,7 @@ from curgen.pricing import LineItem, PricingLoader
 from tests.service_helpers import REGION, ServiceRun
 
 START = datetime(2024, 1, 15)
+BUNDLED_PRICING = Path(__file__).parent.parent / "pricing" / "aws_pricing.json"
 
 
 def synthetic_pricing(directory: Path, service: str, rates: dict[str, Any]) -> PricingLoader:
@@ -52,3 +53,34 @@ def resource_cost_by_hour(run: ServiceRun, resource_id: str) -> dict[int, float]
                 row["line_item_unblended_cost"]
             )
     return dict(totals)
+
+
+#: Invented CloudWatch rates, not AWS prices: multiples of 730 hours, so an hourly cost can
+#: be worked by hand. Tests of how CloudWatch is billed use these; tests of the bundled
+#: pricing snapshot must not.
+MADE_UP_CLOUDWATCH_PRICES: dict[str, Any] = {
+    "custom_metrics": {
+        "per_metric_month": 7.3,
+        "per_metric_month_above": {"10000": 3.65, "250000": 1.46, "1000000": 0.73},
+    },
+    "alarms": {
+        "standard_per_month": 1.46,
+        "high_resolution_per_month": 2.92,
+        "composite_per_month": 4.38,
+    },
+    "api_requests": {
+        "requests_per_thousand": 0.073,
+        "get_metric_data_per_thousand_metrics": 0.146,
+    },
+}
+MADE_UP_DASHBOARD_PRICE = 21.9
+
+
+def made_up_cloudwatch_pricing_file(directory: Path) -> Path:
+    """Write the bundled prices with the invented CloudWatch rates in two regions."""
+    data = json.loads(BUNDLED_PRICING.read_text())
+    data["services"]["cloudwatch"] = dict.fromkeys((REGION, "eu-west-1"), MADE_UP_CLOUDWATCH_PRICES)
+    data["global"]["cloudwatch"] = {"dashboard_per_month": MADE_UP_DASHBOARD_PRICE}
+    path = directory / "made_up_cloudwatch_pricing.json"
+    path.write_text(json.dumps(data))
+    return path

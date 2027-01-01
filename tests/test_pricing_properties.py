@@ -58,7 +58,7 @@ def test_ec2_hourly_price_matches_json_source(pair: tuple[str, str]) -> None:
 
 @given(
     region=st.sampled_from(sorted(_SERVICES["ebs"])),
-    volume_type=st.sampled_from(sorted(_SERVICES["ebs"]["us-east-1"])),
+    volume_type=st.sampled_from(sorted(_SERVICES["ebs"]["us-east-1"].keys() - {"snapshot"})),
     size_gb=st.integers(min_value=1, max_value=16_384),
     iops=st.none() | st.integers(min_value=0, max_value=64_000),
     throughput=st.none() | st.integers(min_value=0, max_value=1_000),
@@ -131,11 +131,21 @@ CALLS = [
     _named("s3", "STANDARD", 500.0, "us-east-1", put_requests=1_000_000, get_requests=20_000),
     _named("sns", 500_000, "us-east-1", fifo_topic=True),
     _named("natgateway", 10.0, "us-east-1"),
+    _named("public_ipv4", "idle", "us-east-1"),
+    _named("vpc_endpoint", 3, 10.0, "us-east-1"),
+    _named("transit_gateway_attachment", 10.0, "us-east-1"),
     _named("cloudwatchlogs", 50.0, 10.0, "us-east-1"),
     _named("cloudfront", 100_000, 50.0, "us-east-1"),
     _named("kms", "SYMMETRIC_DEFAULT", 50_000, "us-east-1"),
     _named("apigateway", "REST", 100_000, "us-east-1"),
     _named("secretsmanager", 10_000, "us-east-1"),
+    _named("sagemaker", "ml.g5.xlarge", "notebook", 2, "us-east-1"),
+    _named("athena_workgroup", 12.5, "us-east-1"),
+    _named("athena_capacity_reservation", 24, "us-east-1"),
+    _named("glue_job", "STANDARD", 600, "us-east-1"),
+    _named("glue_job", "FLEX", 450, "us-east-1"),
+    _named("glue_crawler", 30, "us-east-1"),
+    _named("glue_catalog", 2_000_000, 10_000_000, "us-east-1"),
 ]
 
 

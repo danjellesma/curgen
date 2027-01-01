@@ -192,6 +192,7 @@ class EBSDirectorMixin(DirectorCoreMixin):
 
         current_time = self._get_simulation_time()
         old_state = resource.state
+        self._mark_source_volume_deleted(volume_id)
 
         # Transition to DELETING
         resource.ebs_state = EBSState.DELETING
@@ -260,7 +261,7 @@ class EBSDirectorMixin(DirectorCoreMixin):
 
         Returns:
             True if attachment was initiated, False if the volume
-            cannot be attached (not found, not available, or instance not found).
+            cannot be attached (not found, not available, or instance not found or terminated).
         """
         resource = self.world.get_resource(volume_id)
         if resource is None:
@@ -297,11 +298,16 @@ class EBSDirectorMixin(DirectorCoreMixin):
             )
             return False
 
+        if instance.state == ResourceState.TERMINATED:
+            logger.warning("attach_volume: instance %s is terminated", instance_id)
+            return False
+
         current_time = self._get_simulation_time()
 
         # Update volume state
         resource.ebs_state = EBSState.IN_USE
         resource.attached_instance_id = instance_id
+        self._attached_volumes.setdefault(instance_id, []).append(volume_id)
         resource.state_transitions.append(
             EBSStateTransition(state=EBSState.IN_USE, timestamp=current_time)
         )
@@ -350,6 +356,8 @@ class EBSDirectorMixin(DirectorCoreMixin):
 
         # Update volume state
         resource.ebs_state = EBSState.AVAILABLE
+        if resource.attached_instance_id is not None:
+            self._attached_volumes[resource.attached_instance_id].remove(volume_id)
         resource.attached_instance_id = None
         resource.state_transitions.append(
             EBSStateTransition(state=EBSState.AVAILABLE, timestamp=current_time)
@@ -361,6 +369,20 @@ class EBSDirectorMixin(DirectorCoreMixin):
         )
 
         return True
+
+    def _detach_volumes_from(self, instance_id: str) -> None:
+        """Detach every volume of an instance that has terminated.
+
+        The volumes stay, unattached and still billed, until something deletes them. Each
+        detachment carries the cause of the termination.
+
+        Args:
+            instance_id: The ID of the terminated instance.
+        """
+        with self._change_cause(self.world.change_cause(instance_id)):
+            for volume_id in list(self._attached_volumes.get(instance_id, ())):
+                self.detach_volume(volume_id)
+        self._attached_volumes.pop(instance_id, None)
 
     def modify_volume(
         self,

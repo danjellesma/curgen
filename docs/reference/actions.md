@@ -2,7 +2,7 @@
 
 # Scripted Event Actions
 
-Every action a `scripted_events` entry may use — **86 in total** across 21 services.
+Every action a `scripted_events` entry may use — **145 in total** across 27 services.
 
 Generated from `curgen.scenario.VALID_ACTIONS`, the same vocabulary the scenario loader validates against, so an action listed here cannot be rejected as invalid. Descriptions come from the docstring of the director method that implements the action. Every action here is asserted to have a dispatch branch in `FluxDirector._execute_scripted_event` by `tests/test_scenario_action_coverage.py`.
 
@@ -25,6 +25,17 @@ Which resources an action applies to is chosen by its `selector`; see [selectors
 | `create_api_gateways` | creates | Create a new API Gateway API. |
 | `delete_api_gateways` | API Gateway | Delete an API Gateway API. |
 | `update_api_gateways` | API Gateway | Update an API Gateway API configuration. |
+
+## Athena
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_athena_capacity_reservations` | creates | Create a new Athena capacity reservation, billed per DPU-hour while active. |
+| `create_athena_workgroups` | creates | Create a new Athena workgroup, billed for the data its queries scan. |
+| `delete_athena_capacity_reservations` | Athena Capacity Reservation | Delete an Athena capacity reservation, which stops its DPU charge. |
+| `delete_athena_workgroups` | Athena Workgroup | Delete an Athena workgroup. |
+| `update_athena_capacity_reservations` | Athena Capacity Reservation | Change how many DPUs an Athena capacity reservation holds. |
+| `update_athena_workgroups` | Athena Workgroup | Change how much data an Athena workgroup's queries scan. |
 
 ## bedrock
 
@@ -49,6 +60,20 @@ Which resources an action applies to is chosen by its `selector`; see [selectors
 | `create_cloudfront_distributions` | creates | Create a new CloudFront distribution. |
 | `delete_cloudfront_distributions` | Cloud Front Distribution | Delete a CloudFront distribution. |
 | `disable_cloudfront_distributions` | Cloud Front Distribution | Disable a CloudFront distribution. |
+
+## CloudWatch Metrics, Alarms and Dashboards
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_cloudwatch_alarms` | creates | Create a CloudWatch alarm. |
+| `create_cloudwatch_dashboards` | creates | Create a CloudWatch dashboard, which belongs to an account but to no region. |
+| `create_cloudwatch_metrics` | creates | Start publishing a group of custom metrics to a namespace. |
+| `delete_cloudwatch_alarms` | Cloud Watch Alarm | Delete an alarm, returning whether it was active. |
+| `delete_cloudwatch_dashboards` | Cloud Watch Dashboard | Delete a dashboard, returning whether it was active. |
+| `delete_cloudwatch_metrics` | Cloud Watch Metric Group | Stop publishing a metric group, returning whether it was active. |
+| `update_cloudwatch_alarms` | Cloud Watch Alarm | Change an alarm's resolution or the number of metrics it evaluates. |
+| `update_cloudwatch_dashboards` | Cloud Watch Dashboard | Change how many metrics a dashboard shows. |
+| `update_cloudwatch_metrics` | Cloud Watch Metric Group | Change how many metrics a group publishes or how many requests are made for it. |
 
 ## CloudWatch Logs
 
@@ -84,6 +109,15 @@ Which resources an action applies to is chosen by its `selector`; see [selectors
 | `delete_volumes` | EBS | Delete an EBS volume. |
 | `detach_volumes` | EBS | Detach an EBS volume from an EC2 instance. |
 | `modify_volumes` | EBS | Modify an EBS volume's size, IOPS, or throughput. |
+
+## EBS Snapshots
+
+| Action | Targets | Description |
+|---|---|---|
+| `archive_snapshots` | EBS Snapshot | Move a standard-tier snapshot to the archive tier, which stores a full copy. |
+| `create_snapshots` | EBS | Take a snapshot of a volume, complete and billed at once. |
+| `delete_snapshots` | EBS Snapshot | Delete a snapshot, billing the rest of an archived one's minimum period once. |
+| `restore_snapshots` | EBS Snapshot | Restore an archived snapshot to the standard tier, billing its retrieval once. |
 
 ## EC2
 
@@ -135,6 +169,20 @@ Which resources an action applies to is chosen by its `selector`; see [selectors
 | `delete_load_balancers` | ELB | Delete an Elastic Load Balancer. |
 | `update_load_balancers` | ELB | Update a load balancer's LCU-hours (capacity units consumed per hour). |
 
+## Glue
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_glue_catalogs` | creates | Create the Glue Data Catalog of an account in a region. |
+| `create_glue_crawlers` | creates | Create a Glue crawler, billed per DPU-hour while it runs. |
+| `create_glue_jobs` | creates | Create a Glue Spark job, billed per DPU-hour while it runs. |
+| `delete_glue_catalogs` | Glue Catalog | Delete a Glue catalog. |
+| `delete_glue_crawlers` | Glue Crawler | Delete a Glue crawler, which ends the charge for a run in progress. |
+| `delete_glue_jobs` | Glue Job | Delete a Glue job, which ends the charge for a run in progress. |
+| `update_glue_catalogs` | Glue Catalog | Change how much a Glue Data Catalog stores and serves. |
+| `update_glue_crawlers` | Glue Crawler | Change a Glue crawler's settings, from the next run that starts. |
+| `update_glue_jobs` | Glue Job | Change a Glue job's settings, from the next run that starts. |
+
 ## KMS
 
 | Action | Targets | Description |
@@ -171,10 +219,18 @@ Which resources an action applies to is chosen by its `selector`; see [selectors
 
 | Action | Targets | Description |
 |---|---|---|
+| `add_aurora_readers` | Aurora Cluster | Add readers to an Aurora cluster. |
+| `create_aurora_clusters` | creates | Create an Aurora cluster with its writer and any readers. |
 | `create_rds_instances` | creates | Create a new RDS database instance. |
+| `delete_aurora_clusters` | Aurora Cluster | Delete an Aurora cluster and all of its instances. |
 | `delete_rds_instances` | RDS | Delete an RDS database instance. |
+| `remove_aurora_readers` | Aurora Cluster | Delete an Aurora cluster's newest readers. The writer always stays. |
+| `start_aurora_clusters` | Aurora Cluster | Start a stopped Aurora cluster and all of its instances. |
 | `start_rds_instances` | RDS | Start a stopped RDS database instance. |
+| `stop_aurora_clusters` | Aurora Cluster | Stop an Aurora cluster and all of its instances. |
 | `stop_rds_instances` | RDS | Stop an RDS database instance. |
+| `update_aurora_clusters` | Aurora Cluster | Change an Aurora cluster's storage configuration or usage. |
+| `update_aurora_instances` | Aurora Instance | Change the average capacity an Aurora Serverless v2 instance uses. |
 | `update_rds_extended_support` | RDS | Set an RDS instance's extended-support billing state. |
 
 ## Redshift
@@ -192,7 +248,24 @@ Which resources an action applies to is chosen by its `selector`; see [selectors
 |---|---|---|
 | `create_s3_buckets` | creates | Create a new S3 bucket. |
 | `delete_s3_buckets` | S3Bucket | Delete an S3 bucket. |
+| `transition_s3_buckets` | S3Bucket | Move a bucket's objects to another storage class with a lifecycle transition. |
+| `update_s3_bucket_access` | S3Bucket | Change how much is read from a cold bucket, or how Intelligent-Tiering divides one. |
 | `update_s3_bucket_storage` | S3Bucket | Update storage metrics for an S3 bucket. |
+
+## SageMaker
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_sagemaker_endpoints` | creates | Create a real-time inference endpoint. |
+| `create_sagemaker_jobs` | creates | Create a training, processing or batch transform job. |
+| `create_sagemaker_notebooks` | creates | Create a notebook instance, which bills while it is in service. |
+| `delete_sagemaker_endpoints` | Sage Maker Endpoint | Delete an endpoint, which ends its billing. |
+| `delete_sagemaker_notebooks` | Sage Maker Notebook | Delete a stopped notebook instance. AWS refuses while it is running. |
+| `start_sagemaker_notebooks` | Sage Maker Notebook | Start a stopped notebook instance. |
+| `stop_sagemaker_jobs` | Sage Maker Job | Stop a running job before its duration is up, which ends its billing. |
+| `stop_sagemaker_notebooks` | Sage Maker Notebook | Stop a notebook instance, which ends its instance-hour billing. |
+| `update_sagemaker_endpoints` | Sage Maker Endpoint | Move an endpoint to another instance type or count. |
+| `update_sagemaker_notebooks` | Sage Maker Notebook | Change a stopped notebook instance's type. |
 
 ## Secrets Manager
 
@@ -217,6 +290,22 @@ Which resources an action applies to is chosen by its `selector`; see [selectors
 | `create_sqs_queues` | creates | Create a new SQS queue. |
 | `delete_sqs_queues` | SQS Queue | Delete an SQS queue. |
 | `update_sqs_queues` | SQS Queue | Update an SQS queue's usage-volume attribute. |
+
+## Amazon VPC
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_public_ipv4_addresses` | creates | Allocate a public IPv4 address as an Elastic IP address. |
+| `create_transit_gateway_attachments` | creates | Attach a VPC to a Transit Gateway. |
+| `create_transit_gateways` | creates | Create a Transit Gateway. It bills nothing until a VPC is attached to it. |
+| `create_vpc_endpoints` | creates | Create an interface VPC endpoint. |
+| `delete_public_ipv4_addresses` | Public IPv4 Address | Release a public IPv4 address. |
+| `delete_transit_gateway_attachments` | Transit Gateway Attachment | Detach a VPC from its Transit Gateway. |
+| `delete_transit_gateways` | Transit Gateway | Delete a Transit Gateway that has no attachments left. |
+| `delete_vpc_endpoints` | VPC Endpoint | Delete an interface VPC endpoint. |
+| `update_public_ipv4_addresses` | Public IPv4 Address | Put a public IPv4 address to use, or leave it idle. |
+| `update_transit_gateway_attachments` | Transit Gateway Attachment | Change how much data an attached VPC sends. |
+| `update_vpc_endpoints` | VPC Endpoint | Change how many Availability Zones an endpoint is in, or the data it processes. |
 
 ## All services
 

@@ -74,6 +74,8 @@ class ProductAttributes:
             ``None`` for every other row. Transfer between zones or regions is
             not resolved here: the usage type does not name both ends, so the
             renderer carries them from the declared flow.
+        fee_code: Value for ``product_fee_code``, which AWS sets on a few S3 meters.
+        fee_description: Value for ``product_fee_description``, set with ``fee_code``.
     """
 
     product_family: str | None
@@ -83,6 +85,8 @@ class ProductAttributes:
     instance_family: str | None
     attributes: tuple[tuple[str, str], ...]
     internet_egress: TransferEndpoints | None = None
+    fee_code: str | None = None
+    fee_description: str | None = None
 
 
 class _FamilyFacts(NamedTuple):
@@ -194,6 +198,7 @@ _EC2_GPU_COUNTS: Final[dict[str, dict[str, str]]] = {
 #: attribute that already has its own top-level column.
 _ATTRIBUTE_KEYS: Final[frozenset[str]] = frozenset(
     {
+        "alarm_type",
         "availability",
         "capacitystatus",
         "cache_engine",
@@ -367,11 +372,24 @@ _SERVICE_NAMES: Final[dict[str, str]] = {
     "AmazonApiGateway": "Amazon API Gateway",
     "AWSSecretsManager": "AWS Secrets Manager",
     "AmazonBedrock": "Amazon Bedrock",
+    "AmazonSageMaker": "Amazon SageMaker",
+    "AmazonAthena": "Amazon Athena",
+    "AWSGlue": "AWS Glue",
+    "AmazonVPC": "Amazon Virtual Private Cloud",
     "AWSDataTransfer": "AWS Data Transfer",
     "ComputeSavingsPlans": "AWS Compute Savings Plans",
     "AWSSupportDeveloper": "AWS Support",
     "AWSSupportBusiness": "AWS Support",
     "AWSSupportEnterprise": "AWS Support",
+}
+
+#: AWS Glue usage types to AWS's product ``group``.
+_GLUE_GROUPS: Final[dict[str, str]] = {
+    "ETL-DPU-Hour": "ETL Job run",
+    "ETL-Flex-DPU-Hour": "ETL Flex Job Run",
+    "Crawler-DPU-Hour": "Data catalog crawler run",
+    "Catalog-Storage": "Data catalog storage",
+    "Catalog-Request": "Data catalog requests",
 }
 
 #: EC2 instance operation base (after stripping ``:SVnnn`` and ``:box``) to
@@ -545,6 +563,74 @@ _S3_STORAGE: Final[dict[str, tuple[str, str, str, str]]] = {
         "99.9%",
         "99.999999999%",
     ),
+}
+
+#: S3 fee usage type to (product family, Fee Code, Fee Description) as AWS's AmazonS3 offer
+#: publishes it. Most have no product family.
+_S3_FEES: Final[dict[str, tuple[str | None, str, str]]] = {
+    "EarlyDelete-SIA": (
+        "Fee",
+        "S3:EarlyDelete-SIA",
+        "Pro-rated fee for objects deleted before 30 days in Standard-Infrequent Access volume",
+    ),
+    "EarlyDelete-ZIA": (
+        "Fee",
+        "S3:EarlyDelete-ZIA",
+        "Pro-rated fee for objects deleted before 30 days in One Zone-Infrequent Access volume",
+    ),
+    "EarlyDelete-GIR": (
+        None,
+        "S3:EarlyDelete-GIR",
+        "Pro-rated fee for objects deleted before 90 days in Glacier Instant Retrieval volume",
+    ),
+    "EarlyDelete-ByteHrs": (
+        "Fee",
+        "Glacier:EarlyDelete",
+        "Pro-rated fee for deleting items prior to 90 days",
+    ),
+    "Standard-Retrieval-Bytes": (
+        None,
+        "S3-Standard-Retrieval",
+        "Fee for Standard Retrieval of data stored",
+    ),
+    "Bulk-Retrieval-Bytes": (
+        None,
+        "S3-Bulk-Retrieval",
+        "Fee for Bulk Retrieval of data stored",
+    ),
+    "Monitoring-Automation-INT": (
+        None,
+        "S3-Monitoring and Automation-ObjectCount",
+        "Per object per month monitoring and automation fee for objects in Intelligent-Tiering",
+    ),
+}
+
+_NO_FEE: Final[tuple[None, None, None]] = (None, None, None)
+
+#: S3 retrieval usage type to (group, group description), in the API Request family.
+_S3_RETRIEVALS: Final[dict[str, tuple[str, str]]] = {
+    "Retrieval-SIA": (
+        "S3-API-SIA-Retrieval",
+        "Object Retrieval in Standard-Infrequent Access",
+    ),
+    "Retrieval-ZIA": (
+        "S3-API-ZIA-Retrieval",
+        "Object Retrieval in One Zone-Infrequent Access",
+    ),
+    "Retrieval-GIR": (
+        "S3-API-GIR-Retrieval",
+        "Object Retrieval in Glacier Instant Retrieval",
+    ),
+}
+
+#: S3 lifecycle transition operation to the class named in its group description.
+_S3_TRANSITION_TARGETS: Final[dict[str, str]] = {
+    "S3-SIATransition": "Standard-Infrequent Access",
+    "S3-ZIATransition": "One Zone-Infrequent Access",
+    "S3-INTTransition": "Intelligent-Tiering",
+    "S3-GIRTransition": "Glacier Instant Retrieval",
+    "S3-GlacierTransition": "Glacier",
+    "S3-GDATransition": "Glacier Deep Archive",
 }
 
 #: CURGen S3 storage-class names to the usagetype key in ``_S3_STORAGE``.
@@ -2139,6 +2225,8 @@ def _apply_rds(
 ) -> tuple[str | None, str | None]:
     """Resolve an AmazonRDS row into (product_family, instance_family)."""
     lower = base.lower()
+    if base.startswith("Aurora:"):
+        return _apply_aurora(attributes, base, operation), None
     if "charged" in lower or "backup" in lower:
         family = "Storage Snapshot"
     elif "throughput" in lower:
@@ -2217,6 +2305,35 @@ def _apply_rds(
             _EC2_FAMILY_RDS_STORAGE.get(ec2_record.storage, ec2_record.storage),
         )
     return family, record.family
+
+
+def _apply_aurora(attributes: dict[str, str], base: str, operation: str) -> str | None:
+    """Fill attributes of an ``Aurora:`` usage type; return the product family."""
+    match = _RDS_OPERATION_CODE.match(operation.strip())
+    profile = _RDS_ENGINES.get(int(match.group(1))) if match is not None else None
+    if match is not None and profile is not None:
+        _put(attributes, "engine_code", str(int(match.group(1))))
+        _put(attributes, "database_engine", profile[0])
+        _put(attributes, "license_model", profile[2])
+    else:
+        # The bare operation: one price for every engine.
+        _put(attributes, "database_engine", "Any")
+    if base.startswith("Aurora:ServerlessV2"):
+        return "ServerlessV2"
+    if base == "Aurora:StorageIOUsage":
+        _put(attributes, "group", "Aurora I/O Operation")
+        return "System Operation"
+    _put(attributes, "deployment_option", "Single-AZ")
+    if base == "Aurora:BackupUsage":
+        _put(attributes, "storage_media", "AmazonS3")
+        return "Storage Snapshot"
+    io_optimized = base == "Aurora:IO-OptimizedStorageUsage"
+    _put(
+        attributes,
+        "volume_type",
+        "IO Optimized-Aurora" if io_optimized else "General Purpose-Aurora",
+    )
+    return "Database Storage"
 
 
 def _rds_volume_type(base: str, volume_type: str) -> str:
@@ -2316,6 +2433,28 @@ def _apply_opensearch(
         storage = "EBS Only" if ec2_record.storage == "EBS only" else ec2_record.storage
         _put(attributes, "storage", storage)
     return "Amazon OpenSearch Service Instance", record.family
+
+
+#: SageMaker families whose price list rows all carry a GPU count. Rows of the others
+#: say ``N/A`` or leave it out for some uses, so they get no ``gpu`` key.
+_SAGEMAKER_GPU_FAMILIES: Final[frozenset[str]] = frozenset({"g5", "g6", "p4d", "p5"})
+
+
+def _apply_sagemaker(attributes: dict[str, str], base: str) -> str:
+    """Resolve an AmazonSageMaker instance row; return its product_family.
+
+    SageMaker instances have the EC2 instance's vCPUs and memory. AWS's price list
+    gives them no instance family.
+    """
+    fam_code, size = _split_type(base.partition(":ml.")[2])
+    _put(attributes, "current_generation", "Yes")
+    _put(attributes, "vcpu", _vcpu_for(fam_code, size) or "")
+    record = _EC2_FAMILIES.get(fam_code)
+    if record is not None:
+        _put(attributes, "memory", _memory_from_unit(record.memory_per_unit, size))
+    if fam_code in _SAGEMAKER_GPU_FAMILIES:
+        _put(attributes, "gpu", _EC2_GPU_COUNTS.get(fam_code, {}).get(size, ""))
+    return "ML Instance"
 
 
 def _apply_redshift(
@@ -2435,9 +2574,25 @@ def _apply_dynamodb(
 def _apply_s3(
     attributes: dict[str, str],
     base: str,
+    operation: str,
     volume_type: str,
 ) -> str | None:
     """Resolve an AmazonS3 row into its product family."""
+    if base in _S3_FEES:
+        return _S3_FEES[base][0]
+    if base in _S3_RETRIEVALS:
+        group, description = _S3_RETRIEVALS[base]
+        _put(attributes, "group", group)
+        _put(attributes, "group_description", description)
+        return "API Request"
+    if operation in _S3_TRANSITION_TARGETS:
+        _put(attributes, "group", f"S3-API-{base.removeprefix('Requests-')}")
+        _put(
+            attributes,
+            "group_description",
+            f"Lifecycle Transition Requests into {_S3_TRANSITION_TARGETS[operation]}",
+        )
+        return None
     if _is_data_transfer(base):
         _put(attributes, "transfer_type", _transfer_type(base))
         return "Data Transfer"
@@ -2450,7 +2605,8 @@ def _apply_s3(
             _put(attributes, "group_description", "GET and all other requests")
         return "API Request"
     key = _S3_STORAGE_CLASS_CODES.get(volume_type.strip().upper(), base)
-    if key not in _S3_STORAGE:
+    if key not in _S3_STORAGE or base.startswith("TimedStorage-INT-"):
+        # Only the usage type names an Intelligent-Tiering access tier.
         key = base if base in _S3_STORAGE else ""
     if key in _S3_STORAGE:
         storage_class, cur_volume_type, availability, durability = _S3_STORAGE[key]
@@ -2462,6 +2618,24 @@ def _apply_s3(
     if base.startswith("TimedStorage"):
         return "Storage"
     return None
+
+
+#: CloudWatch usage type to its product family, group and group description.
+_CLOUDWATCH_MONITORING: Final[dict[str, tuple[str, str, str]]] = {
+    "CW:MetricMonitorUsage": ("Metric", "Metric", "CloudWatch Custom Metrics"),
+    "CW:AlarmMonitorUsage": ("Alarm", "Alarm", "CloudWatch Alarms"),
+    "CW:HighResAlarmMonitorUsage": ("Alarm", "Alarm", "CloudWatch Alarms"),
+    "CW:CompositeAlarmMonitorUsage": ("Alarm", "Alarm", "CloudWatch Alarms"),
+    "CW:Requests": ("API Request", "CW-Requests", "CloudWatch API Requests"),
+    "CW:GMD-Metrics": ("API Request", "CW-Requests", "CloudWatch Bulk API Requests"),
+}
+
+#: CloudWatch alarm usage type to the kind of alarm the price list names.
+_CLOUDWATCH_ALARM_TYPES: Final[dict[str, str]] = {
+    "CW:AlarmMonitorUsage": "Standard",
+    "CW:HighResAlarmMonitorUsage": "High Resolution",
+    "CW:CompositeAlarmMonitorUsage": "Composite",
+}
 
 
 def _apply_cloudwatch(attributes: dict[str, str], base: str, raw_usage: str) -> str | None:
@@ -2484,7 +2658,15 @@ def _apply_cloudwatch(attributes: dict[str, str], base: str, raw_usage: str) -> 
             _put(attributes, "group", "Amazon CloudWatch Standard Storage pricing legacy")
             _put(attributes, "group_description", "Amazon CloudWatch Logs Storage Legacy version")
         return "Storage Snapshot"
-    return None
+    if base.startswith("DashboardsUsageHour"):
+        _put(attributes, "group", "Dashboard")
+        _put(attributes, "group_description", "CloudWatch Dashboards")
+        return "Dashboard"
+    product_family, group, description = _CLOUDWATCH_MONITORING.get(base, (None, "", ""))
+    _put(attributes, "group", group)
+    _put(attributes, "group_description", description)
+    _put(attributes, "alarm_type", _CLOUDWATCH_ALARM_TYPES.get(base, ""))
+    return product_family
 
 
 def _apply_kms(attributes: dict[str, str], base: str) -> str | None:
@@ -2530,6 +2712,46 @@ def _apply_apigateway(base: str, operation: str) -> str | None:
     }:
         return "API Calls"
     return None
+
+
+#: Amazon VPC usage type to (product family, group, group description). AWS's offer leaves the
+#: family blank for public IPv4 addresses and Transit Gateway.
+_VPC_PRODUCTS: Final[dict[str, tuple[str | None, str, str]]] = {
+    "PublicIPv4:InUseAddress": (
+        None,
+        "VPCPublicIPv4Address",
+        "Hourly charge for In-use Public IPv4 Addresses",
+    ),
+    "PublicIPv4:IdleAddress": (
+        None,
+        "VPCPublicIPv4Address",
+        "Hourly charge for Idle Public IPv4 Addresses",
+    ),
+    "VpcEndpoint-Hours": ("VpcEndpoint", "VPCE:VpcEndpoint", "Hourly charge for VPC Endpoints"),
+    "VpcEndpoint-Bytes": (
+        "VpcEndpoint",
+        "VPCE:VpcEndpoint",
+        "Charge for per GB data processed by VPC Endpoints",
+    ),
+    "TransitGateway-Hours": (
+        None,
+        "AWSTransitGateway",
+        "Hourly charge for Transit Gateway VPC Attachments",
+    ),
+    "TransitGateway-Bytes": (
+        None,
+        "AWSTransitGateway",
+        "Charge for per GB data processed by AWS Transit Gateways for VPC attachments",
+    ),
+}
+
+
+def _apply_vpc(attributes: dict[str, str], base: str) -> str | None:
+    """Resolve an AmazonVPC row into its product family."""
+    product_family, group, description = _VPC_PRODUCTS.get(base, (None, "", ""))
+    _put(attributes, "group", group)
+    _put(attributes, "group_description", description)
+    return product_family
 
 
 def _apply_cloudfront(attributes: dict[str, str], base: str) -> str | None:
@@ -2652,7 +2874,7 @@ def product_attributes(
             attributes, base, op, instance_type, volume_type, engine, multi_az
         )
     elif code == "AmazonS3":
-        product_family = _apply_s3(attributes, base, volume_type)
+        product_family = _apply_s3(attributes, base, op, volume_type)
     elif code == "AWSQueueService":
         if base.startswith("Requests") or op == "SendMessage":
             product_family = "API Request"
@@ -2677,6 +2899,15 @@ def product_attributes(
             _put(attributes, "group", "AWSSecretsManager-Secret")
     elif code == "AmazonBedrock":
         product_family = "Amazon Bedrock"
+    elif code == "AmazonSageMaker":
+        product_family = _apply_sagemaker(attributes, base)
+    elif code == "AmazonAthena":
+        product_family = "Athena Queries"
+    elif code == "AWSGlue":
+        product_family = "AWS Glue"
+        _put(attributes, "group", _GLUE_GROUPS.get(base, ""))
+    elif code == "AmazonVPC":
+        product_family = _apply_vpc(attributes, base)
     elif code == "AWSDataTransfer" or (code not in _SERVICE_NAMES and not product_name.strip()):
         if _is_data_transfer(base):
             product_family = "Data Transfer"
@@ -2693,12 +2924,15 @@ def product_attributes(
     location = _location_name(region) if region and servicecode != "AWSDataTransfer" else None
     if code == "ComputeSavingsPlans" and region == SAVINGS_PLAN_GLOBAL_REGION:
         location = SAVINGS_PLAN_GLOBAL_LOCATION
+    if code == "AmazonCloudWatch" and not region:
+        location = "Any"
     location_type = "AWS Region" if location is not None else None
     entries = tuple(
         sorted(
             (key, value) for key, value in attributes.items() if value and key in _ATTRIBUTE_KEYS
         )
     )
+    _, fee_code, fee_description = _S3_FEES.get(base, _NO_FEE) if code == "AmazonS3" else _NO_FEE
     return ProductAttributes(
         product_family=product_family,
         servicecode=servicecode,
@@ -2707,4 +2941,6 @@ def product_attributes(
         instance_family=instance_family,
         attributes=entries,
         internet_egress=_internet_egress(code, raw_usage, base, region),
+        fee_code=fee_code,
+        fee_description=fee_description,
     )

@@ -20,12 +20,14 @@ from typing import Any, cast
 
 import polars as pl
 
+from curgen import s3_storage
 from curgen.billing_interval import BillingInterval, rds_instance_hours_billable
 from curgen.focus_metadata import focus_service_info
-from curgen.models import RDSState
-from curgen.pricing import LineItem, PricingLoader
+from curgen.models import AURORA_IO_OPTIMIZED, AuroraClusterState, RDSState
+from curgen.pricing import LineItem, PricingLoader, sum_line_items
 from curgen.usage_tiers import apply_tier_mixes
 from curgen.usage_types import (
+    EBS_SNAPSHOT_CHARGES,
     RDS_INSTANCE_USAGE_PREFIXES,
     UNUSED_RESERVATION_USAGE,
     always_short,
@@ -33,8 +35,15 @@ from curgen.usage_types import (
     opensearch_node_type,
     rds_instance,
     regional,
+    sagemaker_instance,
+    sagemaker_instance_attribute,
 )
 from curgen.zones import resolve_availability_zone
+
+#: Resource types billed under AmazonCloudWatch beside log groups.
+_CLOUDWATCH_MONITORING_TYPES = frozenset(
+    {"cloudwatch_alarm", "cloudwatch_dashboard", "cloudwatch_metrics"}
+)
 
 
 def _ec2_interval_purchase_fields(
@@ -257,6 +266,28 @@ class _IntervalCURMetadata:
     target_attribute: str = "usage"
 
 
+def _aurora_line_items(interval: BillingInterval, loader: PricingLoader) -> list[LineItem]:
+    """Price an Aurora cluster or instance from its billing key."""
+    key = interval.key
+    if interval.resource_type == "aurora_instance":
+        return loader.price_aurora_instance(
+            engine=key[4],
+            db_instance_class=key[5],
+            io_optimized=key[6] == AURORA_IO_OPTIMIZED,
+            average_acu=key[7],
+            region=interval.region,
+        )
+    return loader.price_aurora_cluster(
+        engine=key[4],
+        io_optimized=key[5] == AURORA_IO_OPTIMIZED,
+        storage_gb=key[6],
+        monthly_io_requests=key[7],
+        backup_storage_gb=key[8],
+        region=interval.region,
+        serving=key[1] is AuroraClusterState.AVAILABLE,
+    )
+
+
 def _no_price(*_args: Any, **_kwargs: Any) -> float:
     """Stand-in pricing method returning zero when only descriptive metadata is needed."""
     return 0.0
@@ -395,6 +426,22 @@ def get_interval_cur_metadata(
             instance_type="",
             region=interval.region,
             lb_type=lb_type,
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
+    if svc == "ebs_snapshot":
+        items = _priced_interval_line_items(interval, pricing_loader)
+        cost = float(sum(item.quantity * item.rate for item in items))
+        return _IntervalCURMetadata(
+            product_code="AmazonEC2",
+            usage_type=EBS_SNAPSHOT_CHARGES[str(key[1].value)][0],
+            base_rate=cost,
+            base_cost=cost,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
             volume_type="",
             memory_size="",
             billing_mode="",
@@ -749,16 +796,8 @@ def get_interval_cur_metadata(
         )
 
     if svc == "s3":
-        storage_class = str(key[3]) if len(key) > 3 else "STANDARD"
-        storage_bytes = int(key[4]) if len(key) > 4 else 0
-        storage_gb = storage_bytes / (1024.0**3)
-        data_transfer_gb = float(key[5]) if len(key) > 5 else 0.0
-        rate = pricing_loader.get_s3_hourly_price(
-            storage_class=storage_class,
-            storage_gb=storage_gb,
-            data_transfer_gb=data_transfer_gb,
-            region=interval.region,
-        )
+        storage_class = s3_storage.usage_from_key(key).storage_class
+        rate = sum_line_items(_priced_interval_line_items(interval, pricing_loader))
         unit_rate_gb = pricing_loader.get_s3_hourly_price(
             storage_class=storage_class,
             storage_gb=1.0,
@@ -796,6 +835,53 @@ def get_interval_cur_metadata(
             volume_type="",
             memory_size="",
             billing_mode="public",
+        )
+
+    if svc in ("public_ipv4", "vpc_endpoint", "transit_gateway_attachment"):
+        if svc == "public_ipv4":
+            usage_type = "PublicIPv4:IdleAddress" if key[4] == "idle" else "PublicIPv4:InUseAddress"
+            rate = pricing_loader.get_public_ipv4_hourly_price(
+                address_status=str(key[4]), region=interval.region
+            )
+        elif svc == "vpc_endpoint":
+            usage_type = "VpcEndpoint-Hours"
+            rate = pricing_loader.get_vpc_endpoint_hourly_price(
+                availability_zone_count=int(key[4]),
+                gb_per_hour=float(key[5]),
+                region=interval.region,
+            )
+        else:
+            usage_type = "TransitGateway-Hours"
+            rate = pricing_loader.get_transit_gateway_attachment_hourly_price(
+                gb_per_hour=float(key[4]), region=interval.region
+            )
+        return _IntervalCURMetadata(
+            product_code="AmazonVPC",
+            usage_type=usage_type,
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
+    if svc in _CLOUDWATCH_MONITORING_TYPES:
+        items = _priced_interval_line_items(interval, pricing_loader)
+        rate = sum_line_items(items)
+        return _IntervalCURMetadata(
+            product_code="AmazonCloudWatch",
+            usage_type=items[0].usage_type if items else "",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
         )
 
     if svc in ("cloudwatchlogs", "cloudwatch_logs", "logs"):
@@ -935,6 +1021,137 @@ def get_interval_cur_metadata(
             volume_type="",
             memory_size="",
             billing_mode=tier,
+        )
+
+    if svc == "sagemaker_endpoint" or svc == "sagemaker_notebook" or svc == "sagemaker_job":
+        use = str(key[4])
+        instance_type = str(key[5])
+        rate = pricing_loader.get_sagemaker_hourly_price(
+            instance_type=instance_type,
+            use=use,
+            instance_count=int(key[6]),
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            product_code="AmazonSageMaker",
+            usage_type=sagemaker_instance(use, instance_type, interval.region),
+            base_rate=rate,
+            base_cost=rate,
+            instance_type=sagemaker_instance_attribute(use, instance_type),
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
+    if svc == "athena_workgroup":
+        rate = pricing_loader.get_athena_workgroup_hourly_price(
+            monthly_tb_scanned=float(key[4]) if len(key) > 4 else 0.0,
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            product_code="AmazonAthena",
+            usage_type="DataScannedInTB",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
+    if svc == "athena_capacity_reservation":
+        rate = pricing_loader.get_athena_capacity_reservation_hourly_price(
+            dpus=int(key[4]) if len(key) > 4 else 0,
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            product_code="AmazonAthena",
+            usage_type="ReservedCapacityInDPUHours",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
+    if svc == "glue_job":
+        rate = pricing_loader.get_glue_job_hourly_price(
+            execution_class=str(key[4]) if len(key) > 4 else "STANDARD",
+            dpu_minutes=int(key[5]) if len(key) > 5 else 0,
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            product_code="AWSGlue",
+            usage_type="ETL-DPU-Hour",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
+    if svc == "glue_crawler":
+        rate = pricing_loader.get_glue_crawler_hourly_price(
+            dpu_minutes=int(key[4]) if len(key) > 4 else 0,
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            product_code="AWSGlue",
+            usage_type="Crawler-DPU-Hour",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
+    if svc == "glue_catalog":
+        rate = pricing_loader.get_glue_catalog_hourly_price(
+            stored_objects=int(key[4]) if len(key) > 4 else 0,
+            monthly_requests=int(key[5]) if len(key) > 5 else 0,
+            region=interval.region,
+        )
+        return _IntervalCURMetadata(
+            product_code="AWSGlue",
+            usage_type="Catalog-Storage",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
+    if svc in ("aurora_cluster", "aurora_instance"):
+        items = _aurora_line_items(interval, pricing_loader)
+        rate = float(sum((item.cost for item in items), Decimal("0")))
+        is_cluster = svc == "aurora_cluster"
+        return _IntervalCURMetadata(
+            product_code="AmazonRDS",
+            usage_type=items[0].usage_type if items else "",
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="" if is_cluster else key[5],
+            region=interval.region,
+            lb_type="",
+            volume_type=key[5] if is_cluster else "",
+            memory_size="",
+            billing_mode="",
         )
 
     if svc == "data_transfer":
@@ -1084,6 +1301,15 @@ def _priced_interval_line_items(
             lb_type=lb_type, lcu_hours=lcu_hours, region=interval.region
         )
 
+    if svc == "ebs_snapshot":
+        return pricing_loader.price_ebs_snapshot(
+            standard_gb=key[4],
+            archive_gb=key[5],
+            retrieval_gb=key[6],
+            early_delete_gb_hours=key[7],
+            region=interval.region,
+        )
+
     if svc == "ebs":
         volume_type = str(key[3]) if len(key) > 3 else "gp3"
         size_gb = int(key[4]) if len(key) > 4 else 20
@@ -1226,6 +1452,9 @@ def _priced_interval_line_items(
         )
         return filter_rds_items_for_state(items, rds_state)
 
+    if svc in ("aurora_cluster", "aurora_instance"):
+        return _aurora_line_items(interval, pricing_loader)
+
     if svc == "sqs":
         fifo_queue = bool(key[4]) if len(key) > 4 else False
         monthly_requests = int(key[5]) if len(key) > 5 else 0
@@ -1245,16 +1474,11 @@ def _priced_interval_line_items(
         )
 
     if svc == "s3":
-        storage_class = str(key[3]) if len(key) > 3 else "STANDARD"
-        storage_bytes = int(key[4]) if len(key) > 4 else 0
-        storage_gb = storage_bytes / (1024.0**3)
-        data_transfer_gb = float(key[5]) if len(key) > 5 else 0.0
-        return pricing_loader.price_s3(
-            storage_class=storage_class,
-            storage_gb=storage_gb,
-            data_transfer_gb=data_transfer_gb,
-            region=interval.region,
-        )
+        charges = s3_storage.charges_from_key(key)
+        if charges:
+            return pricing_loader.price_s3_charges(charges, region=interval.region)
+        usage = s3_storage.usage_from_key(key)
+        return pricing_loader.price_s3(**usage._asdict(), region=interval.region)
 
     if svc in ("natgateway", "nat_gateway"):
         data_processed_gb = float(key[4]) if len(key) > 4 else 0.0
@@ -1262,6 +1486,40 @@ def _priced_interval_line_items(
             data_processed_gb=data_processed_gb,
             region=interval.region,
         )
+
+    if svc == "public_ipv4":
+        return pricing_loader.price_public_ipv4(address_status=str(key[4]), region=interval.region)
+
+    if svc == "vpc_endpoint":
+        return pricing_loader.price_vpc_endpoint(
+            availability_zone_count=int(key[4]),
+            gb_per_hour=float(key[5]),
+            region=interval.region,
+        )
+
+    if svc == "transit_gateway_attachment":
+        return pricing_loader.price_transit_gateway_attachment(
+            gb_per_hour=float(key[4]), region=interval.region
+        )
+
+    if svc == "cloudwatch_metrics":
+        metric_count, monthly_requests, monthly_metrics_requested = key[4:]
+        return pricing_loader.price_cloudwatch_metrics(
+            metric_count=metric_count,
+            monthly_requests=monthly_requests,
+            monthly_metrics_requested=monthly_metrics_requested,
+            region=interval.region,
+        )
+
+    if svc == "cloudwatch_alarm":
+        alarm_type, metric_count = key[4:]
+        return pricing_loader.price_cloudwatch_alarm(
+            alarm_type=alarm_type, metric_count=metric_count, region=interval.region
+        )
+
+    if svc == "cloudwatch_dashboard":
+        (metric_count,) = key[4:]
+        return pricing_loader.price_cloudwatch_dashboard(metric_count=metric_count)
 
     if svc in ("cloudwatchlogs", "cloudwatch_logs", "logs"):
         stored_bytes = int(key[4]) if len(key) > 4 else 0
@@ -1326,6 +1584,46 @@ def _priced_interval_line_items(
             output_tokens_per_hour=hourly_out,
             cache_read_tokens_per_hour=hourly_cr,
             cache_write_tokens_per_hour=hourly_cw,
+            region=interval.region,
+        )
+
+    if svc == "sagemaker_endpoint" or svc == "sagemaker_notebook" or svc == "sagemaker_job":
+        return pricing_loader.price_sagemaker(
+            instance_type=str(key[5]),
+            use=str(key[4]),
+            instance_count=int(key[6]),
+            region=interval.region,
+        )
+
+    if svc == "athena_workgroup":
+        return pricing_loader.price_athena_workgroup(
+            monthly_tb_scanned=float(key[4]) if len(key) > 4 else 0.0,
+            region=interval.region,
+        )
+
+    if svc == "athena_capacity_reservation":
+        return pricing_loader.price_athena_capacity_reservation(
+            dpus=int(key[4]) if len(key) > 4 else 0,
+            region=interval.region,
+        )
+
+    if svc == "glue_job":
+        return pricing_loader.price_glue_job(
+            execution_class=str(key[4]) if len(key) > 4 else "STANDARD",
+            dpu_minutes=int(key[5]) if len(key) > 5 else 0,
+            region=interval.region,
+        )
+
+    if svc == "glue_crawler":
+        return pricing_loader.price_glue_crawler(
+            dpu_minutes=int(key[4]) if len(key) > 4 else 0,
+            region=interval.region,
+        )
+
+    if svc == "glue_catalog":
+        return pricing_loader.price_glue_catalog(
+            stored_objects=int(key[4]) if len(key) > 4 else 0,
+            monthly_requests=int(key[5]) if len(key) > 5 else 0,
             region=interval.region,
         )
 
@@ -1539,7 +1837,11 @@ def expand_intervals_to_hours(
         )
         meta = get_interval_cur_metadata(interval, loader)
 
-        if interval.resource_type.lower().replace("-", "_") == "rds":
+        if interval.resource_type.lower().replace("-", "_") in (
+            "rds",
+            "aurora_cluster",
+            "aurora_instance",
+        ):
             # RDS decomposes into instance hour, storage, IOPS, backup and
             # Extended Support line items, and a stopped instance drops the
             # instance-hour/Support rows while keeping storage and IOPS. Emit

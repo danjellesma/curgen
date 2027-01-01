@@ -63,7 +63,7 @@ def test_eks_nodegroup_node_quantities(
         desired_size=desired_size,
         region="us-east-1",
     )
-    quantities = [(item.product_attributes["instance_type"], int(item.quantity)) for item in items]
+    quantities = [(item.product_attributes["instanceType"], int(item.quantity)) for item in items]
     assert quantities == expected
     assert sum(quantity for _, quantity in quantities) == desired_size
     assert all(item.quantity > 0 for item in items)

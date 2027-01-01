@@ -154,6 +154,14 @@ _TYPES = [
         id="log-group",
     ),
     pytest.param(
+        "cloudwatch_alarms",
+        {"alarm_name": "again"},
+        ({"metric_count": 1}, {"metric_count": 4}),
+        _ARN.format("cloudwatch") + "alarm:again",
+        "again",
+        id="cloudwatch-alarm",
+    ),
+    pytest.param(
         "eks_clusters",
         {"cluster_name": "again"},
         ({}, {"extended_support": True}),
@@ -185,6 +193,38 @@ _TYPES = [
         "again",
         id="bedrock",
     ),
+    pytest.param(
+        "sagemaker_endpoints",
+        {"endpoint_name": "again"},
+        ({"instance_count": 1}, {"instance_count": 4}),
+        _ARN.format("sagemaker") + "endpoint/again",
+        "again",
+        id="sagemaker-endpoint",
+    ),
+    pytest.param(
+        "athena_workgroups",
+        {"workgroup_name": "again"},
+        ({"monthly_tb_scanned": 100}, {"monthly_tb_scanned": 700}),
+        _ARN.format("athena") + "workgroup/again",
+        "again",
+        id="athena-workgroup",
+    ),
+    pytest.param(
+        "glue_jobs",
+        {"job_name": "again", "run_every_hours": 1},
+        ({"dpus": 2}, {"dpus": 20}),
+        _ARN.format("glue") + "job/again",
+        "again",
+        id="glue-job",
+    ),
+    pytest.param(
+        "glue_catalogs",
+        {},
+        ({"stored_objects": 1_000_000}, {"stored_objects": 9_000_000}),
+        _ARN.format("glue") + "catalog",
+        None,
+        id="glue-catalog",
+    ),
 ]
 
 
@@ -209,7 +249,7 @@ def test_each_lifetime_has_its_own_rows_tags_cost_and_ground_truth(
     name: dict[str, Any],
     variants: tuple[dict[str, Any], dict[str, Any]],
     aws_id: str | None,
-    display_name: str,
+    display_name: str | None,
     demand: bool,
 ) -> None:
     config = _config(_cycle(kind, name, variants), demand={"enabled": demand})

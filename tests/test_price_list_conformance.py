@@ -35,6 +35,70 @@ ACCOUNT_A = "123456789012"
 ACCOUNT_B = "210987654321"
 
 
+def _s3_class_events() -> list[dict[str, Any]]:
+    """Retrieval, early deletion, monitoring and a lifecycle transition into every class."""
+    cold = {
+        "sia": {"storage_class": "STANDARD_IA"},
+        "zia": {"storage_class": "ONEZONE_IA"},
+        "gir": {"storage_class": "GLACIER_IR"},
+        "glacier": {"storage_class": "GLACIER"},
+        "glacier-bulk": {"storage_class": "GLACIER", "retrieval_speed": "bulk"},
+    }
+    events: list[dict[str, Any]] = [
+        {
+            "hour": 0,
+            "action": "create_s3_buckets",
+            "count": 1,
+            "storage_gb": 100,
+            "retrieval_gb": 50,
+            "tags": {"read": "cold", "class": name},
+            **settings,
+        }
+        for name, settings in cold.items()
+    ]
+    events.append(
+        {"hour": 24, "action": "delete_s3_buckets", "count": len(cold), "selector": "tag:read=cold"}
+    )
+    events.append(
+        {
+            "hour": 0,
+            "action": "create_s3_buckets",
+            "count": 1,
+            "storage_class": "INTELLIGENT_TIERING",
+            "storage_gb": 100,
+            "object_count": 10_000,
+            "access_tiers": {
+                "frequent": 0.2,
+                "infrequent": 0.2,
+                "archive_instant": 0.2,
+                "archive": 0.2,
+                "deep_archive": 0.2,
+            },
+        }
+    )
+    # DEEP_ARCHIVE is left out: its storage has no price. tests/test_s3_storage_classes.py
+    # covers the names of a transition into it.
+    for target in ("STANDARD_IA", "ONEZONE_IA", "INTELLIGENT_TIERING", "GLACIER_IR", "GLACIER"):
+        events += [
+            {
+                "hour": 0,
+                "action": "create_s3_buckets",
+                "count": 1,
+                "storage_gb": 100,
+                "object_count": 10_000,
+                "tags": {"moves-to": target},
+            },
+            {
+                "hour": 24,
+                "action": "transition_s3_buckets",
+                "count": 1,
+                "selector": f"tag:moves-to={target}",
+                "storage_class": target,
+            },
+        ]
+    return events
+
+
 def _scenario_dict() -> dict[str, Any]:
     """The conforming scenario: every modeled service variant, one run."""
     events: list[dict[str, Any]] = [
@@ -280,6 +344,19 @@ def _scenario_dict() -> dict[str, Any]:
             "node_type": "ra3.4xlarge",
             "number_of_nodes": 2,
         },
+        # SageMaker: every use of an ML instance.
+        {"hour": 0, "action": "create_sagemaker_endpoints", "instance_type": "ml.m5.xlarge"},
+        {"hour": 0, "action": "create_sagemaker_notebooks", "instance_type": "ml.t3.medium"},
+        *(
+            {
+                "hour": 0,
+                "action": "create_sagemaker_jobs",
+                "job_type": job_type,
+                "instance_type": "ml.m5.xlarge",
+                "duration_hours": 1,
+            }
+            for job_type in ("training", "processing", "transform")
+        ),
         # S3. DEEP_ARCHIVE is deliberately omitted: AWS has no priced storage row for it.
         {
             "hour": 0,
@@ -324,6 +401,7 @@ def _scenario_dict() -> dict[str, Any]:
             "storage_class": "INTELLIGENT_TIERING",
             "storage_gb": 100,
         },
+        *_s3_class_events(),
         # SQS standard and FIFO.
         {
             "hour": 0,
@@ -385,6 +463,31 @@ def _scenario_dict() -> dict[str, Any]:
             "count": 1,
             "monthly_api_calls": 100_000,
         },
+        # Athena queries and reserved capacity.
+        {
+            "hour": 0,
+            "action": "create_athena_workgroups",
+            "count": 1,
+            "monthly_tb_scanned": 10,
+        },
+        {
+            "hour": 0,
+            "action": "create_athena_capacity_reservations",
+            "count": 1,
+            "dpus": 4,
+        },
+        # Glue jobs in both classes, a crawler and the Data Catalog.
+        *(
+            {
+                "hour": 0,
+                "action": "create_glue_jobs",
+                "execution_class": execution_class,
+                "run_every_hours": 1,
+            }
+            for execution_class in ("STANDARD", "FLEX")
+        ),
+        {"hour": 0, "action": "create_glue_crawlers", "run_every_hours": 1},
+        {"hour": 0, "action": "create_glue_catalogs"},
         # API Gateway REST and HTTP.
         {
             "hour": 0,
@@ -428,6 +531,12 @@ def _scenario_dict() -> dict[str, Any]:
             "count": 1,
             "data_transfer_gb": 100,
         },
+        # Amazon VPC.
+        {"hour": 0, "action": "create_public_ipv4_addresses", "address_status": "in_use"},
+        {"hour": 0, "action": "create_public_ipv4_addresses", "address_status": "idle"},
+        {"hour": 0, "action": "create_vpc_endpoints", "gb_per_hour": 10},
+        {"hour": 0, "action": "create_transit_gateways", "transit_gateway_name": "core"},
+        {"hour": 0, "action": "create_transit_gateway_attachments", "gb_per_hour": 10},
         # ECS service and task.
         {
             "hour": 1,
@@ -487,7 +596,7 @@ def _scenario_dict() -> dict[str, Any]:
                 }
             ]
         },
-        "scripted_events": events,
+        "scripted_events": sorted(events, key=lambda event: event["hour"]),
         "traffic": {
             "inter_az": [
                 {

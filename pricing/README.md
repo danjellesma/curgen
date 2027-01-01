@@ -26,21 +26,28 @@ contents, including every price and the full provenance.
 - **Inter-region transfer is stored per source region.** `data_transfer.inter_region_per_gb` holds the
   rate a source region charges most destinations and lists only the destinations that differ, which
   reproduces every pair AWS publishes for the 36 regions. See
-  [Inter-region rates](#inter-region-rates) for where it comes from.
+  [Refreshing the snapshot](#inter-region-rates-volume-tiers-and-dynamodb-standard-ia) for where it
+  comes from.
 - **Monthly volume tiers are stored above the first.** API Gateway
   `requests_per_million_above` / `messages_per_million_above`, S3
   `data_transfer.out_per_gb_above` and CloudFront `data_transfer_over_5120tb_per_gb` carry the
-  published tiers after the first. See [Volume tiers](#volume-tiers) for where they come from.
+  published tiers after the first. They come
+  [from the exporter](#inter-region-rates-volume-tiers-and-dynamodb-standard-ia) too.
 - **Bedrock is a curated representative model set.** The Bedrock block carries a fixed
   representative set of models per vendor (CloudCostDB request CG-29), not every model on the
   offer, so a scenario that names another model falls back with a pricing diagnostic instead
   of billing it. The chosen models and their rates are in
   [`docs/reference/pricing.md`](../docs/reference/pricing.md).
+- **SageMaker is a curated set of instance types.** AWS sells about 400, so the exporter carries a
+  representative set. A type has one `hourly_price` when AWS sells it for hosting, notebooks,
+  training, processing and transform at the same rate. Otherwise it has a price for each use AWS
+  sells, and a missing use means AWS doesn't sell it in that region.
 - **Per-offer dates:** every AWS offer used is dated from its own offer file
   (`provenance.offers`), rather than from a single snapshot date.
 - **Region-independent values live once.** The top-level `global` block holds the values that
-  are identical in every region — the EKS extended-support surcharge and the vCPU count of
-  every RDS DB instance class. A region block holds only the values that actually vary.
+  are identical in every region: the EKS extended-support surcharge, the CloudWatch dashboard price
+  and the vCPU count of every RDS DB instance class. A region block holds only the values that
+  actually vary.
 
 ## Deliberately omitted values
 
@@ -57,6 +64,8 @@ The current omissions are:
   offer has the free inbound rows for these pairs but no outbound rate.
 - **SNS FIFO in `us-gov-east-1` / `us-gov-west-1`.** The offer has no FIFO publish rows in
   GovCloud. FIFO is priced in every other region.
+- **Athena capacity reservations and Glue Flex jobs in some regions.** AWS doesn't sell them in
+  every region; `provenance.omitted` lists the ones without.
 - **SQL Server EE instance classes sold only unbundled.** Only licence-excluded rows exist for
   classes such as `m7i`, `m8a`, `m8i`, `m8id`, `r7i`, `r8a`, `r8i`, `r8id` and `x2m` (the full
   list is in [`docs/reference/pricing.md`](../docs/reference/pricing.md)). Publishing those
@@ -118,51 +127,14 @@ and scenario fallbacks (current → candidate). A price that disappears, or move
 10%, stops the import until you accept it with `--allow-removed` or `--allow-price-change`. An exported service that still falls back on a key it does not list
 as omitted fails the import.
 
-### Inter-region rates
+### Inter-region rates, volume tiers and DynamoDB Standard-IA
 
-The exporter does not carry `data_transfer.inter_region_per_gb` yet, so
-`scripts/build_inter_region_rates.py` builds it from the AWSDataTransfer offer. It takes the offer
-version the artifact is already dated to and writes a handoff that the normal import checks:
+The exporter carries all three: `data_transfer.inter_region_per_gb`, the monthly volume tiers after
+the first, and `dynamodb.<region>.standard_ia`. A new delivery needs no extra step.
 
-```bash
-uv run python scripts/build_inter_region_rates.py OFFER_JSON HANDOFF_DIR
-make import-pricing SRC=HANDOFF_DIR
-```
-
-A new exporter delivery without this block is refused, because its prices would disappear. Run the
-script on it first, with `--artifact` and the matching offer version.
-
-### Volume tiers
-
-The exporter does not carry the monthly volume tiers after the first yet, so
-`scripts/build_volume_tiers.py` builds them from the AmazonApiGateway, AWSDataTransfer and
-AmazonCloudFront offers. It checks the existing first tiers and every existing CloudFront data
-transfer tier against those offers, and writes a handoff that the normal import checks:
-
-```bash
-uv run python scripts/build_volume_tiers.py API_GATEWAY_OFFER_JSON DATA_TRANSFER_OFFER_JSON \
-  CLOUDFRONT_OFFER_JSON HANDOFF_DIR
-make import-pricing SRC=HANDOFF_DIR
-```
-
-Each offer must be the version the artifact's `provenance.offers` is dated to. A new exporter
-delivery without these keys is refused, because their prices would disappear. Run the script on it
-first, with `--artifact` and the matching offer versions.
-
-### DynamoDB Standard-IA
-
-The exporter carries only DynamoDB's Standard table class, so
-`scripts/build_dynamodb_standard_ia.py` adds `dynamodb.<region>.standard_ia` from the
-AmazonDynamoDB offer, of the version the artifact is dated to:
-
-```bash
-uv run python scripts/build_dynamodb_standard_ia.py OFFER_JSON HANDOFF_DIR
-make import-pricing SRC=HANDOFF_DIR
-```
-
-It stops if a region has no single, untiered rate for any of the five `IA-` usage types. Storage is
-stored as the published GB-month price. A new exporter delivery without this block is refused,
-because its prices would disappear. Run the script on it first, with `--artifact`.
+Until schema 2.9.0 they were added on this side by `scripts/build_inter_region_rates.py`,
+`scripts/build_volume_tiers.py` and `scripts/build_dynamodb_standard_ia.py`, which read the public
+AWS offer files. Do not run them on a new delivery.
 
 ### DynamoDB reserved capacity
 

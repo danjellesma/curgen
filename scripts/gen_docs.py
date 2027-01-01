@@ -36,7 +36,7 @@ from curgen.director.demand import DEMAND_ATTRIBUTES
 from curgen.director.targets import ACTION_TARGET_TYPES
 from curgen.presets import list_presets
 from curgen.scenario import VALID_ACTIONS
-from curgen.selector import VALID_SELECTOR_KEYS
+from curgen.selector import VALID_SELECTOR_KEYS, selector_applies_to
 from curgen.templates import list_templates
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -238,6 +238,7 @@ def gen_cli() -> Path:
 SERVICE_LABELS = {
     "ec2": "EC2",
     "ebs": "EBS",
+    "ebs_snapshots": "EBS Snapshots",
     "elb": "ELB",
     "lambda_function": "Lambda",
     "dynamodb": "DynamoDB",
@@ -251,13 +252,21 @@ SERVICE_LABELS = {
     "sns": "SNS",
     "sqs": "SQS",
     "nat_gateway": "NAT Gateway",
+    "vpc": "Amazon VPC",
     "cloudfront": "CloudFront",
+    "cloudwatch": "CloudWatch Metrics, Alarms and Dashboards",
     "cloudwatch_logs": "CloudWatch Logs",
     "kms": "KMS",
     "api_gateway": "API Gateway",
     "secrets_manager": "Secrets Manager",
+    "sagemaker": "SageMaker",
+    "athena": "Athena",
+    "glue": "Glue",
     "commitments": "Commitments",
 }
+
+#: Mixin modules whose actions are listed under another module's service.
+MODULE_SERVICES = {"aurora": "rds"}
 
 
 ALL_SERVICES = "_core"
@@ -291,12 +300,15 @@ def _service_methods() -> dict[str, tuple[str, str]]:
                 continue
             for name, fn in inspect.getmembers(cls, predicate=inspect.isfunction):
                 if fn.__module__ == module.__name__:
-                    found.setdefault(name, (module_info.name, (fn.__doc__ or "").strip()))
+                    service = MODULE_SERVICES.get(module_info.name, module_info.name)
+                    found.setdefault(name, (service, (fn.__doc__ or "").strip()))
     return found
 
 
 def _singular(action: str) -> str:
     """`launch_instances` -> `launch_instance`. Actions are plural, methods are not."""
+    if action.endswith("addresses"):
+        return action.removesuffix("es")
     return action[:-1] if action.endswith("s") else action
 
 
@@ -420,7 +432,7 @@ def _humanize(model_name: str) -> str:
     stem = model_name.removesuffix("Resource")
     out = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", stem)
     out = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", " ", out)
-    return out
+    return out.replace("I Pv4", "IPv4 ")
 
 
 #: Resource models that are simulator-internal rather than selectable services.
@@ -431,12 +443,10 @@ _SYNTHETIC_RESOURCE_MODELS: frozenset[str] = frozenset({"DataTransferResource"})
 
 
 def _selector_owners() -> dict[str, list[str]]:
-    """Map each selector key to the resource models that carry a matching field.
+    """Map each selector key to the resource models it can match.
 
-    A key is attributed to a service when the resource model has a field of that
-    name (or `<key>_state`). This is a faithful proxy for `_service_specific_match`,
-    which dispatches on the same field names. Synthetic billing models are
-    excluded so the generated table stays the set of user-selectable services.
+    Synthetic billing models are excluded so the generated table stays the set of
+    user-selectable services.
     """
     resource_models = [
         (name, cls)
@@ -449,9 +459,7 @@ def _selector_owners() -> dict[str, list[str]]:
     owners: dict[str, list[str]] = {}
     for key in sorted(VALID_SELECTOR_KEYS):
         matched = sorted(
-            _humanize(name)
-            for name, cls in resource_models
-            if key in cls.model_fields or f"{key}_state" in cls.model_fields
+            _humanize(name) for name, cls in resource_models if selector_applies_to(key, cls)
         )
         owners[key] = matched
     return owners

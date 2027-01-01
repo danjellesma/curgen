@@ -8,7 +8,7 @@ bills afterwards. These tests hold every service to it.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -17,7 +17,7 @@ import pytest
 
 from curgen.director import FluxDirector
 from curgen.models import ResourceState
-from curgen.pricing import PricingLoader
+from curgen.pricing import PricingLoader, sum_line_items
 from tests.priced_run_helpers import resource_cost_by_hour, tagged
 from tests.service_helpers import ServiceRun, make_director, run_events
 from tests.test_ground_truth_reconciliation import _reconciliation_errors
@@ -98,7 +98,31 @@ _SERVICE_LIFECYCLES: dict[str, list[_Step]] = {
     "sqs": [("create_sqs_queues", {}), ("delete_sqs_queues", {})],
     "sns": [("create_sns_topics", {}), ("delete_sns_topics", {})],
     "nat_gateway": [("create_nat_gateways", {}), ("delete_nat_gateways", {})],
+    "public_ipv4": [
+        ("create_public_ipv4_addresses", {}),
+        ("delete_public_ipv4_addresses", {}),
+    ],
+    "vpc_endpoint": [("create_vpc_endpoints", {}), ("delete_vpc_endpoints", {})],
+    "transit_gateway": [
+        ("create_transit_gateways", {"transit_gateway_name": "solo"}),
+        ("delete_transit_gateways", {}),
+    ],
+    "transit_gateway_attachment": [
+        ("create_transit_gateway_attachments", {"transit_gateway_name": "t1"}),
+        ("delete_transit_gateway_attachments", {}),
+    ],
     "cloudwatch_logs": [("create_log_groups", {}), ("delete_log_groups", {})],
+    # Custom metrics are left out: their rows name no resource to add costs up by, so
+    # test_cloudwatch.py covers them.
+    "cloudwatch_alarm": [
+        ("create_cloudwatch_alarms", {}),
+        ("update_cloudwatch_alarms", {"metric_count": 4}),
+        ("delete_cloudwatch_alarms", {}),
+    ],
+    "cloudwatch_dashboard": [
+        ("create_cloudwatch_dashboards", {}),
+        ("delete_cloudwatch_dashboards", {}),
+    ],
     "api_gateway": [("create_api_gateways", {}), ("delete_api_gateways", {})],
     "cloudfront": [
         ("create_cloudfront_distributions", {}),
@@ -121,6 +145,49 @@ _SERVICE_LIFECYCLES: dict[str, list[_Step]] = {
         ("update_bedrock_endpoints", {"hourly_input_tokens": 500000}),
         ("delete_bedrock_endpoints", {}),
     ],
+    "sagemaker_endpoint": [
+        ("create_sagemaker_endpoints", {}),
+        ("update_sagemaker_endpoints", {"instance_count": 3}),
+        ("delete_sagemaker_endpoints", {}),
+    ],
+    "sagemaker_notebook": [
+        ("create_sagemaker_notebooks", {}),
+        ("stop_sagemaker_notebooks", {}),
+        ("start_sagemaker_notebooks", {}),
+        ("stop_sagemaker_notebooks", {}),
+        ("delete_sagemaker_notebooks", {}),
+    ],
+    # A job cannot be deleted, only stopped early.
+    "sagemaker_job": [
+        ("create_sagemaker_jobs", {"duration_hours": 40}),
+        ("stop_sagemaker_jobs", {}),
+    ],
+    "athena_workgroup": [
+        ("create_athena_workgroups", {}),
+        ("update_athena_workgroups", {"monthly_tb_scanned": 20}),
+        ("delete_athena_workgroups", {}),
+    ],
+    "athena_capacity_reservation": [
+        ("create_athena_capacity_reservations", {}),
+        ("update_athena_capacity_reservations", {"dpus": 8}),
+        ("delete_athena_capacity_reservations", {}),
+    ],
+    # Hourly runs that fill the hour, so a job or crawler bills without a break.
+    "glue_job": [
+        ("create_glue_jobs", {"run_every_hours": 1, "run_minutes": 60}),
+        ("update_glue_jobs", {"dpus": 20}),
+        ("delete_glue_jobs", {}),
+    ],
+    "glue_crawler": [
+        ("create_glue_crawlers", {"run_every_hours": 1, "run_minutes": 60}),
+        ("update_glue_crawlers", {"dpus": 4}),
+        ("delete_glue_crawlers", {}),
+    ],
+    "glue_catalog": [
+        ("create_glue_catalogs", {}),
+        ("update_glue_catalogs", {"stored_objects": 5_000_000}),
+        ("delete_glue_catalogs", {}),
+    ],
 }
 
 # States each lifecycle must pass through beyond ACTIVE/RUNNING -> TERMINATED, so
@@ -135,24 +202,42 @@ _EXTRA_STATES: dict[str, set[ResourceState]] = {
     "cloudfront": {ResourceState.DELETING},
     "redshift": {_S, _P},
     "bedrock": {ResourceState.DELETING},
+    "sagemaker_endpoint": {ResourceState.UPDATING},
+    "sagemaker_notebook": {_S, _P},
+    "sagemaker_job": {ResourceState.STOPPING},
+    "athena_workgroup": {ResourceState.DELETING},
+    "athena_capacity_reservation": {ResourceState.DELETING},
+    "glue_job": {ResourceState.DELETING},
+    "glue_crawler": {ResourceState.DELETING},
+    "glue_catalog": {ResourceState.DELETING},
 }
 
-# Clusters the EKS node group and the ECS service and task live in.
+# Clusters the EKS node group and the ECS service and task live in, and the Transit Gateway
+# the VPC attaches to.
 _PREREQUISITES: list[dict[str, Any]] = [
     {"hour": 0, "action": "create_eks_clusters", "count": 1, "cluster_name": "c1"},
     {"hour": 0, "action": "create_ecs_clusters", "count": 1, "cluster_name": "e1"},
+    {"hour": 0, "action": "create_transit_gateways", "transit_gateway_name": "t1"},
 ]
 
 # Hours in which a lifecycle's resource is stopped, paused or disabled.
 # A resource restarted at hour 12 is still starting on that tick, so 12 is free too.
-_UNBILLED_WINDOWS: dict[str, range] = {
+_UNBILLED_WINDOWS: dict[str, Iterable[int]] = {
     "ec2": range(6, 13),
     "redshift": range(6, 13),
     "cloudfront": range(6, 12),
+    "sagemaker_notebook": (*range(6, 13), *range(18, 24)),
+}
+
+# Services AWS refuses to delete until this action has taken them out of service, which
+# already ends their billing.
+_BEFORE_DELETE: dict[str, str] = {
+    "cloudfront": "disable_cloudfront_distributions",
+    "sagemaker_notebook": "stop_sagemaker_notebooks",
 }
 
 # Services whose resources carry no charge at the settings the lifecycles use.
-_FREE = {"ecs", "s3", "cloudwatch_logs"}
+_FREE = {"ecs", "s3", "cloudwatch_logs", "transit_gateway"}
 
 # Deleted without passing through a "creating" state that refuses the delete.
 _DELETABLE_WHILE_CREATING = {"ecs_service", "ecs_task"}
@@ -161,7 +246,9 @@ _DELETABLE_WHILE_CREATING = {"ecs_service", "ecs_task"}
 def _create_event(label: str, count: int = 1) -> dict[str, Any]:
     """Creation of ``count`` tagged resources at hour 0."""
     action, fields = _SERVICE_LIFECYCLES[label][0]
-    return {"hour": 0, "action": action, "count": count, "tags": {"Svc": label}, **fields}
+    event = {"hour": 0, "action": action, "tags": {"Svc": label}, **fields}
+    # An account has one Glue Data Catalog per region, so its create takes no count.
+    return event if label == "glue_catalog" else {**event, "count": count}
 
 
 def _step_event(label: str, hour: int, action: str, fields: dict[str, Any]) -> dict[str, Any]:
@@ -267,7 +354,7 @@ def test_lifecycle_ground_truth_agrees_with_its_hourly_totals(lifecycle_run: Ser
 @pytest.fixture(scope="module")
 def repeated_delete_run(tmp_path_factory: pytest.TempPathFactory) -> ServiceRun:
     """Every service deleted twice at hour 3 and once more at hour 4."""
-    events = [_step_event("cloudfront", 2, "disable_cloudfront_distributions", {})]
+    events = [_step_event(label, 2, action, {}) for label, action in _BEFORE_DELETE.items()]
     for label in _SERVICE_LIFECYCLES:
         events.append(_create_event(label))
         events += [_delete_event(label, hour) for hour in (3, 3, 4)]
@@ -284,8 +371,7 @@ def test_repeated_delete_ends_billing_once(repeated_delete_run: ServiceRun, labe
     ineffective = len(_refusals(run, resource.id)) + len(_zero_matches(run, label))
     assert ineffective == 2, "both repeat deletes should be refused or match nothing"
 
-    # A distribution must be disabled before it can be deleted, which already stops billing.
-    billed = {1} if label == "cloudfront" else {1, 2}
+    billed = {1} if label in _BEFORE_DELETE else {1, 2}
     assert set(resource_cost_by_hour(run, resource.id)) == (set() if label in _FREE else billed)
     assert _net_cost_delta(run, resource.id) == pytest.approx(0, abs=1e-9)
 
@@ -413,17 +499,72 @@ _UPDATES: dict[str, _Update] = {
         lambda p: p.get_natgateway_hourly_price(0),
         lambda p: p.get_natgateway_hourly_price(50),
     ),
+    "vpc_endpoint": _Update(
+        "update_vpc_endpoints",
+        {"availability_zone_count": 3, "gb_per_hour": 50},
+        lambda p: p.get_vpc_endpoint_hourly_price(1, 0),
+        lambda p: p.get_vpc_endpoint_hourly_price(3, 50),
+    ),
+    "transit_gateway_attachment": _Update(
+        "update_transit_gateway_attachments",
+        {"gb_per_hour": 50},
+        lambda p: p.get_transit_gateway_attachment_hourly_price(0),
+        lambda p: p.get_transit_gateway_attachment_hourly_price(50),
+    ),
     "secrets_manager": _Update(
         "update_secrets",
         {"monthly_api_calls": 900_000},
         lambda p: p.get_secretsmanager_hourly_price(10_000),
         lambda p: p.get_secretsmanager_hourly_price(900_000),
     ),
+    "athena_workgroup": _Update(
+        "update_athena_workgroups",
+        {"monthly_tb_scanned": 20},
+        lambda p: p.get_athena_workgroup_hourly_price(1.0),
+        lambda p: p.get_athena_workgroup_hourly_price(20),
+    ),
+    "athena_capacity_reservation": _Update(
+        "update_athena_capacity_reservations",
+        {"dpus": 40},
+        lambda p: p.get_athena_capacity_reservation_hourly_price(4),
+        lambda p: p.get_athena_capacity_reservation_hourly_price(40),
+    ),
+    "glue_job": _Update(
+        "update_glue_jobs",
+        {"dpus": 40},
+        lambda p: p.get_glue_job_hourly_price("STANDARD", 10 * 60),
+        lambda p: p.get_glue_job_hourly_price("STANDARD", 40 * 60),
+    ),
+    "glue_crawler": _Update(
+        "update_glue_crawlers",
+        {"dpus": 5},
+        lambda p: p.get_glue_crawler_hourly_price(2 * 60),
+        lambda p: p.get_glue_crawler_hourly_price(5 * 60),
+    ),
+    "glue_catalog": _Update(
+        "update_glue_catalogs",
+        {"monthly_requests": 9_000_000},
+        lambda p: p.get_glue_catalog_hourly_price(100_000, 1_000_000),
+        lambda p: p.get_glue_catalog_hourly_price(100_000, 9_000_000),
+    ),
+    "cloudwatch_alarm": _Update(
+        "update_cloudwatch_alarms",
+        {"metric_count": 4},
+        lambda p: sum_line_items(p.price_cloudwatch_alarm("standard", 1)),
+        lambda p: sum_line_items(p.price_cloudwatch_alarm("standard", 4)),
+    ),
     "api_gateway": _Update(
         "update_api_gateways",
         {"monthly_requests": 99_000_000},
         lambda p: p.get_apigateway_hourly_price("REST", 1_000_000),
         lambda p: p.get_apigateway_hourly_price("REST", 99_000_000),
+        blocks_delete=True,
+    ),
+    "sagemaker_endpoint": _Update(
+        "update_sagemaker_endpoints",
+        {"instance_count": 3},
+        lambda p: p.get_sagemaker_hourly_price("ml.m5.xlarge", "inference", 1),
+        lambda p: p.get_sagemaker_hourly_price("ml.m5.xlarge", "inference", 3),
         blocks_delete=True,
     ),
 }
@@ -511,9 +652,13 @@ def test_instance_type_change_needs_a_stop_and_reprices_on_restart(tmp_path: Pat
 
 @pytest.mark.parametrize(
     ("label", "action"),
-    [("rds", "start_rds_instances"), ("redshift", "resume_redshift_clusters")],
+    [
+        ("rds", "start_rds_instances"),
+        ("redshift", "resume_redshift_clusters"),
+        ("sagemaker_notebook", "start_sagemaker_notebooks"),
+    ],
 )
-def test_starting_a_running_database_is_refused(tmp_path: Path, label: str, action: str) -> None:
+def test_starting_a_running_resource_is_refused(tmp_path: Path, label: str, action: str) -> None:
     """A start that was accepted would put it through start-up again and skip billing hours."""
     run = run_events(tmp_path, [_create_event(label), _step_event(label, 3, action, {})], hours=6)
     (resource,) = tagged(run, label)
@@ -538,12 +683,21 @@ _OPERATIONS: list[tuple[str, dict[str, Any]]] = [
     ("update_opensearch_domain", {"instance_count": 3}),
     ("delete_s3_bucket", {}),
     ("update_s3_bucket_storage", {"storage_bytes": 1}),
+    ("update_s3_bucket_access", {"retrieval_gb": 1.0}),
+    ("transition_s3_bucket", {"storage_class": "GLACIER"}),
     ("delete_sqs_queue", {}),
     ("update_sqs_queue", {"monthly_requests": 1}),
     ("delete_sns_topic", {}),
     ("update_sns_topic", {"monthly_notifications": 1}),
     ("delete_nat_gateway", {}),
     ("update_nat_gateway", {"data_processed_gb": 1.0}),
+    ("delete_public_ipv4_address", {}),
+    ("update_public_ipv4_address", {"address_status": "idle"}),
+    ("delete_vpc_endpoint", {}),
+    ("update_vpc_endpoint", {"gb_per_hour": 1.0}),
+    ("delete_transit_gateway", {}),
+    ("delete_transit_gateway_attachment", {}),
+    ("update_transit_gateway_attachment", {"gb_per_hour": 1.0}),
     ("delete_secret", {}),
     ("update_secret", {"monthly_api_calls": 1}),
     ("delete_redshift_cluster", {}),
@@ -576,17 +730,22 @@ def test_operations_reject_missing_and_foreign_resources(tmp_path: Path) -> None
     assert director.world.resources == before
 
 
-# Left out: services whose create event needs a fixed name, so cannot make three, and ECS
-# tasks, whose "stop" defaults to one resource like every other stop action.
+# Left out: services whose create event needs a fixed name, so cannot make three, the Glue
+# Data Catalog, which an account has one of, and ECS tasks and SageMaker jobs, whose "stop"
+# defaults to one resource like every other stop action.
 _BULK = [
-    label for label in _SERVICE_LIFECYCLES if label not in {"eks", "ecs", "ecs_service", "ecs_task"}
+    label
+    for label in _SERVICE_LIFECYCLES
+    if label not in {"eks", "ecs", "ecs_service", "ecs_task", "sagemaker_job", "glue_catalog"}
 ]
 
 
 @pytest.fixture(scope="module")
 def bulk_delete_run(tmp_path_factory: pytest.TempPathFactory) -> ServiceRun:
     """Three resources per service, all deleted by one event that gives no count."""
-    events = [_step_event("cloudfront", 2, "disable_cloudfront_distributions", {"count": 3})]
+    events = [
+        _step_event(label, 2, action, {"count": 3}) for label, action in _BEFORE_DELETE.items()
+    ]
     for label in _BULK:
         events += [_create_event(label, 3), _delete_event(label, 3)]
     return _run_all(tmp_path_factory, events, hours=6)
@@ -617,10 +776,23 @@ _ID_FORMATS: dict[str, str] = {
     "s3": r"[a-z0-9-]+",
     "sqs": _ARN.format("sqs", r"[\w-]+"),
     "sns": _ARN.format("sns", r"[\w-]+"),
+    "athena_workgroup": _ARN.format("athena", r"workgroup/[\w-]+"),
+    "athena_capacity_reservation": _ARN.format("athena", r"capacity-reservation/[\w-]+"),
+    "glue_job": _ARN.format("glue", r"job/[\w-]+"),
+    "glue_crawler": _ARN.format("glue", r"crawler/[\w-]+"),
     "nat_gateway": _ARN.format("ec2", r"natgateway/nat-[0-9a-f]{17}"),
+    "public_ipv4": _ARN.format("ec2", r"elastic-ip/eipalloc-[0-9a-f]{17}"),
+    "vpc_endpoint": _ARN.format("ec2", r"vpc-endpoint/vpce-[0-9a-f]{17}"),
+    "transit_gateway": _ARN.format("ec2", r"transit-gateway/tgw-[0-9a-f]{17}"),
+    "transit_gateway_attachment": _ARN.format(
+        "ec2", r"transit-gateway-attachment/tgw-attach-[0-9a-f]{17}"
+    ),
     "secrets_manager": _ARN.format("secretsmanager", r"secret:[\w-]+-\w{6}"),
     "kms": _ARN.format("kms", r"key/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"),
     "redshift": _ARN.format("redshift", r"cluster:[\w-]+"),
+    "sagemaker_endpoint": _ARN.format("sagemaker", r"endpoint/[\w-]+"),
+    "sagemaker_notebook": _ARN.format("sagemaker", r"notebook-instance/[\w-]+"),
+    "sagemaker_job": _ARN.format("sagemaker", r"training-job/[\w-]+"),
 }
 
 

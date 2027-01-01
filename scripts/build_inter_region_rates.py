@@ -32,6 +32,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+import build_volume_tiers
 from curgen.usage_types import inter_region_transfer, inter_region_transfer_type
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -144,7 +145,7 @@ def with_inter_region_rates(artifact: dict[str, Any], offer: dict[str, Any]) -> 
     notes = provenance["curation_notes"].replace(CURATION_NOTE, "") + CURATION_NOTE
     return {
         **artifact,
-        "version": SCHEMA_VERSION,
+        "version": build_volume_tiers.schema_version(artifact, SCHEMA_VERSION),
         "data_transfer": {**artifact["data_transfer"], "inter_region_per_gb": block},
         "provenance": {
             **provenance,
@@ -203,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
     (args.handoff / "aws_pricing.json").write_bytes(raw)
     snapshot = f"{OFFER} {offer['version']}"
     manifest = {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": artifact["version"],
         "sha256": hashlib.sha256(raw).hexdigest(),
         "exporter_commit": script_commit(),
         "data_snapshot": snapshot,

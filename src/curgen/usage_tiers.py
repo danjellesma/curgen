@@ -46,6 +46,7 @@ __all__ = [
     "TierMix",
     "apply_tier_mixes",
     "apply_usage_tiers",
+    "first_billed_hour",
     "pool_usage",
     "sum_pool_usage",
 ]
@@ -58,7 +59,9 @@ TierMix = tuple[tuple[int, int, int], ...]
 FIRST_TIER: TierMix = ()
 
 #: Resource types with at least one meter AWS prices by monthly volume.
-TIERED_SERVICES = frozenset({"apigateway", "cloudfront", "s3"})
+TIERED_SERVICES = frozenset(
+    {"apigateway", "cloudfront", "cloudwatch_metrics", "s3", "vpc_endpoint"}
+)
 
 _HOUR = timedelta(hours=1)
 _UNITS = Decimal(10) ** 12
@@ -194,7 +197,7 @@ def apply_tier_mixes(items: Sequence[LineItem], mixes: Mapping[str, TierMix]) ->
     return billed
 
 
-def _first_billed_hour(time: datetime) -> datetime:
+def first_billed_hour(time: datetime) -> datetime:
     """Return the first hour boundary at or after ``time``, as hourly expansion anchors it."""
     truncated = time.replace(minute=0, second=0, microsecond=0)
     return truncated if truncated == time else truncated + _HOUR
@@ -259,8 +262,8 @@ def apply_usage_tiers(
         if usage is None:
             usage = pool_usage(get_interval_line_items(interval, pricing_loader))
             usage_by_key[cache_key] = usage
-        first = _first_billed_hour(interval.start_time)
-        end = _first_billed_hour(interval.end_time)
+        first = first_billed_hour(interval.start_time)
+        end = first_billed_hour(interval.end_time)
         if not usage or first >= end:
             continue
         usages[index] = usage
@@ -281,7 +284,7 @@ def apply_usage_tiers(
 
 def _cut(interval: BillingInterval, runs: Mapping[str, list[_MixRun]]) -> list[BillingInterval]:
     """Cut one interval wherever one of its pools changes mix, and record the mixes."""
-    first = _first_billed_hour(interval.start_time)
+    first = first_billed_hour(interval.start_time)
     cuts: set[datetime] = set()
     overlapping: dict[str, list[_MixRun]] = {}
     for pool, pool_runs in runs.items():
@@ -296,7 +299,7 @@ def _cut(interval: BillingInterval, runs: Mapping[str, list[_MixRun]]) -> list[B
     ends = [*inner, interval.end_time]
     pieces: list[BillingInterval] = []
     for start_time, end_time in zip(starts, ends, strict=True):
-        hour = _first_billed_hour(start_time)
+        hour = first_billed_hour(start_time)
         mixes = tuple(
             (pool, run.mix)
             for pool, pool_runs in overlapping.items()

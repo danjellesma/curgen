@@ -66,7 +66,11 @@ SERVICES: tuple[str, ...] = (
     "awskms",
     "AmazonApiGateway",
     "AWSSecretsManager",
+    "AmazonSageMaker",
+    "AmazonAthena",
+    "AWSGlue",
     "AWSDataTransfer",
+    "AmazonVPC",
 )
 
 Entry = tuple[str, str, str, str]
@@ -172,8 +176,24 @@ _EXACT_USAGE_TYPES: dict[str, frozenset[str]] = {
             "TimedStorage-GlacierByteHrs",
             "TimedStorage-GIR-ByteHrs",
             "TimedStorage-INT-FA-ByteHrs",
+            "TimedStorage-INT-IA-ByteHrs",
+            "TimedStorage-INT-AIA-ByteHrs",
+            "TimedStorage-INT-AA-ByteHrs",
+            "TimedStorage-INT-DAA-ByteHrs",
+            "Monitoring-Automation-INT",
+            "Retrieval-SIA",
+            "Retrieval-ZIA",
+            "Retrieval-GIR",
+            "Standard-Retrieval-Bytes",
+            "Bulk-Retrieval-Bytes",
+            "EarlyDelete-SIA",
+            "EarlyDelete-ZIA",
+            "EarlyDelete-GIR",
+            "EarlyDelete-ByteHrs",
             "Requests-Tier1",
             "Requests-Tier2",
+            "Requests-Tier3",
+            "Requests-Tier4",
             "DataTransfer-Out-Bytes",
         }
     ),
@@ -198,7 +218,27 @@ _EXACT_USAGE_TYPES: dict[str, frozenset[str]] = {
     "AWSSecretsManager": frozenset(
         {"USE1-AWSSecretsManager-Secrets", "USE1-AWSSecretsManagerAPIRequest"}
     ),
+    "AmazonAthena": frozenset({"USE1-DataScannedInTB", "USE1-ReservedCapacityInDPUHours"}),
+    "AWSGlue": frozenset(
+        {
+            "USE1-ETL-DPU-Hour",
+            "USE1-ETL-Flex-DPU-Hour",
+            "USE1-Crawler-DPU-Hour",
+            "USE1-Catalog-Storage",
+            "USE1-Catalog-Request",
+        }
+    ),
     "AWSDataTransfer": frozenset({"DataTransfer-Out-Bytes", "DataTransfer-Regional-Bytes"}),
+    "AmazonVPC": frozenset(
+        {
+            "USE1-PublicIPv4:InUseAddress",
+            "USE1-PublicIPv4:IdleAddress",
+            "USE1-VpcEndpoint-Hours",
+            "USE1-VpcEndpoint-Bytes",
+            "USE1-TransitGateway-Hours",
+            "USE1-TransitGateway-Bytes",
+        }
+    ),
 }
 
 
@@ -252,6 +292,8 @@ def _candidate_templates(pricing: JsonObject) -> dict[str, dict[str, set[str]]]:
     }
     redshift_types = _pricing_keys(pricing, "services", "redshift", "us-east-1", "on_demand")
 
+    sagemaker_types = _pricing_keys(pricing, "services", "sagemaker", "us-east-1")
+
     rds_engines = _pricing_node(pricing, "services", "rds", "us-east-1")
     rds_classes: set[str] = set()
     for engine in rds_engines:
@@ -274,6 +316,10 @@ def _candidate_templates(pricing: JsonObject) -> dict[str, dict[str, set[str]]]:
         "AmazonElastiCache": {"NodeUsage:{type}": elasticache_types},
         "AmazonES": {"ESInstance:{type}": opensearch_types},
         "AmazonRedshift": {"Node:{type}": redshift_types},
+        "AmazonSageMaker": {
+            f"USE1-{use}:{{type}}": sagemaker_types
+            for use in ("Host", "Notebk", "Train", "Processing", "Tsform")
+        },
     }
 
 

@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from curgen.service_names import UNIDENTIFIED_RESOURCE_TYPES
 from curgen.timestamps import format_utc
 
 if TYPE_CHECKING:
@@ -507,7 +508,10 @@ class TaggingProjector:
             A JSON-serializable per-resource ground-truth entry.
         """
         canonical = _canonical_customer_tags(resource.tags)
-        projection = self._project_from_tags(resource.id, resource.tags)
+        if resource.resource_type in UNIDENTIFIED_RESOURCE_TYPES:
+            projection = _Projection({}, True, tuple(sorted(canonical)), {}, {})
+        else:
+            projection = self._project_from_tags(resource.id, resource.tags)
         return {
             "resource_id": resource.aws_id,
             "resource_type": resource.resource_type,

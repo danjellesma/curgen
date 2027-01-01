@@ -354,6 +354,84 @@ class EBSResource(Resource):
         return self.id
 
 
+class EBSSnapshotTier(StrEnum):
+    """Storage tiers of an EBS snapshot."""
+
+    STANDARD = "standard"
+    ARCHIVE = "archive"
+
+
+class EBSSnapshotResource(Resource):
+    """An EBS snapshot, billed for the data it stores.
+
+    In the standard tier a snapshot stores only the blocks that changed since the
+    previous snapshot of the same volume. In the archive tier it is always full, so it
+    stores every block written to the volume.
+
+    A snapshot belongs to a region, not an Availability Zone, and does not depend on its
+    source volume: deleting the volume leaves it in place and billed.
+
+    Attributes:
+        snapshot_id: The snapshot's ID (``snap-`` and 17 hex digits).
+        source_volume_id: ID of the volume it was taken from.
+        source_volume_name: The volume's ``Name`` tag when the snapshot was taken.
+        source_volume_deleted: True once the source volume is deleted.
+        storage_tier: The tier it is stored in.
+        stored_size_gb: GB it stores in the standard tier.
+        full_size_gb: GB a full copy stores, which is what the archive tier bills.
+        archived_at: When it entered the archive tier, while it is there.
+        restored_until: When a temporary restore ends, while one is active.
+        pending_retrieval_gb: GB retrieved from the archive and billed once, in this hour.
+        pending_early_delete_gb_hours: GB-hours left of the minimum archive period and
+            billed once, in this hour.
+    """
+
+    resource_type: str = Field(
+        default="ebs_snapshot", description="Always 'ebs_snapshot' for EBS snapshots"
+    )
+    snapshot_id: str = Field(..., description="EBS snapshot ID")
+    source_volume_id: str = Field(..., description="ID of the source volume")
+    source_volume_name: str | None = Field(
+        default=None, description="Name tag of the source volume when the snapshot was taken"
+    )
+    source_volume_deleted: bool = Field(
+        default=False, description="Whether the source volume has been deleted"
+    )
+    storage_tier: EBSSnapshotTier = Field(
+        default=EBSSnapshotTier.STANDARD, description="Snapshot storage tier"
+    )
+    stored_size_gb: float = Field(..., ge=0, description="GB stored in the standard tier")
+    full_size_gb: float = Field(..., ge=0, description="GB stored by a full copy")
+    archived_at: datetime | None = Field(
+        default=None, description="When the snapshot entered the archive tier"
+    )
+    restored_until: datetime | None = Field(
+        default=None, description="When the current temporary restore ends"
+    )
+    pending_retrieval_gb: float = Field(
+        default=0.0, ge=0, description="GB retrieved from the archive, billed once"
+    )
+    pending_early_delete_gb_hours: float = Field(
+        default=0.0, ge=0, description="Unserved GB-hours of the archive minimum, billed once"
+    )
+
+    @property
+    def standard_tier_gb(self) -> float:
+        """GB billed in the standard tier now."""
+        if self.state != ResourceState.ACTIVE:
+            return 0.0
+        if self.storage_tier == EBSSnapshotTier.STANDARD:
+            return self.stored_size_gb
+        return self.full_size_gb if self.restored_until is not None else 0.0
+
+    @property
+    def archive_tier_gb(self) -> float:
+        """GB billed in the archive tier now."""
+        if self.state != ResourceState.ACTIVE or self.storage_tier != EBSSnapshotTier.ARCHIVE:
+            return 0.0
+        return self.full_size_gb
+
+
 class LambdaState(StrEnum):
     """Valid states for AWS Lambda functions.
 
@@ -1221,6 +1299,143 @@ class RDSResource(Resource):
         return self
 
 
+# ========== Aurora Models ==========
+
+#: The DB engines an Aurora cluster can run.
+AURORA_ENGINES: tuple[str, ...] = ("aurora-mysql", "aurora-postgresql")
+
+#: The DB instance class AWS gives an Aurora Serverless v2 instance.
+AURORA_SERVERLESS_CLASS = "db.serverless"
+
+#: The ``StorageType`` values of the RDS API: Aurora Standard and Aurora I/O-Optimized.
+AURORA_STANDARD = "aurora"
+AURORA_IO_OPTIMIZED = "aurora-iopt1"
+
+#: The most readers AWS allows in one Aurora cluster.
+AURORA_MAX_READERS = 15
+
+AuroraEngine = Literal["aurora-mysql", "aurora-postgresql"]
+AuroraStorageType = Literal["aurora", "aurora-iopt1"]
+
+
+class AuroraClusterState(StrEnum):
+    """Valid states for Aurora DB clusters.
+
+    Reference: Viewing DB cluster status
+    https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/accessing-monitoring.html
+    """
+
+    CREATING = "creating"
+    AVAILABLE = "available"
+    STOPPING = "stopping"
+    STOPPED = "stopped"
+    STARTING = "starting"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class AuroraInstanceState(StrEnum):
+    """Valid states for the DB instances of an Aurora cluster.
+
+    A separate class from :class:`AuroraClusterState` because billing keys are told
+    apart by the class of their sub-state.
+    """
+
+    CREATING = "creating"
+    AVAILABLE = "available"
+    STOPPING = "stopping"
+    STOPPED = "stopped"
+    STARTING = "starting"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class AuroraClusterResource(Resource):
+    """An Aurora DB cluster: the storage volume its DB instances share.
+
+    Storage, I/O and backup bill to the cluster; compute bills to its
+    :class:`AuroraInstanceResource` instances.
+
+    Attributes:
+        db_cluster_identifier: The cluster's name.
+        db_cluster_arn: The cluster's ARN.
+        engine: ``aurora-mysql`` or ``aurora-postgresql``.
+        storage_type: ``aurora`` (Standard) or ``aurora-iopt1`` (I/O-Optimized).
+        storage_gb: Size of the cluster volume in GB.
+        monthly_io_requests: Read and write I/O requests per month. Billed on
+            Standard only.
+        backup_storage_gb: Backup storage in GB beyond the free allocation.
+        io_optimized_since: When the cluster last switched to I/O-Optimized.
+        aurora_state: Current cluster state.
+    """
+
+    resource_type: str = Field(default="aurora_cluster", description="Always 'aurora_cluster'")
+    db_cluster_identifier: str = Field(..., description="Aurora cluster identifier")
+    db_cluster_arn: str = Field(..., description="ARN of the Aurora cluster")
+    engine: AuroraEngine = Field(..., description="Aurora database engine")
+    storage_type: AuroraStorageType = Field(
+        default="aurora", description="aurora (Standard) or aurora-iopt1 (I/O-Optimized)"
+    )
+    storage_gb: int = Field(default=10, ge=0, description="Cluster volume size in GB")
+    monthly_io_requests: int = Field(default=0, ge=0, description="I/O requests per month")
+    backup_storage_gb: int = Field(
+        default=0, ge=0, description="Backup storage in GB beyond the free allocation"
+    )
+    io_optimized_since: datetime | None = Field(
+        default=None, description="When the cluster last switched to I/O-Optimized"
+    )
+    aurora_state: AuroraClusterState = Field(
+        default=AuroraClusterState.CREATING, description="Aurora cluster state"
+    )
+
+
+class AuroraInstanceResource(Resource):
+    """A DB instance in an Aurora cluster: its writer or one of its readers.
+
+    Attributes:
+        cluster_id: The cluster's ID in the world state.
+        db_cluster_identifier: The cluster's name.
+        db_instance_identifier: The instance's name.
+        db_instance_arn: The instance's ARN.
+        db_instance_class: A DB instance class, or ``db.serverless``.
+        engine: The cluster's engine.
+        instance_role: ``writer`` or ``reader``.
+        storage_type: The cluster's storage configuration, which sets the
+            instance's rate.
+        average_acu: Aurora capacity units used on average. Set for
+            ``db.serverless`` and no other class.
+        aurora_state: Current instance state.
+    """
+
+    resource_type: str = Field(default="aurora_instance", description="Always 'aurora_instance'")
+    cluster_id: str = Field(..., description="World-state ID of the Aurora cluster")
+    db_cluster_identifier: str = Field(..., description="Aurora cluster identifier")
+    db_instance_identifier: str = Field(..., description="DB instance identifier")
+    db_instance_arn: str = Field(..., description="ARN of the DB instance")
+    db_instance_class: str = Field(..., description="DB instance class, or db.serverless")
+    engine: AuroraEngine = Field(..., description="Aurora database engine")
+    instance_role: Literal["writer", "reader"] = Field(..., description="writer or reader")
+    storage_type: AuroraStorageType = Field(
+        default="aurora", description="Storage configuration of the cluster"
+    )
+    average_acu: float | None = Field(
+        default=None, ge=0, le=256, description="Average Aurora capacity units (Serverless v2)"
+    )
+    aurora_state: AuroraInstanceState = Field(
+        default=AuroraInstanceState.CREATING, description="DB instance state"
+    )
+
+    @model_validator(mode="after")
+    def validate_serverless_capacity(self) -> Self:
+        """Require a capacity for Serverless v2 and reject one anywhere else."""
+        if (self.db_instance_class == AURORA_SERVERLESS_CLASS) != (self.average_acu is not None):
+            raise ValueError(
+                f"average_acu must be set for {AURORA_SERVERLESS_CLASS} and for no other DB "
+                f"instance class, got {self.db_instance_class!r} with {self.average_acu!r}"
+            )
+        return self
+
+
 # ========== S3 Models ==========
 
 
@@ -1276,6 +1491,10 @@ class S3BucketResource(Resource):
         storage_bytes: Total storage in bytes.
         object_count: Number of objects in the bucket.
         data_transfer_gb: Estimated monthly data transfer out to the internet in GB.
+        retrieval_gb: Estimated GB read from a cold storage class per month.
+        retrieval_speed: How ``GLACIER`` data is retrieved: ``standard`` or ``bulk``.
+        access_tiers: Share of an ``INTELLIGENT_TIERING`` bucket's data in each access
+            tier. Empty when all of it is in Frequent Access.
         s3_state: Current S3 bucket state.
         state_transitions: Ordered list of state transitions for audit trail.
     """
@@ -1297,6 +1516,15 @@ class S3BucketResource(Resource):
         default=0.0,
         ge=0,
         description="Estimated monthly data transfer out to the internet in GB",
+    )
+    retrieval_gb: float = Field(
+        default=0.0, ge=0, description="Estimated GB read from a cold storage class per month"
+    )
+    retrieval_speed: str = Field(
+        default="standard", description="GLACIER retrieval speed: standard or bulk"
+    )
+    access_tiers: tuple[tuple[str, float], ...] = Field(
+        default=(), description="Share of the data in each Intelligent-Tiering access tier"
     )
     s3_state: S3BucketState = Field(
         default=S3BucketState.CREATING,
@@ -1489,6 +1717,164 @@ class NATGatewayStateTransition(BaseModel):
 NATGatewayConnectivityType = Literal["public", "private"]
 
 
+# ========== Amazon VPC Models ==========
+
+
+class VPCResourceState(StrEnum):
+    """Lifecycle states shared by the resources Amazon VPC bills.
+
+    Interface endpoints, Transit Gateways and their attachments all report these:
+    https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_TransitGatewayVpcAttachment.html
+    An Elastic IP address has no published state, so its allocation uses the same ones.
+    """
+
+    PENDING = "pending"
+    AVAILABLE = "available"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class VPCStateTransition(BaseModel):
+    """One state transition of an Amazon VPC resource.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: VPCResourceState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+#: Whether a public IPv4 address is attached to something; AWS meters the two separately.
+PublicIPv4Status = Literal["in_use", "idle"]
+
+
+class PublicIPv4AddressResource(Resource):
+    """A public IPv4 address, modelled as an Elastic IP address.
+
+    It stands on its own: no instance, NAT gateway or load balancer refers to it, and none of
+    them creates one.
+
+    Attributes:
+        allocation_id: Elastic IP allocation ID.
+        public_ipv4_arn: ARN of the Elastic IP address.
+        address_status: ``in_use`` or ``idle``.
+        vpc_state: Current lifecycle state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="public_ipv4", description="Always 'public_ipv4' for public IPv4 addresses"
+    )
+    allocation_id: str = Field(..., description="Elastic IP allocation ID")
+    public_ipv4_arn: str = Field(..., description="ARN of the Elastic IP address")
+    address_status: PublicIPv4Status = Field(
+        default="in_use", description="Whether the address is in use or idle"
+    )
+    vpc_state: VPCResourceState = Field(
+        default=VPCResourceState.PENDING, description="Lifecycle state"
+    )
+    state_transitions: list[VPCStateTransition] = Field(
+        default_factory=list, description="History of state transitions"
+    )
+
+
+class VPCEndpointResource(Resource):
+    """An interface VPC endpoint (AWS PrivateLink).
+
+    Attributes:
+        vpc_endpoint_id: Endpoint ID.
+        vpc_endpoint_arn: ARN of the endpoint.
+        vpc_id: VPC the endpoint is in.
+        endpoint_service: Full name of the service it reaches, e.g.
+            ``com.amazonaws.us-east-1.secretsmanager``.
+        availability_zone_count: Zones it has a network interface in, each billed hourly.
+        gb_per_hour: GB it processes each hour.
+        vpc_state: Current lifecycle state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="vpc_endpoint", description="Always 'vpc_endpoint' for interface endpoints"
+    )
+    vpc_endpoint_id: str = Field(..., description="VPC endpoint ID")
+    vpc_endpoint_arn: str = Field(..., description="ARN of the VPC endpoint")
+    vpc_id: str = Field(..., description="ID of the VPC")
+    endpoint_service: str = Field(..., description="Name of the service the endpoint reaches")
+    availability_zone_count: int = Field(
+        default=1, ge=1, description="Availability Zones the endpoint has an interface in"
+    )
+    gb_per_hour: float = Field(default=0.0, ge=0, description="GB processed each hour")
+    vpc_state: VPCResourceState = Field(
+        default=VPCResourceState.PENDING, description="Lifecycle state"
+    )
+    state_transitions: list[VPCStateTransition] = Field(
+        default_factory=list, description="History of state transitions"
+    )
+
+
+class TransitGatewayResource(Resource):
+    """A Transit Gateway, which costs nothing itself: AWS bills its attachments.
+
+    Attributes:
+        transit_gateway_id: Transit Gateway ID.
+        transit_gateway_arn: ARN of the Transit Gateway.
+        transit_gateway_name: Name attachments refer to it by.
+        vpc_state: Current lifecycle state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="transit_gateway", description="Always 'transit_gateway' for Transit Gateways"
+    )
+    transit_gateway_id: str = Field(..., description="Transit Gateway ID")
+    transit_gateway_arn: str = Field(..., description="ARN of the Transit Gateway")
+    transit_gateway_name: str = Field(..., description="Name of the Transit Gateway")
+    vpc_state: VPCResourceState = Field(
+        default=VPCResourceState.PENDING, description="Lifecycle state"
+    )
+    state_transitions: list[VPCStateTransition] = Field(
+        default_factory=list, description="History of state transitions"
+    )
+
+
+class TransitGatewayAttachmentResource(Resource):
+    """A VPC attached to a Transit Gateway.
+
+    ``account_id`` is the account that owns the VPC. AWS bills that account the attachment
+    hours and the data the VPC sends, whichever account owns the Transit Gateway:
+    https://aws.amazon.com/transit-gateway/pricing/
+
+    Attributes:
+        transit_gateway_attachment_id: Attachment ID.
+        transit_gateway_attachment_arn: ARN of the attachment.
+        transit_gateway_id: Transit Gateway the VPC is attached to.
+        transit_gateway_name: Name of that Transit Gateway.
+        vpc_id: The attached VPC.
+        gb_per_hour: GB the VPC sends into the Transit Gateway each hour.
+        vpc_state: Current lifecycle state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="transit_gateway_attachment",
+        description="Always 'transit_gateway_attachment' for Transit Gateway VPC attachments",
+    )
+    transit_gateway_attachment_id: str = Field(..., description="Attachment ID")
+    transit_gateway_attachment_arn: str = Field(..., description="ARN of the attachment")
+    transit_gateway_id: str = Field(..., description="Transit Gateway the VPC is attached to")
+    transit_gateway_name: str = Field(..., description="Name of that Transit Gateway")
+    vpc_id: str = Field(..., description="ID of the attached VPC")
+    gb_per_hour: float = Field(default=0.0, ge=0, description="GB the VPC sends each hour")
+    vpc_state: VPCResourceState = Field(
+        default=VPCResourceState.PENDING, description="Lifecycle state"
+    )
+    state_transitions: list[VPCStateTransition] = Field(
+        default_factory=list, description="History of state transitions"
+    )
+
+
 # ========== CloudWatch Logs Models ==========
 
 
@@ -1571,6 +1957,122 @@ class CloudWatchLogsResource(Resource):
     state_transitions: list[CloudWatchLogsStateTransition] = Field(
         default_factory=list,
         description="History of state transitions",
+    )
+
+
+# ========== CloudWatch Metrics, Alarms and Dashboards Models ==========
+
+
+class CloudWatchState(StrEnum):
+    """Lifecycle states shared by custom metric groups, alarms and dashboards.
+
+    AWS reports no lifecycle state for any of them (an alarm's ``OK``/``ALARM`` value does not
+    affect its price), so these only track whether the resource exists.
+    """
+
+    CREATING = "creating"
+    ACTIVE = "active"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class CloudWatchStateTransition(BaseModel):
+    """Represents a single state transition for a CloudWatch metric group, alarm or dashboard.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: CloudWatchState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+#: How often an alarm is evaluated, or that it combines other alarms.
+CloudWatchAlarmType = Literal["standard", "high_resolution", "composite"]
+
+
+class CloudWatchMetricGroupResource(Resource):
+    """Custom metrics published to one namespace, with the API requests made for them.
+
+    AWS has no such resource: it bills metrics and requests per account and region. The group
+    is what a scenario creates and deletes, and its ID appears in the ground truth only.
+
+    Attributes:
+        metric_namespace: Namespace the metrics are published to.
+        metric_count: Custom metrics, counting each unique set of dimensions.
+        monthly_requests: PutMetricData requests per month.
+        monthly_metrics_requested: Metrics requested through GetMetricData per month.
+        cloudwatch_state: Current lifecycle state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="cloudwatch_metrics",
+        description="Always 'cloudwatch_metrics' for custom metric groups",
+    )
+    metric_namespace: str = Field(..., description="Namespace the metrics are published to")
+    metric_count: int = Field(default=10, ge=0, description="Number of custom metrics")
+    monthly_requests: int = Field(default=0, ge=0, description="PutMetricData requests per month")
+    monthly_metrics_requested: int = Field(
+        default=0, ge=0, description="Metrics requested through GetMetricData per month"
+    )
+    cloudwatch_state: CloudWatchState = Field(
+        default=CloudWatchState.CREATING, description="Lifecycle state"
+    )
+    state_transitions: list[CloudWatchStateTransition] = Field(
+        default_factory=list, description="Ordered list of state transitions"
+    )
+
+
+class CloudWatchAlarmResource(Resource):
+    """CloudWatch alarm.
+
+    Attributes:
+        alarm_name: Name of the alarm.
+        alarm_type: Standard or high resolution, or composite.
+        metric_count: Metrics the alarm evaluates, each billed as one alarm. A composite
+            alarm is billed once whatever it combines, so it always has 1.
+        cloudwatch_state: Current lifecycle state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="cloudwatch_alarm",
+        description="Always 'cloudwatch_alarm' for CloudWatch alarms",
+    )
+    alarm_name: str = Field(..., description="CloudWatch alarm name")
+    alarm_type: CloudWatchAlarmType = Field(default="standard", description="Kind of alarm")
+    metric_count: int = Field(default=1, ge=1, description="Metrics the alarm evaluates")
+    cloudwatch_state: CloudWatchState = Field(
+        default=CloudWatchState.CREATING, description="Lifecycle state"
+    )
+    state_transitions: list[CloudWatchStateTransition] = Field(
+        default_factory=list, description="Ordered list of state transitions"
+    )
+
+
+class CloudWatchDashboardResource(Resource):
+    """CloudWatch dashboard. Dashboards are global, so ``region`` is empty.
+
+    Attributes:
+        dashboard_name: Name of the dashboard.
+        metric_count: Metrics the dashboard shows, which decides its usage type.
+        cloudwatch_state: Current lifecycle state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="cloudwatch_dashboard",
+        description="Always 'cloudwatch_dashboard' for CloudWatch dashboards",
+    )
+    dashboard_name: str = Field(..., description="CloudWatch dashboard name")
+    metric_count: int = Field(default=100, ge=0, description="Metrics the dashboard shows")
+    cloudwatch_state: CloudWatchState = Field(
+        default=CloudWatchState.CREATING, description="Lifecycle state"
+    )
+    state_transitions: list[CloudWatchStateTransition] = Field(
+        default_factory=list, description="Ordered list of state transitions"
     )
 
 
@@ -2040,4 +2542,454 @@ class BedrockResource(Resource):
     state_transitions: list[BedrockStateTransition] = Field(
         default_factory=list,
         description="History of state transitions",
+    )
+
+
+# ========== Amazon SageMaker Models ==========
+
+
+class SageMakerState(StrEnum):
+    """Valid states for Amazon SageMaker resources, spelled as the SageMaker API does.
+
+    Endpoints, notebook instances and jobs share one enum: their states overlap,
+    and each resource type only ever reaches its own.
+    """
+
+    CREATING = "Creating"
+    PENDING = "Pending"
+    IN_SERVICE = "InService"
+    UPDATING = "Updating"
+    STOPPING = "Stopping"
+    STOPPED = "Stopped"
+    DELETING = "Deleting"
+    DELETED = "Deleted"
+    # Jobs only.
+    STARTING = "Starting"
+    IN_PROGRESS = "InProgress"
+    COMPLETED = "Completed"
+
+
+class SageMakerStateTransition(BaseModel):
+    """Represents a single state transition for a SageMaker resource.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: SageMakerState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+#: What a SageMaker instance hour is for. AWS prices each use separately, and the
+#: pricing file names them the same way (``<use>_hourly_price``).
+SageMakerUse = Literal["inference", "notebook", "training", "processing", "transform"]
+
+#: The uses that are jobs: they end on their own.
+SageMakerJobType = Literal["training", "processing", "transform"]
+
+
+class _SageMakerInstances(BaseModel):
+    """What SageMaker endpoints, notebook instances and jobs have in common.
+
+    Not a :class:`Resource` itself, so every ``Resource`` subclass stays a real
+    resource type.
+
+    Attributes:
+        instance_type: ML instance type (e.g. 'ml.m5.xlarge').
+        instance_count: Number of instances that bill while the resource runs.
+        sagemaker_state: Current state of the resource.
+        state_transitions: History of state transitions.
+    """
+
+    instance_type: str = Field(default="ml.m5.xlarge", description="ML instance type")
+    instance_count: int = Field(default=1, ge=1, description="Number of instances")
+    sagemaker_state: SageMakerState = Field(
+        default=SageMakerState.CREATING, description="SageMaker resource state"
+    )
+    state_transitions: list[SageMakerStateTransition] = Field(
+        default_factory=list,
+        description="History of state transitions",
+    )
+
+    @property
+    def use(self) -> SageMakerUse:
+        """What the instance hours are for, which selects their price."""
+        raise NotImplementedError
+
+
+class SageMakerEndpointResource(_SageMakerInstances, Resource):
+    """Amazon SageMaker real-time inference endpoint.
+
+    Attributes:
+        endpoint_name: Name of the endpoint.
+    """
+
+    resource_type: str = Field(
+        default="sagemaker_endpoint", description="Always 'sagemaker_endpoint'"
+    )
+    endpoint_name: str = Field(..., description="Endpoint name")
+
+    @property
+    def use(self) -> SageMakerUse:
+        """Endpoint hours are inference hours."""
+        return "inference"
+
+
+class SageMakerNotebookResource(_SageMakerInstances, Resource):
+    """Amazon SageMaker notebook instance.
+
+    Attributes:
+        notebook_name: Name of the notebook instance.
+    """
+
+    resource_type: str = Field(
+        default="sagemaker_notebook", description="Always 'sagemaker_notebook'"
+    )
+    instance_type: str = Field(default="ml.t3.medium", description="ML instance type")
+    notebook_name: str = Field(..., description="Notebook instance name")
+
+    @property
+    def use(self) -> SageMakerUse:
+        """Notebook hours have their own price."""
+        return "notebook"
+
+
+class SageMakerJobResource(_SageMakerInstances, Resource):
+    """Amazon SageMaker training, processing or batch transform job.
+
+    Attributes:
+        job_name: Name of the job.
+        job_type: Which kind of job this is.
+        duration_hours: Hours the job runs before it completes.
+    """
+
+    resource_type: str = Field(default="sagemaker_job", description="Always 'sagemaker_job'")
+    job_name: str = Field(..., description="Job name")
+    job_type: SageMakerJobType = Field(default="training", description="Kind of job")
+    duration_hours: int = Field(..., ge=1, description="Hours the job runs before it completes")
+
+    @property
+    def use(self) -> SageMakerUse:
+        """A job's hours are priced by its kind."""
+        return self.job_type
+
+
+#: Any SageMaker resource that bills instance hours. Works with ``isinstance``.
+SageMakerResource = SageMakerEndpointResource | SageMakerNotebookResource | SageMakerJobResource
+
+
+# ========== Amazon Athena Models ==========
+
+#: Smallest capacity reservation Athena sells, in data processing units (DPUs).
+ATHENA_MIN_RESERVED_DPUS = 4
+
+#: Step between the DPU counts an Athena capacity reservation may have.
+ATHENA_RESERVED_DPU_STEP = 4
+
+
+class AthenaWorkgroupState(StrEnum):
+    """Valid states for Athena workgroups."""
+
+    CREATING = "creating"
+    ACTIVE = "active"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class AthenaWorkgroupStateTransition(BaseModel):
+    """Represents a single state transition for an Athena workgroup.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: AthenaWorkgroupState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class AthenaWorkgroupResource(Resource):
+    """Athena workgroup, which bills the data its SQL queries scan.
+
+    Attributes:
+        workgroup_name: Name of the workgroup.
+        workgroup_arn: ARN of the workgroup.
+        monthly_tb_scanned: Terabytes its queries scan in a 730-hour month.
+        workgroup_state: Current workgroup state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="athena_workgroup", description="Always 'athena_workgroup' for Athena workgroups"
+    )
+    workgroup_name: str = Field(..., description="Athena workgroup name")
+    workgroup_arn: str = Field(..., description="ARN of the Athena workgroup")
+    monthly_tb_scanned: float = Field(
+        default=1.0, ge=0, allow_inf_nan=False, description="Terabytes scanned per month"
+    )
+    workgroup_state: AthenaWorkgroupState = Field(
+        default=AthenaWorkgroupState.CREATING, description="Athena workgroup state"
+    )
+    state_transitions: list[AthenaWorkgroupStateTransition] = Field(
+        default_factory=list, description="History of state transitions"
+    )
+
+
+class AthenaCapacityReservationState(StrEnum):
+    """Valid states for Athena capacity reservations."""
+
+    CREATING = "creating"
+    ACTIVE = "active"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class AthenaCapacityReservationStateTransition(BaseModel):
+    """Represents a single state transition for an Athena capacity reservation.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: AthenaCapacityReservationState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class AthenaCapacityReservationResource(Resource):
+    """Athena capacity reservation, which bills its DPUs for every hour it is active.
+
+    Attributes:
+        reservation_name: Name of the capacity reservation.
+        reservation_arn: ARN of the capacity reservation.
+        dpus: Reserved data processing units, in the sizes AWS sells.
+        reservation_state: Current reservation state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="athena_capacity_reservation",
+        description="Always 'athena_capacity_reservation' for Athena capacity reservations",
+    )
+    reservation_name: str = Field(..., description="Athena capacity reservation name")
+    reservation_arn: str = Field(..., description="ARN of the Athena capacity reservation")
+    dpus: int = Field(
+        default=ATHENA_MIN_RESERVED_DPUS,
+        ge=ATHENA_MIN_RESERVED_DPUS,
+        multiple_of=ATHENA_RESERVED_DPU_STEP,
+        description="Reserved data processing units (DPUs)",
+    )
+    reservation_state: AthenaCapacityReservationState = Field(
+        default=AthenaCapacityReservationState.CREATING,
+        description="Athena capacity reservation state",
+    )
+    state_transitions: list[AthenaCapacityReservationStateTransition] = Field(
+        default_factory=list, description="History of state transitions"
+    )
+
+
+# ========== AWS Glue Models ==========
+
+#: Smallest Spark job, standard or Flex, in data processing units (DPUs).
+GLUE_MIN_JOB_DPUS = 2
+
+#: AWS bills every crawler run for at least this long.
+GLUE_MIN_CRAWLER_MINUTES = 10
+
+#: Hours between scheduled Glue runs: the divisors of a day, so every day runs alike.
+GLUE_RUN_INTERVALS = (1, 2, 3, 4, 6, 8, 12, 24)
+
+
+class GlueExecutionClass(StrEnum):
+    """Execution classes of a Glue Spark job, which AWS prices separately."""
+
+    STANDARD = "STANDARD"
+    FLEX = "FLEX"
+
+
+class GlueSchedule(BaseModel):
+    """The daily schedule of a Glue job or crawler, and the run it has in progress.
+
+    Runs start at ``start_hour_utc`` and every ``run_every_hours`` after it. Only the
+    hours a run touches are billed, each for the minutes of the run that fall in it.
+
+    Attributes:
+        dpus: Data processing units each run uses.
+        start_hour_utc: UTC hour of the day at which the first run starts.
+        run_every_hours: Hours from one start to the next.
+        run_minutes: Length of each run.
+        active_run_dpus: DPUs of the run in progress, which an update does not change.
+        active_run_minutes_left: Minutes of that run left at the start of the current hour.
+    """
+
+    dpus: int = Field(..., ge=1, description="Data processing units (DPUs) per run")
+    start_hour_utc: int = Field(default=0, ge=0, le=23, description="UTC hour of the first run")
+    run_every_hours: int = Field(default=24, ge=1, le=24, description="Hours between runs")
+    run_minutes: int = Field(..., ge=1, le=1440, description="Length of each run in minutes")
+    active_run_dpus: int = Field(default=0, ge=0, description="DPUs of the run in progress")
+    active_run_minutes_left: int = Field(
+        default=0, ge=0, description="Minutes the run in progress has left this hour and later"
+    )
+
+    @property
+    def billed_dpu_minutes(self) -> int:
+        """DPU-minutes the run in progress uses in the current hour."""
+        return self.active_run_dpus * min(self.active_run_minutes_left, 60)
+
+    def starts_at(self, hour: int) -> bool:
+        """Whether a run is scheduled to start at a UTC hour of the day."""
+        return (hour - self.start_hour_utc) % self.run_every_hours == 0
+
+
+class GlueJobState(StrEnum):
+    """Valid states for Glue jobs."""
+
+    CREATING = "creating"
+    ACTIVE = "active"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class GlueJobStateTransition(BaseModel):
+    """Represents a single state transition for a Glue job.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: GlueJobState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class GlueJobResource(GlueSchedule, Resource):
+    """Glue Spark ETL job, which bills DPU-hours only while a run is in progress.
+
+    The schedule fields are described in :class:`GlueSchedule`.
+
+    Attributes:
+        job_name: Name of the job.
+        job_arn: ARN of the job.
+        execution_class: ``STANDARD``, or ``FLEX`` for AWS's cheaper spare capacity.
+        active_run_class: Execution class of the run in progress.
+        job_state: Current job state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(default="glue_job", description="Always 'glue_job' for Glue jobs")
+    job_name: str = Field(..., description="Glue job name")
+    job_arn: str = Field(..., description="ARN of the Glue job")
+    execution_class: GlueExecutionClass = Field(
+        default=GlueExecutionClass.STANDARD, description="STANDARD or FLEX"
+    )
+    dpus: int = Field(
+        default=10, ge=GLUE_MIN_JOB_DPUS, description="Data processing units (DPUs) per run"
+    )
+    run_minutes: int = Field(default=60, ge=1, le=1440, description="Length of each run in minutes")
+    active_run_class: GlueExecutionClass = Field(
+        default=GlueExecutionClass.STANDARD, description="Execution class of the run in progress"
+    )
+    job_state: GlueJobState = Field(default=GlueJobState.CREATING, description="Glue job state")
+    state_transitions: list[GlueJobStateTransition] = Field(
+        default_factory=list, description="History of state transitions"
+    )
+
+
+class GlueCrawlerState(StrEnum):
+    """Valid states for Glue crawlers."""
+
+    CREATING = "creating"
+    ACTIVE = "active"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class GlueCrawlerStateTransition(BaseModel):
+    """Represents a single state transition for a Glue crawler.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: GlueCrawlerState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class GlueCrawlerResource(GlueSchedule, Resource):
+    """Glue crawler, which bills DPU-hours only while a run is in progress.
+
+    The schedule fields are described in :class:`GlueSchedule`.
+
+    Attributes:
+        crawler_name: Name of the crawler.
+        crawler_arn: ARN of the crawler.
+        crawler_state: Current crawler state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="glue_crawler", description="Always 'glue_crawler' for Glue crawlers"
+    )
+    crawler_name: str = Field(..., description="Glue crawler name")
+    crawler_arn: str = Field(..., description="ARN of the Glue crawler")
+    dpus: int = Field(default=2, ge=1, description="Data processing units (DPUs) per run")
+    run_minutes: int = Field(
+        default=GLUE_MIN_CRAWLER_MINUTES,
+        ge=GLUE_MIN_CRAWLER_MINUTES,
+        le=1440,
+        description="Length of each run in minutes",
+    )
+    crawler_state: GlueCrawlerState = Field(
+        default=GlueCrawlerState.CREATING, description="Glue crawler state"
+    )
+    state_transitions: list[GlueCrawlerStateTransition] = Field(
+        default_factory=list, description="History of state transitions"
+    )
+
+
+class GlueCatalogState(StrEnum):
+    """Valid states for Glue Data Catalogs."""
+
+    CREATING = "creating"
+    ACTIVE = "active"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class GlueCatalogStateTransition(BaseModel):
+    """Represents a single state transition for a Glue Data Catalog.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: GlueCatalogState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class GlueCatalogResource(Resource):
+    """Glue Data Catalog of one account in one region.
+
+    Attributes:
+        catalog_arn: ARN of the Data Catalog.
+        stored_objects: Tables, table versions, partitions and other objects stored.
+        monthly_requests: Requests made to the catalog in a 730-hour month.
+        catalog_state: Current catalog state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="glue_catalog", description="Always 'glue_catalog' for Glue Data Catalogs"
+    )
+    catalog_arn: str = Field(..., description="ARN of the Glue Data Catalog")
+    stored_objects: int = Field(default=100_000, ge=0, description="Objects stored")
+    monthly_requests: int = Field(default=1_000_000, ge=0, description="Requests per month")
+    catalog_state: GlueCatalogState = Field(
+        default=GlueCatalogState.CREATING, description="Glue Data Catalog state"
+    )
+    state_transitions: list[GlueCatalogStateTransition] = Field(
+        default_factory=list, description="History of state transitions"
     )

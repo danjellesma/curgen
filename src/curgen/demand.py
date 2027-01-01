@@ -70,6 +70,7 @@ SEASONALITY_PROFILES: Mapping[str, tuple[float, ...]] = {
 DEMAND_VARIABLE_SERVICES: frozenset[str] = frozenset(
     {
         "apigateway",
+        "athena_workgroup",
         "bedrock",
         "cloudfront",
         "cloudwatchlogs",
@@ -77,6 +78,7 @@ DEMAND_VARIABLE_SERVICES: frozenset[str] = frozenset(
         "ecs_service",
         "eks_nodegroup",
         "elb",
+        "glue_catalog",
         "kms",
         "lambda",
         "natgateway",
@@ -84,6 +86,8 @@ DEMAND_VARIABLE_SERVICES: frozenset[str] = frozenset(
         "secretsmanager",
         "sns",
         "sqs",
+        "transit_gateway_attachment",
+        "vpc_endpoint",
     }
 )
 
@@ -95,16 +99,37 @@ DEMAND_VARIABLE_SERVICES: frozenset[str] = frozenset(
 #: Secrets Manager's per-secret fee, AWS Support and every RI/SP row -- also stay flat, because
 #: only the metered attributes listed for that type are varied.
 DEMAND_FIXED_SERVICES: Mapping[str, str] = {
+    "aurora_cluster": (
+        "Storage, I/O requests and backup stay at the values the scenario declares, until "
+        "update_aurora_clusters changes them."
+    ),
+    "aurora_instance": (
+        "Fixed instance class per hour, or the average ACUs the scenario declares for "
+        "Serverless v2."
+    ),
     "data_transfer": (
         "Billed per GB from the declared traffic flow's gb_per_hour, which the flow and its "
         "pattern already drive."
     ),
+    "athena_capacity_reservation": (
+        "Fixed DPU count billed per hour while the reservation is active, whatever the queries "
+        "using it do."
+    ),
     "capacity_reservation": (
         "Fixed instance count; the running instances that fill it decide what is unused."
+    ),
+    "cloudwatch_alarm": "Fixed monthly fee for each metric an alarm evaluates.",
+    "cloudwatch_dashboard": "Fixed monthly fee per dashboard.",
+    "cloudwatch_metrics": (
+        "The scenario sets the metric count and the API request volumes, which follow how often "
+        "agents publish and tools poll rather than how busy the workload is."
     ),
     "ebs": (
         "Fixed volume size, IOPS and throughput; billed per GB-month with no request-volume "
         "attribute."
+    ),
+    "ebs_snapshot": (
+        "Fixed stored size; snapshot, archive, restore and delete events are what change it."
     ),
     "ec2": (
         "Already driven by fleet events and patterns; the bill is a fixed per-hour instance "
@@ -125,6 +150,14 @@ DEMAND_FIXED_SERVICES: Mapping[str, str] = {
     "elasticache": (
         "Fixed node count and node type billed per hour; no request-volume dimension is modelled."
     ),
+    "glue_crawler": (
+        "Runs on its declared schedule, for a fixed length and DPU count; it bills only the hours "
+        "it runs."
+    ),
+    "glue_job": (
+        "Runs on its declared schedule, for a fixed length and DPU count; it bills only the hours "
+        "it runs."
+    ),
     "opensearch": (
         "Fixed instance count, instance types and EBS volume size billed per hour; no "
         "request-volume dimension is modelled."
@@ -135,6 +168,17 @@ DEMAND_FIXED_SERVICES: Mapping[str, str] = {
     ),
     "redshift": (
         "Fixed node count and node type billed per hour; no request-volume dimension is modelled."
+    ),
+    "sagemaker_endpoint": (
+        "Fixed instance count and type billed per hour whether or not requests arrive; endpoint "
+        "auto scaling is not modelled."
+    ),
+    "sagemaker_job": "Fixed instance count, type and duration; a job runs for its declared hours.",
+    "sagemaker_notebook": "One instance billed per hour while it runs; no metered usage attribute.",
+    "public_ipv4": "Flat hourly fee per address, in use or idle; no metered usage dimension.",
+    "transit_gateway": (
+        "Nothing of its own is priced; AWS bills its attachments, which are varied "
+        "(transit_gateway_attachment)."
     ),
 }
 

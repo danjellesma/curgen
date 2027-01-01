@@ -66,6 +66,12 @@ ACTION_FIELDS: dict[str, frozenset[str]] = {
     "modify_volumes": frozenset(
         ["count", "iops", "new_size_gb", "selector", "size_gb", "throughput"]
     ),
+    "create_snapshots": frozenset(
+        ["changed_percent", "count", "full_size_gb", "selector", "stored_size_gb", "tags"]
+    ),
+    "archive_snapshots": frozenset(["count", "min_age_days", "selector"]),
+    "restore_snapshots": frozenset(["count", "min_age_days", "restore_days", "selector"]),
+    "delete_snapshots": frozenset(["count", "min_age_days", "selector"]),
     "create_functions": frozenset(
         [
             "avg_duration_ms",
@@ -115,6 +121,39 @@ ACTION_FIELDS: dict[str, frozenset[str]] = {
     "update_rds_extended_support": frozenset(
         ["count", "extended_support", "extended_support_tier", "selector"]
     ),
+    "create_aurora_clusters": frozenset(
+        [
+            "average_acu",
+            "backup_storage_gb",
+            "count",
+            "db_cluster_identifier",
+            "db_instance_class",
+            "engine",
+            "monthly_io_requests",
+            "reader_count",
+            "storage_gb",
+            "storage_type",
+            "tags",
+        ]
+    ),
+    "delete_aurora_clusters": frozenset(["count", "selector"]),
+    "stop_aurora_clusters": frozenset(["count", "selector"]),
+    "start_aurora_clusters": frozenset(["count", "selector"]),
+    "update_aurora_clusters": frozenset(
+        [
+            "backup_storage_gb",
+            "count",
+            "monthly_io_requests",
+            "selector",
+            "storage_gb",
+            "storage_type",
+        ]
+    ),
+    "add_aurora_readers": frozenset(
+        ["average_acu", "count", "db_instance_class", "reader_count", "selector", "tags"]
+    ),
+    "remove_aurora_readers": frozenset(["count", "reader_count", "selector"]),
+    "update_aurora_instances": frozenset(["average_acu", "count", "selector"]),
     "create_eks_clusters": frozenset(
         ["cluster_name", "count", "extended_support", "kubernetes_version", "tags"]
     ),
@@ -200,10 +239,14 @@ ACTION_FIELDS: dict[str, frozenset[str]] = {
     ),
     "create_s3_buckets": frozenset(
         [
+            "access_tiers",
             "bucket_name",
             "count",
             "data_transfer_gb",
             "encryption_enabled",
+            "object_count",
+            "retrieval_gb",
+            "retrieval_speed",
             "storage_class",
             "storage_gb",
             "tags",
@@ -211,7 +254,13 @@ ACTION_FIELDS: dict[str, frozenset[str]] = {
         ]
     ),
     "delete_s3_buckets": frozenset(["count", "selector"]),
-    "update_s3_bucket_storage": frozenset(["count", "selector", "storage_class", "storage_gb"]),
+    "update_s3_bucket_storage": frozenset(
+        ["count", "object_count", "selector", "storage_class", "storage_gb"]
+    ),
+    "update_s3_bucket_access": frozenset(
+        ["access_tiers", "count", "retrieval_gb", "retrieval_speed", "selector"]
+    ),
+    "transition_s3_buckets": frozenset(["count", "selector", "storage_class"]),
     "create_sqs_queues": frozenset(
         [
             "count",
@@ -242,6 +291,23 @@ ACTION_FIELDS: dict[str, frozenset[str]] = {
     ),
     "delete_nat_gateways": frozenset(["count", "selector"]),
     "update_nat_gateways": frozenset(["count", "data_transfer_gb", "selector"]),
+    "create_public_ipv4_addresses": frozenset(["address_status", "count", "tags"]),
+    "delete_public_ipv4_addresses": frozenset(["count", "selector"]),
+    "update_public_ipv4_addresses": frozenset(["address_status", "count", "selector"]),
+    "create_vpc_endpoints": frozenset(
+        ["availability_zone_count", "count", "endpoint_service", "gb_per_hour", "tags", "vpc_id"]
+    ),
+    "delete_vpc_endpoints": frozenset(["count", "selector"]),
+    "update_vpc_endpoints": frozenset(
+        ["availability_zone_count", "count", "gb_per_hour", "selector"]
+    ),
+    "create_transit_gateways": frozenset(["count", "tags", "transit_gateway_name"]),
+    "delete_transit_gateways": frozenset(["count", "selector"]),
+    "create_transit_gateway_attachments": frozenset(
+        ["count", "gb_per_hour", "tags", "transit_gateway_name", "vpc_id"]
+    ),
+    "delete_transit_gateway_attachments": frozenset(["count", "selector"]),
+    "update_transit_gateway_attachments": frozenset(["count", "gb_per_hour", "selector"]),
     "create_log_groups": frozenset(
         [
             "count",
@@ -254,6 +320,28 @@ ACTION_FIELDS: dict[str, frozenset[str]] = {
     ),
     "delete_log_groups": frozenset(["count", "selector"]),
     "update_log_group_retention": frozenset(["count", "retention_days", "selector"]),
+    "create_cloudwatch_metrics": frozenset(
+        [
+            "count",
+            "metric_count",
+            "metric_namespace",
+            "monthly_metrics_requested",
+            "monthly_requests",
+            "tags",
+        ]
+    ),
+    "update_cloudwatch_metrics": frozenset(
+        ["count", "metric_count", "monthly_metrics_requested", "monthly_requests", "selector"]
+    ),
+    "delete_cloudwatch_metrics": frozenset(["count", "selector"]),
+    "create_cloudwatch_alarms": frozenset(
+        ["alarm_name", "alarm_type", "count", "metric_count", "tags"]
+    ),
+    "update_cloudwatch_alarms": frozenset(["alarm_type", "count", "metric_count", "selector"]),
+    "delete_cloudwatch_alarms": frozenset(["count", "selector"]),
+    "create_cloudwatch_dashboards": frozenset(["count", "dashboard_name", "metric_count", "tags"]),
+    "update_cloudwatch_dashboards": frozenset(["count", "metric_count", "selector"]),
+    "delete_cloudwatch_dashboards": frozenset(["count", "selector"]),
     "create_api_gateways": frozenset(
         [
             "api_name",
@@ -330,6 +418,80 @@ ACTION_FIELDS: dict[str, frozenset[str]] = {
     "delete_redshift_clusters": frozenset(["count", "selector"]),
     "pause_redshift_clusters": frozenset(["count", "selector"]),
     "resume_redshift_clusters": frozenset(["count", "selector"]),
+    "create_sagemaker_endpoints": frozenset(
+        ["count", "endpoint_name", "instance_count", "instance_type", "tags"]
+    ),
+    "delete_sagemaker_endpoints": frozenset(["count", "selector"]),
+    "update_sagemaker_endpoints": frozenset(
+        ["count", "instance_count", "instance_type", "selector"]
+    ),
+    "create_sagemaker_notebooks": frozenset(["count", "instance_type", "notebook_name", "tags"]),
+    "delete_sagemaker_notebooks": frozenset(["count", "selector"]),
+    "stop_sagemaker_notebooks": frozenset(["count", "selector"]),
+    "start_sagemaker_notebooks": frozenset(["count", "selector"]),
+    "update_sagemaker_notebooks": frozenset(["count", "instance_type", "selector"]),
+    "create_sagemaker_jobs": frozenset(
+        [
+            "count",
+            "duration_hours",
+            "instance_count",
+            "instance_type",
+            "job_name",
+            "job_type",
+            "tags",
+        ]
+    ),
+    "stop_sagemaker_jobs": frozenset(["count", "selector"]),
+    "create_athena_workgroups": frozenset(
+        ["count", "monthly_tb_scanned", "tags", "workgroup_name"]
+    ),
+    "delete_athena_workgroups": frozenset(["count", "selector"]),
+    "update_athena_workgroups": frozenset(["count", "monthly_tb_scanned", "selector"]),
+    "create_athena_capacity_reservations": frozenset(["count", "dpus", "reservation_name", "tags"]),
+    "delete_athena_capacity_reservations": frozenset(["count", "selector"]),
+    "update_athena_capacity_reservations": frozenset(["count", "dpus", "selector"]),
+    "create_glue_jobs": frozenset(
+        [
+            "count",
+            "execution_class",
+            "job_name",
+            "tags",
+            "dpus",
+            "run_every_hours",
+            "run_minutes",
+            "start_hour_utc",
+        ]
+    ),
+    "delete_glue_jobs": frozenset(["count", "selector"]),
+    "update_glue_jobs": frozenset(
+        [
+            "count",
+            "execution_class",
+            "selector",
+            "dpus",
+            "run_every_hours",
+            "run_minutes",
+            "start_hour_utc",
+        ]
+    ),
+    "create_glue_crawlers": frozenset(
+        [
+            "count",
+            "crawler_name",
+            "tags",
+            "dpus",
+            "run_every_hours",
+            "run_minutes",
+            "start_hour_utc",
+        ]
+    ),
+    "delete_glue_crawlers": frozenset(["count", "selector"]),
+    "update_glue_crawlers": frozenset(
+        ["count", "selector", "dpus", "run_every_hours", "run_minutes", "start_hour_utc"]
+    ),
+    "create_glue_catalogs": frozenset(["monthly_requests", "stored_objects", "tags"]),
+    "delete_glue_catalogs": frozenset(["count", "selector"]),
+    "update_glue_catalogs": frozenset(["count", "monthly_requests", "selector", "stored_objects"]),
     "purchase_reserved_instance": frozenset(
         [
             "count",
@@ -397,17 +559,33 @@ NO_DEFAULT_UPDATE_ACTIONS: frozenset[str] = frozenset(
         "modify_volumes",
         "scale_eks_nodegroups",
         "update_api_gateways",
+        "update_athena_capacity_reservations",
+        "update_athena_workgroups",
+        "update_aurora_clusters",
+        "update_aurora_instances",
         "update_bedrock_endpoints",
+        "update_cloudwatch_alarms",
+        "update_cloudwatch_dashboards",
+        "update_cloudwatch_metrics",
         "update_ecs_services",
         "update_eks_cluster_extended_support",
+        "update_glue_catalogs",
+        "update_glue_crawlers",
+        "update_glue_jobs",
         "update_load_balancers",
         "update_nat_gateways",
         "update_opensearch_domains",
         "update_rds_extended_support",
+        "update_s3_bucket_access",
+        "update_sagemaker_endpoints",
+        "update_sagemaker_notebooks",
         "update_secrets",
         "update_sns_topics",
         "update_sqs_queues",
         "update_table_capacity",
+        "update_public_ipv4_addresses",
+        "update_transit_gateway_attachments",
+        "update_vpc_endpoints",
     }
 )
 
@@ -418,6 +596,15 @@ BASELINE_SERVICE_FIELDS: dict[str, frozenset[str]] = {
         ["instance_count", "instance_type", "operating_system", "tenancy"]
     ),
     "ebs": frozenset(["iops", "size_gb", "throughput", "volume_type"]),
+    "ebs_snapshot": frozenset(
+        [
+            "changed_percent",
+            "full_size_gb",
+            "source_volume_name",
+            "storage_tier",
+            "stored_size_gb",
+        ]
+    ),
     "elb": frozenset(["lb_type", "lcu_hours", "scheme"]),
     "lambda": frozenset(
         [
@@ -454,15 +641,32 @@ BASELINE_SERVICE_FIELDS: dict[str, frozenset[str]] = {
         ]
     ),
     "elasticache": frozenset(["engine", "node_type", "num_cache_nodes"]),
-    "s3": frozenset(["bucket_name", "data_transfer_gb", "storage_class", "storage_gb"]),
+    "s3": frozenset(
+        [
+            "access_tiers",
+            "bucket_name",
+            "data_transfer_gb",
+            "object_count",
+            "retrieval_gb",
+            "retrieval_speed",
+            "storage_class",
+            "storage_gb",
+        ]
+    ),
+    "sagemaker_endpoint": frozenset(["instance_count", "instance_type"]),
+    "sagemaker_notebook": frozenset(["instance_type", "state"]),
 }
 
 #: Fields each waste type reads, other than the common fields above.
 WASTE_TYPE_FIELDS: dict[str, frozenset[str]] = {
     "stopped_instances": frozenset(["instance_type"]),
     "unattached_ebs": frozenset(["size_gb", "volume_type"]),
+    "orphaned_snapshots": frozenset(["size_gb"]),
     "unused_alb": frozenset(["lb_type"]),
     "idle_rds": frozenset(["db_instance_class", "engine"]),
+    "idle_sagemaker_endpoint": frozenset(["instance_type"]),
+    "forgotten_sagemaker_notebook": frozenset(["instance_type"]),
+    "idle_public_ipv4": frozenset(),
 }
 
 

@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.53
+**Version:** 3.63
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,16 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.63 | 2027-01-01 | **Output format change.** FOCUS 1.2 writes the AWS usage type in `SkuMeter`, the value CUR 2.0 has in `line_item_usage_type`, instead of a generic label. FOCUS 1.4 and 1.5, costs, CUR 2.0 and ground truth are unchanged. See [FOCUS 1.2: the AWS export table](#focus-12-the-aws-export-table). |
+| 3.62 | 2026-12-31 | CloudWatch custom metrics, alarms, dashboards and API requests are simulated, under `AmazonCloudWatch` beside CloudWatch Logs. Custom metrics are billed at AWS's [monthly volume tiers](#monthly-volume-tiers). Metric and API request rows leave `line_item_resource_id` and `resource_tags` blank in CUR 2.0, and `ResourceId`, `ResourceName`, `ResourceType` and `Tags` in FOCUS. Dashboard rows have no region. Ground truth records which metric group a charge came from. Scenarios without the new actions are unchanged. |
+| 3.61 | 2026-12-31 | EBS snapshots are simulated. CUR 2.0 and FOCUS add `AmazonEC2` rows with the usage types `EBS:SnapshotUsage`, `EBS:SnapshotArchiveStorage`, `EBS:SnapshotArchiveRetrieval` and `EBS:SnapshotArchiveEarlyDelete`, and the snapshot's ARN as the resource ID. Ground truth adds the resource type `ebs_snapshot` with its own fields. A run without snapshots is unchanged. See [EBS snapshots](#ebs-snapshots). |
+| 3.60 | 2026-12-31 | Aurora MySQL and Aurora PostgreSQL clusters are simulated. CUR 2.0 and FOCUS add `AmazonRDS` rows for instance hours (`InstanceUsage`, `InstanceUsageIOOptimized`), Serverless v2 capacity, cluster storage, I/O requests and backup storage. Ground truth adds the resource types `aurora_cluster` and `aurora_instance`. A run without Aurora is unchanged. |
+| 3.59 | 2026-12-31 | Amazon VPC is simulated. CUR 2.0 and FOCUS add `AmazonVPC` rows for public IPv4 addresses (`PublicIPv4:InUseAddress`, `PublicIPv4:IdleAddress`), interface endpoints (`VpcEndpoint-Hours`, `VpcEndpoint-Bytes`) and Transit Gateway VPC attachments (`TransitGateway-Hours`, `TransitGateway-Bytes`). Interface endpoint data is billed at [monthly volume tiers](#monthly-volume-tiers). Ground truth adds the resource types `public_ipv4`, `vpc_endpoint`, `transit_gateway` and `transit_gateway_attachment` with their [service-specific fields](#service-specific-fields). A run that declares none of them is unchanged. |
+| 3.58 | 2026-12-31 | AWS Glue is simulated. CUR 2.0 and FOCUS add `AWSGlue` rows for Spark jobs (`ETL-DPU-Hour`, `ETL-Flex-DPU-Hour`), crawlers (`Crawler-DPU-Hour`) and the Data Catalog (`Catalog-Storage`, `Catalog-Request`). Ground truth adds the resource types `glue_job`, `glue_crawler` and `glue_catalog`, and the `schedule` cause. A run without Glue is unchanged. |
+| 3.57 | 2026-12-31 | Amazon Athena is simulated. CUR 2.0 and FOCUS add `AmazonAthena` rows for data scanned (`DataScannedInTB`) and reserved capacity (`ReservedCapacityInDPUHours`), and ground truth adds the resource types `athena_workgroup` and `athena_capacity_reservation`. A run without Athena is unchanged. |
+| 3.56 | 2026-12-31 | Amazon SageMaker is simulated. CUR 2.0 and FOCUS add `AmazonSageMaker` rows for the instance hours of endpoints, notebook instances, and training, processing and batch transform jobs. Ground truth adds the resource types `sagemaker_endpoint`, `sagemaker_notebook` and `sagemaker_job`. A run without SageMaker is unchanged. |
+| 3.55 | 2026-12-31 | S3 bills more than a flat price per stored GB. Storage in `STANDARD` and in Intelligent-Tiering's Frequent Access tier is billed at AWS's [monthly volume tiers](#monthly-volume-tiers), so runs that store more than the first tier cost less and have `usage_tier` records. Scenarios can add retrieval, early deletion, Intelligent-Tiering access tiers and monitoring, and lifecycle transitions, each under AWS's own [usage types](#s3-usage-types). `product_fee_code` and `product_fee_description` are now `in_scope` and filled on S3 fee rows. Ground truth adds the `one_time_charge` record type, `one_time_cost` on the checkpoint of an hour that has one, and `observed.one_time_cost` in `anomalies.json`. An S3 bucket's `usage_tiers` list now includes its storage meter. Runs without large buckets or the new settings have the same rows and costs. |
+| 3.54 | 2026-12-30 | **Output format change.** FOCUS 1.2 writes a Savings Plan's charges as AWS's export does. `ServiceName` is `Savings Plans for AWS Compute usage`. The hourly fee and unused commitment are priced in `Hours`, with the fee or unused amount in `ListCost`, `ContractedCost` and their unit prices instead of `0`, and the fee has `CommitmentDiscountStatus` `Used`. `SUM(ListCost)` in the 1.2 file therefore exceeds CUR 2.0's public On-Demand total by those amounts. Billed and effective costs, FOCUS 1.4 and 1.5, CUR 2.0 and ground truth are unchanged. See [FOCUS 1.2: the AWS export table](#focus-12-the-aws-export-table). |
 | 3.53 | 2026-12-29 | **Output format change.** DynamoDB tables with `table_class: STANDARD_IA` bill AWS's Standard-IA usage types (`IA-ReadCapacityUnit-Hrs`, `IA-WriteCapacityUnit-Hrs`, `IA-ReadRequestUnits`, `IA-WriteRequestUnits`, `IA-TimedStorage-ByteHrs`) at their own rates in CUR 2.0, FOCUS and ground truth, instead of the Standard ones. Their `product` attributes, SKU, rate identifiers and CUR 2.0 descriptions follow, and FOCUS `SkuPriceDetails` adds `x_TableClass`. Ground truth records of every DynamoDB table add `table_class`. Standard tables' CUR 2.0 and FOCUS rows are unchanged. |
 | 3.52 | 2026-12-29 | EC2 On-Demand Capacity Reservations, convertible Reserved Instance exchanges and DynamoDB reserved capacity are simulated. CUR 2.0 populates `capacity_reservation_capacity_reservation_arn`, `_status` and `_type` and adds `Reservation:<type>` and `UnusedBox:<type>` usage; FOCUS populates `CapacityReservationId` and `CapacityReservationStatus`. DynamoDB reserved capacity bills as `HeavyUsage:dynamodb.read` / `HeavyUsage:dynamodb.write` with `pricing_purchase_option` `Heavy Utilization`. Ground truth adds the `commitment_exchange` record type, the `capacity_reservation` cause and resource type, and `capacity_reservation_arn` on EC2 records; `contract_truth.json` adds `exchanged_from`, `exchanged_for` and `true_up` to each commitment and three `dynamodb_*` fields to each period's `reserved_instances`. A run that declares none of them writes the same CUR 2.0, FOCUS and JSONL rows as before. |
 | 3.51 | 2026-12-29 | CUR 2.0 fills columns that were blank. Internet data transfer rows (S3 `DataTransfer-Out-Bytes` and CloudFront `<geography>-DataTransfer-Out-Bytes`, with their discount rows) carry `product_from_location`, `product_from_location_type`, `product_to_location` and `product_to_location_type`, and S3's also carry `product_from_region_code`. A scenario's [`cost_categories`](scenarios.md#cost_categories) fill `cost_category` and add `costCategory/<name>` entries to `tags` on every line item. A Bedrock endpoint's `iam_principal` fills `line_item_iam_principal` and appears on its ground truth `state_change` records. `cost_category` and `line_item_iam_principal` are now `in_scope`. Without the two new scenario inputs, both stay as they were: an empty map and null. Costs, FOCUS and every other column are unchanged. See [Cost categories](#cost-categories) and [Bedrock callers](#bedrock-callers). |
@@ -216,6 +226,22 @@ An On-Demand Capacity Reservation adds two rows an hour, both with its ARN as th
 - **Commitments.** A regional Reserved Instance or a Savings Plan covers `UnusedBox` hours once running instances are served; the covered row keeps its usage type and status. A zonal Reserved Instance does not cover them.
 - **Entering or leaving.** An instance has separate rows for the hours inside and outside a reservation, in a daily rollup too.
 
+### EBS snapshots
+
+A snapshot bills under `AmazonEC2` with its ARN (`arn:aws:ec2:<region>::snapshot/snap-…`) as the resource ID. Usage types have the usual region prefix outside us-east-1:
+
+| `line_item_usage_type` | `pricing_unit` | When | Quantity |
+|---|---|---|---|
+| `EBS:SnapshotUsage` | `GB-Mo` | Every hour in the standard tier, or restored to it | GB stored / 730 |
+| `EBS:SnapshotArchiveStorage` | `GB-Mo` | Every hour in the archive tier | GB of the full copy / 730 |
+| `EBS:SnapshotArchiveRetrieval` | `GB` | Once, in the hour of a restore | GB of the full copy |
+| `EBS:SnapshotArchiveEarlyDelete` | `GB-Mo` | Once, in the hour it leaves the archive before 90 days | GB × hours left / 720 |
+
+- **Zone.** A snapshot is regional, so `line_item_availability_zone` and FOCUS `AvailabilityZone` are null.
+- **After deletion.** Deleting an archived snapshot early writes its early-delete row in the hour of the deletion, when it no longer has a storage row.
+- **Operation.** `line_item_operation` is `CreateSnapshot` on `EBS:SnapshotUsage` and empty on the three archive charges, where FOCUS 1.2 `x_Operation` is null.
+- **Assumed values** are listed in [Limitations](limitations.md#cost-model).
+
 ### Monthly volume tiers
 
 AWS prices some meters by monthly volume. CURGen bills these at the published tiers:
@@ -225,6 +251,9 @@ AWS prices some meters by monthly volume. CURGen bills these at the published ti
 | API Gateway requests and WebSocket messages | `ApiGatewayRequest`, `ApiGatewayHttpRequest`, `ApiGatewayMessage` | Region |
 | CloudFront data transfer | `<edge>-DataTransfer-Out-Bytes` | Edge geography |
 | S3 data transfer out to the internet | `DataTransfer-Out-Bytes` | Region |
+| S3 storage in `STANDARD`, and in Intelligent-Tiering's Frequent Access tier | `TimedStorage-ByteHrs`, `TimedStorage-INT-FA-ByteHrs` (each counted separately) | Region |
+| Interface endpoint data processing | `VpcEndpoint-Bytes` | Region |
+| CloudWatch custom metrics, in metric-months | `CW:MetricMonitorUsage` | Region |
 
 - **The count is shared.** It adds up every account in the run, as AWS does for accounts on one
   bill, and starts again at each UTC month. A resource can therefore change rate because of what
@@ -237,6 +266,33 @@ AWS prices some meters by monthly volume. CURGen bills these at the published ti
 
 The rates and boundaries are in the [pricing reference](reference/pricing.md). See
 [Limitations](limitations.md) for the tiers that are not modelled.
+
+### S3 usage types
+
+Besides storage, requests and data transfer, a bucket can have these rows. Usage types have the
+region's prefix outside us-east-1.
+
+| Charge | Usage type | Unit | Operation |
+|---|---|---|---|
+| Intelligent-Tiering storage below Frequent Access | `TimedStorage-INT-IA-ByteHrs`, `TimedStorage-INT-AIA-ByteHrs` | `GB-Mo` | `StandardStorage` |
+| Intelligent-Tiering archive storage | `TimedStorage-INT-AA-ByteHrs`, `TimedStorage-INT-DAA-ByteHrs` | `GB-Mo` | `IntelligentTieringAAStorage`, `IntelligentTieringDAAStorage` |
+| Intelligent-Tiering monitoring | `Monitoring-Automation-INT` | `Objects` | blank |
+| Retrieval from `STANDARD_IA`, `ONEZONE_IA`, `GLACIER_IR` | `Retrieval-SIA`, `Retrieval-ZIA`, `Retrieval-GIR` | `GB` | `GetObject` |
+| Retrieval from `GLACIER` | `Standard-Retrieval-Bytes`, or `Bulk-Retrieval-Bytes` at a rate of zero | `GB` | `RestoreObject` |
+| Early deletion | `EarlyDelete-SIA`, `EarlyDelete-ZIA`, `EarlyDelete-GIR`, `EarlyDelete-ByteHrs` (`GLACIER`) | `GB-Mo` | blank |
+| Lifecycle transition into `STANDARD_IA`, `ONEZONE_IA`, `INTELLIGENT_TIERING`, `GLACIER_IR` | `Requests-Tier4` | `Requests` | `S3-SIATransition`, `S3-ZIATransition`, `S3-INTTransition`, `S3-GIRTransition` |
+| Lifecycle transition into `GLACIER`, `DEEP_ARCHIVE` | `Requests-Tier3` | `Requests` | `S3-GlacierTransition`, `S3-GDATransition` |
+
+- **Early deletion and transitions are billed once**, in the first hour after the change. An
+  early-delete quantity is the data that left times what was left of the class's minimum duration.
+- **Fee rows** (monitoring, early deletion and `GLACIER` retrieval) fill `product_fee_code` and
+  `product_fee_description`. Like AWS's price list, most have no `product_product_family`.
+- **In FOCUS**, `SkuMeter` is `Data Retrieval`, `Early Deletion`, `Object Monitoring` or
+  `Lifecycle Transitions`, and an Intelligent-Tiering tier below Frequent Access has
+  `x_AccessTier` in `SkuPriceDetails`.
+- **Operations AWS's price list leaves blank.** It names none for storage, `Retrieval-*`, monitoring
+  or early deletion. `StandardStorage` and `GetObject` are what CURGen writes on other S3 rows, and
+  the two archive-tier operations come from the price descriptions.
 
 ### Commitment line items
 
@@ -548,11 +604,15 @@ From `src/curgen/parquet_writer.py` (`DEFAULT_COMPRESSION`, `DEFAULT_ZSTD_LEVEL`
 | SNS | `AmazonSNS` |
 | NAT Gateway | `AmazonEC2` (usage type `NatGateway-Hours`) |
 | CloudFront | `AmazonCloudFront` |
-| CloudWatch Logs | `AmazonCloudWatch` |
+| CloudWatch and CloudWatch Logs | `AmazonCloudWatch` |
 | KMS | `awskms` |
 | API Gateway | `AmazonApiGateway` |
 | Secrets Manager | `AWSSecretsManager` |
 | Bedrock | `AmazonBedrock` |
+| SageMaker endpoint, notebook instance, job | `AmazonSageMaker` |
+| Athena | `AmazonAthena` |
+| Glue | `AWSGlue` |
+| Public IPv4 address, interface endpoint, Transit Gateway attachment | `AmazonVPC` |
 | AWS Support (Developer) | `AWSSupportDeveloper` (usage type `Dollar`) |
 | AWS Support (Business) | `AWSSupportBusiness` (usage type `Dollar`) |
 | AWS Support (Enterprise / Enterprise On-Ramp) | `AWSSupportEnterprise` (usage type `Dollar`) |
@@ -584,12 +644,20 @@ EBS is not an AWS product code. AWS bills EBS storage, provisioned IOPS and prov
   In FOCUS, its rows have their own `SkuId` and `x_TableClass` `STANDARD_IA` in
   `SkuPriceDetails`; a Standard table's rows have no `x_TableClass`
 - NAT Gateway: `NatGateway-Hours` / `NatGateway-Bytes`
+- Public IPv4 addresses: `PublicIPv4:InUseAddress` (operation `AssociateAddressVPC`) /
+  `PublicIPv4:IdleAddress` (operation `AllocateAddressVPC`), unit `Hrs`
+- Interface endpoints: `VpcEndpoint-Hours` (unit `Hrs`, quantity = Availability Zones) /
+  `VpcEndpoint-Bytes` (unit `GB`), operation `VpcEndpoint`
+- Transit Gateway: `TransitGateway-Hours` (unit `hour`) / `TransitGateway-Bytes` (unit
+  `GigaBytes`), operation `TransitGatewayVPC`. The rows belong to the attachment, in the account of
+  the attached VPC; the Transit Gateway itself has no row
 - Data transfer: `DataTransfer-Regional-Bytes` between Availability Zones;
   `USE1-USE2-AWS-Out-Bytes` / `USE2-USE1-AWS-In-Bytes` between regions, which always name both
   regions, the billed one first, and spell us-east-1 as `USE1`; `product_servicecode` is
   `AWSDataTransfer`
 - S3: `TimedStorage-ByteHrs` (storage; each class has its own base name, for example
-  `TimedStorage-SIA-ByteHrs`, and the `product` map carries `storage_class`),
+  `TimedStorage-SIA-ByteHrs`, and the `product` map carries `storage_class`; see
+  [S3 usage types](#s3-usage-types) for the rest),
   `Requests-Tier1` / `Requests-Tier2` (requests), `DataTransfer-Out-Bytes` (transfer); the
   resource ID is the bucket name, not an ARN
 - CloudFront: `US-Requests-Tier2-HTTPS` / `US-DataTransfer-Out-Bytes` (the prefix is the
@@ -599,7 +667,25 @@ EBS is not an AWS product code. AWS bills EBS storage, provisioned IOPS and prov
   `KMS-Requests-Asymmetric`
 - Secrets Manager: `AWSSecretsManager-Secrets` (unit `Secrets`) /
   `AWSSecretsManagerAPIRequest` (unit `API Requests`)
+- Athena: `DataScannedInTB` (unit `Terabytes`) / `ReservedCapacityInDPUHours` (unit `DPU-Hour`), both
+  with a blank operation, as in AWS's price list
+- Glue: `ETL-DPU-Hour` (operation `Jobrun`), `ETL-Flex-DPU-Hour` (`FlexJobrun`) and `Crawler-DPU-Hour`
+  (`CrawlerRun`), all in `DPU-Hour` / `Catalog-Storage` (unit `Obj-Month`) / `Catalog-Request` (unit
+  `Request`)
 - CloudWatch Logs: `DataProcessing-Bytes` / `TimedStorage-ByteHrs`
+- CloudWatch metrics: `CW:MetricMonitorUsage` (unit `Metrics`, operation `MetricStorage`),
+  `CW:Requests` (unit `Requests`, operation `PutMetricData`) and `CW:GMD-Metrics` (unit `Metrics`,
+  operation `GetMetricData`). AWS charges these to an account and region, so the rows have no
+  resource ID and no tags. Ground truth says which metric group each charge came from.
+  `MetricStorage` and `PutMetricData` are CURGen's choice, because AWS's price list leaves those
+  operations blank
+- CloudWatch alarms: `CW:AlarmMonitorUsage`, `CW:HighResAlarmMonitorUsage` and
+  `CW:CompositeAlarmMonitorUsage` (unit `Alarms`). A standard or high-resolution alarm's usage
+  counts the metrics it evaluates, a composite alarm's is one alarm. Their operation, `Unknown`, is
+  also CURGen's choice
+- CloudWatch dashboards: `DashboardsUsageHour`, or `DashboardsUsageHour-Basic` for up to 50
+  metrics (unit `Dashboards`, operation `DashboardHour`). A dashboard belongs to no region, so the
+  usage type has no prefix and `product_region_code` is null
 - API Gateway: `ApiGatewayRequest` (REST, operation `ApiGatewayRequest`),
   `ApiGatewayHttpRequest` (HTTP API, operation `ApiGatewayHttpApi`), `ApiGatewayMessage` /
   `ApiGatewayMinute` (WebSocket, operation `ApiGatewayWebSocket`)
@@ -622,6 +708,10 @@ EBS is not an AWS product code. AWS bills EBS storage, provisioned IOPS and prov
   `ExtendedSupport:Yr1-Yr2:MySQL5.7` or `ExtendedSupport:Yr3:PostgreSQL11`. Multi-AZ storage
   and IOPS types carry a `Multi-AZ` infix (`RDS:Multi-AZ-GP3-Storage`,
   `RDS:Multi-AZ-GP3-PIOPS`, ...); gp2 bills no IOPS type in either mode.
+- Aurora instances: `InstanceUsage:<class>` / `InstanceUsageIOOptimized:<class>`, or
+  `Aurora:ServerlessV2Usage` / `Aurora:ServerlessV2IOOptimizedUsage` for Serverless v2
+- Aurora clusters: `Aurora:StorageUsage` / `Aurora:IO-OptimizedStorageUsage`,
+  `Aurora:StorageIOUsage` (Aurora Standard only) and `Aurora:BackupUsage`
 - OpenSearch: `ESInstance:<type>` (data and dedicated-master nodes alike; the usage type drops
   the instance type's trailing `.search`, so `ESInstance:r6g.2xlarge` while
   `product_instance_type` keeps `r6g.2xlarge.search`), `ES:GP3-Storage` / `ES:GP2-Storage`;
@@ -652,8 +742,8 @@ the standard `InstanceUsage:<class>` / `Multi-AZUsage:<class>` and
 
 These base names match AWS's offer spelling. Outside us-east-1 the emitted type is
 prefixed with the region code (`USW2-BoxUsage:m5.large`, `EU-Requests-Tier1`,
-`APS1-NatGateway-Hours`); us-east-1 is unprefixed. Four services differ: API Gateway,
-Secrets Manager, EKS and Fargate also prefix us-east-1 (`USE1-...`, for example
+`APS1-NatGateway-Hours`); us-east-1 is unprefixed. Some services differ: API Gateway, Athena, Glue,
+Secrets Manager, EKS, Fargate, SageMaker and Amazon VPC also prefix us-east-1 (`USE1-...`, for example
 `USE1-AmazonEKS-Hours:perCluster` and `USE1-Fargate-GB-Hours`), KMS uses the full region name
 (`us-east-1-KMS-Keys`), Bedrock usage types already carry the exporter's prefix, and
 CloudFront uses the edge geography its region maps to (`US-DataTransfer-Out-Bytes`,
@@ -761,7 +851,7 @@ A commitment-aware run renders up to four row shapes from the same ledger CUR us
 
 **Charge period.** Recurring Savings Plan fees and unused commitment are hourly. A reservation's monthly fee covers the hours it was active in the month. Its upfront fee runs from the purchase to the end of the term, so `ChargePeriodEnd` is past `BillingPeriodEnd`, as in CUR 2.0. A one-time Savings Plan fee covers the hour of the purchase.
 
-The three cost bases reconcile over a billing period: `SUM(BilledCost)` is the invoiced cash, `SUM(EffectiveCost)` the amortized cost, and `SUM(ListCost)` the public On-Demand cost — each equal to the corresponding CUR 2.0 total.
+The three cost bases reconcile over a billing period: `SUM(BilledCost)` is the invoiced cash, `SUM(EffectiveCost)` the amortized cost, and `SUM(ListCost)` the public On-Demand cost — each equal to the corresponding CUR 2.0 total. The exception is `SUM(ListCost)` in v1.2, which also includes [Savings Plan fees and unused commitment](#focus-12-the-aws-export-table).
 
 ### Discounts
 
@@ -864,6 +954,8 @@ v1.2 follows the schema AWS publishes for `FOCUS_1_2_AWS`, the FOCUS 1.2 table o
 - **Usage types.** Filter or group by `SkuMeter` as you would by `line_item_usage_type` in CUR 2.0. [AWS moved the usage type into this column in FOCUS 1.2](https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-focus-1-2-migrating.html). The `x_Meter` entry in `SkuPriceDetails` keeps the generic label.
 - **AWS columns.** `x_ServiceCode` and `x_Operation` are the `line_item_product_code` and `line_item_operation` CUR 2.0 writes for the same charge, null where that is blank. On a discounted charge `x_Discounts` is a one-entry map from the discount's CUR key (`edp_discount` or `private_rate_discount`) to the amount taken off, which is negative: `BilledCost` minus that amount is the charge before the discount.
 - **Provider columns.** `ProviderName` and `PublisherName` take the place of `ServiceProviderName` and `HostProviderName`. `ProviderName` is always `AWS`. `PublisherName` is `Amazon Web Services, Inc.`, or the seller on a Marketplace charge. Both spellings match the FinOps Foundation's public [sample of an AWS FOCUS 1.0 export](https://github.com/FinOps-Open-Cost-and-Usage-Spec/FOCUS-Sample-Data), and AWS's [migration guide](https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-focus-1-2-migrating.html) lists no change to either column in 1.2.
+- **Savings Plan charges.** `ServiceName` is `Savings Plans for AWS Compute usage` on every Savings Plan fee and on unused commitment. The hourly fee and unused commitment have `PricingUnit` `Hours` and `PricingQuantity` `1`. `ListCost` is the fee or the unused amount, `ContractedCost` is the same net of any discount, and the fee has `CommitmentDiscountStatus` `Used`. These values follow the FOCUS 1.0 sample linked below, and the migration guide lists no change to them. A daily row counts the hours it adds up, and its unit prices are the average over those hours.
+- **List cost total.** Because of those rows, `SUM(ListCost)` in v1.2 is CUR 2.0's public On-Demand total plus the Savings Plan's hourly fees and unused commitment. To get the On-Demand total, leave out rows whose `ServiceName` is `Savings Plans for AWS Compute usage`.
 - **Types.** Costs, prices and quantities are doubles, so compare sums with a tolerance. `Tags` and `SkuPriceDetails` are string maps and timestamps have millisecond precision.
 - **No split rows.** The table has no `Allocated*` columns and AWS offers no split cost option for it, so a container host's charge stays one row even when [split cost allocation](#split-cost-allocation-charges) is on. Other versions in the same run are still split, so v1.2 can have fewer rows than they do.
 - **No AI properties.** `SkuPriceDetails` omits the FOCUS 1.5 model properties, as v1.4 does.
@@ -885,7 +977,7 @@ FOCUS output is complete for what CURGen simulates. Everything below follows fro
 
 **Charge categories.** Rows are `Usage` and `Purchase` (see [Commitment charges](#commitment-charges)), plus `Credit`, `Adjustment` and `Tax` when the scenario declares credits, refunds or tax (see [Credit, refund and tax charges](#credit-refund-and-tax-charges)). `ChargeClass` stays null everywhere, because CURGen never corrects a closed billing period.
 
-**Service identity.** `ServiceName`, `ServiceCategory` and `ServiceSubcategory` follow the AWS product code CUR 2.0 emits as `line_item_product_code`, the same way AWS's own FOCUS export names services. Every row billed under `AmazonEC2` is therefore `Amazon Elastic Compute Cloud` / `Compute` / `Virtual Machines` -- EC2 instances, EBS volumes, NAT Gateways and EKS node groups alike. `AmazonEKS` is `Amazon Elastic Kubernetes Service` (the control plane), `AmazonECS` is `Amazon Elastic Container Service`, and `AmazonBedrock` is `Amazon Bedrock` / `AI and Machine Learning` / `Generative AI`. Marketplace rows keep the listing's product name. `SkuId` is derived from the service name, among other inputs, so it changes wherever the service name does; match FOCUS to CUR 2.0 on `ResourceId`.
+**Service identity.** `ServiceName`, `ServiceCategory` and `ServiceSubcategory` follow the AWS product code CUR 2.0 emits as `line_item_product_code`, the same way AWS's own FOCUS export names services. Every row billed under `AmazonEC2` is therefore `Amazon Elastic Compute Cloud` / `Compute` / `Virtual Machines` -- EC2 instances, EBS volumes, NAT Gateways and EKS node groups alike. `AmazonEKS` is `Amazon Elastic Kubernetes Service` (the control plane), `AmazonECS` is `Amazon Elastic Container Service`, `AmazonBedrock` is `Amazon Bedrock` / `AI and Machine Learning` / `Generative AI`, `AmazonAthena` is `Amazon Athena` / `Analytics` / `Data Processing`, `AWSGlue` is `AWS Glue` / `Analytics` / `Data Processing`, and `AmazonSageMaker` is `Amazon SageMaker` / `AI and Machine Learning` / `Machine Learning`. Marketplace rows keep the listing's product name. `SkuId` is derived from the service name, among other inputs, so it changes wherever the service name does; match FOCUS to CUR 2.0 on `ResourceId`.
 
 **Validation.** The upstream `focus-validator` (run by `make focus-validate`) targets the 1.4 rule set and passes except for two rules that ask for `PublisherName` and `ProviderName`. Neither is part of the 65-column FOCUS v1.4 or 69-column v1.5 Cost and Usage dataset. The validator pins older DuckDB and Polars versions than CURGen uses, so it runs in an isolated `uvx` environment; it validates the v1.4 and v1.2 files. Against the 1.2 rule set, three failures are expected on any run: `InvoiceId-C-004-C`, whose condition the rule set leaves out, and `BilledCost-C-005-C` with its parent `BilledCost-C-000-M`, which treat a charge as third-party whenever `ProviderName` and `InvoiceIssuerName` are spelled differently. A monthly Marketplace fee adds `EffectiveCost-C-005-C`, which expects a purchase to be amortized onto usage.
 
@@ -949,7 +1041,7 @@ ground_truth/ground_truth_{YYYY-MM-DD}.jsonl
 
 ### Record Types
 
-Every record except the commitment lifecycle records (`commitment_purchase`, `commitment_exchange`, `commitment_expiration`), `marketplace_charge`, `billing_adjustment` and `extended_support` (see below) shares this envelope: `timestamp` (ISO 8601 UTC with `Z`), `event_type`, `resource_id`,
+Every record except the commitment lifecycle records (`commitment_purchase`, `commitment_exchange`, `commitment_expiration`), `marketplace_charge`, `one_time_charge`, `billing_adjustment` and `extended_support` (see below) shares this envelope: `timestamp` (ISO 8601 UTC with `Z`), `event_type`, `resource_id`,
 `resource_type`, `cost_delta`, `cause`. `resource_type` is **the AWS service type** — `"ec2"`,
 `"ebs"`, `"lambda"`, `"elb"`, `"rds"`, `"s3"` — *not* a per-resource model name. There is no
 `"ec2_instance"`; match on `"ec2"`.
@@ -963,6 +1055,7 @@ Every record except the commitment lifecycle records (`commitment_purchase`, `co
 | `automatic_restart` | The RDS seven-day automatic restart of a stopped instance. |
 | `demand` | Demand-driven re-pricing, written as a `state_change` with the state repeated (see Demand Change Event below). |
 | `spot_price` | Daily EC2 Spot re-pricing, written as a `state_change` with the state repeated (see Spot Price Change Event below). |
+| `schedule` | A scheduled AWS Glue job or crawler run starts, ends, or reaches a partly used last hour, written as a `state_change` with the state repeated (see Scheduled Run Event below). |
 | `capacity_reservation` | An EC2 capacity reservation gained or lost an instance, written as a `state_change` with the state repeated (see Capacity Reservation Event below). |
 
 A delayed transition inherits the `cause` that started it. That covers the delayed `PENDING` → `ACTIVE` completion of an RDS `automatic_restart`, a KMS key deletion scheduled by a scripted `delete_kms_keys` event, and the delayed completion of scripted create, stop, delete or update transitions: the first is `automatic_restart`, and the rest are `scripted_event`; delayed transitions of a `stochastic_event` are `stochastic_event`.
@@ -1038,6 +1131,14 @@ adds a `demand` object explaining the re-pricing:
 continue to integrate with the hourly checkpoints. A scripted `update_*` event rebases the
 baseline to its new value; its own `state_change` keeps `cause: "scripted_event"`.
 
+**Scheduled Run Event:** a Glue job or crawler bills only while a run is in progress. Each hour in which
+that charge changes writes a `state_change` whose state is repeated on both sides and whose `cause`
+is `"schedule"`, with the change in the hour's cost in `cost_delta`. Runs that follow one another
+without a break write no record between them. For an anomaly that changes a job or crawler,
+`cost_delta_per_hour` counts the first rise a run causes, not every later start and end, which would
+add up to zero. If no run is in progress when the anomaly strikes, that rise is the whole cost of the
+next run's first hour, not the difference from what the run would have cost before.
+
 **Spot Price Change Event:** a Spot instance's daily multiplier is re-priced with a
 `state_change` whose state is repeated on both sides and whose `cause` is `"spot_price"`, with the
 new hourly cost delta. It is a normal `state_change` record, never counts as an anomaly effect,
@@ -1052,6 +1153,15 @@ with the same amount negative. Reservation records carry `instance_type`, `insta
 `used_count`; an instance in a reservation carries `capacity_reservation_arn`. An anomaly owns the
 records its events caused, so launching into reserved capacity has a `cost_delta_per_hour` of zero.
 
+**EBS Snapshot Event:** a snapshot has `resource_type` `ebs_snapshot` and its ARN as `resource_id`.
+Creating and deleting one are ordinary `state_change` records; archiving and restoring repeat the
+state on both sides. `standard_tier_gb` and `archive_tier_gb` are what it stores, and so bills, in
+each tier after the change, and `source_volume_deleted` is true once its volume has been deleted. A
+restore adds `retrieved_gb`, and leaving the archive before 90 days adds `early_delete_gb_hours`.
+Those two bill for one hour: `cost_delta` includes them, and a second record an hour later takes them
+out again. After an early delete, that second record repeats `terminated` on both sides and ends the
+chain.
+
 **Usage Tier Event:** when the month's combined usage of a meter reaches another
 [volume tier](#monthly-volume-tiers), or a new month starts the count again, every resource using
 that meter gets a `state_change` with its state repeated on both sides and `cause: "usage_tier"`.
@@ -1060,6 +1170,39 @@ hour: `usage_type`, `tier` (1 is the first), `share` of the hour's usage and the
 `demand` and `spot_price` records, it never counts as an anomaly effect, with one exception: in the
 first hour billed after an anomaly's own change, it is part of that anomaly's
 `observed.cost_delta_per_hour`, so the figure matches the bill.
+
+**One-Time Charge:** an S3 early deletion or lifecycle transition is billed once, so it is a
+`one_time_charge` record, written at the start of the hour that bills it. It has an `amount` and no
+`cost_delta`, because it does not change the hourly run rate. `charge_type` is `early_delete` or
+`lifecycle_transition`:
+
+```json
+{
+  "timestamp": "2026-03-03T00:00:00Z",
+  "event_type": "one_time_charge",
+  "resource_id": "raw-logs",
+  "resource_type": "s3",
+  "account_id": "100000000001",
+  "charge_type": "lifecycle_transition",
+  "usage_type": "Requests-Tier4",
+  "operation": "S3-GIRTransition",
+  "quantity": 15000000.0,
+  "unit": "Requests",
+  "rate": 2e-05,
+  "amount": 300.0,
+  "cause": "scripted_event"
+}
+```
+
+The checkpoint of that hour has `one_time_cost`, the sum of these amounts. They are included in
+`total_expected_cost` and, with commitments, in every other cost total. Other checkpoints do not
+have the field. An anomaly whose events caused the charge has it in `observed.one_time_cost`.
+
+**CloudWatch fields:** a metric group's `state_change` records carry `metric_namespace`,
+`metric_count`, `monthly_requests` and `monthly_metrics_requested`, with the `account_id` and
+`region` its bill rows are found by. Its `resource_id` and tags are CURGen's own and appear in no
+bill row. Alarm records carry `alarm_name`, `alarm_type` and `metric_count`, and dashboard records
+`dashboard_name` and `metric_count`.
 
 **EC2 Spot fields:** an EC2 `state_change` or `tag_change` record for a Spot instance adds
 `purchase_option: "spot"`. When the instance was terminated by `interrupt_spot_instances`, its
@@ -1123,6 +1266,7 @@ Checkpoint totals are pre-discount, pre-adjustment and pre-support. The table sh
 | Savings Plan recurring fee | Excluded | Unused part only (the used part is in the covered usage above) | Included (hourly recurring cash; an upfront portion is billed only as the purchase fee) |
 | Amortized upfront fees | Excluded | Unused part only (the used part is in the covered usage above) | Excluded |
 | One-off upfront purchase fees (`Fee`, `SavingsPlanUpfrontFee`) | Excluded | Excluded (their amortization is included) | Included in the purchase hour |
+| S3 early deletion and lifecycle transitions | Included in the hour that bills them | Included in the hour that bills them | Included in the hour that bills them |
 | Marketplace hourly fees | Included | Included | Included |
 | Marketplace monthly fees | Excluded | Excluded | Excluded (emitted as a `marketplace_charge` event and a CUR `Fee` row) |
 | EDP / private-pricing discount | Excluded (pre-discount) | Excluded (pre-discount) | Excluded (pre-discount) |
@@ -1632,6 +1776,7 @@ Each field of `observed`:
 | `refused_actions` | integer | Number of selected resources the action declined to change |
 | `first_change_at` | string or null | Earliest attributed non-zero cost change, ISO 8601 UTC with `Z`; `null` when not fired |
 | `cost_delta_per_hour` | number or null | Sum of the anomaly's attributed hourly list-price cost changes in USD/hour; `null` when not fired |
+| `one_time_cost` | number | The [one-time charges](#record-types) the anomaly's events caused; absent when there are none. They are not part of `cost_delta_per_hour` |
 | `ended_at` | string or null | ISO 8601 UTC with `Z` when every resource the anomaly made more expensive is back to its earlier cost or gone; `null` when that has not happened by the end of the run, or the anomaly raised no cost |
 | `resource_ids` | array of strings | Sorted resource IDs attributed to the anomaly; `[]` when none |
 | `product_codes` | array of strings | Sorted CUR 2.0 `line_item_product_code` values of the attributed resources; `[]` when none |
@@ -1652,9 +1797,15 @@ the priced attributes**, so a consumer can tell *what* changed without cross-ref
 | EC2 capacity reservation | `instance_type`, `instance_count`, `used_count` |
 | ELB | `lb_type`, `scheme` |
 | EBS | `volume_type`, `size_gb` |
+| EBS snapshot | `source_volume_id`, `source_volume_deleted`, `storage_tier`, `standard_tier_gb`, `archive_tier_gb`, and `retrieved_gb` or `early_delete_gb_hours` when one is billed |
 | Lambda | `function_name`, `runtime`, `memory_mb` |
 | DynamoDB | `table_name`, `billing_mode`, `table_class`, `read_capacity_units`, `write_capacity_units` |
 | RDS | `db_instance_identifier`, `db_instance_class`, `engine`, `multi_az` |
+| Public IPv4 address | `address_status` |
+| Interface endpoint | `endpoint_service`, `availability_zone_count`, `gb_per_hour` |
+| Transit Gateway attachment | `transit_gateway_id`, `gb_per_hour` |
+| Aurora cluster | `db_cluster_identifier`, `engine`, `storage_type`, `storage_gb`, `monthly_io_requests`, `backup_storage_gb` |
+| Aurora instance | `db_cluster_identifier`, `db_instance_identifier`, `db_instance_class`, `engine`, `instance_role`, `storage_type`, and `average_acu` for Serverless v2 |
 | Inter-region data transfer | `transfer_type`, `from_region_code`, `to_region_code`, `gb_per_hour` |
 | Bedrock | `iam_principal`, on `state_change` records of an endpoint that declares one. A change of caller alone has `cost_delta` 0 |
 

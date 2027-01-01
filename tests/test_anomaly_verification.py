@@ -36,6 +36,8 @@ TEACHING_DIR = Path(__file__).parent.parent / "scenarios" / "teaching"
 
 SAAS_STARTUP_SCENARIO = ARCHETYPES_DIR / "saas_startup.yaml"
 MID_SIZE_SAAS_SCENARIO = ARCHETYPES_DIR / "mid_size_saas.yaml"
+ATHENA_QUERIES_SCENARIO = TEACHING_DIR / "athena_queries.yaml"
+GLUE_ETL_SCENARIO = TEACHING_DIR / "glue_etl.yaml"
 COMMITMENT_ANOMALIES_SCENARIO = TEACHING_DIR / "commitment_anomalies.yaml"
 
 # ---------------------------------------------------------------------------
@@ -181,9 +183,14 @@ DELTA_ABS_TOL = 1e-4
 
 
 def _anomaly_cases() -> list[pytest.ParameterSet]:
-    """One case per anomaly in every archetype, read from the YAML itself."""
+    """One case per anomaly in every archetype and the Athena and Glue scenarios."""
     cases = []
-    for scenario_path in (SAAS_STARTUP_SCENARIO, MID_SIZE_SAAS_SCENARIO):
+    for scenario_path in (
+        SAAS_STARTUP_SCENARIO,
+        MID_SIZE_SAAS_SCENARIO,
+        ATHENA_QUERIES_SCENARIO,
+        GLUE_ETL_SCENARIO,
+    ):
         for anomaly in yaml.safe_load(scenario_path.read_text())["anomalies"]:
             cases.append(pytest.param(scenario_path, anomaly["name"], id=anomaly["name"]))
     return cases

@@ -35,8 +35,14 @@ def make_director(
     events: Sequence[dict[str, Any]] = (),
     hours: int = 24,
     baseline: Sequence[dict[str, Any]] = (),
+    waste: Sequence[dict[str, Any]] = (),
+    pricing_file: Path | None = None,
+    **config: Any,
 ) -> FluxDirector:
-    """Build a one-account, one-region director with demand variation switched off."""
+    """Build a one-account, one-region director with demand variation switched off.
+
+    ``config`` adds top-level scenario sections, such as ``commitments``.
+    """
     scenario = ScenarioConfig.model_validate(
         {
             "seed": 42,
@@ -47,11 +53,12 @@ def make_director(
                 "accounts": [{"id": ACCOUNT, "name": "test-account", "regions": [REGION]}],
             },
             "demand": {"enabled": False},
-            "baseline": {"resources": list(baseline)},
+            "baseline": {"resources": list(baseline), "waste": list(waste)},
             "scripted_events": list(events),
+            **config,
         }
     )
-    return FluxDirector(scenario=scenario, output_dir=output_dir)
+    return FluxDirector(scenario=scenario, output_dir=output_dir, pricing_file=pricing_file)
 
 
 @dataclass(frozen=True)
@@ -99,9 +106,12 @@ def run_events(
     events: Sequence[dict[str, Any]],
     hours: int,
     baseline: Sequence[dict[str, Any]] = (),
+    waste: Sequence[dict[str, Any]] = (),
+    pricing_file: Path | None = None,
+    **config: Any,
 ) -> ServiceRun:
     """Run scripted events to the end and read back every output."""
-    director = make_director(output_dir, events, hours, baseline)
+    director = make_director(output_dir, events, hours, baseline, waste, pricing_file, **config)
     for bill_observer in (CUR2Observer, FocusObserver):
         director.add_observer(
             bill_observer(

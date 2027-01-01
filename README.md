@@ -30,6 +30,10 @@ cost follow from that. Each run also writes a ground-truth answer key recording 
 cost change, for testing cost attribution and anomaly detection. Runs are deterministic and work
 offline.
 
+<p align="center">
+  <img src="https://github.com/danjellesma/curgen/raw/main/docs/assets/curgen-generating.svg" alt="CURGen turning a scenario file into a synthetic AWS Cost and Usage Report" width="100%">
+</p>
+
 ## Quick start
 
 CURGen needs Python 3.12 or newer:
@@ -116,7 +120,7 @@ lists templates you can copy and edit into your own scenario.
 
 EC2, RDS, ElastiCache, OpenSearch and Redshift Reserved Instances, DynamoDB reserved capacity and
 Compute/EC2-Instance Savings Plans are modelled, as are convertible RI exchanges, EC2 On-Demand
-Capacity Reservations, hourly and monthly AWS Marketplace subscriptions, scenario-level EDP/private
+Capacity Reservations, EBS snapshots, hourly and monthly AWS Marketplace subscriptions, scenario-level EDP/private
 discounts, credits, refunds and tax, AWS Support plan fees, RDS and EKS extended support, inter-AZ
 and inter-region data transfer and opt-in split cost allocation for EKS and ECS. These are declared per scenario,
 not generated. EC2 Spot is also declared by the scenario (CURGen has no published Spot price
@@ -128,7 +132,7 @@ table AWS Data Exports writes). It leaves null the
 columns for features its FOCUS renderer does not model (contracts, corrections); see its
 [known gaps](https://github.com/danjellesma/curgen/blob/main/docs/OUTPUT_FORMAT_SPEC.md#known-gaps).
 See [Limitations](https://github.com/danjellesma/curgen/blob/main/docs/limitations.md)
-for the full list and the 21 services covered.
+for the full list and the 25 services covered.
 
 ## Documentation
 

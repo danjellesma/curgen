@@ -373,7 +373,7 @@ def with_volume_tiers(
     notes = str(provenance.get("curation_notes", "")).replace(CURATION_NOTE, "") + CURATION_NOTE
     return {
         **artifact,
-        "version": SCHEMA_VERSION,
+        "version": schema_version(artifact, SCHEMA_VERSION),
         "services": {
             **services,
             "apigateway": apigateway_with_tiers(artifact, apigateway_offer),
@@ -382,6 +382,14 @@ def with_volume_tiers(
         },
         "provenance": {**provenance, "curation_notes": notes},
     }
+
+
+def schema_version(artifact: dict[str, Any], minimum: str) -> str:
+    """The artifact's schema version, raised to ``minimum`` if it is older.
+
+    A delivery can already be newer than the version a script's own keys arrived in.
+    """
+    return max(str(artifact["version"]), minimum, key=lambda v: tuple(map(int, v.split("."))))
 
 
 def script_commit(script: Path = Path(__file__)) -> str:
@@ -456,7 +464,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     )
     manifest = {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": artifact["version"],
         "sha256": hashlib.sha256(raw).hexdigest(),
         "exporter_commit": script_commit(),
         "data_snapshot": snapshot,

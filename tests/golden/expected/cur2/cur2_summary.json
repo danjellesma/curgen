@@ -255,6 +255,14 @@
       "non_null_rows": 693
     },
     {
+      "column": "product_fee_code",
+      "non_null_rows": 0
+    },
+    {
+      "column": "product_fee_description",
+      "non_null_rows": 0
+    },
+    {
       "column": "product_from_location",
       "non_null_rows": 0
     },

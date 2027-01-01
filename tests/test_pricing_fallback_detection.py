@@ -11,6 +11,8 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
+from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +21,7 @@ import pytest
 from curgen.director import FluxDirector
 from curgen.observers.cur2 import CUR2Observer
 from curgen.observers.ground_truth import GroundTruthObserver
-from curgen.pricing import PricingLoader
+from curgen.pricing import LineItem, PricingLoader, sum_line_items
 from curgen.scenario import load_scenario
 
 GOLDEN_SCENARIO = (
@@ -142,6 +144,29 @@ UNPRICED_REGION: list[tuple[str, Callable[[PricingLoader], float], float, list[s
         (0.40 + 10 * 0.05) / MONTH,
         ["secret_per_month", "api_calls_per_10000"],
     ),
+    (
+        "athena",
+        lambda p: p.get_athena_workgroup_hourly_price(146, NOWHERE),
+        146 * 5.00 / MONTH,
+        ["data_scanned_per_tb"],
+    ),
+    (
+        "glue",
+        lambda p: (
+            p.get_glue_job_hourly_price("STANDARD", 600, NOWHERE)
+            + p.get_glue_job_hourly_price("FLEX", 300, NOWHERE)
+            + p.get_glue_crawler_hourly_price(30, NOWHERE)
+            + p.get_glue_catalog_hourly_price(200_000, 3_000_000, NOWHERE)
+        ),
+        10 * 0.44 + 5 * 0.29 + 0.5 * 0.44 + (2 * 1.00 + 3 * 1.00) / MONTH,
+        [
+            "etl_per_dpu_hour",
+            "etl_flex_per_dpu_hour",
+            "crawler_per_dpu_hour",
+            "catalog.storage_per_100000_objects_month",
+            "catalog.requests_per_million",
+        ],
+    ),
 ]
 
 
@@ -232,6 +257,110 @@ def test_unusable_value_bills_the_default(
     assert loader.fallbacks == [recorded]
 
 
+#: ``(call, path of one price it reads within the region, position and default rate of the
+#: line item that price is for)``.
+ONE_PRICE_OF_SEVERAL: list[
+    tuple[Callable[[PricingLoader], list[LineItem]], tuple[str, ...], int, str]
+] = [
+    (
+        lambda p: p.price_dynamodb("PAY_PER_REQUEST", 5, 5, 10),
+        ("dynamodb", "on_demand", "write_request_per_million"),
+        1,
+        "0.000000625",
+    ),
+    (
+        lambda p: p.price_kms("SYMMETRIC_DEFAULT", 1000, key_manager="AWS"),
+        ("kms", "requests_per_10000"),
+        0,
+        "0.000003",
+    ),
+    (
+        lambda p: p.price_s3("STANDARD", 100, put_requests=1, get_requests=1, data_transfer_gb=1),
+        ("s3", "requests", "get_per_1000"),
+        2,
+        "0.0000004",
+    ),
+    (
+        lambda p: p.price_rds("mysql", "db.m5.large", 100, "gp3"),
+        ("rds", "storage", "gp3_per_gb_month"),
+        1,
+        "0.115",
+    ),
+    (
+        lambda p: p.price_apigateway("REST", 1000),
+        ("apigateway", "REST", "requests_per_million"),
+        0,
+        "0.0000035",
+    ),
+    (
+        lambda p: p.price_ebs("gp3", 100, 6000, 300),
+        ("ebs", "gp3", "gb_month_price"),
+        0,
+        "0.08",
+    ),
+]
+
+
+@pytest.mark.parametrize("value", ["bad", None, float("nan")])
+@pytest.mark.parametrize(
+    ("price", "path", "position", "default"),
+    ONE_PRICE_OF_SEVERAL,
+    ids=[".".join(path) for _, path, _, _ in ONE_PRICE_OF_SEVERAL],
+)
+def test_an_unusable_price_affects_only_its_own_line_item(
+    price: Callable[[PricingLoader], list[LineItem]],
+    path: tuple[str, ...],
+    position: int,
+    default: str,
+    value: object,
+) -> None:
+    """The item keeps its usage type and quantity, and the fallback names the bad price."""
+    expected = price(PricingLoader())
+    expected[position] = replace(expected[position], rate=Decimal(default))
+
+    loader = PricingLoader()
+    service, *keys = path
+    node: dict[str, Any] = loader.pricing_data["services"][service]["us-east-1"]
+    for key in keys[:-1]:
+        node = node[key]
+    node[keys[-1]] = value
+
+    assert price(loader) == expected
+    assert loader.fallbacks == [(service, "us-east-1", ".".join(keys))]
+
+
+@pytest.mark.parametrize(
+    ("price", "service", "path"),
+    [
+        (
+            lambda p: p.price_cloudfront(1000, 100),
+            "cloudfront",
+            ("data_transfer_next_40tb_per_gb",),
+        ),
+        (
+            lambda p: p.price_s3("STANDARD", 100, data_transfer_gb=1),
+            "s3",
+            ("data_transfer", "out_per_gb_above", "10240"),
+        ),
+    ],
+    ids=["cloudfront", "s3"],
+)
+def test_a_volume_tier_without_a_usable_rate_is_left_out(
+    price: Callable[[PricingLoader], list[LineItem]], service: str, path: tuple[str, ...]
+) -> None:
+    """Its usage bills at the tier before it, and the later tiers still apply."""
+    tiers = price(PricingLoader())[-1].tiers
+
+    loader = PricingLoader()
+    node: dict[str, Any] = loader.pricing_data["services"][service]["us-east-1"]
+    for key in path[:-1]:
+        node = node[key]
+    node[path[-1]] = "bad"
+
+    assert price(loader)[-1].tiers == tiers[1:]
+    assert loader.fallbacks == [(service, "us-east-1", ".".join(path))]
+
+
 @pytest.mark.parametrize("rate", [0, -0.01])
 def test_a_free_or_negative_transfer_rate_is_not_believed(
     loader: PricingLoader, rate: float
@@ -294,6 +423,10 @@ PRICED_CALLS: dict[str, Callable[[PricingLoader, str], float]] = {
     "sns": lambda p, r: p.get_sns_hourly_price(1_000_000, r),
     "sns-fifo": lambda p, r: p.get_sns_hourly_price(1_000_000, r, fifo_topic=True),
     "natgateway": lambda p, r: p.get_natgateway_hourly_price(100.0, r),
+    "public-ipv4": lambda p, r: p.get_public_ipv4_hourly_price("in_use", r),
+    "public-ipv4-idle": lambda p, r: p.get_public_ipv4_hourly_price("idle", r),
+    "vpc-endpoint": lambda p, r: p.get_vpc_endpoint_hourly_price(2, 100.0, r),
+    "transit-gateway": lambda p, r: p.get_transit_gateway_attachment_hourly_price(100.0, r),
     "cloudwatchlogs": lambda p, r: p.get_cloudwatchlogs_hourly_price(100.0, 50.0, r),
     # 20 PB is far past the first tier, so every tier is read.
     "cloudfront": lambda p, r: p.get_cloudfront_hourly_price(1_000_000, 20 * 1024 * 1024, r),
@@ -303,6 +436,23 @@ PRICED_CALLS: dict[str, Callable[[PricingLoader, str], float]] = {
     "api-http": lambda p, r: p.get_apigateway_hourly_price("HTTP", 1_000_000, r),
     "api-websocket": lambda p, r: p.get_apigateway_hourly_price("WEBSOCKET", 1_000_000, r),
     "secretsmanager": lambda p, r: p.get_secretsmanager_hourly_price(100_000, r),
+    "athena": lambda p, r: p.get_athena_workgroup_hourly_price(10.0, r),
+    "athena-capacity": lambda p, r: p.get_athena_capacity_reservation_hourly_price(4, r),
+    "glue-job": lambda p, r: p.get_glue_job_hourly_price("STANDARD", 600, r),
+    "glue-flex-job": lambda p, r: p.get_glue_job_hourly_price("FLEX", 600, r),
+    "glue-crawler": lambda p, r: p.get_glue_crawler_hourly_price(20, r),
+    "glue-catalog": lambda p, r: p.get_glue_catalog_hourly_price(1_000_000, 1_000_000, r),
+    "cloudwatch-metrics": lambda p, r: sum_line_items(
+        p.price_cloudwatch_metrics(100, 1_000_000, 1_000_000, r)
+    ),
+    "cloudwatch-alarm": lambda p, r: sum_line_items(p.price_cloudwatch_alarm("standard", 1, r)),
+    "cloudwatch-alarm-high-resolution": lambda p, r: sum_line_items(
+        p.price_cloudwatch_alarm("high_resolution", 1, r)
+    ),
+    "cloudwatch-alarm-composite": lambda p, r: sum_line_items(
+        p.price_cloudwatch_alarm("composite", 1, r)
+    ),
+    "cloudwatch-dashboard": lambda p, _: sum_line_items(p.price_cloudwatch_dashboard()),
 }
 
 
@@ -315,7 +465,19 @@ def test_every_meter_is_priced_in_us_east_1(loader: PricingLoader) -> None:
 
 @pytest.mark.parametrize("region", ["us-gov-west-1", "il-central-1", "mx-central-1"])
 @pytest.mark.parametrize(
-    "service", ["redshift", "sqs", "sns", "cloudwatchlogs", "kms", "secretsmanager"]
+    "service",
+    [
+        "redshift",
+        "sqs",
+        "sns",
+        "cloudwatchlogs",
+        "kms",
+        "secretsmanager",
+        "athena",
+        "glue-job",
+        "glue-crawler",
+        "glue-catalog",
+    ],
 )
 def test_small_services_are_priced_outside_the_main_regions(
     loader: PricingLoader, service: str, region: str

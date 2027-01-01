@@ -129,6 +129,27 @@ _ZERO_CREATE_CASES: list[tuple[str, list[dict[str, Any]], str, Any, Any]] = [
         0,
     ),
     (
+        "glue-catalog-objects-and-requests",
+        [
+            {
+                "hour": 0,
+                "action": "create_glue_catalogs",
+                "stored_objects": 0,
+                "monthly_requests": 0,
+            }
+        ],
+        "glue_catalog",
+        lambda r: (r.stored_objects, r.monthly_requests),
+        (0, 0),
+    ),
+    (
+        "athena-monthly-tb-scanned",
+        [{"hour": 0, "action": "create_athena_workgroups", "monthly_tb_scanned": 0}],
+        "athena_workgroup",
+        lambda r: r.monthly_tb_scanned,
+        0,
+    ),
+    (
         "sqs-monthly-requests-and-visibility-timeout",
         [
             {
@@ -183,6 +204,20 @@ _ZERO_CREATE_CASES: list[tuple[str, list[dict[str, Any]], str, Any, Any]] = [
         "cloudwatchlogs",
         lambda r: (r.stored_bytes, r.ingested_bytes_per_month),
         (0, 0),
+    ),
+    (
+        "cloudwatch-metrics-metric-count",
+        [{"hour": 0, "action": "create_cloudwatch_metrics", "metric_count": 0}],
+        "cloudwatch_metrics",
+        lambda r: r.metric_count,
+        0,
+    ),
+    (
+        "cloudwatch-dashboards-metric-count",
+        [{"hour": 0, "action": "create_cloudwatch_dashboards", "metric_count": 0}],
+        "cloudwatch_dashboard",
+        lambda r: r.metric_count,
+        0,
     ),
     (
         "lambda-invocations-per-hour",
@@ -269,6 +304,16 @@ _ZERO_UPDATE_CASES: list[tuple[str, list[dict[str, Any]], str, Any, Any]] = [
         ],
         "natgateway",
         lambda r: r.data_processed_gb,
+        0.0,
+    ),
+    (
+        "vpc-endpoint-gb-per-hour",
+        [
+            {"hour": 0, "action": "create_vpc_endpoints", "gb_per_hour": 100},
+            {"hour": 1, "action": "update_vpc_endpoints", "gb_per_hour": 0},
+        ],
+        "vpc_endpoint",
+        lambda r: r.gb_per_hour,
         0.0,
     ),
     (
@@ -373,6 +418,31 @@ _ZERO_UPDATE_CASES: list[tuple[str, list[dict[str, Any]], str, Any, Any]] = [
         ],
         "lambda",
         lambda r: r.invocations_per_hour,
+        0,
+    ),
+    (
+        "glue-start-hour",
+        [
+            {"hour": 0, "action": "create_glue_jobs", "start_hour_utc": 5},
+            {"hour": 1, "action": "update_glue_jobs", "start_hour_utc": 0},
+        ],
+        "glue_job",
+        lambda r: r.start_hour_utc,
+        0,
+    ),
+    (
+        "athena-monthly-tb-scanned",
+        [
+            {"hour": 0, "action": "create_athena_workgroups", "monthly_tb_scanned": 50},
+            {
+                "hour": 1,
+                "action": "update_athena_workgroups",
+                "selector": "resource_type=athena_workgroup",
+                "monthly_tb_scanned": 0,
+            },
+        ],
+        "athena_workgroup",
+        lambda r: r.monthly_tb_scanned,
         0,
     ),
     (
