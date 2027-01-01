@@ -1,0 +1,144 @@
+# EBS Snapshots Teaching Scenario
+#
+# Purpose: show how EBS snapshots bill, how the archive tier changes the bill,
+# and how a snapshot keeps costing money after its volume is gone.
+#
+# What this scenario teaches:
+#   1. A snapshot bills for the data it stores, not for the size of its volume.
+#      The first snapshot of a volume is full. Each later one stores only the
+#      blocks that changed, as `EBS:SnapshotUsage`.
+#   2. The archive tier (`EBS:SnapshotArchiveStorage`) has a lower rate but
+#      always stores a full copy, so archiving a small incremental snapshot can
+#      raise its cost.
+#   3. Restoring from the archive bills the data once
+#      (`EBS:SnapshotArchiveRetrieval`). A temporary restore bills in both tiers
+#      while it lasts.
+#   4. The archive has a 90-day minimum. Leaving it sooner bills the days left
+#      at once (`EBS:SnapshotArchiveEarlyDelete`).
+#   5. Deleting a volume does not delete its snapshots. The anomaly below is a
+#      snapshot that outlives the volume it was taken of.
+#
+# Snapshot references for us-east-1, from AWS's EBS pricing examples:
+#   standard storage  = $0.05   per GB-month
+#   archive storage   = $0.0125 per GB-month
+#   archive retrieval = $0.03   per GB
+#
+# Expected snapshot cost (an hour is 1/730 of a month):
+#   Hours  0-23: orders-db full 400 GB + changes 20 GB, and the 300 GB waste
+#                snapshot: 720 GB x $0.05 / 730 = $0.0493/hr.
+#   Hour  24:    a third orders-db snapshot stores 5% of 500 GB = 25 GB more.
+#   Hour  30:    ANOMALY: a 200 GB snapshot of old-reports, +$0.0137/hr. The
+#                volume is deleted at hour 36; the snapshot stays.
+#   Hour  48:    the 60-day-old full snapshot moves to the archive: 400 GB now
+#                bill at the archive rate, a quarter of the standard one.
+#   Hour  60:    it is restored for 1 day: 400 GB x $0.03 = $12.00 once, and
+#                both tiers until hour 84.
+#   Hour  96:    it is deleted after 2 of its 90 archive days: 400 GB for the 88
+#                days left = 400 x 88/30 x $0.0125 = $14.67 once.
+
+scenario_name: "EBS Snapshots"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2024-01-01T00:00:00"
+  duration_hours: 120  # 5 days
+  accounts:
+    - id: "200000000000"
+      name: "Prod"
+      regions:
+        - "us-east-1"
+
+baseline:
+  resources:
+    - service: ebs
+      count: 1
+      age_days: 400
+      volume_type: gp3
+      size_gb: 500
+      tags:
+        Name: "orders-db"
+        Team: "orders"
+    - service: ebs
+      count: 1
+      age_days: 200
+      volume_type: gp3
+      size_gb: 200
+      tags:
+        Name: "old-reports"
+        Team: "analytics"
+
+    # 400 of the volume's 500 GB were ever written, so its full copy is 400 GB.
+    - service: ebs_snapshot
+      count: 1
+      age_days: 60
+      source_volume_name: "orders-db"
+      stored_size_gb: 400
+      tags:
+        Name: "orders-db-full"
+        Team: "orders"
+    - service: ebs_snapshot
+      count: 1
+      age_days: 30
+      source_volume_name: "orders-db"
+      changed_percent: 4
+      tags:
+        Name: "orders-db-monthly"
+        Team: "orders"
+
+  # A snapshot left behind before the simulation starts.
+  waste:
+    - type: orphaned_snapshots
+      count: 1
+      age_days: 300
+      size_gb: 300
+
+scripted_events:
+  - hour: 24
+    action: create_snapshots
+    selector: "tag:Name=orders-db"
+    changed_percent: 5
+    tags:
+      Name: "orders-db-monthly"
+      Team: "orders"
+
+  # The team retires the volume but not the snapshot taken six hours earlier.
+  - hour: 36
+    action: delete_volumes
+    selector: "tag:Name=old-reports"
+
+  # Only the full snapshot is old enough.
+  - hour: 48
+    action: archive_snapshots
+    selector: "source_volume_name=orders-db"
+    min_age_days: 45
+
+  - hour: 60
+    action: restore_snapshots
+    selector: "source_volume_name=orders-db,storage_tier=archive"
+    restore_days: 1
+
+  - hour: 96
+    action: delete_snapshots
+    selector: "source_volume_name=orders-db,storage_tier=archive"
+
+anomalies:
+  - name: snapshot_outlives_its_volume
+    day: 1
+    hour: 6
+    description: "A final snapshot of old-reports is kept after the volume is deleted"
+    severity: low
+    events:
+      - action: create_snapshots
+        selector: "tag:Name=old-reports"
+        tags:
+          Name: "old-reports-final"
+          Team: "analytics"
+    expected_detection:
+      cost_delta_per_hour: 0.0137
+      explanation: >-
+        200 GB at $0.05 per GB-month = $10.00 a month, or $0.0137/hr. The volume
+        is deleted at hour 36, and the snapshot keeps billing to the end.
+      affected_service: ebs
+      affected_team: analytics

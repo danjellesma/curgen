@@ -354,6 +354,84 @@ class EBSResource(Resource):
         return self.id
 
 
+class EBSSnapshotTier(StrEnum):
+    """Storage tiers of an EBS snapshot."""
+
+    STANDARD = "standard"
+    ARCHIVE = "archive"
+
+
+class EBSSnapshotResource(Resource):
+    """An EBS snapshot, billed for the data it stores.
+
+    In the standard tier a snapshot stores only the blocks that changed since the
+    previous snapshot of the same volume. In the archive tier it is always full, so it
+    stores every block written to the volume.
+
+    A snapshot belongs to a region, not an Availability Zone, and does not depend on its
+    source volume: deleting the volume leaves it in place and billed.
+
+    Attributes:
+        snapshot_id: The snapshot's ID (``snap-`` and 17 hex digits).
+        source_volume_id: ID of the volume it was taken from.
+        source_volume_name: The volume's ``Name`` tag when the snapshot was taken.
+        source_volume_deleted: True once the source volume is deleted.
+        storage_tier: The tier it is stored in.
+        stored_size_gb: GB it stores in the standard tier.
+        full_size_gb: GB a full copy stores, which is what the archive tier bills.
+        archived_at: When it entered the archive tier, while it is there.
+        restored_until: When a temporary restore ends, while one is active.
+        pending_retrieval_gb: GB retrieved from the archive and billed once, in this hour.
+        pending_early_delete_gb_hours: GB-hours left of the minimum archive period and
+            billed once, in this hour.
+    """
+
+    resource_type: str = Field(
+        default="ebs_snapshot", description="Always 'ebs_snapshot' for EBS snapshots"
+    )
+    snapshot_id: str = Field(..., description="EBS snapshot ID")
+    source_volume_id: str = Field(..., description="ID of the source volume")
+    source_volume_name: str | None = Field(
+        default=None, description="Name tag of the source volume when the snapshot was taken"
+    )
+    source_volume_deleted: bool = Field(
+        default=False, description="Whether the source volume has been deleted"
+    )
+    storage_tier: EBSSnapshotTier = Field(
+        default=EBSSnapshotTier.STANDARD, description="Snapshot storage tier"
+    )
+    stored_size_gb: float = Field(..., ge=0, description="GB stored in the standard tier")
+    full_size_gb: float = Field(..., ge=0, description="GB stored by a full copy")
+    archived_at: datetime | None = Field(
+        default=None, description="When the snapshot entered the archive tier"
+    )
+    restored_until: datetime | None = Field(
+        default=None, description="When the current temporary restore ends"
+    )
+    pending_retrieval_gb: float = Field(
+        default=0.0, ge=0, description="GB retrieved from the archive, billed once"
+    )
+    pending_early_delete_gb_hours: float = Field(
+        default=0.0, ge=0, description="Unserved GB-hours of the archive minimum, billed once"
+    )
+
+    @property
+    def standard_tier_gb(self) -> float:
+        """GB billed in the standard tier now."""
+        if self.state != ResourceState.ACTIVE:
+            return 0.0
+        if self.storage_tier == EBSSnapshotTier.STANDARD:
+            return self.stored_size_gb
+        return self.full_size_gb if self.restored_until is not None else 0.0
+
+    @property
+    def archive_tier_gb(self) -> float:
+        """GB billed in the archive tier now."""
+        if self.state != ResourceState.ACTIVE or self.storage_tier != EBSSnapshotTier.ARCHIVE:
+            return 0.0
+        return self.full_size_gb
+
+
 class LambdaState(StrEnum):
     """Valid states for AWS Lambda functions.
 

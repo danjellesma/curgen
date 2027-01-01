@@ -84,14 +84,14 @@ def resolve_availability_zone(resource_id: str, region: str, pinned: str | None)
         pinned: The scenario-pinned zone, or ``None`` to derive one.
 
     Returns:
-        ``pinned`` if set, else the seed-derived zone, or ``None`` without a region or
-        for an Aurora cluster.
+        ``pinned`` if set, else the seed-derived zone. ``None`` without a region, for an
+        Aurora cluster, or for an EBS snapshot, which is stored in a region, not a zone.
     """
     if resource_id.startswith("arn:aws:rds:") and ":cluster:" in resource_id:
         return None
     if pinned:
         return pinned
-    if not region:
+    if not region or "::snapshot/" in resource_id:
         return None
     return default_availability_zone(resource_id, region)
 

@@ -123,6 +123,11 @@ VALID_ACTIONS: frozenset[str] = frozenset(
         "attach_volumes",
         "detach_volumes",
         "modify_volumes",
+        # EBS snapshot actions
+        "create_snapshots",
+        "archive_snapshots",
+        "restore_snapshots",
+        "delete_snapshots",
         # ELB actions
         "create_load_balancers",
         "delete_load_balancers",
@@ -312,6 +317,22 @@ def _validate_ec2_tenancy(v: str | None) -> str | None:
     return v
 
 
+def _validate_snapshot_sizes(
+    stored_size_gb: float | None,
+    changed_percent: float | None,
+    full_size_gb: float | None,
+    context: str,
+) -> None:
+    """Reject EBS snapshot sizes that contradict each other."""
+    if stored_size_gb is not None and changed_percent is not None:
+        raise ValueError(f"{context}: set stored_size_gb or changed_percent, not both")
+    if stored_size_gb is not None and full_size_gb is not None and stored_size_gb > full_size_gb:
+        raise ValueError(
+            f"{context}: stored_size_gb ({stored_size_gb}) cannot exceed "
+            f"full_size_gb ({full_size_gb})"
+        )
+
+
 def _validate_capacity_reservation(
     instance_type: str | None, availability_zone: str | None, tenancy: str | None, context: str
 ) -> None:
@@ -444,6 +465,38 @@ class ScriptedEvent(BaseModel):
     )
     iops: int | None = Field(default=None, ge=100, description="Provisioned IOPS")
     throughput: int | None = Field(default=None, ge=125, description="Throughput in MB/s")
+    # EBS snapshot fields
+    stored_size_gb: float | None = Field(
+        default=None,
+        ge=0,
+        description="GB an EBS snapshot stores. The first snapshot of a volume stores the "
+        "whole volume by default",
+    )
+    changed_percent: float | None = Field(
+        default=None,
+        ge=0,
+        le=100,
+        description="Size of an EBS snapshot as the percentage of its volume that changed "
+        "since the previous one. Ignored for the first snapshot of a volume, which is full",
+    )
+    full_size_gb: float | None = Field(
+        default=None,
+        ge=0,
+        description="GB written to the volume, which an EBS snapshot stores once archived. "
+        "Defaults to the full size of the previous snapshot, or the whole volume",
+    )
+    restore_days: int | None = Field(
+        default=None,
+        ge=1,
+        le=180,
+        description="Days a temporary restore of an archived EBS snapshot lasts. Without it, "
+        "restore_snapshots restores permanently",
+    )
+    min_age_days: int | None = Field(
+        default=None,
+        ge=0,
+        description="Act only on EBS snapshots at least this many days old",
+    )
     # Lambda-specific fields
     runtime: str | None = Field(default=None, description="Lambda runtime (e.g., python3.12)")
     memory_mb: int | None = Field(default=None, ge=128, le=10240, description="Lambda memory in MB")
@@ -938,6 +991,14 @@ class ScriptedEvent(BaseModel):
             _validate_capacity_reservation(
                 self.instance_type, self.availability_zone, self.tenancy, self.action
             )
+        return self
+
+    @model_validator(mode="after")
+    def validate_snapshot_sizes(self) -> ScriptedEvent:
+        """Reject EBS snapshot sizes that contradict each other."""
+        _validate_snapshot_sizes(
+            self.stored_size_gb, self.changed_percent, self.full_size_gb, self.action
+        )
         return self
 
     @model_validator(mode="after")
@@ -2404,6 +2465,34 @@ class BaselineResource(BaseModel):
         default=None,
         description="Extended Support pricing year (yr1_yr2 for Year 1-2, yr3 for Year 3)",
     )
+    # EBS snapshots
+    stored_size_gb: float | None = Field(
+        default=None,
+        ge=0,
+        description="GB an EBS snapshot stores. The first snapshot of a volume stores the "
+        "whole volume by default",
+    )
+    changed_percent: float | None = Field(
+        default=None,
+        ge=0,
+        le=100,
+        description="Size of an EBS snapshot as the percentage of its volume that changed "
+        "since the previous one. Ignored for the first snapshot of a volume, which is full",
+    )
+    full_size_gb: float | None = Field(
+        default=None,
+        ge=0,
+        description="GB written to the volume, which an EBS snapshot stores once archived. "
+        "Defaults to the full size of the previous snapshot, or the whole volume",
+    )
+    source_volume_name: str | None = Field(
+        default=None,
+        description="Name tag of the baseline EBS volume the snapshots are of. Defaults to "
+        "every volume of the account",
+    )
+    storage_tier: Literal["standard", "archive"] | None = Field(
+        default=None, description="EBS snapshot storage tier (standard, archive)"
+    )
     # Lambda-specific
     runtime: str | None = Field(default=None, description="Lambda runtime")
     memory_mb: int | None = Field(default=None, ge=128, le=10240, description="Lambda memory in MB")
@@ -2477,6 +2566,7 @@ class BaselineResource(BaseModel):
             "ec2",
             "capacity_reservation",
             "ebs",
+            "ebs_snapshot",
             "elb",
             "lambda",
             "dynamodb",
@@ -2584,6 +2674,17 @@ class BaselineResource(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def validate_snapshot_sizes(self) -> BaselineResource:
+        """Reject EBS snapshot sizes that contradict each other."""
+        _validate_snapshot_sizes(
+            self.stored_size_gb,
+            self.changed_percent,
+            self.full_size_gb,
+            f"baseline service {self.service}",
+        )
+        return self
+
+    @model_validator(mode="after")
     def validate_dynamodb_storage_aliases(self) -> BaselineResource:
         """Reject conflicting DynamoDB storage synonyms, and colliding S3 bucket names."""
         if (
@@ -2635,7 +2736,7 @@ class WastePattern(BaseModel):
     # Service-specific fields
     instance_type: str | None = Field(default=None, description="EC2 or SageMaker ML instance type")
     volume_type: str | None = Field(default=None, description="EBS volume type")
-    size_gb: int | None = Field(default=None, ge=1, description="Volume size in GB")
+    size_gb: int | None = Field(default=None, ge=1, description="Volume or snapshot size in GB")
     lb_type: str | None = Field(default=None, description="Load balancer type")
     db_instance_class: str | None = Field(default=None, description="RDS instance class")
     engine: str | None = Field(default=None, description="Database engine")
@@ -2653,11 +2754,12 @@ class WastePattern(BaseModel):
     def validate_type(cls, v: str) -> str:
         # Only waste types with a real implementation in
         # `_create_single_waste_resource` (director/core.py) are accepted.
-        # `old_snapshots` and `untagged_resources` were previously accepted
-        # here but silently skipped there -- removed until implemented.
+        # `untagged_resources` was previously accepted here but silently skipped
+        # there -- removed until implemented.
         valid_types = {
             "stopped_instances",
             "unattached_ebs",
+            "orphaned_snapshots",
             "unused_alb",
             "idle_rds",
             "idle_sagemaker_endpoint",

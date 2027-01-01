@@ -2,7 +2,7 @@
 
 # Selector Keys
 
-Every non-tag selector key understood by `_matches_selector` — **102 in total**. A selector is a comma-separated list of `key=value` pairs; a resource must match every pair to be selected.
+Every non-tag selector key understood by `_matches_selector` — **107 in total**. A selector is a comma-separated list of `key=value` pairs; a resource must match every pair to be selected.
 
 ```
 selector: "instance_type=t3.micro,state=running"
@@ -87,7 +87,7 @@ Tag selectors use a separate `tag:<key>=<value>` form and are **not** in this vo
 | `redshift_state` | Redshift |
 | `reservation_name` | Athena Capacity Reservation |
 | `reservation_state` | Athena Capacity Reservation |
-| `resource_type` | , API Gateway, Athena Capacity Reservation, Athena Workgroup, Aurora Cluster, Aurora Instance, Bedrock, Capacity Reservation, Cloud Front Distribution, Cloud Watch Logs, Dynamo DB, EBS, EC2, ECS Cluster, ECS Service, ECS Task, EKS Cluster, EKS Node Group, ELB, Elasti Cache, Glue Catalog, Glue Crawler, Glue Job, KMS Key, Lambda, NAT Gateway, Open Search, Public IPv4 Address, RDS, Redshift, S3Bucket, SNS Topic, SQS Queue, Sage Maker Endpoint, Sage Maker Job, Sage Maker Notebook, Secrets Manager, Transit Gateway, Transit Gateway Attachment, VPC Endpoint |
+| `resource_type` | , API Gateway, Athena Capacity Reservation, Athena Workgroup, Aurora Cluster, Aurora Instance, Bedrock, Capacity Reservation, Cloud Front Distribution, Cloud Watch Logs, Dynamo DB, EBS, EBS Snapshot, EC2, ECS Cluster, ECS Service, ECS Task, EKS Cluster, EKS Node Group, ELB, Elasti Cache, Glue Catalog, Glue Crawler, Glue Job, KMS Key, Lambda, NAT Gateway, Open Search, Public IPv4 Address, RDS, Redshift, S3Bucket, SNS Topic, SQS Queue, Sage Maker Endpoint, Sage Maker Job, Sage Maker Notebook, Secrets Manager, Transit Gateway, Transit Gateway Attachment, VPC Endpoint |
 | `retention_days` | Cloud Watch Logs |
 | `rotation_enabled` | Secrets Manager |
 | `runtime` | Lambda |
@@ -97,10 +97,15 @@ Tag selectors use a separate `tag:<key>=<value>` form and are **not** in this vo
 | `secret_name` | Secrets Manager |
 | `secrets_state` | Secrets Manager |
 | `service_name` | ECS Service |
+| `snapshot_id` | EBS Snapshot |
 | `sns_state` | SNS Topic |
+| `source_volume_deleted` | EBS Snapshot |
+| `source_volume_id` | EBS Snapshot |
+| `source_volume_name` | EBS Snapshot |
 | `sqs_state` | SQS Queue |
-| `state` | , API Gateway, Athena Capacity Reservation, Athena Workgroup, Aurora Cluster, Aurora Instance, Bedrock, Capacity Reservation, Cloud Front Distribution, Cloud Watch Logs, Dynamo DB, EBS, EC2, ECS Cluster, ECS Service, ECS Task, EKS Cluster, EKS Node Group, ELB, Elasti Cache, Glue Catalog, Glue Crawler, Glue Job, KMS Key, Lambda, NAT Gateway, Open Search, Public IPv4 Address, RDS, Redshift, S3Bucket, SNS Topic, SQS Queue, Sage Maker Endpoint, Sage Maker Job, Sage Maker Notebook, Secrets Manager, Transit Gateway, Transit Gateway Attachment, VPC Endpoint |
+| `state` | , API Gateway, Athena Capacity Reservation, Athena Workgroup, Aurora Cluster, Aurora Instance, Bedrock, Capacity Reservation, Cloud Front Distribution, Cloud Watch Logs, Dynamo DB, EBS, EBS Snapshot, EC2, ECS Cluster, ECS Service, ECS Task, EKS Cluster, EKS Node Group, ELB, Elasti Cache, Glue Catalog, Glue Crawler, Glue Job, KMS Key, Lambda, NAT Gateway, Open Search, Public IPv4 Address, RDS, Redshift, S3Bucket, SNS Topic, SQS Queue, Sage Maker Endpoint, Sage Maker Job, Sage Maker Notebook, Secrets Manager, Transit Gateway, Transit Gateway Attachment, VPC Endpoint |
 | `storage_class` | S3Bucket |
+| `storage_tier` | EBS Snapshot |
 | `storage_type` | Aurora Cluster, Aurora Instance, RDS |
 | `subnet_id` | NAT Gateway |
 | `table_class` | Dynamo DB |

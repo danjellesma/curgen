@@ -181,7 +181,17 @@ _EBS_NON_GP3_REGION_NAMES: Final[dict[str, str]] = {
 _EBS_VOLUME_USAGE: Final[str] = "EBS:VolumeUsage"
 _EBS_IOPS_USAGE: Final[str] = "EBS:VolumeP-IOPS"
 _EBS_THROUGHPUT_USAGE: Final[str] = "EBS:VolumeP-Throughput"
-_EBS_SNAPSHOT_USAGE: Final[str] = "EBS:SnapshotUsage"
+
+#: EBS snapshot usage type to the price list's wording after the rate. Unlike volume
+#: storage, it does not end with the region.
+_EBS_SNAPSHOT_WORDING: Final[dict[str, str]] = {
+    "EBS:SnapshotUsage": "per GB-Month of snapshot data stored",
+    "EBS:SnapshotArchiveStorage": "per GB-Month of snapshot archive data stored",
+    "EBS:SnapshotArchiveRetrieval": "per GB of snapshot archive data retrieved",
+    "EBS:SnapshotArchiveEarlyDelete": (
+        "per GB-Month of snapshot archive data deleted earlier than 90 days"
+    ),
+}
 
 #: Load balancer type to the word AWS puts before ``LoadBalancer``. The trailing
 #: space is deliberate: it keeps the classic case free of a double space.
@@ -530,10 +540,9 @@ def _ec2_ebs_throughput(row: _Row) -> str | None:
 
 
 def _ec2_ebs_snapshot(row: _Row) -> str | None:
-    """EBS snapshot storage."""
-    if not row.base.startswith(_EBS_SNAPSHOT_USAGE):
-        return None
-    return f"{format_rate(row.rate)} per GB-month of snapshot data stored - {row.region_name}"
+    """EBS snapshot storage, archive storage, retrieval and early delete."""
+    wording = _EBS_SNAPSHOT_WORDING.get(row.base)
+    return None if wording is None else f"{format_rate(row.rate)} {wording}"
 
 
 def _ec2_nat_gateway(row: _Row) -> str | None:

@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.60
+**Version:** 3.61
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.61 | 2026-12-31 | EBS snapshots are simulated. CUR 2.0 and FOCUS add `AmazonEC2` rows with the usage types `EBS:SnapshotUsage`, `EBS:SnapshotArchiveStorage`, `EBS:SnapshotArchiveRetrieval` and `EBS:SnapshotArchiveEarlyDelete`, and the snapshot's ARN as the resource ID. Ground truth adds the resource type `ebs_snapshot` with its own fields. A run without snapshots is unchanged. See [EBS snapshots](#ebs-snapshots). |
 | 3.60 | 2026-12-31 | Aurora MySQL and Aurora PostgreSQL clusters are simulated. CUR 2.0 and FOCUS add `AmazonRDS` rows for instance hours (`InstanceUsage`, `InstanceUsageIOOptimized`), Serverless v2 capacity, cluster storage, I/O requests and backup storage. Ground truth adds the resource types `aurora_cluster` and `aurora_instance`. A run without Aurora is unchanged. |
 | 3.59 | 2026-12-31 | Amazon VPC is simulated. CUR 2.0 and FOCUS add `AmazonVPC` rows for public IPv4 addresses (`PublicIPv4:InUseAddress`, `PublicIPv4:IdleAddress`), interface endpoints (`VpcEndpoint-Hours`, `VpcEndpoint-Bytes`) and Transit Gateway VPC attachments (`TransitGateway-Hours`, `TransitGateway-Bytes`). Interface endpoint data is billed at [monthly volume tiers](#monthly-volume-tiers). Ground truth adds the resource types `public_ipv4`, `vpc_endpoint`, `transit_gateway` and `transit_gateway_attachment` with their [service-specific fields](#service-specific-fields). A run that declares none of them is unchanged. |
 | 3.58 | 2026-12-31 | AWS Glue is simulated. CUR 2.0 and FOCUS add `AWSGlue` rows for Spark jobs (`ETL-DPU-Hour`, `ETL-Flex-DPU-Hour`), crawlers (`Crawler-DPU-Hour`) and the Data Catalog (`Catalog-Storage`, `Catalog-Request`). Ground truth adds the resource types `glue_job`, `glue_crawler` and `glue_catalog`, and the `schedule` cause. A run without Glue is unchanged. |
@@ -222,6 +223,22 @@ An On-Demand Capacity Reservation adds two rows an hour, both with its ARN as th
 - **Product.** `product_sku` differs per usage type. The `product` map's `capacitystatus` is `AllocatedCapacityReservation` on `Reservation`, `UnusedCapacityReservation` on `UnusedBox` and `Used` on `BoxUsage`. Descriptions follow AWS's, for example `$0.096 per Unused Reservation Linux m5.large Instance Hour`.
 - **Commitments.** A regional Reserved Instance or a Savings Plan covers `UnusedBox` hours once running instances are served; the covered row keeps its usage type and status. A zonal Reserved Instance does not cover them.
 - **Entering or leaving.** An instance has separate rows for the hours inside and outside a reservation, in a daily rollup too.
+
+### EBS snapshots
+
+A snapshot bills under `AmazonEC2` with its ARN (`arn:aws:ec2:<region>::snapshot/snap-…`) as the resource ID. Usage types have the usual region prefix outside us-east-1:
+
+| `line_item_usage_type` | `pricing_unit` | When | Quantity |
+|---|---|---|---|
+| `EBS:SnapshotUsage` | `GB-Mo` | Every hour in the standard tier, or restored to it | GB stored / 730 |
+| `EBS:SnapshotArchiveStorage` | `GB-Mo` | Every hour in the archive tier | GB of the full copy / 730 |
+| `EBS:SnapshotArchiveRetrieval` | `GB` | Once, in the hour of a restore | GB of the full copy |
+| `EBS:SnapshotArchiveEarlyDelete` | `GB-Mo` | Once, in the hour it leaves the archive before 90 days | GB × hours left / 720 |
+
+- **Zone.** A snapshot is regional, so `line_item_availability_zone` and FOCUS `AvailabilityZone` are null.
+- **After deletion.** Deleting an archived snapshot early writes its early-delete row in the hour of the deletion, when it no longer has a storage row.
+- **Operation.** `line_item_operation` is `CreateSnapshot` on `EBS:SnapshotUsage` and empty on the three archive charges, where FOCUS 1.2 `x_Operation` is null.
+- **Assumed values** are listed in [Limitations](limitations.md#cost-model).
 
 ### Monthly volume tiers
 
@@ -1119,6 +1136,15 @@ with the same amount negative. Reservation records carry `instance_type`, `insta
 `used_count`; an instance in a reservation carries `capacity_reservation_arn`. An anomaly owns the
 records its events caused, so launching into reserved capacity has a `cost_delta_per_hour` of zero.
 
+**EBS Snapshot Event:** a snapshot has `resource_type` `ebs_snapshot` and its ARN as `resource_id`.
+Creating and deleting one are ordinary `state_change` records; archiving and restoring repeat the
+state on both sides. `standard_tier_gb` and `archive_tier_gb` are what it stores, and so bills, in
+each tier after the change, and `source_volume_deleted` is true once its volume has been deleted. A
+restore adds `retrieved_gb`, and leaving the archive before 90 days adds `early_delete_gb_hours`.
+Those two bill for one hour: `cost_delta` includes them, and a second record an hour later takes them
+out again. After an early delete, that second record repeats `terminated` on both sides and ends the
+chain.
+
 **Usage Tier Event:** when the month's combined usage of a meter reaches another
 [volume tier](#monthly-volume-tiers), or a new month starts the count again, every resource using
 that meter gets a `state_change` with its state repeated on both sides and `cause: "usage_tier"`.
@@ -1748,6 +1774,7 @@ the priced attributes**, so a consumer can tell *what* changed without cross-ref
 | EC2 capacity reservation | `instance_type`, `instance_count`, `used_count` |
 | ELB | `lb_type`, `scheme` |
 | EBS | `volume_type`, `size_gb` |
+| EBS snapshot | `source_volume_id`, `source_volume_deleted`, `storage_tier`, `standard_tier_gb`, `archive_tier_gb`, and `retrieved_gb` or `early_delete_gb_hours` when one is billed |
 | Lambda | `function_name`, `runtime`, `memory_mb` |
 | DynamoDB | `table_name`, `billing_mode`, `table_class`, `read_capacity_units`, `write_capacity_units` |
 | RDS | `db_instance_identifier`, `db_instance_class`, `engine`, `multi_az` |

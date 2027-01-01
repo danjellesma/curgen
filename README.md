@@ -120,7 +120,7 @@ lists templates you can copy and edit into your own scenario.
 
 EC2, RDS, ElastiCache, OpenSearch and Redshift Reserved Instances, DynamoDB reserved capacity and
 Compute/EC2-Instance Savings Plans are modelled, as are convertible RI exchanges, EC2 On-Demand
-Capacity Reservations, hourly and monthly AWS Marketplace subscriptions, scenario-level EDP/private
+Capacity Reservations, EBS snapshots, hourly and monthly AWS Marketplace subscriptions, scenario-level EDP/private
 discounts, credits, refunds and tax, AWS Support plan fees, RDS and EKS extended support, inter-AZ
 and inter-region data transfer and opt-in split cost allocation for EKS and ECS. These are declared per scenario,
 not generated. EC2 Spot is also declared by the scenario (CURGen has no published Spot price

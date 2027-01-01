@@ -53,6 +53,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   cluster, add and remove its readers, and switch it between Aurora Standard and I/O-Optimized.
   Storage, I/O and backup bill on the cluster's ARN; instance hours and Serverless v2 capacity
   bill on each instance's. `teaching/aurora_clusters.yaml` shows them.
+- **EBS snapshots** ([#205](https://github.com/danjellesma/curgen/issues/205)). Scenarios
+  [take, archive, restore and delete them](docs/scenarios.md#ebs-snapshots) with four new actions.
+  Snapshots bill for the data they store, outlive a deleted volume, and carry the archive tier's
+  retrieval charge and 90-day minimum in CUR 2.0, FOCUS and ground truth. The `ebs_snapshot`
+  baseline service, the `orphaned_snapshots` waste type and `teaching/ebs_snapshots.yaml` are new
+  too. Existing scenarios are unchanged.
 - **EC2 On-Demand Capacity Reservations**
   ([#19](https://github.com/danjellesma/curgen/issues/19)). Scenarios
   [declare or script them](docs/scenarios.md#capacity-reservations). Matching instances fill them,

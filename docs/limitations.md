@@ -61,6 +61,20 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
     its zones, with the number of zones as the quantity.
   - A VPC can attach to a Transit Gateway that is still being created in the same hour, so a
     scenario can declare both at once.
+- **EBS snapshots store the size the scenario gives them.** CURGen does not track blocks, so a
+  snapshot keeps its size when an earlier one is deleted or archived. On AWS the next snapshot takes
+  over the data it still needs, so the cost falls by less. Creating, archiving and restoring take
+  effect at once, where AWS takes up to 72 hours to archive or restore. A temporary restore cannot
+  be extended or made permanent.
+  Usage types, units and descriptions follow AWS's price list, with its us-east-1 wording in every
+  region. The list leaves the operation blank on all four charges. It is `CreateSnapshot` on
+  `EBS:SnapshotUsage`, which is an assumption, and empty on the three archive charges, where AWS's
+  bill may name one. Two more assumptions: the resource ID has the form of AWS's
+  [snapshot ARN](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html),
+  which has no account ID, and the early-delete charge counts a month as 720 hours, as in
+  [AWS's example](https://docs.aws.amazon.com/ebs/latest/userguide/snapshot-archive-pricing.html).
+  **Not modelled:** fast snapshot restore, the EBS direct APIs, copies to another region or account,
+  Data Lifecycle Manager, the recycle bin, and snapshots of RDS databases.
 - **DynamoDB reserved capacity covers Standard tables only.** It is bought in blocks of 100 read or
   write capacity units for a region and shared across the payer family. On-demand tables,
   Standard-Infrequent Access tables, storage and global table replication are never covered.
@@ -81,9 +95,8 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   is numbered from the Availability Zone letter, which AWS does not guarantee.
 - **AWS's Cloud Intelligence Dashboards queries are tested, in DuckDB rather than Athena.** A test
   runs 14 of AWS's dashboard views on CURGen output and fails on blank columns or wrong totals. It
-  does not deploy a dashboard. The EBS snapshot view stays empty because CURGen generates no
-  snapshots. Columns for SageMaker Savings Plan savings, S3 requests, Arm Lambda
-  functions and magnetic EBS volumes stay blank or zero for the same kind of reason.
+  does not deploy a dashboard. Columns for SageMaker Savings Plan savings, S3 requests, Arm Lambda
+  functions and magnetic EBS volumes stay blank or zero, because CURGen does not generate that usage.
 - **SageMaker covers instance hours only.** Endpoints, notebook instances, and training, processing
   and batch transform jobs bill at On-Demand rates. Hours are whole, where AWS bills by the second.
   An update to an endpoint bills the new instances from the hour of the request, without the overlap

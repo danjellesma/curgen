@@ -47,9 +47,8 @@ CURGen's values and that the values reconcile with the raw CUR rows. It does
 not prove that a dashboard deploys, that QuickSight renders it, or that Athena
 planning, types and performance match. The fixture uses one small three-day
 scenario, so values AWS's queries read that the model does not produce are
-listed with reasons in `ALLOWED_BLANK` in `tests/test_cid_dashboards.py`;
-`kpi_ebs_snap` is the only view declared empty because CURGen generates no EBS
-snapshots.
+listed with reasons in `ALLOWED_BLANK` in `tests/test_cid_dashboards.py`. Every
+view returns rows.
 
 ## Refreshing
 

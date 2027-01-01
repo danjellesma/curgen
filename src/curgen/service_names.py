@@ -37,6 +37,7 @@ _RESOURCE_TYPE_SERVICES: dict[str, str] = {
     "capacity_reservation": "ec2",
     "aurora_cluster": "rds",
     "aurora_instance": "rds",
+    "ebs_snapshot": "ebs",
     "natgateway": "nat_gateway",
     "cloudwatchlogs": "cloudwatch_logs",
     "apigateway": "api_gateway",
@@ -77,10 +78,16 @@ def product_code_for_resource_type(resource_type: str) -> str:
 def pricing_service_for_resource_type(resource_type: str) -> str:
     """Return the service whose discounts and commitments apply to a resource type.
 
-    That is the resource type itself, except for an EC2 capacity reservation, whose unused
-    capacity is EC2 usage to a Reserved Instance, a Savings Plan or a service discount, and
-    for Aurora clusters and instances, which are RDS usage.
+    That is the resource type itself, except for types that bill as part of another service.
+    An EC2 capacity reservation's unused capacity is EC2 usage to a Reserved Instance, a
+    Savings Plan or a service discount. An EBS snapshot takes the EBS discount, and Aurora
+    clusters and instances are RDS usage.
     """
-    if resource_type in ("capacity_reservation", "aurora_cluster", "aurora_instance"):
+    if resource_type in (
+        "capacity_reservation",
+        "ebs_snapshot",
+        "aurora_cluster",
+        "aurora_instance",
+    ):
         return service_for_resource_type(resource_type)
     return resource_type

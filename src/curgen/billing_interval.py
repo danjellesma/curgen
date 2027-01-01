@@ -41,6 +41,8 @@ from curgen.models import (
     DynamoDBResource,
     DynamoDBTableClass,
     EBSResource,
+    EBSSnapshotResource,
+    EBSSnapshotTier,
     EBSState,
     EBSVolumeType,
     EC2Resource,
@@ -184,6 +186,18 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             resource.size_gb,
             resource.iops,
             resource.throughput,
+        )
+
+    if isinstance(resource, EBSSnapshotResource):
+        return (
+            resource.state,
+            resource.storage_tier,
+            resource.account_id,
+            resource.region,
+            resource.standard_tier_gb,
+            resource.archive_tier_gb,
+            resource.pending_retrieval_gb,
+            resource.pending_early_delete_gb_hours,
         )
 
     if isinstance(resource, S3BucketResource):
@@ -763,6 +777,7 @@ def is_billable(
     - Aurora cluster: aurora_state in (AVAILABLE, STOPPING, STOPPED, STARTING); I/O
       bills only while AVAILABLE
     - Aurora instance: aurora_state == AVAILABLE
+    - EBS snapshot: it stores data, or a one-time archive charge is due, even once deleted
     - EKS NodeGroup: ResourceState.ACTIVE and nodegroup_state in (ACTIVE, UPDATING)
     - EKS Cluster: ResourceState.ACTIVE and eks_state == ACTIVE
     - ECS Service: ResourceState.ACTIVE and ecs_service_state == ACTIVE and running_count > 0
@@ -822,6 +837,9 @@ def is_billable(
                 "available",
                 "in-use",
             )
+
+        if isinstance(resource, EBSSnapshotResource):
+            return any(extract_billing_key(resource)[4:])
 
         if isinstance(resource, S3BucketResource):
             return resource.state in (
@@ -1058,6 +1076,13 @@ def is_billable(
         # Before the gate for the same reason as RDS.
         if isinstance(substate, AuroraClusterState | AuroraInstanceState):
             return _aurora_billable(substate, state)
+
+        # EBS snapshot: (state, storage_tier, account_id, region, standard_gb, archive_gb,
+        #                retrieval_gb, early_delete_gb_hours)
+        # Dispatch before the state gate: deleting a snapshot early bills a charge in the
+        # hour it is deleted. The key already holds no storage for a deleted snapshot.
+        if isinstance(substate, EBSSnapshotTier):
+            return any(key[4:])
 
         # UPDATING is only ever a top-level state for DynamoDB and SageMaker
         # endpoints (an in-place update, which keeps billing); services

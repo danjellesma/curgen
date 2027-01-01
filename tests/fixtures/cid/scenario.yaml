@@ -4,10 +4,11 @@
 # consolidated billing) with split cost allocation enabled. It is sized to feed
 # every value the vendored CID views read: EC2 on-demand, Spot, a Reserved
 # Instance and a Savings Plan with unused capacity, Windows and RHEL, Graviton
-# and AMD families, all EBS volume types CURGen supports, seven S3 storage
-# classes, six RDS engines including Multi-AZ, ElastiCache, OpenSearch,
-# Redshift, DynamoDB, Lambda, ELB, NAT, inter-AZ and inter-region traffic,
-# EKS pods and ECS tasks on split cost rows, Fargate, and a SageMaker endpoint.
+# and AMD families, all EBS volume types CURGen supports, EBS snapshots in both
+# tiers, seven S3 storage classes, six RDS engines including Multi-AZ,
+# ElastiCache, OpenSearch, Redshift, DynamoDB, Lambda, ELB, NAT, inter-AZ and
+# inter-region traffic, EKS pods and ECS tasks on split cost rows, Fargate, and a
+# SageMaker endpoint.
 scenario_name: "CID Dashboards Fixture"
 version: "1.0"
 company: "CURGen Test Fixture"
@@ -442,6 +443,19 @@ baseline:
       age_days: 200
       tags: {env: dr, role: s3-dr}
 
+    # --- EBS snapshots: full and incremental, standard and archive tier ---
+    - service: ebs_snapshot
+      account_id: "111122223333"
+      count: 6
+      age_days: 60
+      tags: {env: prod, team: data}
+    - service: ebs_snapshot
+      account_id: "111122223333"
+      count: 6
+      changed_percent: 3
+      age_days: 30
+      tags: {env: prod, team: data}
+
 traffic:
   inter_az:
     - name: az-replication
@@ -550,3 +564,10 @@ scripted_events:
     count: 1
     data_transfer_gb: 50.0
     tags: {env: prod, team: network}
+
+  # --- EBS snapshots: one moves to the archive tier on the second day ---
+  - hour: 24
+    action: archive_snapshots
+    account_id: "111122223333"
+    count: 1
+    min_age_days: 45

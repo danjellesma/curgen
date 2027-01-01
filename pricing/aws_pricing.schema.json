@@ -345,9 +345,9 @@
     },
     "ebs": {
       "type": "object",
-      "x-required": ["gp2", "gp3", "io1", "io2", "st1", "sc1"],
+      "x-required": ["gp2", "gp3", "io1", "io2", "st1", "sc1", "snapshot"],
       "properties": {
-        "snapshot": {"$ref": "#/$defs/ebs_snapshot", "x-planned": true},
+        "snapshot": {"$ref": "#/$defs/ebs_snapshot"},
         "gp2": {"$ref": "#/$defs/ebs_basic"},
         "st1": {"$ref": "#/$defs/ebs_basic"},
         "sc1": {"$ref": "#/$defs/ebs_basic"},

@@ -122,6 +122,9 @@ DEMAND_FIXED_SERVICES: Mapping[str, str] = {
         "Fixed volume size, IOPS and throughput; billed per GB-month with no request-volume "
         "attribute."
     ),
+    "ebs_snapshot": (
+        "Fixed stored size; snapshot, archive, restore and delete events are what change it."
+    ),
     "ec2": (
         "Already driven by fleet events and patterns; the bill is a fixed per-hour instance "
         "rate with no metered usage attribute."
