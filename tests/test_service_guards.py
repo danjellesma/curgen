@@ -135,7 +135,29 @@ def _attachment(d: FluxDirector) -> str:
     return d.create_transit_gateway_attachment(ACCOUNT, gateway)
 
 
+def _aurora_cluster(d: FluxDirector) -> str:
+    return d.create_aurora_cluster("orders", ACCOUNT, REGION)
+
+
+def _aurora_serverless_instance(d: FluxDirector) -> str:
+    cluster_id = d.create_aurora_cluster("orders", ACCOUNT, REGION, average_acu=2)
+    return next(r.id for r in d.world.resources.values() if r.id != cluster_id)
+
+
 ACTIONS: dict[str, tuple[_Create, _Action]] = {
+    "delete_aurora_cluster": (_aurora_cluster, lambda d, r: d.delete_aurora_cluster(r)),
+    "stop_aurora_cluster": (_aurora_cluster, lambda d, r: d.stop_aurora_cluster(r)),
+    "start_aurora_cluster": (_aurora_cluster, lambda d, r: d.start_aurora_cluster(r)),
+    "update_aurora_cluster": (
+        _aurora_cluster,
+        lambda d, r: d.update_aurora_cluster(r, storage_gb=50),
+    ),
+    "add_aurora_readers": (_aurora_cluster, lambda d, r: d.add_aurora_readers(r)),
+    "remove_aurora_readers": (_aurora_cluster, lambda d, r: d.remove_aurora_readers(r)),
+    "update_aurora_instance": (
+        _aurora_serverless_instance,
+        lambda d, r: d.update_aurora_instance(r, average_acu=4),
+    ),
     "delete_volume": (_volume, lambda d, r: d.delete_volume(r)),
     "attach_volume": (_volume, lambda d, r: d.attach_volume(r, "i-any")),
     "detach_volume": (_volume, lambda d, r: d.detach_volume(r)),
@@ -355,6 +377,11 @@ def test_refuses_a_resource_still_being_created(name: str, tmp_path: Path) -> No
         (_distribution, "price_class", "PriceClass_100", "PriceClass_300"),
         (_key, "monthly_requests", 0, -1),
         (_key, "key_spec", "RSA_4096", "RSA_1024"),
+        (_aurora_cluster, "storage_gb", 0, -1),
+        (_aurora_cluster, "monthly_io_requests", 0, -1),
+        (_aurora_cluster, "backup_storage_gb", 0, -1),
+        (_aurora_serverless_instance, "average_acu", 0, -0.5),
+        (_aurora_serverless_instance, "average_acu", 256, 256.5),
         (_bedrock, "hourly_input_tokens", 0, -1),
         (_bedrock, "hourly_output_tokens", 0, -1),
         (_bedrock, "hourly_cache_read_tokens", 0, -1),

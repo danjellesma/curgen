@@ -95,7 +95,8 @@ _HOUR = timedelta(hours=1)
 def ri_scope_attributes(interval: BillingInterval) -> tuple[str, bool]:
     """Return the ``(engine, multi_az)`` an interval's billing key encodes.
 
-    RDS keys carry the engine at slot 4 and the Multi-AZ flag at slot 9;
+    RDS keys carry the engine at slot 4 and the Multi-AZ flag at slot 9. Aurora keys
+    carry their engine at slot 4 and are never Multi-AZ deployments;
     ElastiCache keys carry the cache engine at slot 4 and are never Multi-AZ.
     DynamoDB reports a Standard-IA table's class as its engine, because
     reserved capacity covers only Standard tables. Every other service has
@@ -114,7 +115,7 @@ def ri_scope_attributes(interval: BillingInterval) -> tuple[str, bool]:
         engine = str(key[4]) if len(key) > 4 else ""
         multi_az = bool(key[9]) if len(key) > 9 else False
         return engine, multi_az
-    if interval.resource_type == "elasticache":
+    if interval.resource_type in ("elasticache", "aurora_cluster", "aurora_instance"):
         return (str(key[4]) if len(key) > 4 else ""), False
     if interval.resource_type == "dynamodb":
         # Slot 7 is present only for a table outside the Standard table class.

@@ -35,6 +35,7 @@ _NAME_FIELDS: dict[str, str] = {
     "create_sns_topics": "topic_name",
     "create_log_groups": "log_group_name",
     "create_eks_clusters": "cluster_name",
+    "create_aurora_clusters": "db_cluster_identifier",
     "create_opensearch_domains": "domain_name",
     "create_ecs_clusters": "cluster_name",
     "create_ecs_services": "service_name",
@@ -250,6 +251,8 @@ def _resolve_event(
         return name, _log_group_id(name, account_id, region)
     if action == "create_eks_clusters":
         return name, _eks_cluster_id(name, account_id, region)
+    if action == "create_aurora_clusters":
+        return name, _aurora_cluster_id(name, account_id, region)
     if action == "create_opensearch_domains":
         return name, _opensearch_domain_id(name, account_id, region)
     if action == "create_ecs_clusters":
@@ -331,6 +334,12 @@ def _eks_cluster_id(cluster_name: str, account_id: str, region: str) -> str:
     return object.__new__(EKSDirectorMixin)._generate_eks_cluster_arn(
         cluster_name, account_id, region
     )
+
+
+def _aurora_cluster_id(identifier: str, account_id: str, region: str) -> str:
+    from curgen.director.services.aurora import aurora_cluster_arn
+
+    return aurora_cluster_arn(identifier, account_id, region)
 
 
 def _opensearch_domain_id(domain_name: str, account_id: str, region: str) -> str:

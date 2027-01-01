@@ -26,6 +26,8 @@ Local Zones, Wavelength Zones and Outposts are not modeled.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 #: Short region code used as the usage-type prefix, for the 36 standard regions.
 #: us-east-1 is empty (AWS usually emits no prefix there).
 REGION_PREFIX: dict[str, str] = {
@@ -570,6 +572,44 @@ def rds_iops(storage_type: str, region: str, *, multi_az: bool = False) -> str |
     table = _RDS_MULTI_AZ_IOPS if multi_az else _RDS_IOPS
     base = table.get(storage_type)
     return regional(base, region) if base else None
+
+
+#: Usage-type prefix of an Aurora I/O-Optimized instance hour. Aurora Standard uses the
+#: single-AZ RDS prefix.
+AURORA_IO_OPTIMIZED_INSTANCE = "InstanceUsageIOOptimized:"
+
+#: Aurora Serverless v2 usage types, for Standard and I/O-Optimized.
+_AURORA_SERVERLESS = "Aurora:ServerlessV2Usage"
+_AURORA_SERVERLESS_IO_OPTIMIZED = "Aurora:ServerlessV2IOOptimizedUsage"
+
+
+@dataclass(frozen=True)
+class ClusterMeters:
+    """The usage types of a database cluster whose instances share one storage volume."""
+
+    storage: str
+    io_optimized_storage: str
+    io_requests: str
+    backup: str
+
+
+AURORA_CLUSTER_METERS = ClusterMeters(
+    storage="Aurora:StorageUsage",
+    io_optimized_storage="Aurora:IO-OptimizedStorageUsage",
+    io_requests="Aurora:StorageIOUsage",
+    backup="Aurora:BackupUsage",
+)
+
+
+def aurora_instance(db_instance_class: str, region: str, *, io_optimized: bool) -> str:
+    """Return the usage type of a provisioned Aurora instance hour."""
+    prefix = AURORA_IO_OPTIMIZED_INSTANCE if io_optimized else _RDS_INSTANCE_SINGLE_AZ
+    return regional(f"{prefix}{rds_instance_class(db_instance_class)}", region)
+
+
+def aurora_serverless(region: str, *, io_optimized: bool) -> str:
+    """Return the usage type of an Aurora Serverless v2 ACU-hour."""
+    return regional(_AURORA_SERVERLESS_IO_OPTIMIZED if io_optimized else _AURORA_SERVERLESS, region)
 
 
 #: RDS Extended Support engine labels: the CUR usage-type spelling of each

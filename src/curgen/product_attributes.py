@@ -2224,6 +2224,8 @@ def _apply_rds(
 ) -> tuple[str | None, str | None]:
     """Resolve an AmazonRDS row into (product_family, instance_family)."""
     lower = base.lower()
+    if base.startswith("Aurora:"):
+        return _apply_aurora(attributes, base, operation), None
     if "charged" in lower or "backup" in lower:
         family = "Storage Snapshot"
     elif "throughput" in lower:
@@ -2302,6 +2304,35 @@ def _apply_rds(
             _EC2_FAMILY_RDS_STORAGE.get(ec2_record.storage, ec2_record.storage),
         )
     return family, record.family
+
+
+def _apply_aurora(attributes: dict[str, str], base: str, operation: str) -> str | None:
+    """Fill attributes of an ``Aurora:`` usage type; return the product family."""
+    match = _RDS_OPERATION_CODE.match(operation.strip())
+    profile = _RDS_ENGINES.get(int(match.group(1))) if match is not None else None
+    if match is not None and profile is not None:
+        _put(attributes, "engine_code", str(int(match.group(1))))
+        _put(attributes, "database_engine", profile[0])
+        _put(attributes, "license_model", profile[2])
+    else:
+        # The bare operation: one price for every engine.
+        _put(attributes, "database_engine", "Any")
+    if base.startswith("Aurora:ServerlessV2"):
+        return "ServerlessV2"
+    if base == "Aurora:StorageIOUsage":
+        _put(attributes, "group", "Aurora I/O Operation")
+        return "System Operation"
+    _put(attributes, "deployment_option", "Single-AZ")
+    if base == "Aurora:BackupUsage":
+        _put(attributes, "storage_media", "AmazonS3")
+        return "Storage Snapshot"
+    io_optimized = base == "Aurora:IO-OptimizedStorageUsage"
+    _put(
+        attributes,
+        "volume_type",
+        "IO Optimized-Aurora" if io_optimized else "General Purpose-Aurora",
+    )
+    return "Database Storage"
 
 
 def _rds_volume_type(base: str, volume_type: str) -> str:

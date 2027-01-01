@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.59
+**Version:** 3.60
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.60 | 2026-12-31 | Aurora MySQL and Aurora PostgreSQL clusters are simulated. CUR 2.0 and FOCUS add `AmazonRDS` rows for instance hours (`InstanceUsage`, `InstanceUsageIOOptimized`), Serverless v2 capacity, cluster storage, I/O requests and backup storage. Ground truth adds the resource types `aurora_cluster` and `aurora_instance`. A run without Aurora is unchanged. |
 | 3.59 | 2026-12-31 | Amazon VPC is simulated. CUR 2.0 and FOCUS add `AmazonVPC` rows for public IPv4 addresses (`PublicIPv4:InUseAddress`, `PublicIPv4:IdleAddress`), interface endpoints (`VpcEndpoint-Hours`, `VpcEndpoint-Bytes`) and Transit Gateway VPC attachments (`TransitGateway-Hours`, `TransitGateway-Bytes`). Interface endpoint data is billed at [monthly volume tiers](#monthly-volume-tiers). Ground truth adds the resource types `public_ipv4`, `vpc_endpoint`, `transit_gateway` and `transit_gateway_attachment` with their [service-specific fields](#service-specific-fields). A run that declares none of them is unchanged. |
 | 3.58 | 2026-12-31 | AWS Glue is simulated. CUR 2.0 and FOCUS add `AWSGlue` rows for Spark jobs (`ETL-DPU-Hour`, `ETL-Flex-DPU-Hour`), crawlers (`Crawler-DPU-Hour`) and the Data Catalog (`Catalog-Storage`, `Catalog-Request`). Ground truth adds the resource types `glue_job`, `glue_crawler` and `glue_catalog`, and the `schedule` cause. A run without Glue is unchanged. |
 | 3.57 | 2026-12-31 | Amazon Athena is simulated. CUR 2.0 and FOCUS add `AmazonAthena` rows for data scanned (`DataScannedInTB`) and reserved capacity (`ReservedCapacityInDPUHours`), and ground truth adds the resource types `athena_workgroup` and `athena_capacity_reservation`. A run without Athena is unchanged. |
@@ -674,6 +675,10 @@ EBS is not an AWS product code. AWS bills EBS storage, provisioned IOPS and prov
   `ExtendedSupport:Yr1-Yr2:MySQL5.7` or `ExtendedSupport:Yr3:PostgreSQL11`. Multi-AZ storage
   and IOPS types carry a `Multi-AZ` infix (`RDS:Multi-AZ-GP3-Storage`,
   `RDS:Multi-AZ-GP3-PIOPS`, ...); gp2 bills no IOPS type in either mode.
+- Aurora instances: `InstanceUsage:<class>` / `InstanceUsageIOOptimized:<class>`, or
+  `Aurora:ServerlessV2Usage` / `Aurora:ServerlessV2IOOptimizedUsage` for Serverless v2
+- Aurora clusters: `Aurora:StorageUsage` / `Aurora:IO-OptimizedStorageUsage`,
+  `Aurora:StorageIOUsage` (Aurora Standard only) and `Aurora:BackupUsage`
 - OpenSearch: `ESInstance:<type>` (data and dedicated-master nodes alike; the usage type drops
   the instance type's trailing `.search`, so `ESInstance:r6g.2xlarge` while
   `product_instance_type` keeps `r6g.2xlarge.search`), `ES:GP3-Storage` / `ES:GP2-Storage`;
@@ -1749,6 +1754,8 @@ the priced attributes**, so a consumer can tell *what* changed without cross-ref
 | Public IPv4 address | `address_status` |
 | Interface endpoint | `endpoint_service`, `availability_zone_count`, `gb_per_hour` |
 | Transit Gateway attachment | `transit_gateway_id`, `gb_per_hour` |
+| Aurora cluster | `db_cluster_identifier`, `engine`, `storage_type`, `storage_gb`, `monthly_io_requests`, `backup_storage_gb` |
+| Aurora instance | `db_cluster_identifier`, `db_instance_identifier`, `db_instance_class`, `engine`, `instance_role`, `storage_type`, and `average_acu` for Serverless v2 |
 | Inter-region data transfer | `transfer_type`, `from_region_code`, `to_region_code`, `gb_per_hour` |
 | Bedrock | `iam_principal`, on `state_change` records of an endpoint that declares one. A change of caller alone has `cost_delta` 0 |
 

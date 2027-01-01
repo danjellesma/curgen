@@ -56,7 +56,10 @@ from curgen.input_fields import (
 )
 from curgen.models import (
     ATHENA_MIN_RESERVED_DPUS,
+    AURORA_STANDARD,
     GLUE_MIN_CRAWLER_MINUTES,
+    AuroraEngine,
+    AuroraStorageType,
     DynamoDBResource,
     EBSResource,
     EBSState,
@@ -855,6 +858,7 @@ class DirectorCoreMixin:
 from curgen.director.demand import DemandDirectorMixin  # noqa: E402
 from curgen.director.services.api_gateway import APIGatewayDirectorMixin  # noqa: E402
 from curgen.director.services.athena import AthenaDirectorMixin  # noqa: E402
+from curgen.director.services.aurora import AuroraDirectorMixin  # noqa: E402
 from curgen.director.services.bedrock import BedrockDirectorMixin  # noqa: E402
 from curgen.director.services.capacity_reservations import (  # noqa: E402
     CapacityReservationDirectorMixin,
@@ -903,6 +907,7 @@ class FluxDirector(
     NATGatewayDirectorMixin,
     VPCDirectorMixin,
     RDSDirectorMixin,
+    AuroraDirectorMixin,
     CloudWatchLogsDirectorMixin,
     APIGatewayDirectorMixin,
     BedrockDirectorMixin,
@@ -1483,6 +1488,96 @@ class FluxDirector(
                         resource.id,
                         extended_support=event.extended_support,
                         extended_support_tier=event.extended_support_tier,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            # Aurora actions
+            elif event.action == "create_aurora_clusters":
+                count = event.count or 1
+                for resolved_name in batch_names(
+                    event.db_cluster_identifier,
+                    count,
+                    self._generate_aurora_cluster_identifier,
+                    self.world.random,
+                ):
+                    self.create_aurora_cluster(
+                        db_cluster_identifier=resolved_name,
+                        account_id=account_id,
+                        region=region,
+                        engine=cast(AuroraEngine, event.engine or "aurora-mysql"),
+                        db_instance_class=event.db_instance_class,
+                        average_acu=event.average_acu,
+                        reader_count=event.reader_count or 0,
+                        storage_type=cast(AuroraStorageType, event.storage_type or AURORA_STANDARD),
+                        storage_gb=10 if event.storage_gb is None else event.storage_gb,
+                        monthly_io_requests=event.monthly_io_requests or 0,
+                        backup_storage_gb=event.backup_storage_gb or 0,
+                        tags=event.tags or {},
+                    )
+
+            elif event.action == "delete_aurora_clusters":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_aurora_cluster(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "stop_aurora_clusters":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.stop_aurora_cluster(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "start_aurora_clusters":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.start_aurora_cluster(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "update_aurora_clusters":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_aurora_cluster(
+                        resource.id,
+                        storage_type=cast(AuroraStorageType | None, event.storage_type),
+                        storage_gb=event.storage_gb,
+                        monthly_io_requests=event.monthly_io_requests,
+                        backup_storage_gb=event.backup_storage_gb,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "add_aurora_readers":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.add_aurora_readers(
+                        resource.id,
+                        reader_count=1 if event.reader_count is None else event.reader_count,
+                        db_instance_class=event.db_instance_class,
+                        average_acu=event.average_acu,
+                        tags=event.tags,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "remove_aurora_readers":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.remove_aurora_readers(
+                        resource.id,
+                        reader_count=1 if event.reader_count is None else event.reader_count,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "update_aurora_instances":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_aurora_instance(
+                        resource.id, average_acu=event.average_acu
                     )
                     self._record_refusal(event, resource, applied)
 

@@ -95,9 +95,13 @@ from curgen.marketplace import (
     marketplace_charges,
 )
 from curgen.models import (
+    AURORA_IO_OPTIMIZED,
     APIGatewayResource,
     AthenaCapacityReservationResource,
     AthenaWorkgroupResource,
+    AuroraClusterResource,
+    AuroraClusterState,
+    AuroraInstanceResource,
     BedrockResource,
     CapacityReservationResource,
     CloudFrontDistributionResource,
@@ -767,6 +771,28 @@ class GroundTruthObserver(Observer):
                         engine_version=resource.engine_version,
                     ),
                     resource.rds_state,
+                )
+            )
+        if isinstance(resource, AuroraClusterResource):
+            return sum_line_items(
+                self.pricing_loader.price_aurora_cluster(
+                    engine=resource.engine,
+                    storage_gb=resource.storage_gb,
+                    monthly_io_requests=resource.monthly_io_requests,
+                    backup_storage_gb=resource.backup_storage_gb,
+                    io_optimized=resource.storage_type == AURORA_IO_OPTIMIZED,
+                    region=resource.region,
+                    serving=resource.aurora_state is AuroraClusterState.AVAILABLE,
+                )
+            )
+        if isinstance(resource, AuroraInstanceResource):
+            return sum_line_items(
+                self.pricing_loader.price_aurora_instance(
+                    engine=resource.engine,
+                    db_instance_class=resource.db_instance_class,
+                    average_acu=resource.average_acu,
+                    io_optimized=resource.storage_type == AURORA_IO_OPTIMIZED,
+                    region=resource.region,
                 )
             )
         if isinstance(resource, EKSClusterResource):
@@ -2142,6 +2168,24 @@ class GroundTruthObserver(Observer):
         if isinstance(resource, TransitGatewayAttachmentResource):
             record["transit_gateway_id"] = resource.transit_gateway_id
             record["gb_per_hour"] = resource.gb_per_hour
+
+        # Add Aurora-specific fields
+        if isinstance(resource, AuroraClusterResource):
+            record["db_cluster_identifier"] = resource.db_cluster_identifier
+            record["engine"] = resource.engine
+            record["storage_type"] = resource.storage_type
+            record["storage_gb"] = resource.storage_gb
+            record["monthly_io_requests"] = resource.monthly_io_requests
+            record["backup_storage_gb"] = resource.backup_storage_gb
+        if isinstance(resource, AuroraInstanceResource):
+            record["db_cluster_identifier"] = resource.db_cluster_identifier
+            record["db_instance_identifier"] = resource.db_instance_identifier
+            record["db_instance_class"] = resource.db_instance_class
+            record["engine"] = resource.engine
+            record["instance_role"] = resource.instance_role
+            record["storage_type"] = resource.storage_type
+            if resource.average_acu is not None:
+                record["average_acu"] = resource.average_acu
 
         # A new caller changes no cost, so without this its record would explain nothing.
         if isinstance(resource, BedrockResource) and resource.iam_principal is not None:

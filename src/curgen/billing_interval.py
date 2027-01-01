@@ -26,6 +26,10 @@ from curgen.models import (
     AthenaCapacityReservationState,
     AthenaWorkgroupResource,
     AthenaWorkgroupState,
+    AuroraClusterResource,
+    AuroraClusterState,
+    AuroraInstanceResource,
+    AuroraInstanceState,
     BedrockResource,
     BedrockState,
     CapacityReservationResource,
@@ -234,6 +238,31 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             resource.engine_version,
             resource.extended_support,
             resource.extended_support_tier,
+        )
+
+    if isinstance(resource, AuroraClusterResource):
+        return (
+            resource.state,
+            resource.aurora_state,
+            resource.account_id,
+            resource.region,
+            resource.engine,
+            resource.storage_type,
+            resource.storage_gb,
+            resource.monthly_io_requests,
+            resource.backup_storage_gb,
+        )
+
+    if isinstance(resource, AuroraInstanceResource):
+        return (
+            resource.state,
+            resource.aurora_state,
+            resource.account_id,
+            resource.region,
+            resource.engine,
+            resource.db_instance_class,
+            resource.storage_type,
+            resource.average_acu,
         )
 
     if isinstance(resource, EKSNodeGroupResource):
@@ -678,6 +707,30 @@ def _is_rds_key(key: tuple[Any, ...]) -> bool:
     )
 
 
+#: Aurora cluster states in which the shared volume bills. A stopped cluster keeps paying
+#: for storage and backup until it is deleted.
+_AURORA_CLUSTER_BILLABLE_STATES: frozenset[AuroraClusterState] = frozenset(
+    {
+        AuroraClusterState.AVAILABLE,
+        AuroraClusterState.STOPPING,
+        AuroraClusterState.STOPPED,
+        AuroraClusterState.STARTING,
+    }
+)
+
+
+def _aurora_billable(
+    aurora_state: AuroraClusterState | AuroraInstanceState, base_state: ResourceState | str
+) -> bool:
+    """Return whether an Aurora cluster or instance bills anything in these states."""
+    base_value = base_state.value if isinstance(base_state, ResourceState) else str(base_state)
+    if base_value.lower() in _RDS_NON_BILLABLE_BASE_STATES:
+        return False
+    if isinstance(aurora_state, AuroraClusterState):
+        return aurora_state in _AURORA_CLUSTER_BILLABLE_STATES
+    return aurora_state is AuroraInstanceState.AVAILABLE
+
+
 def capacity_reservation_arn(interval: BillingInterval) -> str | None:
     """Return the capacity reservation an interval belongs to, or ``None``.
 
@@ -707,6 +760,9 @@ def is_billable(
       A stopped instance still bills provisioned storage and IOPS; instance
       hours and Extended Support bill only while rds_state == AVAILABLE
       (see :func:`rds_instance_hours_billable`)
+    - Aurora cluster: aurora_state in (AVAILABLE, STOPPING, STOPPED, STARTING); I/O
+      bills only while AVAILABLE
+    - Aurora instance: aurora_state == AVAILABLE
     - EKS NodeGroup: ResourceState.ACTIVE and nodegroup_state in (ACTIVE, UPDATING)
     - EKS Cluster: ResourceState.ACTIVE and eks_state == ACTIVE
     - ECS Service: ResourceState.ACTIVE and ecs_service_state == ACTIVE and running_count > 0
@@ -783,6 +839,9 @@ def is_billable(
 
         if isinstance(resource, RDSResource):
             return _rds_billable(resource.rds_state, resource.state)
+
+        if isinstance(resource, AuroraClusterResource | AuroraInstanceResource):
+            return _aurora_billable(resource.aurora_state, resource.state)
 
         if isinstance(resource, EKSNodeGroupResource):
             return resource.state in (
@@ -991,6 +1050,14 @@ def is_billable(
         # and IOPS keep billing.
         if _is_rds_key(key):
             return _rds_billable(key[1], state)
+
+        # Aurora cluster: (state, aurora_state, account_id, region, engine, storage_type,
+        #                  storage_gb, monthly_io_requests, backup_storage_gb)
+        # Aurora instance: (state, aurora_state, account_id, region, engine,
+        #                   db_instance_class, storage_type, average_acu)
+        # Before the gate for the same reason as RDS.
+        if isinstance(substate, AuroraClusterState | AuroraInstanceState):
+            return _aurora_billable(substate, state)
 
         # UPDATING is only ever a top-level state for DynamoDB and SageMaker
         # endpoints (an in-place update, which keeps billing); services

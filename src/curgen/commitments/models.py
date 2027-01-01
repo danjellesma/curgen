@@ -105,6 +105,20 @@ class SavingsPlanOfferingType(StrEnum):
     EC2_INSTANCE = "EC2InstanceSavingsPlans"
 
 
+def aurora_reservation_error(service: str, engine: str | None) -> str | None:
+    """Return why an Aurora reservation cannot be modelled, or ``None`` for other engines.
+
+    AWS sells them, but CURGen has no Aurora reservation rates, and pricing one at
+    another engine's rate would be wrong without saying so.
+    """
+    if service == "rds" and (engine or "").strip().lower().startswith("aurora"):
+        return (
+            f"Reserved Instances for engine {engine!r} are not modelled: CURGen has no "
+            "Aurora reservation rates"
+        )
+    return None
+
+
 def reserved_capacity_error(
     *,
     service: str,
@@ -361,7 +375,7 @@ class ReservedInstanceCommitment(_CommitmentBase):
                 )
         if self.service in ("ec2", "dynamodb") and self.engine is not None:
             raise ValueError(f"engine is not valid for {self.service} commitments")
-        problem = reserved_capacity_error(
+        problem = aurora_reservation_error(self.service, self.engine) or reserved_capacity_error(
             service=self.service,
             instance_type=self.instance_type,
             count=self.count,

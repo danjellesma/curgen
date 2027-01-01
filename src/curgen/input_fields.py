@@ -115,6 +115,39 @@ ACTION_FIELDS: dict[str, frozenset[str]] = {
     "update_rds_extended_support": frozenset(
         ["count", "extended_support", "extended_support_tier", "selector"]
     ),
+    "create_aurora_clusters": frozenset(
+        [
+            "average_acu",
+            "backup_storage_gb",
+            "count",
+            "db_cluster_identifier",
+            "db_instance_class",
+            "engine",
+            "monthly_io_requests",
+            "reader_count",
+            "storage_gb",
+            "storage_type",
+            "tags",
+        ]
+    ),
+    "delete_aurora_clusters": frozenset(["count", "selector"]),
+    "stop_aurora_clusters": frozenset(["count", "selector"]),
+    "start_aurora_clusters": frozenset(["count", "selector"]),
+    "update_aurora_clusters": frozenset(
+        [
+            "backup_storage_gb",
+            "count",
+            "monthly_io_requests",
+            "selector",
+            "storage_gb",
+            "storage_type",
+        ]
+    ),
+    "add_aurora_readers": frozenset(
+        ["average_acu", "count", "db_instance_class", "reader_count", "selector", "tags"]
+    ),
+    "remove_aurora_readers": frozenset(["count", "reader_count", "selector"]),
+    "update_aurora_instances": frozenset(["average_acu", "count", "selector"]),
     "create_eks_clusters": frozenset(
         ["cluster_name", "count", "extended_support", "kubernetes_version", "tags"]
     ),
@@ -500,6 +533,8 @@ NO_DEFAULT_UPDATE_ACTIONS: frozenset[str] = frozenset(
         "update_api_gateways",
         "update_athena_capacity_reservations",
         "update_athena_workgroups",
+        "update_aurora_clusters",
+        "update_aurora_instances",
         "update_bedrock_endpoints",
         "update_ecs_services",
         "update_eks_cluster_extended_support",

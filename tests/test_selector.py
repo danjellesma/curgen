@@ -20,6 +20,10 @@ from curgen.models import (
     AthenaCapacityReservationState,
     AthenaWorkgroupResource,
     AthenaWorkgroupState,
+    AuroraClusterResource,
+    AuroraClusterState,
+    AuroraInstanceResource,
+    AuroraInstanceState,
     BedrockResource,
     BedrockState,
     CapacityReservationResource,
@@ -105,6 +109,8 @@ _NON_STRING_FIELDS: dict[str, Any] = {
     "memory_mb": 128,
     "instance_count": 1,
     "duration_hours": 1,
+    "engine": "aurora-mysql",
+    "instance_role": "reader",
 }
 
 
@@ -212,6 +218,24 @@ _case("engine", RDSResource, "postgres", "mysql")
 _case("storage_type", RDSResource, "gp2", "gp3")
 _case("multi_az", RDSResource, True, False)
 _case("rds_state", RDSResource, RDSState.AVAILABLE, RDSState.STOPPED)
+_case("db_cluster_identifier", AuroraClusterResource, "orders", "orders-dev")
+_case("engine", AuroraClusterResource, "aurora-mysql", "aurora-postgresql")
+_case("storage_type", AuroraClusterResource, "aurora", "aurora-iopt1")
+_case(
+    "aurora_state", AuroraClusterResource, AuroraClusterState.AVAILABLE, AuroraClusterState.STOPPED
+)
+_case("db_cluster_identifier", AuroraInstanceResource, "orders", "orders-dev")
+_case("db_instance_identifier", AuroraInstanceResource, "orders-1", "orders-10")
+_case("db_instance_class", AuroraInstanceResource, "db.r6g.large", "db.r6g.xlarge")
+_case("engine", AuroraInstanceResource, "aurora-mysql", "aurora-postgresql")
+_case("storage_type", AuroraInstanceResource, "aurora", "aurora-iopt1")
+_case("instance_role", AuroraInstanceResource, "reader", "writer")
+_case(
+    "aurora_state",
+    AuroraInstanceResource,
+    AuroraInstanceState.AVAILABLE,
+    AuroraInstanceState.DELETING,
+)
 _case("queue_name", SQSQueueResource, "jobs", "jobs-dlq")
 _case("fifo_queue", SQSQueueResource, True, False)
 _case("sqs_state", SQSQueueResource, SQSQueueState.ACTIVE, SQSQueueState.CREATING)

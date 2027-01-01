@@ -6,8 +6,8 @@ real CUR.
 ## What is simulated
 
 CURGen simulates 25 AWS services: EC2, EBS, ELB, Lambda, DynamoDB, EKS, ECS, ElastiCache, Redshift,
-OpenSearch, RDS, S3, SNS, SQS, NAT Gateway, CloudFront, CloudWatch Logs, KMS, API Gateway,
-Secrets Manager, Amazon Bedrock, Amazon SageMaker, Amazon Athena, AWS Glue, and Amazon VPC
+OpenSearch, RDS (including Aurora), S3, SNS, SQS, NAT Gateway, CloudFront, CloudWatch Logs, KMS,
+API Gateway, Secrets Manager, Amazon Bedrock, Amazon SageMaker, Amazon Athena, AWS Glue, and Amazon VPC
 (public IPv4 addresses, interface endpoints and Transit Gateway).
 
 Lifecycle depth varies by service. [Actions](reference/actions.md) lists what each one supports.
@@ -339,6 +339,29 @@ These CUR 2.0 columns are in the file with the right name and type, and null on 
   days the instance restarts automatically and bills instance hours again. For a baseline entry
   the scenario does not say when it was stopped, so the seven days count from simulation start
   rather than from the backdated `age_days` creation date.
+- **Aurora usage is what the scenario declares.** CURGen does not grow the cluster volume, derive
+  I/O from traffic or work out the
+  [free backup allowance](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-storage-backup.html):
+  `backup_storage_gb` is the billed amount, and a Serverless v2 instance bills one average
+  capacity rather than a scaling curve. Demand variation leaves all of it flat. **Not modelled:**
+  Backtrack, Global Database, Aurora Extended Support, Aurora DSQL, failover, snapshot export, and
+  the restart AWS needs to switch the storage configuration of NVMe-based instance classes.
+- **Aurora prices do not say which engine sells an instance class.** A class that only one of
+  Aurora MySQL and Aurora PostgreSQL offers is priced for the other too. A class or storage
+  configuration with no price in a region is never priced from the other configuration: it bills
+  zero and is recorded as a pricing fallback.
+- **AWS lists Aurora PostgreSQL's Standard storage and I/O under two operations.** CURGen's
+  Aurora operations are the ones in AWS's price list: the plain `CreateDBInstance` for Standard
+  storage and I/O, and the engine's code for every other Aurora row. The price list also has Standard
+  storage and I/O under Aurora PostgreSQL's own `CreateDBInstance:0021`, at the same price, so
+  AWS may use either. CURGen always writes the plain form.
+- **Aurora's other CUR conventions follow AWS's documentation.** An I/O-Optimized instance's normalization factor is 1.3 times its size's, following
+  AWS's [table of normalized units](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/USER_WorkingWithReservedDBInstances.html).
+  Cluster rows have no Availability Zone, because the volume spans three.
+- **Aurora is never covered by a commitment.** AWS sells Aurora reserved DB instances, but CURGen
+  has no rates for them, so a reservation with an Aurora engine is rejected when the scenario
+  loads. Reservations for other RDS engines never match Aurora usage. Compute and EC2 Instance
+  Savings Plans do not cover RDS, and Database Savings Plans are not modelled.
 - **Commitment rates come from a separate dated pricing artifact (`pricing/commitments/`),
   with optional per-scenario `discount_rate` / `effective_rate` overrides.** The bundled
   files carry public AWS list rates for EC2, RDS, ElastiCache, OpenSearch and Redshift RIs plus

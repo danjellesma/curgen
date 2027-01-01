@@ -35,6 +35,7 @@ from curgen.commitments.models import (
     RIOfferingClass,
     RIScope,
     SavingsPlanOfferingType,
+    aurora_reservation_error,
     default_payment_option,
     reserved_capacity_error,
 )
@@ -54,6 +55,11 @@ from curgen.marketplace import MarketplaceSubscriptionConfig
 from curgen.models import (
     ATHENA_MIN_RESERVED_DPUS,
     ATHENA_RESERVED_DPU_STEP,
+    AURORA_ENGINES,
+    AURORA_IO_OPTIMIZED,
+    AURORA_MAX_READERS,
+    AURORA_SERVERLESS_CLASS,
+    AURORA_STANDARD,
     GLUE_MIN_CRAWLER_MINUTES,
     GLUE_MIN_JOB_DPUS,
     PublicIPv4Status,
@@ -135,6 +141,15 @@ VALID_ACTIONS: frozenset[str] = frozenset(
         "stop_rds_instances",
         "start_rds_instances",
         "update_rds_extended_support",
+        # Aurora actions
+        "create_aurora_clusters",
+        "delete_aurora_clusters",
+        "stop_aurora_clusters",
+        "start_aurora_clusters",
+        "update_aurora_clusters",
+        "add_aurora_readers",
+        "remove_aurora_readers",
+        "update_aurora_instances",
         # EKS actions
         "create_eks_clusters",
         "delete_eks_clusters",
@@ -668,6 +683,31 @@ class ScriptedEvent(BaseModel):
         default=None,
         description="RDS Extended Support pricing year (yr1_yr2 for Year 1-2, yr3 for Year 3)",
     )
+    # Aurora
+    db_cluster_identifier: str | None = Field(
+        default=None,
+        description="Aurora cluster identifier. Batch creates suffix it when count > 1.",
+    )
+    reader_count: int | None = Field(
+        default=None,
+        ge=0,
+        le=AURORA_MAX_READERS,
+        description="Aurora readers to create, add or remove per cluster",
+    )
+    average_acu: float | None = Field(
+        default=None,
+        ge=0,
+        le=256,
+        description="Average Aurora capacity units of a Serverless v2 instance",
+    )
+    monthly_io_requests: int | None = Field(
+        default=None, ge=0, description="Aurora cluster I/O requests per month"
+    )
+    backup_storage_gb: int | None = Field(
+        default=None,
+        ge=0,
+        description="Aurora backup storage in GB beyond the free allocation",
+    )
     # Amazon Bedrock-specific fields
     endpoint_name: str | None = Field(
         default=None,
@@ -879,7 +919,7 @@ class ScriptedEvent(BaseModel):
         """
         if self.action == "purchase_reserved_instance" and self.instance_type is not None:
             service = self.service or "ec2"
-            problem = reserved_capacity_error(
+            problem = aurora_reservation_error(service, self.engine) or reserved_capacity_error(
                 service=service,
                 instance_type=self.instance_type,
                 count=self.count or 1,
@@ -955,6 +995,53 @@ class ScriptedEvent(BaseModel):
                     f"{every}-hour gap between runs, so runs would overlap"
                 )
         return self
+
+    @model_validator(mode="after")
+    def validate_aurora(self) -> ScriptedEvent:
+        """Reject Aurora settings AWS does not have, and Aurora on the RDS actions."""
+        if self.action == "create_rds_instances":
+            _reject_aurora_engine(self.engine)
+        if self.action not in _AURORA_ACTIONS:
+            return self
+        if self.action == "create_aurora_clusters" and self.engine is not None:
+            _require_choice("engine", self.engine, AURORA_ENGINES, self.action)
+        if self.storage_type is not None:
+            _require_choice(
+                "storage_type",
+                self.storage_type,
+                (AURORA_STANDARD, AURORA_IO_OPTIMIZED),
+                self.action,
+            )
+        serverless = self.db_instance_class == AURORA_SERVERLESS_CLASS
+        if serverless and self.average_acu is None:
+            raise ValueError(f"{self.action}: {AURORA_SERVERLESS_CLASS} requires average_acu")
+        if self.db_instance_class is not None and not serverless and self.average_acu is not None:
+            raise ValueError(
+                f"{self.action}: average_acu is only valid for {AURORA_SERVERLESS_CLASS}, "
+                f"not {self.db_instance_class!r}"
+            )
+        return self
+
+
+#: Actions whose fields :meth:`ScriptedEvent.validate_aurora` checks.
+_AURORA_ACTIONS: frozenset[str] = frozenset(
+    {"create_aurora_clusters", "update_aurora_clusters", "add_aurora_readers"}
+)
+
+
+def _require_choice(field: str, value: str, choices: Sequence[str], action: str) -> None:
+    """Reject ``value`` when it is not one of ``choices``."""
+    if value not in choices:
+        raise ValueError(f"{action}: {field} must be one of {list(choices)}, got {value!r}")
+
+
+def _reject_aurora_engine(engine: str | None) -> None:
+    """Reject an Aurora engine on a plain RDS instance, which would bill the wrong meters."""
+    if engine is not None and engine.strip().lower().startswith("aurora"):
+        raise ValueError(
+            f"engine {engine!r} is an Aurora engine, which runs in a cluster. "
+            "Use the create_aurora_clusters action"
+        )
 
 
 def _validate_action(v: str) -> str:
@@ -1850,6 +1937,14 @@ class StochasticRDSCreateConfig(BaseModel):
     )
     tags: dict[str, str] = Field(default_factory=dict)
 
+    @field_validator("engines")
+    @classmethod
+    def validate_engines(cls, v: list[str]) -> list[str]:
+        """Reject Aurora engines; churn creates plain RDS instances."""
+        for engine in v:
+            _reject_aurora_engine(engine)
+        return v
+
     @field_validator("rate_per_day")
     @classmethod
     def validate_rate_per_day(cls, v: tuple[int, int]) -> tuple[int, int]:
@@ -2412,6 +2507,7 @@ class BaselineResource(BaseModel):
             "athena",
             "glue",
             "vpc",
+            "aurora",
         }
         if v == "sagemaker_job":
             raise ValueError(
@@ -2481,6 +2577,13 @@ class BaselineResource(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def validate_rds_engine(self) -> BaselineResource:
+        """Reject an Aurora engine on a baseline RDS instance."""
+        if self.service == "rds":
+            _reject_aurora_engine(self.engine)
+        return self
+
+    @model_validator(mode="after")
     def validate_dynamodb_storage_aliases(self) -> BaselineResource:
         """Reject conflicting DynamoDB storage synonyms, and colliding S3 bucket names."""
         if (
@@ -2537,6 +2640,13 @@ class WastePattern(BaseModel):
     db_instance_class: str | None = Field(default=None, description="RDS instance class")
     engine: str | None = Field(default=None, description="Database engine")
     node_type: str | None = Field(default=None, description="Cache/Redshift node type")
+
+    @field_validator("engine")
+    @classmethod
+    def validate_engine(cls, v: str | None) -> str | None:
+        """Reject an Aurora engine; ``idle_rds`` creates a plain RDS instance."""
+        _reject_aurora_engine(v)
+        return v
 
     @field_validator("type")
     @classmethod
@@ -2679,7 +2789,7 @@ class ReservedInstanceConfig(BaseModel):
                 raise ValueError("tenancy is required for ec2 commitments")
         elif self.operating_system is not None or self.tenancy is not None:
             raise ValueError("operating_system and tenancy are only valid for ec2 commitments")
-        problem = reserved_capacity_error(
+        problem = aurora_reservation_error(self.service, self.engine) or reserved_capacity_error(
             service=self.service,
             instance_type=self.instance_type,
             count=self.count,

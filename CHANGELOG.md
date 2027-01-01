@@ -47,6 +47,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   across accounts bills each attachment to the account of its VPC. `idle_public_ipv4` is a new
   baseline waste type. Nothing is added to existing scenarios: an EC2 instance, load balancer or
   NAT gateway gets no address of its own. `teaching/vpc_networking.yaml` shows all three.
+- **Aurora MySQL and Aurora PostgreSQL clusters**
+  ([#204](https://github.com/danjellesma/curgen/issues/204)).
+  [New actions](docs/scenarios.md#aurora-clusters) create, stop, start, update and delete a
+  cluster, add and remove its readers, and switch it between Aurora Standard and I/O-Optimized.
+  Storage, I/O and backup bill on the cluster's ARN; instance hours and Serverless v2 capacity
+  bill on each instance's. `teaching/aurora_clusters.yaml` shows them.
 - **EC2 On-Demand Capacity Reservations**
   ([#19](https://github.com/danjellesma/curgen/issues/19)). Scenarios
   [declare or script them](docs/scenarios.md#capacity-reservations). Matching instances fill them,
@@ -93,6 +99,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The `data-platform` preset queries its data lake with Athena (three workgroups, about
   $520 a month) and prepares it with Glue (four scheduled jobs, a crawler and a Data Catalog, about
   $1,000 a month).
+- An `aurora-*` engine on a plain RDS instance, or on an RDS Reserved Instance, is now an error
+  when the scenario loads. Both used to run on default prices that are not Aurora's.
 - **Breaking: FOCUS fee, tax and adjustment rows match CUR 2.0's region and charge period**
   ([#169](https://github.com/danjellesma/curgen/issues/169)). Costs, row counts, CUR 2.0 and ground
   truth are unchanged; queries that filter these rows by region or period may need updating.

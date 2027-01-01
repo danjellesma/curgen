@@ -2,7 +2,7 @@
 
 # Scripted Event Actions
 
-Every action a `scripted_events` entry may use — **124 in total** across 25 services.
+Every action a `scripted_events` entry may use — **132 in total** across 25 services.
 
 Generated from `curgen.scenario.VALID_ACTIONS`, the same vocabulary the scenario loader validates against, so an action listed here cannot be rejected as invalid. Descriptions come from the docstring of the director method that implements the action. Every action here is asserted to have a dispatch branch in `FluxDirector._execute_scripted_event` by `tests/test_scenario_action_coverage.py`.
 
@@ -196,10 +196,18 @@ Which resources an action applies to is chosen by its `selector`; see [selectors
 
 | Action | Targets | Description |
 |---|---|---|
+| `add_aurora_readers` | Aurora Cluster | Add readers to an Aurora cluster. |
+| `create_aurora_clusters` | creates | Create an Aurora cluster with its writer and any readers. |
 | `create_rds_instances` | creates | Create a new RDS database instance. |
+| `delete_aurora_clusters` | Aurora Cluster | Delete an Aurora cluster and all of its instances. |
 | `delete_rds_instances` | RDS | Delete an RDS database instance. |
+| `remove_aurora_readers` | Aurora Cluster | Delete an Aurora cluster's newest readers. The writer always stays. |
+| `start_aurora_clusters` | Aurora Cluster | Start a stopped Aurora cluster and all of its instances. |
 | `start_rds_instances` | RDS | Start a stopped RDS database instance. |
+| `stop_aurora_clusters` | Aurora Cluster | Stop an Aurora cluster and all of its instances. |
 | `stop_rds_instances` | RDS | Stop an RDS database instance. |
+| `update_aurora_clusters` | Aurora Cluster | Change an Aurora cluster's storage configuration or usage. |
+| `update_aurora_instances` | Aurora Instance | Change the average capacity an Aurora Serverless v2 instance uses. |
 | `update_rds_extended_support` | RDS | Set an RDS instance's extended-support billing state. |
 
 ## Redshift

@@ -23,9 +23,13 @@ from curgen.ai_models import model_identity
 from curgen.data import PRICING_JSON
 from curgen.s3_storage import AccessTiers, S3Charge
 from curgen.usage_types import (
+    AURORA_CLUSTER_METERS,
     RESERVATION_USAGE,
     UNUSED_RESERVATION_USAGE,
+    ClusterMeters,
     always_short,
+    aurora_instance,
+    aurora_serverless,
     ebs_iops,
     ebs_operation,
     ebs_throughput,
@@ -178,6 +182,11 @@ _FOCUS_METER_RULES: tuple[tuple[str, str], ...] = (
     ("volumep-iops", "Provisioned IOPS"),
     ("volumep-throughput", "Provisioned Throughput"),
     ("ebs:volumeusage", "Block Volume Usage"),
+    # Aurora, before the general storage rules that its I/O meter would match.
+    ("aurora:storageio", "I/O Requests"),
+    ("aurora:backupusage", "Backup Storage"),
+    ("aurora:serverlessv2", "Compute Usage"),
+    ("aurora:", "Storage"),
     # RDS / OpenSearch storage, including RDS PIOPS-Storage.
     ("rds:chargedbackupusage", "Backup Storage"),
     ("-storage", "Storage"),
@@ -481,6 +490,80 @@ def nodes_per_instance_type(type_count: int, desired_size: int) -> list[int]:
     return [share + remainder] + [share] * (type_count - 1)
 
 
+def _cluster_line_items(
+    meters: ClusterMeters,
+    *,
+    region: str,
+    engine: str,
+    shared_operation: str,
+    engine_operation: str,
+    io_optimized: bool,
+    storage_gb: int,
+    storage_rate: Any,
+    monthly_io_requests: int,
+    io_rate_per_million: Any | None,
+    backup_storage_gb: int,
+    backup_rate: Any,
+) -> list[LineItem]:
+    """Build what a database cluster bills for the volume its instances share.
+
+    Nothing here is specific to Aurora but the ``meters`` and rates passed in.
+
+    Args:
+        meters: The service's usage types.
+        region: AWS region.
+        engine: Database engine.
+        shared_operation: Operation of Standard storage and I/O rows.
+        engine_operation: Operation of I/O-Optimized storage and backup rows.
+        io_optimized: Whether storage bills at the I/O-Optimized rate.
+        storage_gb: Size of the shared volume in GB.
+        storage_rate: USD per GB-month for the configuration in use.
+        monthly_io_requests: I/O requests per month.
+        io_rate_per_million: USD per million requests, or None when I/O is not billed.
+        backup_storage_gb: Billed backup storage in GB.
+        backup_rate: USD per GB-month.
+
+    Returns:
+        Storage, then I/O if billed, then backup.
+    """
+    hours_per_month = Decimal("730")
+    attributes = {"region": region, "engine": engine}
+    items = [
+        LineItem(
+            usage_type=regional(
+                meters.io_optimized_storage if io_optimized else meters.storage, region
+            ),
+            operation=engine_operation if io_optimized else shared_operation,
+            unit="GB-Mo",
+            quantity=Decimal(storage_gb) / hours_per_month,
+            rate=Decimal(str(storage_rate)),
+            product_attributes=attributes,
+        )
+    ]
+    if io_rate_per_million is not None:
+        items.append(
+            LineItem(
+                usage_type=regional(meters.io_requests, region),
+                operation=shared_operation,
+                unit="IOs",
+                quantity=Decimal(monthly_io_requests) / hours_per_month,
+                rate=Decimal(str(io_rate_per_million)) / Decimal(1_000_000),
+                product_attributes=attributes,
+            )
+        )
+    items.append(
+        LineItem(
+            usage_type=regional(meters.backup, region),
+            operation=engine_operation,
+            unit="GB-Mo",
+            quantity=Decimal(backup_storage_gb) / hours_per_month,
+            rate=Decimal(str(backup_rate)),
+            product_attributes=attributes,
+        )
+    )
+    return items
+
+
 class PricingLoader:
     """Loads and queries AWS pricing data from local JSON files.
 
@@ -553,6 +636,12 @@ class PricingLoader:
             self._price_redshift_uncached
         )
         self._price_rds_cache = functools.lru_cache(maxsize=None)(self._price_rds_uncached)
+        self._price_aurora_cluster_cache = functools.lru_cache(maxsize=None)(
+            self._price_aurora_cluster_uncached
+        )
+        self._price_aurora_instance_cache = functools.lru_cache(maxsize=None)(
+            self._price_aurora_instance_uncached
+        )
         self._price_sqs_cache = functools.lru_cache(maxsize=None)(self._price_sqs_uncached)
         self._price_s3_cache = functools.lru_cache(maxsize=None)(self._price_s3_uncached)
         self._price_sns_cache = functools.lru_cache(maxsize=None)(self._price_sns_uncached)
@@ -3339,6 +3428,180 @@ class PricingLoader:
                 extended_support_tier=extended_support_tier,
                 engine_version=engine_version,
             )
+        )
+
+    def price_aurora_cluster(
+        self,
+        engine: str,
+        storage_gb: int,
+        monthly_io_requests: int = 0,
+        backup_storage_gb: int = 0,
+        io_optimized: bool = False,
+        region: str = "us-east-1",
+        serving: bool = True,
+    ) -> list[LineItem]:
+        """Get the line items an Aurora cluster bills itself: storage, I/O and backup.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+
+        Args:
+            engine: ``aurora-mysql`` or ``aurora-postgresql``.
+            storage_gb: Size of the cluster volume in GB.
+            monthly_io_requests: I/O requests per month, billed on Standard only.
+            backup_storage_gb: Backup storage in GB beyond the free allocation.
+            io_optimized: Whether the cluster uses Aurora I/O-Optimized.
+            region: AWS region.
+            serving: Whether the cluster is running. A stopped one does no I/O.
+
+        Returns:
+            Storage, then I/O on a running Standard cluster, then backup.
+        """
+        return list(
+            self._price_aurora_cluster_cache(
+                engine,
+                storage_gb,
+                monthly_io_requests,
+                backup_storage_gb,
+                io_optimized,
+                region,
+                serving,
+            )
+        )
+
+    def _price_aurora_cluster_uncached(
+        self,
+        engine: str,
+        storage_gb: int,
+        monthly_io_requests: int,
+        backup_storage_gb: int,
+        io_optimized: bool,
+        region: str,
+        serving: bool,
+    ) -> list[LineItem]:
+        """Price an Aurora cluster. A missing rate is a recorded fallback to zero."""
+        io_rate = None
+        if io_optimized:
+            storage_rate = self._lookup(
+                "rds", region, "aurora", "io_optimized_storage_per_gb_month", default=0.0
+            )
+        else:
+            storage_rate = self._lookup(
+                "rds", region, "aurora", "storage_per_gb_month", default=0.0
+            )
+            if serving:
+                io_rate = self._lookup(
+                    "rds", region, "aurora", "io_requests_per_million", default=0.0
+                )
+        return _cluster_line_items(
+            AURORA_CLUSTER_METERS,
+            region=region,
+            engine=engine,
+            # AWS's price list has the bare operation for Standard storage and I/O and the
+            # engine's code for the rest. It also lists Standard storage and I/O under
+            # Aurora PostgreSQL's :0021 at the same price, so AWS may use either.
+            shared_operation="CreateDBInstance",
+            engine_operation=rds_operation(engine),
+            io_optimized=io_optimized,
+            storage_gb=storage_gb,
+            storage_rate=storage_rate,
+            monthly_io_requests=monthly_io_requests,
+            io_rate_per_million=io_rate,
+            backup_storage_gb=backup_storage_gb,
+            backup_rate=self._lookup("rds", region, "aurora", "backup_per_gb_month", default=0.0),
+        )
+
+    def price_aurora_instance(
+        self,
+        engine: str,
+        db_instance_class: str,
+        average_acu: float | None = None,
+        io_optimized: bool = False,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get the line item of one Aurora DB instance: its instance hour or ACU-hours.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+
+        Args:
+            engine: ``aurora-mysql`` or ``aurora-postgresql``.
+            db_instance_class: The DB instance class. Ignored for Serverless v2.
+            average_acu: Average capacity units of a Serverless v2 instance, else None.
+            io_optimized: Whether the instance's cluster uses Aurora I/O-Optimized.
+            region: AWS region.
+
+        Returns:
+            A single line item.
+        """
+        return list(
+            self._price_aurora_instance_cache(
+                engine, db_instance_class, average_acu, io_optimized, region
+            )
+        )
+
+    def _price_aurora_instance_uncached(
+        self,
+        engine: str,
+        db_instance_class: str,
+        average_acu: float | None,
+        io_optimized: bool,
+        region: str,
+    ) -> list[LineItem]:
+        """Price one Aurora instance. A missing rate is a recorded fallback to zero.
+
+        The rate of the other storage configuration is never used in its place: it would
+        be a plausible but wrong price.
+        """
+        if average_acu is not None:
+            usage_type = aurora_serverless(region, io_optimized=io_optimized)
+            unit, quantity = "ACU-Hr", Decimal(str(average_acu))
+            if io_optimized:
+                rate = self._lookup(
+                    "rds", region, "aurora", "serverless_v2_io_optimized_per_acu_hour", default=0.0
+                )
+            else:
+                rate = self._lookup(
+                    "rds", region, "aurora", "serverless_v2_per_acu_hour", default=0.0
+                )
+        else:
+            usage_type = aurora_instance(db_instance_class, region, io_optimized=io_optimized)
+            unit, quantity = "Hrs", Decimal("1")
+            rate = self._aurora_instance_rate(engine, db_instance_class, io_optimized, region)
+        return [
+            LineItem(
+                usage_type=usage_type,
+                operation=rds_operation(engine),
+                unit=unit,
+                quantity=quantity,
+                rate=Decimal(str(rate)),
+                product_attributes={
+                    "region": region,
+                    "engine": engine,
+                    "instanceType": db_instance_class,
+                    "service": "rds",
+                },
+            )
+        ]
+
+    def _aurora_instance_rate(
+        self, engine: str, db_instance_class: str, io_optimized: bool, region: str
+    ) -> Any:
+        """Return an Aurora instance's hourly rate.
+
+        The artifact keeps an Aurora MySQL rate only where it differs from the Aurora
+        PostgreSQL one, so its absence is normal and not a fallback.
+        """
+        key = "io_optimized_hourly_price" if io_optimized else "hourly_price"
+        if engine == "aurora-mysql":
+            mysql_key = f"mysql_{key}"
+            found, _, _ = self._traverse(
+                "rds", region, "aurora", "instances", db_instance_class, mysql_key
+            )
+            if found:
+                key = mysql_key
+        return self._lookup(
+            "rds", region, "aurora", "instances", db_instance_class, key, default=0.0
         )
 
     def price_sqs(

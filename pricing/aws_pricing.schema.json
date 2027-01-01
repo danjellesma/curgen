@@ -588,7 +588,7 @@
     "rds": {
       "type": "object",
       "description": "Engine -> DB instance class -> Single-AZ on-demand price. CURGen doubles it for Multi-AZ.",
-      "x-required": ["storage", "extended_support"],
+      "x-required": ["storage", "extended_support", "aurora"],
       "properties": {
         "mysql": {"$ref": "#/$defs/db_class_map"},
         "postgres": {"$ref": "#/$defs/db_class_map"},
@@ -627,7 +627,6 @@
     },
     "aurora": {
       "type": "object",
-      "x-planned": true,
       "description": "Aurora MySQL and Aurora PostgreSQL, from schema version 2.10.0. Every rate comes from the AmazonRDS offer, AWS Region rows only. Standard charges per I/O request; I/O-Optimized has higher instance, ACU and storage rates and no I/O charge. Serverless v2, storage, I/O and backup rates are the same for both engines, so each is stored once.",
       "x-required": ["instances", "serverless_v2_per_acu_hour", "serverless_v2_io_optimized_per_acu_hour",
                      "storage_per_gb_month", "io_optimized_storage_per_gb_month", "io_requests_per_million",

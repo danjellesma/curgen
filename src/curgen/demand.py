@@ -99,6 +99,14 @@ DEMAND_VARIABLE_SERVICES: frozenset[str] = frozenset(
 #: Secrets Manager's per-secret fee, AWS Support and every RI/SP row -- also stay flat, because
 #: only the metered attributes listed for that type are varied.
 DEMAND_FIXED_SERVICES: Mapping[str, str] = {
+    "aurora_cluster": (
+        "Storage, I/O requests and backup stay at the values the scenario declares, until "
+        "update_aurora_clusters changes them."
+    ),
+    "aurora_instance": (
+        "Fixed instance class per hour, or the average ACUs the scenario declares for "
+        "Serverless v2."
+    ),
     "data_transfer": (
         "Billed per GB from the declared traffic flow's gb_per_hour, which the flow and its "
         "pattern already drive."
