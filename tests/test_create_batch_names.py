@@ -37,6 +37,8 @@ _CASES = [
         "dashboards",
         "athena_capacity_reservation",
     ),
+    ("create_glue_jobs", "job_name", "nightly", "glue_job"),
+    ("create_glue_crawlers", "crawler_name", "lake", "glue_crawler"),
 ]
 
 _ATTR = {
@@ -51,6 +53,8 @@ _ATTR = {
     "sagemaker_notebook": "notebook_name",
     "athena_workgroup": "workgroup_name",
     "athena_capacity_reservation": "reservation_name",
+    "glue_job": "job_name",
+    "glue_crawler": "crawler_name",
 }
 
 

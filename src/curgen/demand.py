@@ -78,6 +78,7 @@ DEMAND_VARIABLE_SERVICES: frozenset[str] = frozenset(
         "ecs_service",
         "eks_nodegroup",
         "elb",
+        "glue_catalog",
         "kms",
         "lambda",
         "natgateway",
@@ -129,6 +130,14 @@ DEMAND_FIXED_SERVICES: Mapping[str, str] = {
     ),
     "elasticache": (
         "Fixed node count and node type billed per hour; no request-volume dimension is modelled."
+    ),
+    "glue_crawler": (
+        "Runs on its declared schedule, for a fixed length and DPU count; it bills only the hours "
+        "it runs."
+    ),
+    "glue_job": (
+        "Runs on its declared schedule, for a fixed length and DPU count; it bills only the hours "
+        "it runs."
     ),
     "opensearch": (
         "Fixed instance count, instance types and EBS volume size billed per hour; no "

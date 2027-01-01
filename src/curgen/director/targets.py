@@ -32,6 +32,9 @@ from curgen.models import (
     EKSNodeGroupResource,
     ElastiCacheResource,
     ELBResource,
+    GlueCatalogResource,
+    GlueCrawlerResource,
+    GlueJobResource,
     KMSKeyResource,
     LambdaResource,
     NATGatewayResource,
@@ -144,4 +147,11 @@ ACTION_TARGET_TYPES: dict[str, type[Resource] | None] = {
     "update_athena_workgroups": AthenaWorkgroupResource,
     "delete_athena_capacity_reservations": AthenaCapacityReservationResource,
     "update_athena_capacity_reservations": AthenaCapacityReservationResource,
+    # AWS Glue
+    "delete_glue_jobs": GlueJobResource,
+    "update_glue_jobs": GlueJobResource,
+    "delete_glue_crawlers": GlueCrawlerResource,
+    "update_glue_crawlers": GlueCrawlerResource,
+    "delete_glue_catalogs": GlueCatalogResource,
+    "update_glue_catalogs": GlueCatalogResource,
 }

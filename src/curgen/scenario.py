@@ -51,7 +51,13 @@ from curgen.demand import (
 )
 from curgen.discounts import DISCOUNTABLE_SERVICES, DiscountConfig
 from curgen.marketplace import MarketplaceSubscriptionConfig
-from curgen.models import ATHENA_MIN_RESERVED_DPUS, ATHENA_RESERVED_DPU_STEP, SageMakerJobType
+from curgen.models import (
+    ATHENA_MIN_RESERVED_DPUS,
+    ATHENA_RESERVED_DPU_STEP,
+    GLUE_MIN_CRAWLER_MINUTES,
+    GLUE_MIN_JOB_DPUS,
+    SageMakerJobType,
+)
 from curgen.parquet_writer import ParquetCompression
 from curgen.s3_storage import LIFECYCLE_TRANSITIONS, access_error, access_tiers_error
 from curgen.schemas import LATEST_FOCUS_VERSION, SUPPORTED_FOCUS_VERSIONS
@@ -216,6 +222,16 @@ VALID_ACTIONS: frozenset[str] = frozenset(
         "create_athena_capacity_reservations",
         "delete_athena_capacity_reservations",
         "update_athena_capacity_reservations",
+        # AWS Glue actions
+        "create_glue_jobs",
+        "delete_glue_jobs",
+        "update_glue_jobs",
+        "create_glue_crawlers",
+        "delete_glue_crawlers",
+        "update_glue_crawlers",
+        "create_glue_catalogs",
+        "delete_glue_catalogs",
+        "update_glue_catalogs",
         # Commitment actions
         "purchase_reserved_instance",
         "purchase_savings_plan",
@@ -324,6 +340,15 @@ def _validate_athena_dpus(dpus: int, context: str) -> None:
             f"{context}: dpus must be at least {ATHENA_MIN_RESERVED_DPUS} and a multiple of "
             f"{ATHENA_RESERVED_DPU_STEP} for an Athena capacity reservation, got {dpus}"
         )
+
+
+#: Glue actions that set a run, to the fewest DPUs and minutes AWS accepts or bills.
+_GLUE_RUN_MINIMUMS: dict[str, tuple[int, int]] = {
+    "create_glue_jobs": (GLUE_MIN_JOB_DPUS, 1),
+    "update_glue_jobs": (GLUE_MIN_JOB_DPUS, 1),
+    "create_glue_crawlers": (1, GLUE_MIN_CRAWLER_MINUTES),
+    "update_glue_crawlers": (1, GLUE_MIN_CRAWLER_MINUTES),
+}
 
 
 def _validate_selector_field(v: str | None) -> str | None:
@@ -638,8 +663,10 @@ class ScriptedEvent(BaseModel):
     )
     job_name: str | None = Field(
         default=None,
-        description="SageMaker job base name. Every job gets a suffix, because AWS never lets a "
-        "job name be used twice.",
+        min_length=1,
+        max_length=255,
+        description="SageMaker or Glue job name. Every SageMaker job gets a suffix, because AWS "
+        "never lets its name be used twice. Batch creates suffix a Glue job's when count > 1.",
     )
     job_type: SageMakerJobType | None = Field(
         default=None, description="SageMaker job type: training (default), processing or transform"
@@ -665,7 +692,30 @@ class ScriptedEvent(BaseModel):
     dpus: int | None = Field(
         default=None,
         ge=1,
-        description="Data processing units (DPUs) an Athena capacity reservation holds",
+        description="Data processing units (DPUs) an Athena capacity reservation holds, or a "
+        "Glue job or crawler uses while it runs",
+    )
+    # AWS Glue-specific fields
+    crawler_name: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=255,
+        description="Glue crawler name. Batch creates suffix it per crawler when count > 1.",
+    )
+    execution_class: Literal["STANDARD", "FLEX"] | None = Field(
+        default=None, description="Glue job execution class: STANDARD (default) or FLEX"
+    )
+    start_hour_utc: int | None = Field(
+        default=None, ge=0, le=23, description="UTC hour at which a Glue job or crawler first runs"
+    )
+    run_every_hours: Literal[1, 2, 3, 4, 6, 8, 12, 24] | None = Field(
+        default=None, description="Hours from one Glue run's start to the next"
+    )
+    run_minutes: int | None = Field(
+        default=None, ge=1, le=1440, description="Length of each Glue run in minutes"
+    )
+    stored_objects: int | None = Field(
+        default=None, ge=0, description="Objects stored in the Glue Data Catalog"
     )
     # Commitment-specific fields
     service: str | None = Field(default=None, description="Covered AWS service for a commitment")
@@ -837,6 +887,31 @@ class ScriptedEvent(BaseModel):
         """Reject a DPU count AWS does not offer for the action."""
         if self.dpus is not None and self.action in _ATHENA_DPU_ACTIONS:
             _validate_athena_dpus(self.dpus, self.action)
+        return self
+
+    @model_validator(mode="after")
+    def validate_glue_run(self) -> ScriptedEvent:
+        """Reject a Glue run AWS would not start, or that outlasts its own schedule."""
+        minimums = _GLUE_RUN_MINIMUMS.get(self.action)
+        if minimums is None:
+            return self
+        min_dpus, min_minutes = minimums
+        if self.dpus is not None and self.dpus < min_dpus:
+            raise ValueError(f"{self.action}: dpus must be at least {min_dpus}, got {self.dpus}")
+        if self.run_minutes is not None:
+            if self.run_minutes < min_minutes:
+                raise ValueError(
+                    f"{self.action}: run_minutes must be at least {min_minutes}, the shortest "
+                    f"run AWS bills, got {self.run_minutes}"
+                )
+            every = self.run_every_hours
+            if every is None and self.action.startswith("create_"):
+                every = 24
+            if every is not None and self.run_minutes > every * 60:
+                raise ValueError(
+                    f"{self.action}: run_minutes {self.run_minutes} is longer than the "
+                    f"{every}-hour gap between runs, so runs would overlap"
+                )
         return self
 
 
@@ -2293,6 +2368,7 @@ class BaselineResource(BaseModel):
             "kms",
             "bedrock",
             "athena",
+            "glue",
         }
         if v == "sagemaker_job":
             raise ValueError(

@@ -4,7 +4,7 @@ AWS prefixes ``line_item_usage_type`` with a region code outside us-east-1
 (``USW2-BoxUsage:m5.large``, ``EU-BoxUsage:m5.large``, ``APS1-NatGateway-Hours``)
 and usually leaves us-east-1 unprefixed. Some services are different:
 
-* API Gateway, Athena, Secrets Manager, EKS, Fargate and SageMaker prefix us-east-1 too
+* API Gateway, Athena, Glue, Secrets Manager, EKS, Fargate and SageMaker prefix us-east-1 too
   (``USE1-...``).
 * KMS uses the full region name for every region (``us-east-1-KMS-Keys``).
 * Bedrock usage types already carry the exporter's prefix and must not be

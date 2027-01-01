@@ -173,6 +173,24 @@ _RECURRING_CASES = [
         [],
         id="athena-capacity",
     ),
+    pytest.param(
+        "create_glue_jobs",
+        {"job_name": "fixed-job"},
+        "job_name",
+        "fixed-job",
+        "delete_glue_jobs",
+        [],
+        id="glue-job",
+    ),
+    pytest.param(
+        "create_glue_crawlers",
+        {"crawler_name": "fixed-crawler"},
+        "crawler_name",
+        "fixed-crawler",
+        "delete_glue_crawlers",
+        [],
+        id="glue-crawler",
+    ),
 ]
 
 

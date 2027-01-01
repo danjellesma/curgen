@@ -114,7 +114,7 @@ VALID_SELECTOR_KEYS: frozenset[str] = frozenset(
         "api_type",
         "endpoint_type",
         "api_state",
-        # Shared between KMS and API Gateway
+        # Shared between KMS, API Gateway and Glue Data Catalogs
         "monthly_requests",
         # Secrets Manager
         "secret_name",
@@ -132,12 +132,19 @@ VALID_SELECTOR_KEYS: frozenset[str] = frozenset(
         "job_name",
         "job_type",
         "sagemaker_state",
+        # Shared between Athena capacity reservations and Glue jobs and crawlers
+        "dpus",
         # Amazon Athena
         "workgroup_name",
         "workgroup_state",
         "reservation_name",
         "reservation_state",
-        "dpus",
+        # AWS Glue (jobs also match job_name above)
+        "job_state",
+        "execution_class",
+        "crawler_name",
+        "crawler_state",
+        "catalog_state",
     }
 )
 

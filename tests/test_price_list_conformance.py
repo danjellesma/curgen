@@ -476,6 +476,18 @@ def _scenario_dict() -> dict[str, Any]:
             "count": 1,
             "dpus": 4,
         },
+        # Glue jobs in both classes, a crawler and the Data Catalog.
+        *(
+            {
+                "hour": 0,
+                "action": "create_glue_jobs",
+                "execution_class": execution_class,
+                "run_every_hours": 1,
+            }
+            for execution_class in ("STANDARD", "FLEX")
+        ),
+        {"hour": 0, "action": "create_glue_crawlers", "run_every_hours": 1},
+        {"hour": 0, "action": "create_glue_catalogs"},
         # API Gateway REST and HTTP.
         {
             "hour": 0,

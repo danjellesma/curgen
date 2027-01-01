@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.57
+**Version:** 3.58
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.58 | 2026-12-31 | AWS Glue is simulated. CUR 2.0 and FOCUS add `AWSGlue` rows for Spark jobs (`ETL-DPU-Hour`, `ETL-Flex-DPU-Hour`), crawlers (`Crawler-DPU-Hour`) and the Data Catalog (`Catalog-Storage`, `Catalog-Request`). Ground truth adds the resource types `glue_job`, `glue_crawler` and `glue_catalog`, and the `schedule` cause. A run without Glue is unchanged. |
 | 3.57 | 2026-12-31 | Amazon Athena is simulated. CUR 2.0 and FOCUS add `AmazonAthena` rows for data scanned (`DataScannedInTB`) and reserved capacity (`ReservedCapacityInDPUHours`), and ground truth adds the resource types `athena_workgroup` and `athena_capacity_reservation`. A run without Athena is unchanged. |
 | 3.56 | 2026-12-31 | Amazon SageMaker is simulated. CUR 2.0 and FOCUS add `AmazonSageMaker` rows for the instance hours of endpoints, notebook instances, and training, processing and batch transform jobs. Ground truth adds the resource types `sagemaker_endpoint`, `sagemaker_notebook` and `sagemaker_job`. A run without SageMaker is unchanged. |
 | 3.55 | 2026-12-31 | S3 bills more than a flat price per stored GB. Storage in `STANDARD` and in Intelligent-Tiering's Frequent Access tier is billed at AWS's [monthly volume tiers](#monthly-volume-tiers), so runs that store more than the first tier cost less and have `usage_tier` records. Scenarios can add retrieval, early deletion, Intelligent-Tiering access tiers and monitoring, and lifecycle transitions, each under AWS's own [usage types](#s3-usage-types). `product_fee_code` and `product_fee_description` are now `in_scope` and filled on S3 fee rows. Ground truth adds the `one_time_charge` record type, `one_time_cost` on the checkpoint of an hour that has one, and `observed.one_time_cost` in `anomalies.json`. An S3 bucket's `usage_tiers` list now includes its storage meter. Runs without large buckets or the new settings have the same rows and costs. |
@@ -587,6 +588,7 @@ From `src/curgen/parquet_writer.py` (`DEFAULT_COMPRESSION`, `DEFAULT_ZSTD_LEVEL`
 | Bedrock | `AmazonBedrock` |
 | SageMaker endpoint, notebook instance, job | `AmazonSageMaker` |
 | Athena | `AmazonAthena` |
+| Glue | `AWSGlue` |
 | AWS Support (Developer) | `AWSSupportDeveloper` (usage type `Dollar`) |
 | AWS Support (Business) | `AWSSupportBusiness` (usage type `Dollar`) |
 | AWS Support (Enterprise / Enterprise On-Ramp) | `AWSSupportEnterprise` (usage type `Dollar`) |
@@ -636,6 +638,9 @@ EBS is not an AWS product code. AWS bills EBS storage, provisioned IOPS and prov
   `AWSSecretsManagerAPIRequest` (unit `API Requests`)
 - Athena: `DataScannedInTB` (unit `Terabytes`) / `ReservedCapacityInDPUHours` (unit `DPU-Hour`), both
   with a blank operation, as in AWS's price list
+- Glue: `ETL-DPU-Hour` (operation `Jobrun`), `ETL-Flex-DPU-Hour` (`FlexJobrun`) and `Crawler-DPU-Hour`
+  (`CrawlerRun`), all in `DPU-Hour` / `Catalog-Storage` (unit `Obj-Month`) / `Catalog-Request` (unit
+  `Request`)
 - CloudWatch Logs: `DataProcessing-Bytes` / `TimedStorage-ByteHrs`
 - API Gateway: `ApiGatewayRequest` (REST, operation `ApiGatewayRequest`),
   `ApiGatewayHttpRequest` (HTTP API, operation `ApiGatewayHttpApi`), `ApiGatewayMessage` /
@@ -689,7 +694,7 @@ the standard `InstanceUsage:<class>` / `Multi-AZUsage:<class>` and
 
 These base names match AWS's offer spelling. Outside us-east-1 the emitted type is
 prefixed with the region code (`USW2-BoxUsage:m5.large`, `EU-Requests-Tier1`,
-`APS1-NatGateway-Hours`); us-east-1 is unprefixed. Some services differ: API Gateway, Athena,
+`APS1-NatGateway-Hours`); us-east-1 is unprefixed. Some services differ: API Gateway, Athena, Glue,
 Secrets Manager, EKS, Fargate and SageMaker also prefix us-east-1 (`USE1-...`, for example
 `USE1-AmazonEKS-Hours:perCluster` and `USE1-Fargate-GB-Hours`), KMS uses the full region name
 (`us-east-1-KMS-Keys`), Bedrock usage types already carry the exporter's prefix, and
@@ -923,7 +928,7 @@ FOCUS output is complete for what CURGen simulates. Everything below follows fro
 
 **Charge categories.** Rows are `Usage` and `Purchase` (see [Commitment charges](#commitment-charges)), plus `Credit`, `Adjustment` and `Tax` when the scenario declares credits, refunds or tax (see [Credit, refund and tax charges](#credit-refund-and-tax-charges)). `ChargeClass` stays null everywhere, because CURGen never corrects a closed billing period.
 
-**Service identity.** `ServiceName`, `ServiceCategory` and `ServiceSubcategory` follow the AWS product code CUR 2.0 emits as `line_item_product_code`, the same way AWS's own FOCUS export names services. Every row billed under `AmazonEC2` is therefore `Amazon Elastic Compute Cloud` / `Compute` / `Virtual Machines` -- EC2 instances, EBS volumes, NAT Gateways and EKS node groups alike. `AmazonEKS` is `Amazon Elastic Kubernetes Service` (the control plane), `AmazonECS` is `Amazon Elastic Container Service`, `AmazonBedrock` is `Amazon Bedrock` / `AI and Machine Learning` / `Generative AI`, `AmazonAthena` is `Amazon Athena` / `Analytics` / `Data Processing`, and `AmazonSageMaker` is `Amazon SageMaker` / `AI and Machine Learning` / `Machine Learning`. Marketplace rows keep the listing's product name. `SkuId` is derived from the service name, among other inputs, so it changes wherever the service name does; match FOCUS to CUR 2.0 on `ResourceId`.
+**Service identity.** `ServiceName`, `ServiceCategory` and `ServiceSubcategory` follow the AWS product code CUR 2.0 emits as `line_item_product_code`, the same way AWS's own FOCUS export names services. Every row billed under `AmazonEC2` is therefore `Amazon Elastic Compute Cloud` / `Compute` / `Virtual Machines` -- EC2 instances, EBS volumes, NAT Gateways and EKS node groups alike. `AmazonEKS` is `Amazon Elastic Kubernetes Service` (the control plane), `AmazonECS` is `Amazon Elastic Container Service`, `AmazonBedrock` is `Amazon Bedrock` / `AI and Machine Learning` / `Generative AI`, `AmazonAthena` is `Amazon Athena` / `Analytics` / `Data Processing`, `AWSGlue` is `AWS Glue` / `Analytics` / `Data Processing`, and `AmazonSageMaker` is `Amazon SageMaker` / `AI and Machine Learning` / `Machine Learning`. Marketplace rows keep the listing's product name. `SkuId` is derived from the service name, among other inputs, so it changes wherever the service name does; match FOCUS to CUR 2.0 on `ResourceId`.
 
 **Validation.** The upstream `focus-validator` (run by `make focus-validate`) targets the 1.4 rule set and passes except for two rules that ask for `PublisherName` and `ProviderName`. Neither is part of the 65-column FOCUS v1.4 or 69-column v1.5 Cost and Usage dataset. The validator pins older DuckDB and Polars versions than CURGen uses, so it runs in an isolated `uvx` environment; it validates the v1.4 and v1.2 files. Against the 1.2 rule set, three failures are expected on any run: `InvoiceId-C-004-C`, whose condition the rule set leaves out, and `BilledCost-C-005-C` with its parent `BilledCost-C-000-M`, which treat a charge as third-party whenever `ProviderName` and `InvoiceIssuerName` are spelled differently. A monthly Marketplace fee adds `EffectiveCost-C-005-C`, which expects a purchase to be amortized onto usage.
 
@@ -1001,6 +1006,7 @@ Every record except the commitment lifecycle records (`commitment_purchase`, `co
 | `automatic_restart` | The RDS seven-day automatic restart of a stopped instance. |
 | `demand` | Demand-driven re-pricing, written as a `state_change` with the state repeated (see Demand Change Event below). |
 | `spot_price` | Daily EC2 Spot re-pricing, written as a `state_change` with the state repeated (see Spot Price Change Event below). |
+| `schedule` | A scheduled AWS Glue job or crawler run starts, ends, or reaches a partly used last hour, written as a `state_change` with the state repeated (see Scheduled Run Event below). |
 | `capacity_reservation` | An EC2 capacity reservation gained or lost an instance, written as a `state_change` with the state repeated (see Capacity Reservation Event below). |
 
 A delayed transition inherits the `cause` that started it. That covers the delayed `PENDING` → `ACTIVE` completion of an RDS `automatic_restart`, a KMS key deletion scheduled by a scripted `delete_kms_keys` event, and the delayed completion of scripted create, stop, delete or update transitions: the first is `automatic_restart`, and the rest are `scripted_event`; delayed transitions of a `stochastic_event` are `stochastic_event`.
@@ -1075,6 +1081,14 @@ adds a `demand` object explaining the re-pricing:
 `cost_delta` is still the change from this resource's previous hourly cost, so demand records
 continue to integrate with the hourly checkpoints. A scripted `update_*` event rebases the
 baseline to its new value; its own `state_change` keeps `cause: "scripted_event"`.
+
+**Scheduled Run Event:** a Glue job or crawler bills only while a run is in progress. Each hour in which
+that charge changes writes a `state_change` whose state is repeated on both sides and whose `cause`
+is `"schedule"`, with the change in the hour's cost in `cost_delta`. Runs that follow one another
+without a break write no record between them. For an anomaly that changes a job or crawler,
+`cost_delta_per_hour` counts the first rise a run causes, not every later start and end, which would
+add up to zero. If no run is in progress when the anomaly strikes, that rise is the whole cost of the
+next run's first hour, not the difference from what the run would have cost before.
 
 **Spot Price Change Event:** a Spot instance's daily multiplier is re-priced with a
 `state_change` whose state is repeated on both sides and whose `cause` is `"spot_price"`, with the

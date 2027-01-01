@@ -28,6 +28,7 @@ SERVICE_PRODUCT_CODES: dict[str, str] = {
     "bedrock": "AmazonBedrock",
     "sagemaker": "AmazonSageMaker",
     "athena": "AmazonAthena",
+    "glue": "AWSGlue",
 }
 
 #: Resource types whose name is not already the short service name.
@@ -47,6 +48,9 @@ _RESOURCE_TYPE_SERVICES: dict[str, str] = {
     "sagemaker_job": "sagemaker",
     "athena_workgroup": "athena",
     "athena_capacity_reservation": "athena",
+    "glue_job": "glue",
+    "glue_crawler": "glue",
+    "glue_catalog": "glue",
 }
 
 

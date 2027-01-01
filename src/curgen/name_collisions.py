@@ -43,6 +43,10 @@ _NAME_FIELDS: dict[str, str] = {
     "create_sagemaker_notebooks": "notebook_name",
     "create_athena_workgroups": "workgroup_name",
     "create_athena_capacity_reservations": "reservation_name",
+    "create_glue_jobs": "job_name",
+    "create_glue_crawlers": "crawler_name",
+    # An account has one Data Catalog per region, so its ID needs no name.
+    "create_glue_catalogs": "catalog",
 }
 
 
@@ -223,7 +227,7 @@ def _resolve_event(
     count = event.count or 1
     if count > 1:
         return None
-    raw_name = getattr(event, name_field, None)
+    raw_name = name_field if name_field == "catalog" else getattr(event, name_field, None)
     if not raw_name:
         return None
     placement = _placement(config, event.account_id)
@@ -265,6 +269,12 @@ def _resolve_event(
         return name, _athena_id("workgroup", name, account_id, region)
     if action == "create_athena_capacity_reservations":
         return name, _athena_id("capacity-reservation", name, account_id, region)
+    if action == "create_glue_jobs":
+        return name, _glue_id(f"job/{name}", account_id, region)
+    if action == "create_glue_crawlers":
+        return name, _glue_id(f"crawler/{name}", account_id, region)
+    if action == "create_glue_catalogs":
+        return name, _glue_id("catalog", account_id, region)
     return None
 
 
@@ -373,6 +383,12 @@ def _format_error(first: _Create, second: _Create) -> str:
         first_label = f"before hour 0 by baseline.resources[{first.baseline_index}]"
     else:
         first_label = f"at hour {first.hour}{_origin_text(first.origin)}"
+    if second.action == "create_glue_catalogs":
+        return (
+            f"{second_label} creates the Data Catalog {second.resource_id}, already created "
+            f"{first_label}. An account has one per region: change it with "
+            "update_glue_catalogs, or delete it in an hour between them."
+        )
     message = (
         f"{second_label} reuses {second.name_field} {second.name!r} "
         f"({second.resource_id}), already created {first_label}. "
@@ -395,3 +411,9 @@ def _athena_id(kind: str, name: str, account_id: str, region: str) -> str:
     from curgen.director.services.athena import AthenaDirectorMixin
 
     return object.__new__(AthenaDirectorMixin)._generate_athena_arn(kind, name, account_id, region)
+
+
+def _glue_id(resource: str, account_id: str, region: str) -> str:
+    from curgen.director.services.glue import GlueDirectorMixin
+
+    return object.__new__(GlueDirectorMixin)._generate_glue_arn(resource, account_id, region)

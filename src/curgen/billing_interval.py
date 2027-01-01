@@ -53,6 +53,12 @@ from curgen.models import (
     ElastiCacheResource,
     ElastiCacheState,
     ELBResource,
+    GlueCatalogResource,
+    GlueCatalogState,
+    GlueCrawlerResource,
+    GlueCrawlerState,
+    GlueJobResource,
+    GlueJobState,
     KMSKeyResource,
     KMSKeyState,
     LambdaResource,
@@ -467,6 +473,35 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             resource.dpus,
         )
 
+    if isinstance(resource, GlueJobResource):
+        return (
+            resource.state,
+            resource.job_state,
+            resource.account_id,
+            resource.region,
+            resource.active_run_class,
+            resource.billed_dpu_minutes,
+        )
+
+    if isinstance(resource, GlueCrawlerResource):
+        return (
+            resource.state,
+            resource.crawler_state,
+            resource.account_id,
+            resource.region,
+            resource.billed_dpu_minutes,
+        )
+
+    if isinstance(resource, GlueCatalogResource):
+        return (
+            resource.state,
+            resource.catalog_state,
+            resource.account_id,
+            resource.region,
+            resource.stored_objects,
+            resource.monthly_requests,
+        )
+
     # Fallback for unknown / generic resources
     return (resource.state, resource.account_id, resource.region)
 
@@ -658,6 +693,8 @@ def is_billable(
       UPDATING) for endpoints and notebook instances, or IN_PROGRESS for jobs
     - Athena workgroup: ResourceState.ACTIVE and workgroup_state == ACTIVE
     - Athena capacity reservation: ResourceState.ACTIVE and reservation_state == ACTIVE
+    - Glue job or crawler: ResourceState.ACTIVE, its sub-state ACTIVE and a run in progress
+    - Glue Data Catalog: ResourceState.ACTIVE and catalog_state == ACTIVE
 
     An in-place update keeps billing. AWS bills provisioned
     DynamoDB capacity, node-group instances, cache nodes, search domains and API
@@ -864,6 +901,26 @@ def is_billable(
                 "active",
             ) and resource.reservation_state in (AthenaCapacityReservationState.ACTIVE, "active")
 
+        if isinstance(resource, GlueJobResource):
+            return (
+                resource.state in (ResourceState.ACTIVE, "active")
+                and resource.job_state in (GlueJobState.ACTIVE, "active")
+                and resource.billed_dpu_minutes > 0
+            )
+
+        if isinstance(resource, GlueCrawlerResource):
+            return (
+                resource.state in (ResourceState.ACTIVE, "active")
+                and resource.crawler_state in (GlueCrawlerState.ACTIVE, "active")
+                and resource.billed_dpu_minutes > 0
+            )
+
+        if isinstance(resource, GlueCatalogResource):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.catalog_state in (GlueCatalogState.ACTIVE, "active")
+
         # Fallback
         return resource.state in (
             ResourceState.ACTIVE,
@@ -996,6 +1053,18 @@ def is_billable(
         # Athena capacity reservation: (state, reservation_state, account_id, region, dpus)
         if isinstance(substate, AthenaCapacityReservationState):
             return substate == AthenaCapacityReservationState.ACTIVE
+
+        # Glue job: (state, job_state, account_id, region, run_class, dpu_minutes)
+        if isinstance(substate, GlueJobState):
+            return substate == GlueJobState.ACTIVE and len(key) > 5 and int(key[5]) > 0
+
+        # Glue crawler: (state, crawler_state, account_id, region, dpu_minutes)
+        if isinstance(substate, GlueCrawlerState):
+            return substate == GlueCrawlerState.ACTIVE and len(key) > 4 and int(key[4]) > 0
+
+        # Glue Data Catalog: (state, catalog_state, account_id, region, objects, requests)
+        if isinstance(substate, GlueCatalogState):
+            return substate == GlueCatalogState.ACTIVE
 
         # SQS: (state, sqs_state, account_id, region, fifo_queue, monthly_requests)
         if isinstance(substate, SQSQueueState):

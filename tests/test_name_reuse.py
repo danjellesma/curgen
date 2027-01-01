@@ -201,6 +201,22 @@ _TYPES = [
         "again",
         id="athena-workgroup",
     ),
+    pytest.param(
+        "glue_jobs",
+        {"job_name": "again", "run_every_hours": 1},
+        ({"dpus": 2}, {"dpus": 20}),
+        _ARN.format("glue") + "job/again",
+        "again",
+        id="glue-job",
+    ),
+    pytest.param(
+        "glue_catalogs",
+        {},
+        ({"stored_objects": 1_000_000}, {"stored_objects": 9_000_000}),
+        _ARN.format("glue") + "catalog",
+        None,
+        id="glue-catalog",
+    ),
 ]
 
 
@@ -225,7 +241,7 @@ def test_each_lifetime_has_its_own_rows_tags_cost_and_ground_truth(
     name: dict[str, Any],
     variants: tuple[dict[str, Any], dict[str, Any]],
     aws_id: str | None,
-    display_name: str,
+    display_name: str | None,
     demand: bool,
 ) -> None:
     config = _config(_cycle(kind, name, variants), demand={"enabled": demand})

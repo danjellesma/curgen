@@ -2298,3 +2298,209 @@ class AthenaCapacityReservationResource(Resource):
     state_transitions: list[AthenaCapacityReservationStateTransition] = Field(
         default_factory=list, description="History of state transitions"
     )
+
+
+# ========== AWS Glue Models ==========
+
+#: Smallest Spark job, standard or Flex, in data processing units (DPUs).
+GLUE_MIN_JOB_DPUS = 2
+
+#: AWS bills every crawler run for at least this long.
+GLUE_MIN_CRAWLER_MINUTES = 10
+
+#: Hours between scheduled Glue runs: the divisors of a day, so every day runs alike.
+GLUE_RUN_INTERVALS = (1, 2, 3, 4, 6, 8, 12, 24)
+
+
+class GlueExecutionClass(StrEnum):
+    """Execution classes of a Glue Spark job, which AWS prices separately."""
+
+    STANDARD = "STANDARD"
+    FLEX = "FLEX"
+
+
+class GlueSchedule(BaseModel):
+    """The daily schedule of a Glue job or crawler, and the run it has in progress.
+
+    Runs start at ``start_hour_utc`` and every ``run_every_hours`` after it. Only the
+    hours a run touches are billed, each for the minutes of the run that fall in it.
+
+    Attributes:
+        dpus: Data processing units each run uses.
+        start_hour_utc: UTC hour of the day at which the first run starts.
+        run_every_hours: Hours from one start to the next.
+        run_minutes: Length of each run.
+        active_run_dpus: DPUs of the run in progress, which an update does not change.
+        active_run_minutes_left: Minutes of that run left at the start of the current hour.
+    """
+
+    dpus: int = Field(..., ge=1, description="Data processing units (DPUs) per run")
+    start_hour_utc: int = Field(default=0, ge=0, le=23, description="UTC hour of the first run")
+    run_every_hours: int = Field(default=24, ge=1, le=24, description="Hours between runs")
+    run_minutes: int = Field(..., ge=1, le=1440, description="Length of each run in minutes")
+    active_run_dpus: int = Field(default=0, ge=0, description="DPUs of the run in progress")
+    active_run_minutes_left: int = Field(
+        default=0, ge=0, description="Minutes the run in progress has left this hour and later"
+    )
+
+    @property
+    def billed_dpu_minutes(self) -> int:
+        """DPU-minutes the run in progress uses in the current hour."""
+        return self.active_run_dpus * min(self.active_run_minutes_left, 60)
+
+    def starts_at(self, hour: int) -> bool:
+        """Whether a run is scheduled to start at a UTC hour of the day."""
+        return (hour - self.start_hour_utc) % self.run_every_hours == 0
+
+
+class GlueJobState(StrEnum):
+    """Valid states for Glue jobs."""
+
+    CREATING = "creating"
+    ACTIVE = "active"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class GlueJobStateTransition(BaseModel):
+    """Represents a single state transition for a Glue job.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: GlueJobState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class GlueJobResource(GlueSchedule, Resource):
+    """Glue Spark ETL job, which bills DPU-hours only while a run is in progress.
+
+    The schedule fields are described in :class:`GlueSchedule`.
+
+    Attributes:
+        job_name: Name of the job.
+        job_arn: ARN of the job.
+        execution_class: ``STANDARD``, or ``FLEX`` for AWS's cheaper spare capacity.
+        active_run_class: Execution class of the run in progress.
+        job_state: Current job state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(default="glue_job", description="Always 'glue_job' for Glue jobs")
+    job_name: str = Field(..., description="Glue job name")
+    job_arn: str = Field(..., description="ARN of the Glue job")
+    execution_class: GlueExecutionClass = Field(
+        default=GlueExecutionClass.STANDARD, description="STANDARD or FLEX"
+    )
+    dpus: int = Field(
+        default=10, ge=GLUE_MIN_JOB_DPUS, description="Data processing units (DPUs) per run"
+    )
+    run_minutes: int = Field(default=60, ge=1, le=1440, description="Length of each run in minutes")
+    active_run_class: GlueExecutionClass = Field(
+        default=GlueExecutionClass.STANDARD, description="Execution class of the run in progress"
+    )
+    job_state: GlueJobState = Field(default=GlueJobState.CREATING, description="Glue job state")
+    state_transitions: list[GlueJobStateTransition] = Field(
+        default_factory=list, description="History of state transitions"
+    )
+
+
+class GlueCrawlerState(StrEnum):
+    """Valid states for Glue crawlers."""
+
+    CREATING = "creating"
+    ACTIVE = "active"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class GlueCrawlerStateTransition(BaseModel):
+    """Represents a single state transition for a Glue crawler.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: GlueCrawlerState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class GlueCrawlerResource(GlueSchedule, Resource):
+    """Glue crawler, which bills DPU-hours only while a run is in progress.
+
+    The schedule fields are described in :class:`GlueSchedule`.
+
+    Attributes:
+        crawler_name: Name of the crawler.
+        crawler_arn: ARN of the crawler.
+        crawler_state: Current crawler state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="glue_crawler", description="Always 'glue_crawler' for Glue crawlers"
+    )
+    crawler_name: str = Field(..., description="Glue crawler name")
+    crawler_arn: str = Field(..., description="ARN of the Glue crawler")
+    dpus: int = Field(default=2, ge=1, description="Data processing units (DPUs) per run")
+    run_minutes: int = Field(
+        default=GLUE_MIN_CRAWLER_MINUTES,
+        ge=GLUE_MIN_CRAWLER_MINUTES,
+        le=1440,
+        description="Length of each run in minutes",
+    )
+    crawler_state: GlueCrawlerState = Field(
+        default=GlueCrawlerState.CREATING, description="Glue crawler state"
+    )
+    state_transitions: list[GlueCrawlerStateTransition] = Field(
+        default_factory=list, description="History of state transitions"
+    )
+
+
+class GlueCatalogState(StrEnum):
+    """Valid states for Glue Data Catalogs."""
+
+    CREATING = "creating"
+    ACTIVE = "active"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class GlueCatalogStateTransition(BaseModel):
+    """Represents a single state transition for a Glue Data Catalog.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: GlueCatalogState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class GlueCatalogResource(Resource):
+    """Glue Data Catalog of one account in one region.
+
+    Attributes:
+        catalog_arn: ARN of the Data Catalog.
+        stored_objects: Tables, table versions, partitions and other objects stored.
+        monthly_requests: Requests made to the catalog in a 730-hour month.
+        catalog_state: Current catalog state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="glue_catalog", description="Always 'glue_catalog' for Glue Data Catalogs"
+    )
+    catalog_arn: str = Field(..., description="ARN of the Glue Data Catalog")
+    stored_objects: int = Field(default=100_000, ge=0, description="Objects stored")
+    monthly_requests: int = Field(default=1_000_000, ge=0, description="Requests per month")
+    catalog_state: GlueCatalogState = Field(
+        default=GlueCatalogState.CREATING, description="Glue Data Catalog state"
+    )
+    state_transitions: list[GlueCatalogStateTransition] = Field(
+        default_factory=list, description="History of state transitions"
+    )

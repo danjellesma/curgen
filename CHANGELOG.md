@@ -34,6 +34,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   bill the data their queries scan, and reservations bill their DPUs for every hour they are active,
   in CUR 2.0, FOCUS and ground truth. `teaching/athena_queries.yaml` shows both, with a labelled
   runaway scan.
+- **AWS Glue** ([#210](https://github.com/danjellesma/curgen/issues/210)). Scenarios create, update
+  and delete [Spark jobs, crawlers and the Data Catalog](docs/scenarios.md#glue). Standard and Flex
+  jobs and crawlers run on a declared schedule and bill DPU-hours only in the hours they run. The
+  catalog bills its stored objects and requests. All three appear in CUR 2.0, FOCUS and ground
+  truth. `teaching/glue_etl.yaml` shows them, with a labelled schedule mistake.
 - **EC2 On-Demand Capacity Reservations**
   ([#19](https://github.com/danjellesma/curgen/issues/19)). Scenarios
   [declare or script them](docs/scenarios.md#capacity-reservations). Matching instances fill them,
@@ -77,7 +82,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ([#208](https://github.com/danjellesma/curgen/issues/208)). `STANDARD` and Intelligent-Tiering's
   Frequent Access storage get the later tiers' lower rates once a month's storage, added up across
   accounts, passes the first tier. Scenarios that store less than that are unchanged.
-- The `data-platform` preset queries its data lake with Athena: three workgroups, about $520 a month.
+- The `data-platform` preset queries its data lake with Athena (three workgroups, about
+  $520 a month) and prepares it with Glue (four scheduled jobs, a crawler and a Data Catalog, about
+  $1,000 a month).
 - **Breaking: FOCUS fee, tax and adjustment rows match CUR 2.0's region and charge period**
   ([#169](https://github.com/danjellesma/curgen/issues/169)). Costs, row counts, CUR 2.0 and ground
   truth are unchanged; queries that filter these rows by region or period may need updating.

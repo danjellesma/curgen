@@ -60,6 +60,7 @@ from curgen.models import (
     ECSServiceResource,
     EKSNodeGroupResource,
     ELBResource,
+    GlueCatalogResource,
     KMSKeyResource,
     LambdaResource,
     NATGatewayResource,
@@ -1030,6 +1031,8 @@ def _create_rebase_resource(director: FluxDirector, kind: str) -> str:
         )
     elif kind == "athena_workgroup":
         resource_id = director.create_athena_workgroup("ad-hoc", _ACCOUNT, _REGION)
+    elif kind == "glue_catalog":
+        resource_id = director.create_glue_catalog(_ACCOUNT, _REGION)
     else:  # pragma: no cover - guarded by the parametrised table below
         raise AssertionError(f"unknown resource kind {kind!r}")
     director.env.run(until=director.env.now + 1000)
@@ -1218,6 +1221,12 @@ def _create_rebase_resource(director: FluxDirector, kind: str) -> str:
             ("monthly_tb_scanned",),
             id="athena-workgroup",
         ),
+        pytest.param(
+            "glue_catalog",
+            lambda d, rid: d.update_glue_catalog(rid, stored_objects=9, monthly_requests=9),
+            ("stored_objects", "monthly_requests"),
+            id="glue-catalog",
+        ),
     ],
 )
 def test_update_handlers_rebase_only_supplied_demand_attributes(
@@ -1263,6 +1272,7 @@ def test_service_lifecycle_writes_do_not_rebase_demand(tmp_path: Path) -> None:
 _MODELS: dict[str, type[Resource]] = {
     "apigateway": APIGatewayResource,
     "athena_workgroup": AthenaWorkgroupResource,
+    "glue_catalog": GlueCatalogResource,
     "bedrock": BedrockResource,
     "cloudfront": CloudFrontDistributionResource,
     "cloudwatchlogs": CloudWatchLogsResource,

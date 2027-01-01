@@ -373,11 +373,21 @@ _SERVICE_NAMES: Final[dict[str, str]] = {
     "AmazonBedrock": "Amazon Bedrock",
     "AmazonSageMaker": "Amazon SageMaker",
     "AmazonAthena": "Amazon Athena",
+    "AWSGlue": "AWS Glue",
     "AWSDataTransfer": "AWS Data Transfer",
     "ComputeSavingsPlans": "AWS Compute Savings Plans",
     "AWSSupportDeveloper": "AWS Support",
     "AWSSupportBusiness": "AWS Support",
     "AWSSupportEnterprise": "AWS Support",
+}
+
+#: AWS Glue usage types to AWS's product ``group``.
+_GLUE_GROUPS: Final[dict[str, str]] = {
+    "ETL-DPU-Hour": "ETL Job run",
+    "ETL-Flex-DPU-Hour": "ETL Flex Job Run",
+    "Crawler-DPU-Hour": "Data catalog crawler run",
+    "Catalog-Storage": "Data catalog storage",
+    "Catalog-Request": "Data catalog requests",
 }
 
 #: EC2 instance operation base (after stripping ``:SVnnn`` and ``:box``) to
@@ -2794,6 +2804,9 @@ def product_attributes(
         product_family = _apply_sagemaker(attributes, base)
     elif code == "AmazonAthena":
         product_family = "Athena Queries"
+    elif code == "AWSGlue":
+        product_family = "AWS Glue"
+        _put(attributes, "group", _GLUE_GROUPS.get(base, ""))
     elif code == "AWSDataTransfer" or (code not in _SERVICE_NAMES and not product_name.strip()):
         if _is_data_transfer(base):
             product_family = "Data Transfer"

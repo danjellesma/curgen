@@ -189,6 +189,9 @@ def _price_calls(loader: PricingLoader) -> list[tuple[str, list[LineItem]]]:
             "price_athena_capacity_reservation",
             loader.price_athena_capacity_reservation(4, "us-east-1"),
         ),
+        ("price_glue_job", loader.price_glue_job("FLEX", 600, "us-east-1")),
+        ("price_glue_crawler", loader.price_glue_crawler(20, "us-east-1")),
+        ("price_glue_catalog", loader.price_glue_catalog(1_000, 1_000, "us-east-1")),
         (
             "price_bedrock",
             loader.price_bedrock(
@@ -211,7 +214,7 @@ class TestPricedLineItemMeters:
         self, pricing_loader: PricingLoader
     ) -> None:
         calls = _price_calls(pricing_loader)
-        assert len(calls) == 28, f"Expected all price_* entry points, got {len(calls)}"
+        assert len(calls) == 31, f"Expected all price_* entry points, got {len(calls)}"
 
         for name, items in calls:
             assert items, f"{name}: expected at least one line item"

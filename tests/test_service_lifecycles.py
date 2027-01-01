@@ -148,6 +148,22 @@ _SERVICE_LIFECYCLES: dict[str, list[_Step]] = {
         ("update_athena_capacity_reservations", {"dpus": 8}),
         ("delete_athena_capacity_reservations", {}),
     ],
+    # Hourly runs that fill the hour, so a job or crawler bills without a break.
+    "glue_job": [
+        ("create_glue_jobs", {"run_every_hours": 1, "run_minutes": 60}),
+        ("update_glue_jobs", {"dpus": 20}),
+        ("delete_glue_jobs", {}),
+    ],
+    "glue_crawler": [
+        ("create_glue_crawlers", {"run_every_hours": 1, "run_minutes": 60}),
+        ("update_glue_crawlers", {"dpus": 4}),
+        ("delete_glue_crawlers", {}),
+    ],
+    "glue_catalog": [
+        ("create_glue_catalogs", {}),
+        ("update_glue_catalogs", {"stored_objects": 5_000_000}),
+        ("delete_glue_catalogs", {}),
+    ],
 }
 
 # States each lifecycle must pass through beyond ACTIVE/RUNNING -> TERMINATED, so
@@ -167,6 +183,9 @@ _EXTRA_STATES: dict[str, set[ResourceState]] = {
     "sagemaker_job": {ResourceState.STOPPING},
     "athena_workgroup": {ResourceState.DELETING},
     "athena_capacity_reservation": {ResourceState.DELETING},
+    "glue_job": {ResourceState.DELETING},
+    "glue_crawler": {ResourceState.DELETING},
+    "glue_catalog": {ResourceState.DELETING},
 }
 
 # Clusters the EKS node group and the ECS service and task live in.
@@ -201,7 +220,9 @@ _DELETABLE_WHILE_CREATING = {"ecs_service", "ecs_task"}
 def _create_event(label: str, count: int = 1) -> dict[str, Any]:
     """Creation of ``count`` tagged resources at hour 0."""
     action, fields = _SERVICE_LIFECYCLES[label][0]
-    return {"hour": 0, "action": action, "count": count, "tags": {"Svc": label}, **fields}
+    event = {"hour": 0, "action": action, "tags": {"Svc": label}, **fields}
+    # An account has one Glue Data Catalog per region, so its create takes no count.
+    return event if label == "glue_catalog" else {**event, "count": count}
 
 
 def _step_event(label: str, hour: int, action: str, fields: dict[str, Any]) -> dict[str, Any]:
@@ -470,6 +491,24 @@ _UPDATES: dict[str, _Update] = {
         lambda p: p.get_athena_capacity_reservation_hourly_price(4),
         lambda p: p.get_athena_capacity_reservation_hourly_price(40),
     ),
+    "glue_job": _Update(
+        "update_glue_jobs",
+        {"dpus": 40},
+        lambda p: p.get_glue_job_hourly_price("STANDARD", 10 * 60),
+        lambda p: p.get_glue_job_hourly_price("STANDARD", 40 * 60),
+    ),
+    "glue_crawler": _Update(
+        "update_glue_crawlers",
+        {"dpus": 5},
+        lambda p: p.get_glue_crawler_hourly_price(2 * 60),
+        lambda p: p.get_glue_crawler_hourly_price(5 * 60),
+    ),
+    "glue_catalog": _Update(
+        "update_glue_catalogs",
+        {"monthly_requests": 9_000_000},
+        lambda p: p.get_glue_catalog_hourly_price(100_000, 1_000_000),
+        lambda p: p.get_glue_catalog_hourly_price(100_000, 9_000_000),
+    ),
     "api_gateway": _Update(
         "update_api_gateways",
         {"monthly_requests": 99_000_000},
@@ -640,12 +679,13 @@ def test_operations_reject_missing_and_foreign_resources(tmp_path: Path) -> None
     assert director.world.resources == before
 
 
-# Left out: services whose create event needs a fixed name, so cannot make three, and ECS
-# tasks and SageMaker jobs, whose "stop" defaults to one resource like every other stop action.
+# Left out: services whose create event needs a fixed name, so cannot make three, the Glue
+# Data Catalog, which an account has one of, and ECS tasks and SageMaker jobs, whose "stop"
+# defaults to one resource like every other stop action.
 _BULK = [
     label
     for label in _SERVICE_LIFECYCLES
-    if label not in {"eks", "ecs", "ecs_service", "ecs_task", "sagemaker_job"}
+    if label not in {"eks", "ecs", "ecs_service", "ecs_task", "sagemaker_job", "glue_catalog"}
 ]
 
 
@@ -687,6 +727,8 @@ _ID_FORMATS: dict[str, str] = {
     "sns": _ARN.format("sns", r"[\w-]+"),
     "athena_workgroup": _ARN.format("athena", r"workgroup/[\w-]+"),
     "athena_capacity_reservation": _ARN.format("athena", r"capacity-reservation/[\w-]+"),
+    "glue_job": _ARN.format("glue", r"job/[\w-]+"),
+    "glue_crawler": _ARN.format("glue", r"crawler/[\w-]+"),
     "nat_gateway": _ARN.format("ec2", r"natgateway/nat-[0-9a-f]{17}"),
     "secrets_manager": _ARN.format("secretsmanager", r"secret:[\w-]+-\w{6}"),
     "kms": _ARN.format("kms", r"key/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"),

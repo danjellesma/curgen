@@ -57,6 +57,8 @@ _NAME_FIELD_BY_TYPE: dict[str, str] = {
     "ecs_cluster": "cluster_name",
     "ecs_service": "service_name",
     "elb": "load_balancer_name",
+    "glue_crawler": "crawler_name",
+    "glue_job": "job_name",
     "lambda": "function_name",
     "opensearch": "domain_name",
     "rds": "db_instance_identifier",

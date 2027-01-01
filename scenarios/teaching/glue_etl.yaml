@@ -1,0 +1,140 @@
+# AWS Glue Teaching Scenario
+#
+# Purpose: show a bill made of short scheduled runs, and what a wrong schedule
+# looks like on it.
+#
+# What this scenario teaches:
+#   1. A Spark job bills its data processing units (DPUs) only while it runs
+#      (`ETL-DPU-Hour`). Most hours of the day have no job charge at all.
+#   2. The schedule is part of the scenario: runs start at `start_hour_utc` and
+#      every `run_every_hours` after it, and last `run_minutes`. A 90-minute run
+#      bills a full hour and then half of the next.
+#   3. The FLEX execution class runs the same job on spare capacity at a lower
+#      rate (`ETL-Flex-DPU-Hour`).
+#   4. A crawler is billed the same way (`Crawler-DPU-Hour`), for at least 10
+#      minutes per run.
+#   5. The Data Catalog bills the objects it stores and the requests it serves in
+#      every hour. AWS's free first million of each is not subtracted.
+#   6. A changed schedule costs money without any new resource: the anomaly below
+#      turns a daily job into one that never stops.
+#
+# On-demand references for us-east-1:
+#   Spark job          = $0.44 per DPU-hour
+#   Flex job           = $0.29 per DPU-hour
+#   Crawler            = $0.44 per DPU-hour
+#   Catalog storage    = $1.00 per 100,000 objects a month
+#   Catalog requests   = $1.00 per million a month
+#
+# Expected cost behavior:
+#   Every day:     nightly-etl bills $8.80 at 01:00 and $4.40 at 02:00,
+#                  orders-sync $4.40 at 04:00, and the crawler $0.22 at 03:00,
+#                  09:00, 15:00 and 21:00. The catalog costs $0.04 every hour.
+#   Hour   96:     nightly-etl moves to FLEX: $5.80 and $2.90 a night.
+#   Hour  120:     the crawler drops to one run a day.
+#   Hour  144:     the catalog doubles its stored objects: $0.07/hr.
+#   Hour  202:     the schedule mistake adds $4.40/hr for twelve hours.
+#   Hour  240:     nightly-etl and the crawler are deleted.
+#   Hour  264:     the catalog is deleted.
+
+scenario_name: "Glue ETL"
+version: "1.0"
+company: "Test Corp"
+seed: 42
+
+simulation:
+  start_date: "2026-06-01T00:00:00"
+  duration_hours: 288  # 12 days
+  accounts:
+    - id: "300000000001"
+      name: "Data Platform"
+      regions:
+        - "us-east-1"
+
+# Flat usage, so every cost change comes from an event or a schedule.
+demand:
+  enabled: false
+
+scripted_events:
+  - hour: 0
+    action: create_glue_jobs
+    job_name: "nightly-etl"
+    dpus: 20
+    start_hour_utc: 1
+    run_minutes: 90
+    tags: {Team: "data-engineering"}
+
+  - hour: 0
+    action: create_glue_jobs
+    job_name: "orders-sync"
+    dpus: 10
+    start_hour_utc: 4
+    run_minutes: 60
+    tags: {Team: "orders"}
+
+  - hour: 0
+    action: create_glue_crawlers
+    crawler_name: "lake"
+    dpus: 2
+    start_hour_utc: 3
+    run_every_hours: 6
+    run_minutes: 15
+    tags: {Team: "data-engineering"}
+
+  - hour: 0
+    action: create_glue_catalogs
+    stored_objects: 2000000
+    monthly_requests: 10000000
+    tags: {Team: "data-engineering"}
+
+  - hour: 96
+    action: update_glue_jobs
+    selector: "job_name=nightly-etl"
+    execution_class: FLEX
+
+  - hour: 120
+    action: update_glue_crawlers
+    selector: "crawler_name=lake"
+    run_every_hours: 24
+
+  - hour: 144
+    action: update_glue_catalogs
+    stored_objects: 4000000
+
+  # The schedule is put back twelve hours after the mistake.
+  - hour: 214
+    action: update_glue_jobs
+    selector: "job_name=orders-sync"
+    run_every_hours: 24
+
+  - hour: 240
+    action: delete_glue_jobs
+    selector: "job_name=nightly-etl"
+
+  - hour: 240
+    action: delete_glue_crawlers
+    selector: "crawler_name=lake"
+
+  - hour: 264
+    action: delete_glue_catalogs
+
+anomalies:
+  - name: hourly_schedule_mistake
+    day: 8
+    hour: 10
+    description: "A daily job's schedule was changed to hourly, and each run takes an hour"
+    severity: high
+    events:
+      - action: update_glue_jobs
+        selector: "job_name=orders-sync"
+        run_every_hours: 1
+    expected_detection:
+      cost_delta_per_hour: 4.4
+      explanation: >-
+        orders-sync runs for 60 minutes and now starts every hour, so its 10 DPUs
+        bill without a break: 10 DPU-hours x $0.44 = $4.40/hr. No resource was created.
+      affected_service: glue
+      affected_team: orders
+
+output:
+  cur:
+    aggregation_enabled: false

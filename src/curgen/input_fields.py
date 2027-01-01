@@ -372,6 +372,48 @@ ACTION_FIELDS: dict[str, frozenset[str]] = {
     "create_athena_capacity_reservations": frozenset(["count", "dpus", "reservation_name", "tags"]),
     "delete_athena_capacity_reservations": frozenset(["count", "selector"]),
     "update_athena_capacity_reservations": frozenset(["count", "dpus", "selector"]),
+    "create_glue_jobs": frozenset(
+        [
+            "count",
+            "execution_class",
+            "job_name",
+            "tags",
+            "dpus",
+            "run_every_hours",
+            "run_minutes",
+            "start_hour_utc",
+        ]
+    ),
+    "delete_glue_jobs": frozenset(["count", "selector"]),
+    "update_glue_jobs": frozenset(
+        [
+            "count",
+            "execution_class",
+            "selector",
+            "dpus",
+            "run_every_hours",
+            "run_minutes",
+            "start_hour_utc",
+        ]
+    ),
+    "create_glue_crawlers": frozenset(
+        [
+            "count",
+            "crawler_name",
+            "tags",
+            "dpus",
+            "run_every_hours",
+            "run_minutes",
+            "start_hour_utc",
+        ]
+    ),
+    "delete_glue_crawlers": frozenset(["count", "selector"]),
+    "update_glue_crawlers": frozenset(
+        ["count", "selector", "dpus", "run_every_hours", "run_minutes", "start_hour_utc"]
+    ),
+    "create_glue_catalogs": frozenset(["monthly_requests", "stored_objects", "tags"]),
+    "delete_glue_catalogs": frozenset(["count", "selector"]),
+    "update_glue_catalogs": frozenset(["count", "monthly_requests", "selector", "stored_objects"]),
     "purchase_reserved_instance": frozenset(
         [
             "count",
@@ -444,6 +486,9 @@ NO_DEFAULT_UPDATE_ACTIONS: frozenset[str] = frozenset(
         "update_bedrock_endpoints",
         "update_ecs_services",
         "update_eks_cluster_extended_support",
+        "update_glue_catalogs",
+        "update_glue_crawlers",
+        "update_glue_jobs",
         "update_load_balancers",
         "update_nat_gateways",
         "update_opensearch_domains",

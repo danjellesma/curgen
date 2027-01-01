@@ -5,9 +5,9 @@ real CUR.
 
 ## What is simulated
 
-CURGen simulates 23 AWS services: EC2, EBS, ELB, Lambda, DynamoDB, EKS, ECS, ElastiCache, Redshift,
+CURGen simulates 24 AWS services: EC2, EBS, ELB, Lambda, DynamoDB, EKS, ECS, ElastiCache, Redshift,
 OpenSearch, RDS, S3, SNS, SQS, NAT Gateway, CloudFront, CloudWatch Logs, KMS, API Gateway,
-Secrets Manager, Amazon Bedrock, Amazon SageMaker, and Amazon Athena.
+Secrets Manager, Amazon Bedrock, Amazon SageMaker, Amazon Athena, and AWS Glue.
 
 Lifecycle depth varies by service. [Actions](reference/actions.md) lists what each one supports.
 
@@ -150,6 +150,13 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   Queries on a reservation are not linked to it, and AWS's account quota on DPUs is not enforced.
   Athena for Apache Spark and the DuckDB engine are not modelled. Federated queries, and the S3
   requests and Glue Data Catalog calls that real queries make, are not derived from a workgroup.
+- **Glue covers Spark ETL jobs, crawlers and the Data Catalog.** Runs start on the hour, on a fixed
+  daily schedule, and always take their declared length. Rates are for Glue 5.1 and earlier; the
+  lower Glue 6.0 rates are not modelled. AWS bills at least one minute and 2 DPUs for a Spark job and
+  10 minutes for a crawler run, and CURGen rejects anything smaller instead of rounding it up. The
+  Data Catalog is billed from the first object and request, because free tiers are never subtracted.
+  Ray and Python shell jobs, interactive sessions, development endpoints, DataBrew, zero-ETL,
+  Data Quality, and table optimization and statistics are not modelled.
 - **AWS Support fees are opt-in and monthly.** A scenario can declare a `support:` plan (see
   [Scenarios](scenarios.md#support)); CUR 2.0 then gains one plan-fee `Usage` row per billing
   period. The fee is the greater of the plan minimum or the tiered percentage of the period's gross
@@ -188,7 +195,7 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
     them. Asking for retrieval from it is an error. Expedited retrieval is not available.
 - **Usage types are region-prefixed.** Outside us-east-1, `line_item_usage_type` carries the
   AWS region code (`USW2-BoxUsage:...`, `EU-Requests-Tier1`, `APS1-NatGateway-Hours`);
-  us-east-1 is unprefixed except API Gateway, Athena, Secrets Manager, EKS and Fargate (`USE1-`) and KMS
+  us-east-1 is unprefixed except API Gateway, Athena, Glue, Secrets Manager, EKS and Fargate (`USE1-`) and KMS
   (the full region name, `us-east-1-KMS-Keys`). CloudFront carries an edge-geography prefix
   instead (`US-DataTransfer-Out-Bytes`, `EU-Requests-Tier2-HTTPS`). Each distribution bills all
   its traffic to the one geography its region maps to; a mix of viewer geographies is not modelled.

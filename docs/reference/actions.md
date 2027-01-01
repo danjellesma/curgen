@@ -2,7 +2,7 @@
 
 # Scripted Event Actions
 
-Every action a `scripted_events` entry may use — **104 in total** across 23 services.
+Every action a `scripted_events` entry may use — **113 in total** across 24 services.
 
 Generated from `curgen.scenario.VALID_ACTIONS`, the same vocabulary the scenario loader validates against, so an action listed here cannot be rejected as invalid. Descriptions come from the docstring of the director method that implements the action. Every action here is asserted to have a dispatch branch in `FluxDirector._execute_scripted_event` by `tests/test_scenario_action_coverage.py`.
 
@@ -145,6 +145,20 @@ Which resources an action applies to is chosen by its `selector`; see [selectors
 | `create_load_balancers` | creates | Create a new Elastic Load Balancer. |
 | `delete_load_balancers` | ELB | Delete an Elastic Load Balancer. |
 | `update_load_balancers` | ELB | Update a load balancer's LCU-hours (capacity units consumed per hour). |
+
+## Glue
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_glue_catalogs` | creates | Create the Glue Data Catalog of an account in a region. |
+| `create_glue_crawlers` | creates | Create a Glue crawler, billed per DPU-hour while it runs. |
+| `create_glue_jobs` | creates | Create a Glue Spark job, billed per DPU-hour while it runs. |
+| `delete_glue_catalogs` | Glue Catalog | Delete a Glue catalog. |
+| `delete_glue_crawlers` | Glue Crawler | Delete a Glue crawler, which ends the charge for a run in progress. |
+| `delete_glue_jobs` | Glue Job | Delete a Glue job, which ends the charge for a run in progress. |
+| `update_glue_catalogs` | Glue Catalog | Change how much a Glue Data Catalog stores and serves. |
+| `update_glue_crawlers` | Glue Crawler | Change a Glue crawler's settings, from the next run that starts. |
+| `update_glue_jobs` | Glue Job | Change a Glue job's settings, from the next run that starts. |
 
 ## KMS
 

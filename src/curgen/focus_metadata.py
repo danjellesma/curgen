@@ -88,6 +88,7 @@ FOCUS_SERVICE_INFO: dict[str, FocusServiceInfo] = {
         "Amazon SageMaker", "AI and Machine Learning", "Machine Learning"
     ),
     "AmazonAthena": FocusServiceInfo("Amazon Athena", "Analytics", "Data Processing"),
+    "AWSGlue": FocusServiceInfo("AWS Glue", "Analytics", "Data Processing"),
     "AWSSupportDeveloper": FocusServiceInfo(
         "AWS Support (Developer)", "Management and Governance", "Support"
     ),
@@ -265,9 +266,11 @@ FOCUS_UNIT_MAP: dict[str, str] = {
     "GiBps-mo": "GiBps-Months",
     "Minutes": "Minutes",
     "Months": "Months",
+    "Obj-Month": "Object-Months",
     "Objects": "Objects",
     "ReadCapacityUnit-Hrs": "ReadCapacityUnit-Hours",
     "ReadRequestUnits": "ReadRequestUnits",
+    "Request": "Requests",
     "Requests": "Requests",
     "Secrets": "Secrets",
     "Terabytes": "TB",

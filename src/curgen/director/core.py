@@ -56,6 +56,7 @@ from curgen.input_fields import (
 )
 from curgen.models import (
     ATHENA_MIN_RESERVED_DPUS,
+    GLUE_MIN_CRAWLER_MINUTES,
     DynamoDBResource,
     EBSResource,
     EBSState,
@@ -188,6 +189,8 @@ class DirectorCoreMixin:
                 },
             )
             stats["events_scheduled"] += 1
+        #: Glue jobs and crawlers in creation order, whose runs the hour tick starts and ends.
+        self._glue_scheduled_ids: list[str] = []
         #: UTC day the Spot instances were last priced for.
         self._spot_price_day: str | None = None
         #: Stochastic terminate/stop/delete draws that found no eligible resource. Normal
@@ -865,6 +868,7 @@ from curgen.director.services.ecs import ECSDirectorMixin  # noqa: E402
 from curgen.director.services.eks import EKSDirectorMixin  # noqa: E402
 from curgen.director.services.elasticache import ElastiCacheDirectorMixin  # noqa: E402
 from curgen.director.services.elb import ELBDirectorMixin  # noqa: E402
+from curgen.director.services.glue import GlueDirectorMixin  # noqa: E402
 from curgen.director.services.kms import KMSDirectorMixin  # noqa: E402
 from curgen.director.services.lambda_function import LambdaDirectorMixin  # noqa: E402
 from curgen.director.services.nat_gateway import NATGatewayDirectorMixin  # noqa: E402
@@ -900,6 +904,7 @@ class FluxDirector(
     BedrockDirectorMixin,
     SageMakerDirectorMixin,
     AthenaDirectorMixin,
+    GlueDirectorMixin,
     CloudFrontDirectorMixin,
     SecretsManagerDirectorMixin,
     KMSDirectorMixin,
@@ -2427,6 +2432,126 @@ class FluxDirector(
                     applied = self.update_athena_capacity_reservation(resource.id, dpus=event.dpus)
                     self._record_refusal(event, resource, applied)
 
+            # AWS Glue actions
+            elif event.action == "create_glue_jobs":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                for resolved_name in batch_names(
+                    event.job_name,
+                    count,
+                    lambda: friendly_name(self.world.random.randint(100000, 999999), "glue-job"),
+                    self.world.random,
+                ):
+                    self.create_glue_job(
+                        job_name=resolved_name,
+                        account_id=account.id,
+                        region=region,
+                        execution_class=event.execution_class or "STANDARD",
+                        dpus=event.dpus or 10,
+                        start_hour_utc=event.start_hour_utc or 0,
+                        run_every_hours=event.run_every_hours or 24,
+                        run_minutes=event.run_minutes or 60,
+                        tags=event.tags or {},
+                    )
+
+            elif event.action == "delete_glue_jobs":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_glue_job(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "update_glue_jobs":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_glue_job(
+                        resource.id,
+                        execution_class=event.execution_class,
+                        dpus=event.dpus,
+                        start_hour_utc=event.start_hour_utc,
+                        run_every_hours=event.run_every_hours,
+                        run_minutes=event.run_minutes,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "create_glue_crawlers":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                for resolved_name in batch_names(
+                    event.crawler_name,
+                    count,
+                    lambda: friendly_name(
+                        self.world.random.randint(100000, 999999), "glue-crawler"
+                    ),
+                    self.world.random,
+                ):
+                    self.create_glue_crawler(
+                        crawler_name=resolved_name,
+                        account_id=account.id,
+                        region=region,
+                        dpus=event.dpus or 2,
+                        start_hour_utc=event.start_hour_utc or 0,
+                        run_every_hours=event.run_every_hours or 24,
+                        run_minutes=event.run_minutes or GLUE_MIN_CRAWLER_MINUTES,
+                        tags=event.tags or {},
+                    )
+
+            elif event.action == "delete_glue_crawlers":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_glue_crawler(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "update_glue_crawlers":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_glue_crawler(
+                        resource.id,
+                        dpus=event.dpus,
+                        start_hour_utc=event.start_hour_utc,
+                        run_every_hours=event.run_every_hours,
+                        run_minutes=event.run_minutes,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "create_glue_catalogs":
+                # An account has one Data Catalog per region, so there is no count.
+                account, region = self._resolve_placement(event.account_id)
+                stored_objects = event.stored_objects
+                if stored_objects is None:
+                    stored_objects = 100_000
+                monthly_requests = event.monthly_requests
+                if monthly_requests is None:
+                    monthly_requests = 1_000_000
+                self.create_glue_catalog(
+                    account_id=account.id,
+                    region=region,
+                    stored_objects=stored_objects,
+                    monthly_requests=monthly_requests,
+                    tags=event.tags or {},
+                )
+
+            elif event.action == "delete_glue_catalogs":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_glue_catalog(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "update_glue_catalogs":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_glue_catalog(
+                        resource.id,
+                        stored_objects=event.stored_objects,
+                        monthly_requests=event.monthly_requests,
+                    )
+                    self._record_refusal(event, resource, applied)
+
             # Redshift actions
             elif event.action == "create_redshift_clusters":
                 count = event.count or 1
@@ -2732,6 +2857,9 @@ class FluxDirector(
 
             # Execute any scripted events for this hour
             self._execute_scripted_events(hour)
+
+            # Start, continue or end scheduled Glue runs, with the hour's changes in force
+            self._run_glue_schedules(current_time)
 
             # Re-price declared traffic for this hour
             self._update_traffic(hour, current_time)

@@ -261,6 +261,34 @@ LIFECYCLES: dict[str, Lifecycle] = {
         before=lambda p: p.price_athena_capacity_reservation(8),
         after=lambda p: p.price_athena_capacity_reservation(24),
     ),
+    # Hourly runs that fill the hour, so every hour bills. test_glue.py covers the schedule.
+    "glue_job": Lifecycle(
+        create=("create_glue_jobs", {"run_every_hours": 1, "dpus": 4}),
+        change=("update_glue_jobs", {"dpus": 20}),
+        remove="delete_glue_jobs",
+        product_code="AWSGlue",
+        usage_types={"USE1-ETL-DPU-Hour"},
+        before=lambda p: p.price_glue_job("STANDARD", 4 * 60),
+        after=lambda p: p.price_glue_job("STANDARD", 20 * 60),
+    ),
+    "glue_crawler": Lifecycle(
+        create=("create_glue_crawlers", {"run_every_hours": 1}),
+        change=("update_glue_crawlers", {"run_minutes": 30}),
+        remove="delete_glue_crawlers",
+        product_code="AWSGlue",
+        usage_types={"USE1-Crawler-DPU-Hour"},
+        before=lambda p: p.price_glue_crawler(2 * 10),
+        after=lambda p: p.price_glue_crawler(2 * 30),
+    ),
+    "glue_catalog": Lifecycle(
+        create=("create_glue_catalogs", {"stored_objects": 500_000, "monthly_requests": 73}),
+        change=("update_glue_catalogs", {"stored_objects": 900_000, "monthly_requests": 7300}),
+        remove="delete_glue_catalogs",
+        product_code="AWSGlue",
+        usage_types={"USE1-Catalog-Storage", "USE1-Catalog-Request"},
+        before=lambda p: p.price_glue_catalog(500_000, 73),
+        after=lambda p: p.price_glue_catalog(900_000, 7300),
+    ),
 }
 
 

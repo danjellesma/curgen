@@ -192,11 +192,11 @@ Spark ETL jobs, crawlers and the Data Catalog. The ETL rates are for Glue 5.1 an
 
 | Path | Required | Unit | Bounds |
 |---|---|---|---|
-| `etl_per_dpu_hour` | yes (planned) | USD per DPU-hour, ETL-DPU-Hour | 0 < x < 10 |
-| `etl_flex_per_dpu_hour` | yes (planned) | USD per DPU-hour, ETL-Flex-DPU-Hour | 0 < x < 10 |
-| `crawler_per_dpu_hour` | yes (planned) | USD per DPU-hour, Crawler-DPU-Hour | 0 < x < 10 |
-| `catalog.storage_per_100000_objects_month` | yes (planned) | USD per 100,000 objects per month, Catalog-Storage, before the free million objects | 0 < x < 10 |
-| `catalog.requests_per_million` | yes (planned) | USD per million requests, Catalog-Request, before the free million requests | 0 < x < 10 |
+| `etl_per_dpu_hour` | yes | USD per DPU-hour, ETL-DPU-Hour | 0 < x < 10 |
+| `etl_flex_per_dpu_hour` | yes | USD per DPU-hour, ETL-Flex-DPU-Hour | 0 < x < 10 |
+| `crawler_per_dpu_hour` | yes | USD per DPU-hour, Crawler-DPU-Hour | 0 < x < 10 |
+| `catalog.storage_per_100000_objects_month` | yes | USD per 100,000 objects per month, Catalog-Storage, before the free million objects | 0 < x < 10 |
+| `catalog.requests_per_million` | yes | USD per million requests, Catalog-Request, before the free million requests | 0 < x < 10 |
 
 ## `kms`
 
