@@ -47,6 +47,17 @@ AWS offer: `AmazonApiGateway`.
 | `WEBSOCKET.messages_per_million_above.<key>` | no |  | 0 < x |
 | `WEBSOCKET.connection_minutes_per_million` | yes | USD per million connection-minutes | 0 < x < 10 |
 
+## `athena`
+
+AWS offer: `AmazonAthena`.
+
+SQL queries and capacity reservations. Athena for Apache Spark and the DuckDB engine are not modelled.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `data_scanned_per_tb` | yes (planned) | USD per TB scanned, DataScannedInTB | 0 < x < 100 |
+| `capacity_per_dpu_hour` | yes (planned) | USD per DPU-hour reserved, ReservedCapacityInDPUHours | 0 < x < 10 |
+
 ## `bedrock`
 
 AWS offer: `AmazonBedrock`, `AmazonBedrockFoundationModels`, `AmazonBedrockService`.
@@ -173,6 +184,20 @@ AWS offer: `AWSELB`.
 | `gateway.hourly_price` | yes | USD per LB-hour | 0 < x < 10 |
 | `gateway.glcu_hour_price` | yes | USD per GLCU-hour | 0 < x < 10 |
 
+## `glue`
+
+AWS offer: `AWSGlue`.
+
+Spark ETL jobs, crawlers and the Data Catalog. The ETL rates are for Glue 5.1 and earlier; the lower -Gen2 rates of Glue 6.0 are not modelled.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `etl_per_dpu_hour` | yes (planned) | USD per DPU-hour, ETL-DPU-Hour | 0 < x < 10 |
+| `etl_flex_per_dpu_hour` | yes (planned) | USD per DPU-hour, ETL-Flex-DPU-Hour | 0 < x < 10 |
+| `crawler_per_dpu_hour` | yes (planned) | USD per DPU-hour, Crawler-DPU-Hour | 0 < x < 10 |
+| `catalog.storage_per_100000_objects_month` | yes (planned) | USD per 100,000 objects per month, Catalog-Storage, before the free million objects | 0 < x < 10 |
+| `catalog.requests_per_million` | yes (planned) | USD per million requests, Catalog-Request, before the free million requests | 0 < x < 10 |
+
 ## `kms`
 
 AWS offer: `awskms`.
@@ -261,16 +286,52 @@ AWS offer: `AmazonS3`, `AWSDataTransfer`.
 | Path | Required | Unit | Bounds |
 |---|---|---|---|
 | `storage.STANDARD.per_gb_month` | yes | USD per GB-month, first tier | 0 < x < 10 |
-| `storage.STANDARD_IA.per_gb_month` | yes | USD per GB-month, first tier | 0 < x < 10 |
-| `storage.ONEZONE_IA.per_gb_month` | yes | USD per GB-month, first tier | 0 < x < 10 |
-| `storage.GLACIER.per_gb_month` | yes | USD per GB-month, first tier | 0 < x < 10 |
-| `storage.GLACIER_IR.per_gb_month` | yes | USD per GB-month, first tier | 0 < x < 10 |
-| `storage.DEEP_ARCHIVE.per_gb_month` | yes | USD per GB-month, first tier | 0 < x < 10 |
+| `storage.STANDARD.per_gb_month_above.<key>` | no (planned) |  | 0 < x |
+| `storage.STANDARD_IA.per_gb_month` | yes | USD per GB-month | 0 < x < 10 |
+| `storage.ONEZONE_IA.per_gb_month` | yes | USD per GB-month | 0 < x < 10 |
+| `storage.GLACIER.per_gb_month` | yes | USD per GB-month | 0 < x < 10 |
+| `storage.GLACIER_IR.per_gb_month` | yes | USD per GB-month | 0 < x < 10 |
+| `storage.DEEP_ARCHIVE.per_gb_month` | yes | USD per GB-month | 0 < x < 10 |
 | `storage.INTELLIGENT_TIERING.per_gb_month` | yes | USD per GB-month, first tier | 0 < x < 10 |
+| `storage.INTELLIGENT_TIERING.per_gb_month_above.<key>` | no (planned) |  | 0 < x |
 | `requests.put_per_1000` | yes | USD per 1,000 PUT/COPY/POST/LIST requests (S3 Standard) | 0 < x < 10 |
 | `requests.get_per_1000` | yes | USD per 1,000 GET requests (S3 Standard) | 0 < x < 10 |
 | `data_transfer.out_per_gb` | yes | USD per GB internet egress, first tier (0-10 TB) | 0 < x < 10 |
 | `data_transfer.out_per_gb_above.<key>` | no |  | 0 < x |
+| `retrieval.STANDARD_IA.per_gb` | yes (planned) | USD per GB retrieved, Retrieval-SIA | 0 < x < 10 |
+| `retrieval.ONEZONE_IA.per_gb` | yes (planned) | USD per GB retrieved, Retrieval-ZIA | 0 < x < 10 |
+| `retrieval.GLACIER_IR.per_gb` | yes (planned) | USD per GB retrieved, Retrieval-GIR | 0 < x < 10 |
+| `retrieval.GLACIER.standard_per_gb` | yes (planned) | USD per GB retrieved, Standard-Retrieval-Bytes, operation RestoreObject | 0 < x < 10 |
+| `early_delete.STANDARD_IA` | yes (planned) | USD per GB-month, EarlyDelete-SIA | 0 < x < 10 |
+| `early_delete.ONEZONE_IA` | yes (planned) | USD per GB-month, EarlyDelete-ZIA | 0 < x < 10 |
+| `early_delete.GLACIER_IR` | yes (planned) | USD per GB-month, EarlyDelete-GIR | 0 < x < 10 |
+| `early_delete.GLACIER` | yes (planned) | USD per GB-month, EarlyDelete-ByteHrs | 0 < x < 10 |
+| `intelligent_tiering.infrequent_access_per_gb_month` | yes (planned) | USD per GB-month, TimedStorage-INT-IA-ByteHrs | 0 < x < 10 |
+| `intelligent_tiering.archive_instant_access_per_gb_month` | yes (planned) | USD per GB-month, TimedStorage-INT-AIA-ByteHrs | 0 < x < 10 |
+| `intelligent_tiering.archive_access_per_gb_month` | yes (planned) | USD per GB-month, TimedStorage-INT-AA-ByteHrs | 0 < x < 10 |
+| `intelligent_tiering.deep_archive_access_per_gb_month` | yes (planned) | USD per GB-month, TimedStorage-INT-DAA-ByteHrs | 0 < x < 10 |
+| `intelligent_tiering.monitoring_per_1000_objects` | yes (planned) | USD per 1,000 monitored objects per month, Monitoring-Automation-INT | 0 < x < 10 |
+| `lifecycle_transition.STANDARD_IA` | yes (planned) | USD per 1,000 transitions, Requests-Tier4, operation S3-SIATransition | 0 < x < 10 |
+| `lifecycle_transition.ONEZONE_IA` | yes (planned) | USD per 1,000 transitions, Requests-Tier4, operation S3-ZIATransition | 0 < x < 10 |
+| `lifecycle_transition.INTELLIGENT_TIERING` | yes (planned) | USD per 1,000 transitions, Requests-Tier4, operation S3-INTTransition | 0 < x < 10 |
+| `lifecycle_transition.GLACIER_IR` | yes (planned) | USD per 1,000 transitions, Requests-Tier4, operation S3-GIRTransition | 0 < x < 10 |
+| `lifecycle_transition.GLACIER` | yes (planned) | USD per 1,000 transitions, Requests-Tier3, operation S3-GlacierTransition | 0 < x < 10 |
+| `lifecycle_transition.DEEP_ARCHIVE` | yes (planned) | USD per 1,000 transitions, Requests-Tier3, operation S3-GDATransition | 0 < x < 10 |
+
+## `sagemaker`
+
+AWS offer: `AmazonSageMaker`.
+
+ML instance type -> on-demand instance rate, for a representative set of types. AWS usually charges one rate for every use of a type: hourly_price carries it, and is present only when the type is sold for all five uses at that rate. Otherwise the type has one key for each use it is sold for and no hourly_price, so a use without a rate is one AWS does not sell.
+
+| Path | Required | Unit | Bounds |
+|---|---|---|---|
+| `<key>.hourly_price` | no (planned) | USD per instance-hour, every use | 0 < x < 1000 |
+| `<key>.inference_hourly_price` | no (planned) | USD per instance-hour, Host:<type> | 0 < x < 1000 |
+| `<key>.notebook_hourly_price` | no (planned) | USD per instance-hour, Notebk:<type> | 0 < x < 1000 |
+| `<key>.training_hourly_price` | no (planned) | USD per instance-hour, Train:<type> | 0 < x < 1000 |
+| `<key>.processing_hourly_price` | no (planned) | USD per instance-hour, Processing:<type> | 0 < x < 1000 |
+| `<key>.transform_hourly_price` | no (planned) | USD per instance-hour, Tsform:<type> | 0 < x < 1000 |
 
 ## `secretsmanager`
 

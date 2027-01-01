@@ -128,7 +128,7 @@ def with_standard_ia(artifact: dict[str, Any], offer: dict[str, Any]) -> dict[st
     notes = str(provenance["curation_notes"]).replace(_STANDARD_ONLY, _STANDARD_KEYS)
     return {
         **artifact,
-        "version": SCHEMA_VERSION,
+        "version": build_volume_tiers.schema_version(artifact, SCHEMA_VERSION),
         "services": {
             **services,
             "dynamodb": {
@@ -167,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
     (args.handoff / "aws_pricing.json").write_bytes(raw)
     snapshot = f"{OFFER} {offer['version']}"
     manifest = {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": artifact["version"],
         "sha256": hashlib.sha256(raw).hexdigest(),
         "exporter_commit": build_volume_tiers.script_commit(Path(__file__)),
         "data_snapshot": snapshot,

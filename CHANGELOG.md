@@ -153,6 +153,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the scenario's three hourly days were too few rows for it to notice a render that had stopped
   streaming; its ceiling is 2.75 GiB.
 
+- **Bundled prices come from AWS's offers up to December 30, 2026** (schema 2.9.0). No existing
+  price changed. New are newer EC2 instance types, and rates for S3 volume tiers, retrieval, early
+  delete, Intelligent-Tiering and lifecycle transitions, SageMaker, Athena and Glue.
+- **Claude 3 Haiku is no longer in the bundled prices**, because AWS stopped publishing its output
+  rate. A scenario that uses it falls back to a default rate and reports a pricing fallback. The
+  `ai-app` preset's evaluation endpoint uses Claude Haiku 5.5 instead.
+
 ### Fixed
 
 - **FOCUS 1.2 writes Savings Plan charges as AWS's export does**

@@ -19,6 +19,7 @@
       ],
       "properties": {
         "apigateway": {"$ref": "#/$defs/regions", "x-offers": ["AmazonApiGateway"], "additionalProperties": {"$ref": "#/$defs/apigateway"}},
+        "athena": {"$ref": "#/$defs/regions", "x-planned": true, "x-offers": ["AmazonAthena"], "additionalProperties": {"$ref": "#/$defs/athena"}},
         "bedrock": {"$ref": "#/$defs/regions", "x-offers": ["AmazonBedrock", "AmazonBedrockFoundationModels", "AmazonBedrockService"], "additionalProperties": {"$ref": "#/$defs/bedrock"}},
         "cloudfront": {"$ref": "#/$defs/regions", "x-offers": ["AmazonCloudFront"], "additionalProperties": {"$ref": "#/$defs/cloudfront"}},
         "cloudwatchlogs": {"$ref": "#/$defs/regions", "x-offers": ["AmazonCloudWatch"], "additionalProperties": {"$ref": "#/$defs/cloudwatchlogs"}},
@@ -29,6 +30,7 @@
         "eks": {"$ref": "#/$defs/regions", "x-offers": ["AmazonEKS"], "additionalProperties": {"$ref": "#/$defs/eks"}},
         "elasticache": {"$ref": "#/$defs/regions", "x-offers": ["AmazonElastiCache"], "additionalProperties": {"$ref": "#/$defs/elasticache"}},
         "elb": {"$ref": "#/$defs/regions", "x-offers": ["AWSELB"], "additionalProperties": {"$ref": "#/$defs/elb"}},
+        "glue": {"$ref": "#/$defs/regions", "x-planned": true, "x-offers": ["AWSGlue"], "additionalProperties": {"$ref": "#/$defs/glue"}},
         "kms": {"$ref": "#/$defs/regions", "x-offers": ["awskms"], "additionalProperties": {"$ref": "#/$defs/kms"}},
         "lambda": {"$ref": "#/$defs/regions", "x-offers": ["AWSLambda"], "additionalProperties": {"$ref": "#/$defs/lambda"}},
         "natgateway": {"$ref": "#/$defs/regions", "x-offers": ["AmazonEC2"], "additionalProperties": {"$ref": "#/$defs/natgateway"}},
@@ -36,6 +38,7 @@
         "rds": {"$ref": "#/$defs/regions", "x-offers": ["AmazonRDS"], "additionalProperties": {"$ref": "#/$defs/rds"}},
         "redshift": {"$ref": "#/$defs/regions", "x-offers": ["AmazonRedshift"], "additionalProperties": {"$ref": "#/$defs/redshift"}},
         "s3": {"$ref": "#/$defs/regions", "x-offers": ["AmazonS3", "AWSDataTransfer"], "additionalProperties": {"$ref": "#/$defs/s3"}},
+        "sagemaker": {"$ref": "#/$defs/regions", "x-planned": true, "x-offers": ["AmazonSageMaker"], "additionalProperties": {"$ref": "#/$defs/sagemaker"}},
         "secretsmanager": {"$ref": "#/$defs/regions", "x-offers": ["AWSSecretsManager"], "additionalProperties": {"$ref": "#/$defs/secretsmanager"}},
         "sns": {"$ref": "#/$defs/regions", "x-offers": ["AmazonSNS"], "additionalProperties": {"$ref": "#/$defs/sns"}},
         "sqs": {"$ref": "#/$defs/regions", "x-offers": ["AWSQueueService"], "additionalProperties": {"$ref": "#/$defs/sqs"}},
@@ -188,6 +191,16 @@
                         "messages_per_million": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per million messages, first paid tier"},
                         "messages_per_million_above": {"$ref": "#/$defs/volume_tiers", "x-unit": "USD per million messages, each later tier keyed by its starting monthly message count"},
                         "connection_minutes_per_million": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per million connection-minutes"}}}
+      }
+    },
+    "athena": {
+      "type": "object",
+      "x-planned": true,
+      "description": "SQL queries and capacity reservations. Athena for Apache Spark and the DuckDB engine are not modelled.",
+      "x-required": ["data_scanned_per_tb", "capacity_per_dpu_hour"],
+      "properties": {
+        "data_scanned_per_tb": {"$ref": "#/$defs/price_lt100", "x-unit": "USD per TB scanned, DataScannedInTB"},
+        "capacity_per_dpu_hour": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per DPU-hour reserved, ReservedCapacityInDPUHours"}
       }
     },
     "bedrock": {
@@ -438,6 +451,25 @@
                       "glcu_hour_price": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GLCU-hour"}}}
       }
     },
+    "glue": {
+      "type": "object",
+      "x-planned": true,
+      "description": "Spark ETL jobs, crawlers and the Data Catalog. The ETL rates are for Glue 5.1 and earlier; the lower -Gen2 rates of Glue 6.0 are not modelled.",
+      "x-required": ["etl_per_dpu_hour", "etl_flex_per_dpu_hour", "crawler_per_dpu_hour", "catalog"],
+      "properties": {
+        "etl_per_dpu_hour": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per DPU-hour, ETL-DPU-Hour"},
+        "etl_flex_per_dpu_hour": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per DPU-hour, ETL-Flex-DPU-Hour"},
+        "crawler_per_dpu_hour": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per DPU-hour, Crawler-DPU-Hour"},
+        "catalog": {
+          "type": "object",
+          "x-required": ["storage_per_100000_objects_month", "requests_per_million"],
+          "properties": {
+            "storage_per_100000_objects_month": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per 100,000 objects per month, Catalog-Storage, before the free million objects"},
+            "requests_per_million": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per million requests, Catalog-Request, before the free million requests"}
+          }
+        }
+      }
+    },
     "kms": {
       "type": "object",
       "x-required": ["key_per_month", "requests_per_10000", "asymmetric_requests_per_10000"],
@@ -582,13 +614,13 @@
           "type": "object",
           "x-required": ["STANDARD", "STANDARD_IA", "ONEZONE_IA", "GLACIER", "GLACIER_IR", "DEEP_ARCHIVE", "INTELLIGENT_TIERING"],
           "properties": {
-            "STANDARD": {"$ref": "#/$defs/s3_class"},
+            "STANDARD": {"$ref": "#/$defs/s3_tiered_class"},
             "STANDARD_IA": {"$ref": "#/$defs/s3_class"},
             "ONEZONE_IA": {"$ref": "#/$defs/s3_class"},
             "GLACIER": {"$ref": "#/$defs/s3_class"},
             "GLACIER_IR": {"$ref": "#/$defs/s3_class"},
             "DEEP_ARCHIVE": {"$ref": "#/$defs/s3_class"},
-            "INTELLIGENT_TIERING": {"$ref": "#/$defs/s3_class"}
+            "INTELLIGENT_TIERING": {"$ref": "#/$defs/s3_tiered_class"}
           }
         },
         "requests": {"type": "object", "x-required": ["put_per_1000", "get_per_1000"],
@@ -598,13 +630,97 @@
         "data_transfer": {"type": "object", "x-required": ["out_per_gb"],
                           "properties": {
                             "out_per_gb": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB internet egress, first tier (0-10 TB)"},
-                            "out_per_gb_above": {"$ref": "#/$defs/volume_tiers", "x-unit": "USD per GB internet egress, each later tier keyed by its starting monthly GB"}}}
+                            "out_per_gb_above": {"$ref": "#/$defs/volume_tiers", "x-unit": "USD per GB internet egress, each later tier keyed by its starting monthly GB"}}},
+        "retrieval": {"$ref": "#/$defs/s3_retrieval"},
+        "early_delete": {"$ref": "#/$defs/s3_early_delete"},
+        "intelligent_tiering": {"$ref": "#/$defs/s3_intelligent_tiering"},
+        "lifecycle_transition": {"$ref": "#/$defs/s3_lifecycle_transition"}
       }
     },
     "s3_class": {
       "type": "object",
       "x-required": ["per_gb_month"],
-      "properties": {"per_gb_month": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB-month, first tier"}}
+      "properties": {"per_gb_month": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB-month"}}
+    },
+    "s3_tiered_class": {
+      "type": "object",
+      "x-required": ["per_gb_month"],
+      "properties": {
+        "per_gb_month": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB-month, first tier"},
+        "per_gb_month_above": {"$ref": "#/$defs/volume_tiers", "x-planned": true, "x-unit": "USD per GB-month, each later tier keyed by its starting monthly GB"}
+      }
+    },
+    "s3_retrieval": {
+      "type": "object",
+      "x-planned": true,
+      "description": "Reading data from a cold storage class. Bulk retrieval from GLACIER is free in every region, so it has no key: prices here are positive.",
+      "x-required": ["STANDARD_IA", "ONEZONE_IA", "GLACIER_IR", "GLACIER"],
+      "properties": {
+        "STANDARD_IA": {"type": "object", "x-required": ["per_gb"], "properties": {"per_gb": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB retrieved, Retrieval-SIA"}}},
+        "ONEZONE_IA": {"type": "object", "x-required": ["per_gb"], "properties": {"per_gb": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB retrieved, Retrieval-ZIA"}}},
+        "GLACIER_IR": {"type": "object", "x-required": ["per_gb"], "properties": {"per_gb": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB retrieved, Retrieval-GIR"}}},
+        "GLACIER": {"type": "object", "x-required": ["standard_per_gb"], "properties": {"standard_per_gb": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB retrieved, Standard-Retrieval-Bytes, operation RestoreObject"}}}
+      }
+    },
+    "s3_early_delete": {
+      "type": "object",
+      "x-planned": true,
+      "description": "Charge for the rest of the minimum storage duration when data is deleted or moved early. Mostly the class's storage rate, but AWS publishes it separately and a few regions differ.",
+      "x-required": ["STANDARD_IA", "ONEZONE_IA", "GLACIER_IR", "GLACIER"],
+      "properties": {
+        "STANDARD_IA": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB-month, EarlyDelete-SIA"},
+        "ONEZONE_IA": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB-month, EarlyDelete-ZIA"},
+        "GLACIER_IR": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB-month, EarlyDelete-GIR"},
+        "GLACIER": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB-month, EarlyDelete-ByteHrs"}
+      }
+    },
+    "s3_intelligent_tiering": {
+      "type": "object",
+      "x-planned": true,
+      "description": "Access tiers below Frequent Access, whose rate is storage.INTELLIGENT_TIERING, and the monitoring fee.",
+      "x-required": ["infrequent_access_per_gb_month", "archive_instant_access_per_gb_month",
+                     "archive_access_per_gb_month", "deep_archive_access_per_gb_month",
+                     "monitoring_per_1000_objects"],
+      "properties": {
+        "infrequent_access_per_gb_month": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB-month, TimedStorage-INT-IA-ByteHrs"},
+        "archive_instant_access_per_gb_month": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB-month, TimedStorage-INT-AIA-ByteHrs"},
+        "archive_access_per_gb_month": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB-month, TimedStorage-INT-AA-ByteHrs"},
+        "deep_archive_access_per_gb_month": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per GB-month, TimedStorage-INT-DAA-ByteHrs"},
+        "monitoring_per_1000_objects": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per 1,000 monitored objects per month, Monitoring-Automation-INT"}
+      }
+    },
+    "s3_lifecycle_transition": {
+      "type": "object",
+      "x-planned": true,
+      "description": "Lifecycle transition requests, by the class objects move into.",
+      "x-required": ["STANDARD_IA", "ONEZONE_IA", "INTELLIGENT_TIERING", "GLACIER_IR", "GLACIER", "DEEP_ARCHIVE"],
+      "properties": {
+        "STANDARD_IA": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per 1,000 transitions, Requests-Tier4, operation S3-SIATransition"},
+        "ONEZONE_IA": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per 1,000 transitions, Requests-Tier4, operation S3-ZIATransition"},
+        "INTELLIGENT_TIERING": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per 1,000 transitions, Requests-Tier4, operation S3-INTTransition"},
+        "GLACIER_IR": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per 1,000 transitions, Requests-Tier4, operation S3-GIRTransition"},
+        "GLACIER": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per 1,000 transitions, Requests-Tier3, operation S3-GlacierTransition"},
+        "DEEP_ARCHIVE": {"$ref": "#/$defs/price_lt10", "x-unit": "USD per 1,000 transitions, Requests-Tier3, operation S3-GDATransition"}
+      }
+    },
+    "sagemaker": {
+      "type": "object",
+      "x-planned": true,
+      "description": "ML instance type -> on-demand instance rate, for a representative set of types. AWS usually charges one rate for every use of a type: hourly_price carries it, and is present only when the type is sold for all five uses at that rate. Otherwise the type has one key for each use it is sold for and no hourly_price, so a use without a rate is one AWS does not sell.",
+      "minProperties": 1,
+      "propertyNames": {"pattern": "^ml\\.[a-z0-9-]+\\.[a-z0-9-]+$"},
+      "additionalProperties": {
+        "type": "object",
+        "minProperties": 1,
+        "properties": {
+          "hourly_price": {"$ref": "#/$defs/price_lt1000", "x-unit": "USD per instance-hour, every use"},
+          "inference_hourly_price": {"$ref": "#/$defs/price_lt1000", "x-unit": "USD per instance-hour, Host:<type>"},
+          "notebook_hourly_price": {"$ref": "#/$defs/price_lt1000", "x-unit": "USD per instance-hour, Notebk:<type>"},
+          "training_hourly_price": {"$ref": "#/$defs/price_lt1000", "x-unit": "USD per instance-hour, Train:<type>"},
+          "processing_hourly_price": {"$ref": "#/$defs/price_lt1000", "x-unit": "USD per instance-hour, Processing:<type>"},
+          "transform_hourly_price": {"$ref": "#/$defs/price_lt1000", "x-unit": "USD per instance-hour, Tsform:<type>"}
+        }
+      }
     },
     "secretsmanager": {
       "type": "object",

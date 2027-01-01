@@ -39,7 +39,6 @@ MODEL_IDENTITIES: dict[str, ModelIdentity] = {
     "Nova 2.0 Lite": ModelIdentity("Nova Lite", "2.0"),
     "Nova 2.0 Pro": ModelIdentity("Nova Pro", "2.0"),
     "Nova Micro": ModelIdentity("Nova Micro"),
-    "Claude 3 Haiku": ModelIdentity("Claude Haiku", "3"),
     "Claude Haiku 5.5": ModelIdentity("Claude Haiku", "5.5"),
     "Claude Opus 5.5": ModelIdentity("Claude Opus", "5.5"),
     "Claude Sonnet 5.5": ModelIdentity("Claude Sonnet", "5.5"),
