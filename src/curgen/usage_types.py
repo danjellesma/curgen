@@ -4,7 +4,7 @@ AWS prefixes ``line_item_usage_type`` with a region code outside us-east-1
 (``USW2-BoxUsage:m5.large``, ``EU-BoxUsage:m5.large``, ``APS1-NatGateway-Hours``)
 and usually leaves us-east-1 unprefixed. Four services are different:
 
-* API Gateway, Secrets Manager, EKS and Fargate prefix us-east-1 too
+* API Gateway, Secrets Manager, EKS, Fargate and SageMaker prefix us-east-1 too
   (``USE1-...``).
 * KMS uses the full region name for every region (``us-east-1-KMS-Keys``).
 * Bedrock usage types already carry the exporter's prefix and must not be
@@ -134,8 +134,8 @@ def regional(base: str, region: str) -> str:
 def always_short(base: str, region: str) -> str:
     """Prefix ``base`` with the short region code, including ``USE1`` in us-east-1.
 
-    Used by API Gateway, Secrets Manager, EKS and Fargate, whose us-east-1
-    price-list usage types carry the ``USE1-`` prefix.
+    Used by API Gateway, Secrets Manager, EKS, Fargate and SageMaker, whose
+    us-east-1 price-list usage types carry the ``USE1-`` prefix.
 
     Args:
         base: The AWS usage-type base name, e.g. ``ApiGatewayRequest``.
@@ -623,6 +623,37 @@ def opensearch_instance(instance_type: str, region: str) -> str:
 def opensearch_storage(volume_type: str, region: str) -> str:
     """Return the OpenSearch EBS storage usage type, e.g. ``ES:GP3-Storage``."""
     return regional(_ES_STORAGE.get(volume_type, f"ES:{volume_type.upper()}-Storage"), region)
+
+
+#: SageMaker use -> (usage-type base, suffix AWS appends to the instance type in the
+#: ``instanceType`` attribute).
+_SAGEMAKER_USES: dict[str, tuple[str, str]] = {
+    "inference": ("Host", "Hosting"),
+    "notebook": ("Notebk", "Notebook"),
+    "training": ("Train", "Training"),
+    "processing": ("Processing", "Processing"),
+    "transform": ("Tsform", "BatchTransform"),
+}
+
+#: Families whose training rows spell the suffix ``-training`` in the price list.
+_SAGEMAKER_LOWER_CASE_TRAINING: frozenset[str] = frozenset({"g6", "p5"})
+
+
+def sagemaker_instance(use: str, instance_type: str, region: str) -> str:
+    """Return the SageMaker instance usage type, e.g. ``USE1-Host:ml.m5.xlarge``."""
+    return always_short(f"{_SAGEMAKER_USES[use][0]}:{instance_type}", region)
+
+
+def sagemaker_instance_attribute(use: str, instance_type: str) -> str:
+    """Return AWS's ``instanceType`` attribute, e.g. ``ml.m5.xlarge-Hosting``.
+
+    The attribute names the use as well as the size, unlike every other service's.
+    """
+    suffix = _SAGEMAKER_USES[use][1]
+    family = instance_type.removeprefix("ml.").partition(".")[0]
+    if use == "training" and family in _SAGEMAKER_LOWER_CASE_TRAINING:
+        suffix = suffix.lower()
+    return f"{instance_type}-{suffix}"
 
 
 def sqs_requests(fifo: bool, region: str) -> str:

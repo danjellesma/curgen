@@ -38,7 +38,7 @@
         "rds": {"$ref": "#/$defs/regions", "x-offers": ["AmazonRDS"], "additionalProperties": {"$ref": "#/$defs/rds"}},
         "redshift": {"$ref": "#/$defs/regions", "x-offers": ["AmazonRedshift"], "additionalProperties": {"$ref": "#/$defs/redshift"}},
         "s3": {"$ref": "#/$defs/regions", "x-offers": ["AmazonS3", "AWSDataTransfer"], "additionalProperties": {"$ref": "#/$defs/s3"}},
-        "sagemaker": {"$ref": "#/$defs/regions", "x-planned": true, "x-offers": ["AmazonSageMaker"], "additionalProperties": {"$ref": "#/$defs/sagemaker"}},
+        "sagemaker": {"$ref": "#/$defs/regions", "x-offers": ["AmazonSageMaker"], "additionalProperties": {"$ref": "#/$defs/sagemaker"}},
         "secretsmanager": {"$ref": "#/$defs/regions", "x-offers": ["AWSSecretsManager"], "additionalProperties": {"$ref": "#/$defs/secretsmanager"}},
         "sns": {"$ref": "#/$defs/regions", "x-offers": ["AmazonSNS"], "additionalProperties": {"$ref": "#/$defs/sns"}},
         "sqs": {"$ref": "#/$defs/regions", "x-offers": ["AWSQueueService"], "additionalProperties": {"$ref": "#/$defs/sqs"}},
@@ -701,7 +701,6 @@
     },
     "sagemaker": {
       "type": "object",
-      "x-planned": true,
       "description": "ML instance type -> on-demand instance rate, for a representative set of types. AWS usually charges one rate for every use of a type: hourly_price carries it, and is present only when the type is sold for all five uses at that rate. Otherwise the type has one key for each use it is sold for and no hourly_price, so a use without a rate is one AWS does not sell.",
       "minProperties": 1,
       "propertyNames": {"pattern": "^ml\\.[a-z0-9-]+\\.[a-z0-9-]+$"},

@@ -119,6 +119,7 @@ from curgen.models import (
     Resource,
     ResourceState,
     S3BucketResource,
+    SageMakerResource,
     SecretsManagerResource,
     SNSTopicResource,
     SQSQueueResource,
@@ -887,6 +888,15 @@ class GroundTruthObserver(Observer):
                     output_tokens_per_hour=resource.hourly_output_tokens,
                     cache_read_tokens_per_hour=resource.hourly_cache_read_tokens,
                     cache_write_tokens_per_hour=resource.hourly_cache_write_tokens,
+                    region=resource.region,
+                )
+            )
+        if isinstance(resource, SageMakerResource):
+            return sum_line_items(
+                self.pricing_loader.price_sagemaker(
+                    instance_type=resource.instance_type,
+                    use=resource.use,
+                    instance_count=resource.instance_count,
                     region=resource.region,
                 )
             )

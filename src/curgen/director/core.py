@@ -73,6 +73,8 @@ from curgen.models import (
     ResourceState,
     S3BucketResource,
     S3BucketState,
+    SageMakerResource,
+    SageMakerState,
 )
 from curgen.naming import batch_names, friendly_name
 from curgen.observers.base import DemandChangeDetail, Observer
@@ -868,6 +870,7 @@ from curgen.director.services.opensearch import OpenSearchDirectorMixin  # noqa:
 from curgen.director.services.rds import RDSDirectorMixin  # noqa: E402
 from curgen.director.services.redshift import RedshiftDirectorMixin  # noqa: E402
 from curgen.director.services.s3 import S3DirectorMixin  # noqa: E402
+from curgen.director.services.sagemaker import SageMakerDirectorMixin  # noqa: E402
 from curgen.director.services.secrets_manager import SecretsManagerDirectorMixin  # noqa: E402
 from curgen.director.services.sns import SNSDirectorMixin  # noqa: E402
 from curgen.director.services.sqs import SQSDirectorMixin  # noqa: E402
@@ -893,6 +896,7 @@ class FluxDirector(
     CloudWatchLogsDirectorMixin,
     APIGatewayDirectorMixin,
     BedrockDirectorMixin,
+    SageMakerDirectorMixin,
     CloudFrontDirectorMixin,
     SecretsManagerDirectorMixin,
     KMSDirectorMixin,
@@ -2390,6 +2394,122 @@ class FluxDirector(
                     applied = self.resume_redshift_cluster(resource.id)
                     self._record_refusal(event, resource, applied)
 
+            # Amazon SageMaker actions
+            elif event.action == "create_sagemaker_endpoints":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                for resolved_name in batch_names(
+                    event.endpoint_name,
+                    count,
+                    lambda: friendly_name(
+                        self.world.random.randint(100000, 999999), "sagemaker-endpoint"
+                    ),
+                    self.world.random,
+                ):
+                    self.create_sagemaker_endpoint(
+                        endpoint_name=resolved_name,
+                        account_id=account.id,
+                        region=region,
+                        instance_type=event.instance_type or "ml.m5.xlarge",
+                        instance_count=event.instance_count or 1,
+                        tags=event.tags or {},
+                    )
+
+            elif event.action == "delete_sagemaker_endpoints":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_sagemaker_endpoint(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "update_sagemaker_endpoints":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_sagemaker_endpoint(
+                        resource.id,
+                        instance_type=event.instance_type,
+                        instance_count=event.instance_count,
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "create_sagemaker_notebooks":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                for resolved_name in batch_names(
+                    event.notebook_name,
+                    count,
+                    lambda: friendly_name(
+                        self.world.random.randint(100000, 999999), "sagemaker-notebook"
+                    ),
+                    self.world.random,
+                ):
+                    self.create_sagemaker_notebook(
+                        notebook_name=resolved_name,
+                        account_id=account.id,
+                        region=region,
+                        instance_type=event.instance_type or "ml.t3.medium",
+                        tags=event.tags or {},
+                    )
+
+            elif event.action == "delete_sagemaker_notebooks":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_sagemaker_notebook(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "stop_sagemaker_notebooks":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.stop_sagemaker_notebook(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "start_sagemaker_notebooks":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.start_sagemaker_notebook(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "update_sagemaker_notebooks":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_sagemaker_notebook(
+                        resource.id, instance_type=event.instance_type
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "create_sagemaker_jobs":
+                if event.duration_hours is None:
+                    self._record_event_warning(
+                        event, "create_sagemaker_jobs has no duration_hours; no job was created"
+                    )
+                else:
+                    count = event.count or 1
+                    account, region = self._resolve_placement(event.account_id)
+                    job_type = event.job_type or "training"
+                    for _ in range(count):
+                        self.create_sagemaker_job(
+                            job_name=self._generate_sagemaker_job_name(event.job_name, job_type),
+                            duration_hours=event.duration_hours,
+                            account_id=account.id,
+                            region=region,
+                            job_type=job_type,
+                            instance_type=event.instance_type or "ml.m5.xlarge",
+                            instance_count=event.instance_count or 1,
+                            tags=event.tags or {},
+                        )
+
+            elif event.action == "stop_sagemaker_jobs":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.stop_sagemaker_job(resource.id)
+                    self._record_refusal(event, resource, applied)
+
             # Commitment actions
             elif event.action == "purchase_reserved_instance":
                 self.purchase_reserved_instance(
@@ -3164,6 +3284,21 @@ class FluxDirector(
                 # Data that predates the window is past any minimum storage duration.
                 self._s3_young_data[resource_id] = YoungData(resource.storage_bytes)
 
+        elif service == "sagemaker_endpoint":
+            resource_id = self._create_baseline_sagemaker_endpoint(
+                account, region, created_at, tags, config.instance_type, config.instance_count
+            )
+
+        elif service == "sagemaker_notebook":
+            resource_id = self._create_baseline_sagemaker_notebook(
+                account,
+                region,
+                created_at,
+                tags,
+                config.instance_type,
+                stopped=config.state == "stopped",
+            )
+
         else:
             raise ValueError(
                 f"Baseline: unsupported service {service!r}. This should have "
@@ -3174,6 +3309,68 @@ class FluxDirector(
             )
 
         return resource_id
+
+    def _create_baseline_sagemaker_endpoint(
+        self,
+        account: AccountConfig,
+        region: str,
+        created_at: datetime,
+        tags: dict[str, str],
+        instance_type: str | None,
+        instance_count: int | None,
+    ) -> str:
+        """Create an endpoint that was in service before the simulation started."""
+        resource_id = self.create_sagemaker_endpoint(
+            endpoint_name=friendly_name(
+                self.world.random.randint(100000, 999999), "sagemaker-endpoint"
+            ),
+            account_id=account.id,
+            region=region,
+            instance_type=instance_type or "ml.m5.xlarge",
+            instance_count=instance_count or 1,
+            tags=tags,
+        )
+        self._settle_baseline_sagemaker(resource_id, created_at)
+        return resource_id
+
+    def _create_baseline_sagemaker_notebook(
+        self,
+        account: AccountConfig,
+        region: str,
+        created_at: datetime,
+        tags: dict[str, str],
+        instance_type: str | None,
+        *,
+        stopped: bool = False,
+    ) -> str:
+        """Create a notebook instance that existed before the simulation started."""
+        resource_id = self.create_sagemaker_notebook(
+            notebook_name=friendly_name(
+                self.world.random.randint(100000, 999999), "sagemaker-notebook"
+            ),
+            account_id=account.id,
+            region=region,
+            instance_type=instance_type or "ml.t3.medium",
+            tags=tags,
+        )
+        self._settle_baseline_sagemaker(resource_id, created_at, stopped=stopped)
+        return resource_id
+
+    def _settle_baseline_sagemaker(
+        self, resource_id: str, created_at: datetime, *, stopped: bool = False
+    ) -> None:
+        """Put a backdated SageMaker resource straight into its final state."""
+        resource = self.world.get_resource(resource_id)
+        if resource is not None and isinstance(resource, SageMakerResource):
+            resource.created_at = created_at
+            resource.sagemaker_state = (
+                SageMakerState.STOPPED if stopped else SageMakerState.IN_SERVICE
+            )
+            self.world.update_resource_state(
+                resource_id,
+                ResourceState.STOPPED if stopped else ResourceState.ACTIVE,
+                created_at,
+            )
 
     def _create_single_waste_resource(
         self,
@@ -3255,6 +3452,16 @@ class FluxDirector(
                 # Set final state: available idle RDS
                 resource.rds_state = RDSState.AVAILABLE
                 self.world.update_resource_state(resource_id, ResourceState.ACTIVE, created_at)
+
+        elif waste_type == "idle_sagemaker_endpoint":
+            self._create_baseline_sagemaker_endpoint(
+                account, region, created_at, tags, config.instance_type, None
+            )
+
+        elif waste_type == "forgotten_sagemaker_notebook":
+            self._create_baseline_sagemaker_notebook(
+                account, region, created_at, tags, config.instance_type
+            )
 
         else:
             raise ValueError(

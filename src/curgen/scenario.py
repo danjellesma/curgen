@@ -51,6 +51,7 @@ from curgen.demand import (
 )
 from curgen.discounts import DISCOUNTABLE_SERVICES, DiscountConfig
 from curgen.marketplace import MarketplaceSubscriptionConfig
+from curgen.models import SageMakerJobType
 from curgen.parquet_writer import ParquetCompression
 from curgen.s3_storage import LIFECYCLE_TRANSITIONS, access_error, access_tiers_error
 from curgen.schemas import LATEST_FOCUS_VERSION, SUPPORTED_FOCUS_VERSIONS
@@ -194,6 +195,17 @@ VALID_ACTIONS: frozenset[str] = frozenset(
         "create_bedrock_endpoints",
         "delete_bedrock_endpoints",
         "update_bedrock_endpoints",
+        # Amazon SageMaker actions
+        "create_sagemaker_endpoints",
+        "delete_sagemaker_endpoints",
+        "update_sagemaker_endpoints",
+        "create_sagemaker_notebooks",
+        "delete_sagemaker_notebooks",
+        "stop_sagemaker_notebooks",
+        "start_sagemaker_notebooks",
+        "update_sagemaker_notebooks",
+        "create_sagemaker_jobs",
+        "stop_sagemaker_jobs",
         # Commitment actions
         "purchase_reserved_instance",
         "purchase_savings_plan",
@@ -402,8 +414,8 @@ class ScriptedEvent(BaseModel):
     instance_count: int | None = Field(
         default=None,
         ge=1,
-        description="Number of OpenSearch data node instances, or of instances an EC2 "
-        "capacity reservation holds",
+        description="Number of OpenSearch data node instances, of instances an EC2 capacity "
+        "reservation holds, or of instances a SageMaker endpoint or job runs on",
     )
     ebs_volume_size: int | None = Field(
         default=None, ge=10, description="EBS volume size in GB per node"
@@ -567,7 +579,8 @@ class ScriptedEvent(BaseModel):
     # Amazon Bedrock-specific fields
     endpoint_name: str | None = Field(
         default=None,
-        description="Bedrock endpoint name. Batch creates suffix it per endpoint when count > 1.",
+        description="Bedrock or SageMaker endpoint name. Batch creates suffix it per endpoint "
+        "when count > 1.",
     )
     provider: str | None = Field(default=None, description="Bedrock model provider")
     model_id: str | None = Field(default=None, description="Bedrock model ID")
@@ -591,6 +604,20 @@ class ScriptedEvent(BaseModel):
         description=(
             "ARN of the IAM user, role or assumed-role session that calls the Bedrock endpoint"
         ),
+    )
+    # Amazon SageMaker-specific fields
+    notebook_name: str | None = Field(
+        default=None,
+        description="SageMaker notebook instance name. Batch creates suffix it per notebook "
+        "when count > 1.",
+    )
+    job_name: str | None = Field(
+        default=None,
+        description="SageMaker job base name. Every job gets a suffix, because AWS never lets a "
+        "job name be used twice.",
+    )
+    job_type: SageMakerJobType | None = Field(
+        default=None, description="SageMaker job type: training (default), processing or transform"
     )
     # Commitment-specific fields
     service: str | None = Field(default=None, description="Covered AWS service for a commitment")
@@ -618,7 +645,10 @@ class ScriptedEvent(BaseModel):
         default=None, description="Commitment payment option"
     )
     duration_hours: int | None = Field(
-        default=None, gt=0, description="Commitment length in hours; defaults to the term"
+        default=None,
+        gt=0,
+        description="Commitment length in hours; defaults to the term. For a SageMaker job, the "
+        "hours it runs (required)",
     )
     hourly_commitment: Decimal | None = Field(
         default=None, gt=0, description="Hourly Savings Plan commitment in USD"
@@ -745,6 +775,13 @@ class ScriptedEvent(BaseModel):
                 "transition_s3_buckets requires storage_class, the class to move objects into: "
                 f"one of {', '.join(sorted(LIFECYCLE_TRANSITIONS['STANDARD']))}"
             )
+        return self
+
+    @model_validator(mode="after")
+    def validate_sagemaker_job(self) -> ScriptedEvent:
+        """Require how long a SageMaker job runs, which is what its cost depends on."""
+        if self.action == "create_sagemaker_jobs" and self.duration_hours is None:
+            raise ValueError("create_sagemaker_jobs requires duration_hours")
         return self
 
 
@@ -2061,7 +2098,7 @@ class BaselineResource(BaseModel):
         "region's zones deterministically from the seed.",
     )
     # EC2-specific
-    instance_type: str | None = Field(default=None, description="EC2 instance type")
+    instance_type: str | None = Field(default=None, description="EC2 or SageMaker ML instance type")
     operating_system: str | None = Field(default=None, description="EC2 operating system")
     tenancy: str | None = Field(default=None, description="EC2 tenancy")
     purchase_option: PurchaseOption = Field(
@@ -2070,7 +2107,10 @@ class BaselineResource(BaseModel):
     )
     # Capacity-reservation-specific
     instance_count: int | None = Field(
-        default=None, ge=1, description="Number of instances an EC2 capacity reservation holds"
+        default=None,
+        ge=1,
+        description="Number of instances an EC2 capacity reservation holds or a SageMaker "
+        "endpoint runs on",
     )
     # EBS-specific
     volume_type: str | None = Field(default=None, description="EBS volume type")
@@ -2176,6 +2216,8 @@ class BaselineResource(BaseModel):
             "rds",
             "elasticache",
             "s3",
+            "sagemaker_endpoint",
+            "sagemaker_notebook",
         }
         # Implemented AWS services that just don't have a baseline
         # implementation yet (they previously fell into the director's
@@ -2196,6 +2238,12 @@ class BaselineResource(BaseModel):
             "kms",
             "bedrock",
         }
+        if v == "sagemaker_job":
+            raise ValueError(
+                "A SageMaker job cannot be a baseline resource: it ends on its own, and a job "
+                "that started before the simulation has no stated time left to run. Use "
+                "create_sagemaker_jobs in scripted_events instead."
+            )
         if v in not_yet_baseline_services:
             raise ValueError(
                 f"Service '{v}' is not yet supported as a baseline resource. "
@@ -2307,7 +2355,7 @@ class WastePattern(BaseModel):
         default_factory=dict, description="Resource tags (often empty for waste)"
     )
     # Service-specific fields
-    instance_type: str | None = Field(default=None, description="EC2 instance type")
+    instance_type: str | None = Field(default=None, description="EC2 or SageMaker ML instance type")
     volume_type: str | None = Field(default=None, description="EBS volume type")
     size_gb: int | None = Field(default=None, ge=1, description="Volume size in GB")
     lb_type: str | None = Field(default=None, description="Load balancer type")
@@ -2327,6 +2375,8 @@ class WastePattern(BaseModel):
             "unattached_ebs",
             "unused_alb",
             "idle_rds",
+            "idle_sagemaker_endpoint",
+            "forgotten_sagemaker_notebook",
         }
         if v not in valid_types:
             raise ValueError(

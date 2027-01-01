@@ -136,6 +136,12 @@ DEMAND_FIXED_SERVICES: Mapping[str, str] = {
     "redshift": (
         "Fixed node count and node type billed per hour; no request-volume dimension is modelled."
     ),
+    "sagemaker_endpoint": (
+        "Fixed instance count and type billed per hour whether or not requests arrive; endpoint "
+        "auto scaling is not modelled."
+    ),
+    "sagemaker_job": "Fixed instance count, type and duration; a job runs for its declared hours.",
+    "sagemaker_notebook": "One instance billed per hour while it runs; no metered usage attribute.",
 }
 
 

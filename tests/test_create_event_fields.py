@@ -614,6 +614,49 @@ _FIELD_CASES: list[tuple[str, list[dict[str, Any]], dict[str, Any], str, Any, An
         lambda r: (r.node_type, r.number_of_nodes, r.tags["team"]),
         ("ra3.4xlarge", 4, "warehouse"),
     ),
+    (
+        "create_sagemaker_endpoints",
+        [],
+        {
+            "endpoint_name": "rank",
+            "instance_type": "ml.g5.xlarge",
+            "instance_count": 2,
+            "tags": {"team": "ml"},
+        },
+        "sagemaker_endpoint",
+        lambda r: (r.endpoint_name, r.instance_type, r.instance_count, r.tags["team"]),
+        ("rank", "ml.g5.xlarge", 2, "ml"),
+    ),
+    (
+        "create_sagemaker_notebooks",
+        [],
+        {"notebook_name": "lab", "instance_type": "ml.m5.xlarge", "tags": {"team": "ml"}},
+        "sagemaker_notebook",
+        lambda r: (r.notebook_name, r.instance_type, r.instance_count, r.tags["team"]),
+        ("lab", "ml.m5.xlarge", 1, "ml"),
+    ),
+    (
+        "create_sagemaker_jobs",
+        [],
+        {
+            "job_name": "features",
+            "job_type": "processing",
+            "instance_type": "ml.c5.xlarge",
+            "instance_count": 3,
+            "duration_hours": 5,
+            "tags": {"team": "ml"},
+        },
+        "sagemaker_job",
+        lambda r: (
+            r.job_name.rpartition("-")[0],
+            r.job_type,
+            r.instance_type,
+            r.instance_count,
+            r.duration_hours,
+            r.tags["team"],
+        ),
+        ("features", "processing", "ml.c5.xlarge", 3, 5, "ml"),
+    ),
 ]
 
 

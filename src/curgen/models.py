@@ -2054,3 +2054,137 @@ class BedrockResource(Resource):
         default_factory=list,
         description="History of state transitions",
     )
+
+
+# ========== Amazon SageMaker Models ==========
+
+
+class SageMakerState(StrEnum):
+    """Valid states for Amazon SageMaker resources, spelled as the SageMaker API does.
+
+    Endpoints, notebook instances and jobs share one enum: their states overlap,
+    and each resource type only ever reaches its own.
+    """
+
+    CREATING = "Creating"
+    PENDING = "Pending"
+    IN_SERVICE = "InService"
+    UPDATING = "Updating"
+    STOPPING = "Stopping"
+    STOPPED = "Stopped"
+    DELETING = "Deleting"
+    DELETED = "Deleted"
+    # Jobs only.
+    STARTING = "Starting"
+    IN_PROGRESS = "InProgress"
+    COMPLETED = "Completed"
+
+
+class SageMakerStateTransition(BaseModel):
+    """Represents a single state transition for a SageMaker resource.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: SageMakerState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+#: What a SageMaker instance hour is for. AWS prices each use separately, and the
+#: pricing file names them the same way (``<use>_hourly_price``).
+SageMakerUse = Literal["inference", "notebook", "training", "processing", "transform"]
+
+#: The uses that are jobs: they end on their own.
+SageMakerJobType = Literal["training", "processing", "transform"]
+
+
+class _SageMakerInstances(BaseModel):
+    """What SageMaker endpoints, notebook instances and jobs have in common.
+
+    Not a :class:`Resource` itself, so every ``Resource`` subclass stays a real
+    resource type.
+
+    Attributes:
+        instance_type: ML instance type (e.g. 'ml.m5.xlarge').
+        instance_count: Number of instances that bill while the resource runs.
+        sagemaker_state: Current state of the resource.
+        state_transitions: History of state transitions.
+    """
+
+    instance_type: str = Field(default="ml.m5.xlarge", description="ML instance type")
+    instance_count: int = Field(default=1, ge=1, description="Number of instances")
+    sagemaker_state: SageMakerState = Field(
+        default=SageMakerState.CREATING, description="SageMaker resource state"
+    )
+    state_transitions: list[SageMakerStateTransition] = Field(
+        default_factory=list,
+        description="History of state transitions",
+    )
+
+    @property
+    def use(self) -> SageMakerUse:
+        """What the instance hours are for, which selects their price."""
+        raise NotImplementedError
+
+
+class SageMakerEndpointResource(_SageMakerInstances, Resource):
+    """Amazon SageMaker real-time inference endpoint.
+
+    Attributes:
+        endpoint_name: Name of the endpoint.
+    """
+
+    resource_type: str = Field(
+        default="sagemaker_endpoint", description="Always 'sagemaker_endpoint'"
+    )
+    endpoint_name: str = Field(..., description="Endpoint name")
+
+    @property
+    def use(self) -> SageMakerUse:
+        """Endpoint hours are inference hours."""
+        return "inference"
+
+
+class SageMakerNotebookResource(_SageMakerInstances, Resource):
+    """Amazon SageMaker notebook instance.
+
+    Attributes:
+        notebook_name: Name of the notebook instance.
+    """
+
+    resource_type: str = Field(
+        default="sagemaker_notebook", description="Always 'sagemaker_notebook'"
+    )
+    instance_type: str = Field(default="ml.t3.medium", description="ML instance type")
+    notebook_name: str = Field(..., description="Notebook instance name")
+
+    @property
+    def use(self) -> SageMakerUse:
+        """Notebook hours have their own price."""
+        return "notebook"
+
+
+class SageMakerJobResource(_SageMakerInstances, Resource):
+    """Amazon SageMaker training, processing or batch transform job.
+
+    Attributes:
+        job_name: Name of the job.
+        job_type: Which kind of job this is.
+        duration_hours: Hours the job runs before it completes.
+    """
+
+    resource_type: str = Field(default="sagemaker_job", description="Always 'sagemaker_job'")
+    job_name: str = Field(..., description="Job name")
+    job_type: SageMakerJobType = Field(default="training", description="Kind of job")
+    duration_hours: int = Field(..., ge=1, description="Hours the job runs before it completes")
+
+    @property
+    def use(self) -> SageMakerUse:
+        """A job's hours are priced by its kind."""
+        return self.job_type
+
+
+#: Any SageMaker resource that bills instance hours. Works with ``isinstance``.
+SageMakerResource = SageMakerEndpointResource | SageMakerNotebookResource | SageMakerJobResource

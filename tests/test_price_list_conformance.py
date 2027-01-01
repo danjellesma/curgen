@@ -344,6 +344,19 @@ def _scenario_dict() -> dict[str, Any]:
             "node_type": "ra3.4xlarge",
             "number_of_nodes": 2,
         },
+        # SageMaker: every use of an ML instance.
+        {"hour": 0, "action": "create_sagemaker_endpoints", "instance_type": "ml.m5.xlarge"},
+        {"hour": 0, "action": "create_sagemaker_notebooks", "instance_type": "ml.t3.medium"},
+        *(
+            {
+                "hour": 0,
+                "action": "create_sagemaker_jobs",
+                "job_type": job_type,
+                "instance_type": "ml.m5.xlarge",
+                "duration_hours": 1,
+            }
+            for job_type in ("training", "processing", "transform")
+        ),
         # S3. DEEP_ARCHIVE is deliberately omitted: AWS has no priced storage row for it.
         {
             "hour": 0,

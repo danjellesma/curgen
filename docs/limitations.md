@@ -5,9 +5,9 @@ real CUR.
 
 ## What is simulated
 
-CURGen simulates 21 AWS services: EC2, EBS, ELB, Lambda, DynamoDB, EKS, ECS, ElastiCache, Redshift,
+CURGen simulates 22 AWS services: EC2, EBS, ELB, Lambda, DynamoDB, EKS, ECS, ElastiCache, Redshift,
 OpenSearch, RDS, S3, SNS, SQS, NAT Gateway, CloudFront, CloudWatch Logs, KMS, API Gateway,
-Secrets Manager, and Amazon Bedrock.
+Secrets Manager, Amazon Bedrock, and Amazon SageMaker.
 
 Lifecycle depth varies by service. [Actions](reference/actions.md) lists what each one supports.
 
@@ -57,8 +57,18 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
 - **AWS's Cloud Intelligence Dashboards queries are tested, in DuckDB rather than Athena.** A test
   runs 14 of AWS's dashboard views on CURGen output and fails on blank columns or wrong totals. It
   does not deploy a dashboard. The EBS snapshot view stays empty because CURGen generates no
-  snapshots. Columns for SageMaker, S3 requests, Arm Lambda functions and magnetic
-  EBS volumes stay blank or zero for the same kind of reason.
+  snapshots. Columns for SageMaker Savings Plan savings, S3 requests, Arm Lambda
+  functions and magnetic EBS volumes stay blank or zero for the same kind of reason.
+- **SageMaker covers instance hours only.** Endpoints, notebook instances, and training, processing
+  and batch transform jobs bill at On-Demand rates. Hours are whole, where AWS bills by the second.
+  An update to an endpoint bills the new instances from the hour of the request, without the overlap
+  AWS has while it replaces them. Changing a notebook instance's type takes no time. Line item
+  descriptions use AWS's us-east-1 wording in every region, where AWS's own varies.
+  **Not modelled:** ML storage volumes (AWS charges for the disk of endpoints, jobs and notebook
+  instances, and keeps charging for a notebook instance's while it is stopped), SageMaker Savings
+  Plans, endpoint auto scaling, endpoints with several variants, serverless and asynchronous
+  inference, managed Spot training, training plans, warm pools, data processed by endpoints, Studio
+  and HyperPod.
 - **EDP and private-pricing discounts are a scenario-level rate.** A scenario may declare a
   default percentage off every service's public rate, per-service overrides, and whether it reaches
   AWS Marketplace spend. CUR 2.0 keeps the gross in `line_item_unblended_cost` and adds the discount

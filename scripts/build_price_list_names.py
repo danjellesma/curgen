@@ -66,6 +66,7 @@ SERVICES: tuple[str, ...] = (
     "awskms",
     "AmazonApiGateway",
     "AWSSecretsManager",
+    "AmazonSageMaker",
     "AWSDataTransfer",
 )
 
@@ -268,6 +269,8 @@ def _candidate_templates(pricing: JsonObject) -> dict[str, dict[str, set[str]]]:
     }
     redshift_types = _pricing_keys(pricing, "services", "redshift", "us-east-1", "on_demand")
 
+    sagemaker_types = _pricing_keys(pricing, "services", "sagemaker", "us-east-1")
+
     rds_engines = _pricing_node(pricing, "services", "rds", "us-east-1")
     rds_classes: set[str] = set()
     for engine in rds_engines:
@@ -290,6 +293,10 @@ def _candidate_templates(pricing: JsonObject) -> dict[str, dict[str, set[str]]]:
         "AmazonElastiCache": {"NodeUsage:{type}": elasticache_types},
         "AmazonES": {"ESInstance:{type}": opensearch_types},
         "AmazonRedshift": {"Node:{type}": redshift_types},
+        "AmazonSageMaker": {
+            f"USE1-{use}:{{type}}": sagemaker_types
+            for use in ("Host", "Notebk", "Train", "Processing", "Tsform")
+        },
     }
 
 

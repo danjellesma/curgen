@@ -51,25 +51,9 @@ EMPTY_VIEWS: dict[str, str] = {
 #: table cannot go stale; all other columns must be populated and non-zero.
 ALLOWED_BLANK: dict[str, dict[str, str]] = {
     "kpi_instance_all": {
-        "sagemaker_all_cost": (
-            "CURGen does not model Amazon SageMaker "
-            "and never emits AmazonSageMaker or MachineLearningSavingsPlans rows."
-        ),
-        "sagemaker_usage_cost": (
-            "CURGen does not model Amazon SageMaker "
-            "and never emits AmazonSageMaker or MachineLearningSavingsPlans rows."
-        ),
-        "sagemaker_ondemand_cost": (
-            "CURGen does not model Amazon SageMaker "
-            "and never emits AmazonSageMaker or MachineLearningSavingsPlans rows."
-        ),
         "sagemaker_commit_savings": (
-            "CURGen does not model Amazon SageMaker "
-            "and never emits AmazonSageMaker or MachineLearningSavingsPlans rows."
-        ),
-        "sagemaker_commit_potential_savings": (
-            "CURGen does not model Amazon SageMaker "
-            "and never emits AmazonSageMaker or MachineLearningSavingsPlans rows."
+            "CURGen does not model SageMaker Savings Plans, so no SageMaker usage is "
+            "ever covered and there are no MachineLearningSavingsPlans rows."
         ),
         "lambda_graviton_cost": (
             "A scenario cannot choose a Lambda function's architecture, so every "

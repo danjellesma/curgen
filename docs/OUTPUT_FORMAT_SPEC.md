@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.55
+**Version:** 3.56
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.56 | 2026-12-31 | Amazon SageMaker is simulated. CUR 2.0 and FOCUS add `AmazonSageMaker` rows for the instance hours of endpoints, notebook instances, and training, processing and batch transform jobs. Ground truth adds the resource types `sagemaker_endpoint`, `sagemaker_notebook` and `sagemaker_job`. A run without SageMaker is unchanged. |
 | 3.55 | 2026-12-31 | S3 bills more than a flat price per stored GB. Storage in `STANDARD` and in Intelligent-Tiering's Frequent Access tier is billed at AWS's [monthly volume tiers](#monthly-volume-tiers), so runs that store more than the first tier cost less and have `usage_tier` records. Scenarios can add retrieval, early deletion, Intelligent-Tiering access tiers and monitoring, and lifecycle transitions, each under AWS's own [usage types](#s3-usage-types). `product_fee_code` and `product_fee_description` are now `in_scope` and filled on S3 fee rows. Ground truth adds the `one_time_charge` record type, `one_time_cost` on the checkpoint of an hour that has one, and `observed.one_time_cost` in `anomalies.json`. An S3 bucket's `usage_tiers` list now includes its storage meter. Runs without large buckets or the new settings have the same rows and costs. |
 | 3.54 | 2026-12-30 | **Output format change.** FOCUS 1.2 writes a Savings Plan's charges as AWS's export does. `ServiceName` is `Savings Plans for AWS Compute usage`. The hourly fee and unused commitment are priced in `Hours`, with the fee or unused amount in `ListCost`, `ContractedCost` and their unit prices instead of `0`, and the fee has `CommitmentDiscountStatus` `Used`. `SUM(ListCost)` in the 1.2 file therefore exceeds CUR 2.0's public On-Demand total by those amounts. Billed and effective costs, FOCUS 1.4 and 1.5, CUR 2.0 and ground truth are unchanged. See [FOCUS 1.2: the AWS export table](#focus-12-the-aws-export-table). |
 | 3.53 | 2026-12-29 | **Output format change.** DynamoDB tables with `table_class: STANDARD_IA` bill AWS's Standard-IA usage types (`IA-ReadCapacityUnit-Hrs`, `IA-WriteCapacityUnit-Hrs`, `IA-ReadRequestUnits`, `IA-WriteRequestUnits`, `IA-TimedStorage-ByteHrs`) at their own rates in CUR 2.0, FOCUS and ground truth, instead of the Standard ones. Their `product` attributes, SKU, rate identifiers and CUR 2.0 descriptions follow, and FOCUS `SkuPriceDetails` adds `x_TableClass`. Ground truth records of every DynamoDB table add `table_class`. Standard tables' CUR 2.0 and FOCUS rows are unchanged. |
@@ -583,6 +584,7 @@ From `src/curgen/parquet_writer.py` (`DEFAULT_COMPRESSION`, `DEFAULT_ZSTD_LEVEL`
 | API Gateway | `AmazonApiGateway` |
 | Secrets Manager | `AWSSecretsManager` |
 | Bedrock | `AmazonBedrock` |
+| SageMaker endpoint, notebook instance, job | `AmazonSageMaker` |
 | AWS Support (Developer) | `AWSSupportDeveloper` (usage type `Dollar`) |
 | AWS Support (Business) | `AWSSupportBusiness` (usage type `Dollar`) |
 | AWS Support (Enterprise / Enterprise On-Ramp) | `AWSSupportEnterprise` (usage type `Dollar`) |
@@ -917,7 +919,7 @@ FOCUS output is complete for what CURGen simulates. Everything below follows fro
 
 **Charge categories.** Rows are `Usage` and `Purchase` (see [Commitment charges](#commitment-charges)), plus `Credit`, `Adjustment` and `Tax` when the scenario declares credits, refunds or tax (see [Credit, refund and tax charges](#credit-refund-and-tax-charges)). `ChargeClass` stays null everywhere, because CURGen never corrects a closed billing period.
 
-**Service identity.** `ServiceName`, `ServiceCategory` and `ServiceSubcategory` follow the AWS product code CUR 2.0 emits as `line_item_product_code`, the same way AWS's own FOCUS export names services. Every row billed under `AmazonEC2` is therefore `Amazon Elastic Compute Cloud` / `Compute` / `Virtual Machines` -- EC2 instances, EBS volumes, NAT Gateways and EKS node groups alike. `AmazonEKS` is `Amazon Elastic Kubernetes Service` (the control plane), `AmazonECS` is `Amazon Elastic Container Service`, and `AmazonBedrock` is `Amazon Bedrock` / `AI and Machine Learning` / `Generative AI`. Marketplace rows keep the listing's product name. `SkuId` is derived from the service name, among other inputs, so it changes wherever the service name does; match FOCUS to CUR 2.0 on `ResourceId`.
+**Service identity.** `ServiceName`, `ServiceCategory` and `ServiceSubcategory` follow the AWS product code CUR 2.0 emits as `line_item_product_code`, the same way AWS's own FOCUS export names services. Every row billed under `AmazonEC2` is therefore `Amazon Elastic Compute Cloud` / `Compute` / `Virtual Machines` -- EC2 instances, EBS volumes, NAT Gateways and EKS node groups alike. `AmazonEKS` is `Amazon Elastic Kubernetes Service` (the control plane), `AmazonECS` is `Amazon Elastic Container Service`, `AmazonBedrock` is `Amazon Bedrock` / `AI and Machine Learning` / `Generative AI`, and `AmazonSageMaker` is `Amazon SageMaker` / `AI and Machine Learning` / `Machine Learning`. Marketplace rows keep the listing's product name. `SkuId` is derived from the service name, among other inputs, so it changes wherever the service name does; match FOCUS to CUR 2.0 on `ResourceId`.
 
 **Validation.** The upstream `focus-validator` (run by `make focus-validate`) targets the 1.4 rule set and passes except for two rules that ask for `PublisherName` and `ProviderName`. Neither is part of the 65-column FOCUS v1.4 or 69-column v1.5 Cost and Usage dataset. The validator pins older DuckDB and Polars versions than CURGen uses, so it runs in an isolated `uvx` environment; it validates the v1.4 and v1.2 files. Against the 1.2 rule set, three failures are expected on any run: `InvoiceId-C-004-C`, whose condition the rule set leaves out, and `BilledCost-C-005-C` with its parent `BilledCost-C-000-M`, which treat a charge as third-party whenever `ProviderName` and `InvoiceIssuerName` are spelled differently. A monthly Marketplace fee adds `EffectiveCost-C-005-C`, which expects a purchase to be amortized onto usage.
 

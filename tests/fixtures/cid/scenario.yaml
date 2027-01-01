@@ -7,7 +7,7 @@
 # and AMD families, all EBS volume types CURGen supports, seven S3 storage
 # classes, six RDS engines including Multi-AZ, ElastiCache, OpenSearch,
 # Redshift, DynamoDB, Lambda, ELB, NAT, inter-AZ and inter-region traffic,
-# EKS pods and ECS tasks on split cost rows, and Fargate.
+# EKS pods and ECS tasks on split cost rows, Fargate, and a SageMaker endpoint.
 scenario_name: "CID Dashboards Fixture"
 version: "1.0"
 company: "CURGen Test Fixture"
@@ -417,6 +417,14 @@ baseline:
       storage_gb: 500
       age_days: 200
       tags: {env: prod, role: s3-intelligent}
+
+    # --- SageMaker ---
+    - service: sagemaker_endpoint
+      account_id: "111122223333"
+      count: 1
+      instance_type: ml.m5.xlarge
+      age_days: 60
+      tags: {env: prod, team: ml}
 
     # --- Second account (us-west-2): inter-region endpoint and linked bill ---
     - service: ec2

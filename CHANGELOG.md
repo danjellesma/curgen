@@ -22,6 +22,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     it during the run.
   - Ground truth records transitions and early deletion as `one_time_charge`.
   - `teaching/s3_storage_classes.yaml` shows all of them, with a labelled retrieval-spike anomaly.
+- **Amazon SageMaker instance hours** ([#207](https://github.com/danjellesma/curgen/issues/207)).
+  Scenarios can [create](docs/scenarios.md#sagemaker) real-time endpoints that bill until they are
+  deleted, notebook instances that stop and start, and training, processing and batch transform jobs
+  that run for a set time. They bill under `AmazonSageMaker` in CUR 2.0, FOCUS and ground truth.
+  - Endpoints and notebook instances can be baseline resources. Two new waste types,
+    `idle_sagemaker_endpoint` and `forgotten_sagemaker_notebook`, add ones nobody uses.
+  - `teaching/sagemaker_instance_hours.yaml` shows all of them.
 - **EC2 On-Demand Capacity Reservations**
   ([#19](https://github.com/danjellesma/curgen/issues/19)). Scenarios
   [declare or script them](docs/scenarios.md#capacity-reservations). Matching instances fill them,

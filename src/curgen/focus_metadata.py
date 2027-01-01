@@ -84,6 +84,9 @@ FOCUS_SERVICE_INFO: dict[str, FocusServiceInfo] = {
     "AmazonApiGateway": FocusServiceInfo("Amazon API Gateway", "Integration", "API Management"),
     "AWSSecretsManager": FocusServiceInfo("AWS Secrets Manager", "Security", "Secret Management"),
     "AmazonBedrock": FocusServiceInfo("Amazon Bedrock", "AI and Machine Learning", "Generative AI"),
+    "AmazonSageMaker": FocusServiceInfo(
+        "Amazon SageMaker", "AI and Machine Learning", "Machine Learning"
+    ),
     "AWSSupportDeveloper": FocusServiceInfo(
         "AWS Support (Developer)", "Management and Governance", "Support"
     ),

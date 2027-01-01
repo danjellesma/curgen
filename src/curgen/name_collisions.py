@@ -39,6 +39,8 @@ _NAME_FIELDS: dict[str, str] = {
     "create_ecs_clusters": "cluster_name",
     "create_ecs_services": "service_name",
     "create_bedrock_endpoints": "endpoint_name",
+    "create_sagemaker_endpoints": "endpoint_name",
+    "create_sagemaker_notebooks": "notebook_name",
 }
 
 
@@ -253,6 +255,10 @@ def _resolve_event(
         return name, _ecs_service_id(cluster_name, name, account_id, region)
     if action == "create_bedrock_endpoints":
         return name, _bedrock_endpoint_id(name, account_id, region)
+    if action == "create_sagemaker_endpoints":
+        return name, _sagemaker_id("endpoint", name, account_id, region)
+    if action == "create_sagemaker_notebooks":
+        return name, _sagemaker_id("notebook-instance", name, account_id, region)
     return None
 
 
@@ -340,6 +346,14 @@ def _bedrock_endpoint_id(endpoint_name: str, account_id: str, region: str) -> st
 
     return object.__new__(BedrockDirectorMixin)._generate_bedrock_arn(
         endpoint_name, account_id, region
+    )
+
+
+def _sagemaker_id(resource_path: str, name: str, account_id: str, region: str) -> str:
+    from curgen.director.services.sagemaker import SageMakerDirectorMixin
+
+    return object.__new__(SageMakerDirectorMixin)._generate_sagemaker_arn(
+        resource_path, name, account_id, region
     )
 
 

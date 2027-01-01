@@ -136,6 +136,7 @@ CALLS = [
     _named("kms", "SYMMETRIC_DEFAULT", 50_000, "us-east-1"),
     _named("apigateway", "REST", 100_000, "us-east-1"),
     _named("secretsmanager", 10_000, "us-east-1"),
+    _named("sagemaker", "ml.g5.xlarge", "notebook", 2, "us-east-1"),
 ]
 
 

@@ -51,6 +51,9 @@ from curgen.models import (
     Resource,
     ResourceState,
     S3BucketResource,
+    SageMakerEndpointResource,
+    SageMakerJobResource,
+    SageMakerNotebookResource,
     SecretsManagerResource,
     SNSTopicResource,
     SQSQueueResource,
@@ -332,6 +335,27 @@ RESOURCE_CASES: list[tuple[Resource, str | None]] = [
             endpoint_arn=_arn("bedrock", "endpoint/chat-app"),
         ),
         "chat-app",
+    ),
+    (
+        _mk(SageMakerEndpointResource, _arn("sagemaker", "endpoint/rank"), endpoint_name="rank"),
+        "rank",
+    ),
+    (
+        _mk(
+            SageMakerNotebookResource,
+            _arn("sagemaker", "notebook-instance/lab"),
+            notebook_name="lab",
+        ),
+        "lab",
+    ),
+    (
+        _mk(
+            SageMakerJobResource,
+            _arn("sagemaker", "training-job/fit-1"),
+            job_name="fit-1",
+            duration_hours=2,
+        ),
+        "fit-1",
     ),
 ]
 

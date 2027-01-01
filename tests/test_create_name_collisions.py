@@ -146,6 +146,15 @@ _RECURRING_CASES = [
         [],
         id="bedrock",
     ),
+    pytest.param(
+        "create_sagemaker_endpoints",
+        {"endpoint_name": "fixed-model"},
+        "endpoint_name",
+        "fixed-model",
+        "delete_sagemaker_endpoints",
+        [],
+        id="sagemaker-endpoint",
+    ),
 ]
 
 
@@ -440,8 +449,20 @@ def test_pattern_firing_only_once_with_fixed_name_is_allowed(tmp_path: Path) -> 
         {"action": "create_opensearch_domains", "domain_name": "shared"},
         {"action": "create_ecs_clusters", "cluster_name": "shared"},
         {"action": "create_bedrock_endpoints", "endpoint_name": "shared"},
+        {"action": "create_sagemaker_endpoints", "endpoint_name": "shared"},
+        {"action": "create_sagemaker_notebooks", "notebook_name": "shared"},
     ],
-    ids=["sqs", "sns", "log-group", "eks-cluster", "opensearch", "ecs-cluster", "bedrock"],
+    ids=[
+        "sqs",
+        "sns",
+        "log-group",
+        "eks-cluster",
+        "opensearch",
+        "ecs-cluster",
+        "bedrock",
+        "sagemaker-endpoint",
+        "sagemaker-notebook",
+    ],
 )
 def test_same_name_in_different_accounts_is_allowed(tmp_path: Path, create: dict[str, Any]) -> None:
     accounts = [

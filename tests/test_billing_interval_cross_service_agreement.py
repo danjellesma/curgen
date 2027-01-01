@@ -66,6 +66,8 @@ from curgen.models import (
     S3BucketResource,
     S3BucketState,
     S3StorageClass,
+    SageMakerEndpointResource,
+    SageMakerState,
     SecretsManagerResource,
     SecretsManagerState,
     SNSTopicResource,
@@ -453,6 +455,16 @@ _CASES: dict[str, tuple[Callable[[Any], Resource], list[Any]]] = {
         ),
         list(BedrockState),
     ),
+    "sagemaker": (
+        lambda st: _base(
+            SageMakerEndpointResource,
+            "sagemaker_endpoint",
+            state=ResourceState.ACTIVE,
+            endpoint_name="e",
+            sagemaker_state=st,
+        ),
+        list(SageMakerState),
+    ),
 }
 
 #: The sub-states AWS bills, per case. Everything else in the sweep is free.
@@ -485,6 +497,7 @@ _BILLABLE: dict[str, set[Any]] = {
     "secretsmanager": {SecretsManagerState.ACTIVE},
     "apigateway": {APIGatewayState.ACTIVE, APIGatewayState.UPDATING},
     "bedrock": {BedrockState.ACTIVE},
+    "sagemaker": {SageMakerState.IN_SERVICE, SageMakerState.UPDATING, SageMakerState.IN_PROGRESS},
 }
 
 

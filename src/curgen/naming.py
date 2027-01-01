@@ -45,6 +45,11 @@ _TEMPLATES: Final[dict[str, str]] = {
     "table": "{word}-table-{suffix}",
     "database": "{word}-db-{suffix}",
     "cache": "{word}-cache-{suffix}",
+    "sagemaker-endpoint": "{word}-model-{suffix}",
+    "sagemaker-notebook": "{word}-notebook-{suffix}",
+    "sagemaker-training": "{word}-training-{suffix}",
+    "sagemaker-processing": "{word}-processing-{suffix}",
+    "sagemaker-transform": "{word}-transform-{suffix}",
 }
 
 
@@ -58,7 +63,9 @@ def friendly_name(n: int, kind: str) -> str:
         kind: Resource kind, one of the keys of ``_TEMPLATES`` (``"bucket"``,
             ``"queue"``, ``"topic"``, ``"log-group"``, ``"api"``, ``"secret"``,
             ``"bedrock"``, ``"redshift"``, ``"function"``, ``"table"``,
-            ``"database"``, ``"cache"``).
+            ``"database"``, ``"cache"``, ``"sagemaker-endpoint"``,
+            ``"sagemaker-notebook"``, ``"sagemaker-training"``,
+            ``"sagemaker-processing"``, ``"sagemaker-transform"``).
 
     Returns:
         The generated name, e.g. ``"payments-fn-1a2b3c"``.

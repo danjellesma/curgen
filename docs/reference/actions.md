@@ -2,7 +2,7 @@
 
 # Scripted Event Actions
 
-Every action a `scripted_events` entry may use — **88 in total** across 21 services.
+Every action a `scripted_events` entry may use — **98 in total** across 22 services.
 
 Generated from `curgen.scenario.VALID_ACTIONS`, the same vocabulary the scenario loader validates against, so an action listed here cannot be rejected as invalid. Descriptions come from the docstring of the director method that implements the action. Every action here is asserted to have a dispatch branch in `FluxDirector._execute_scripted_event` by `tests/test_scenario_action_coverage.py`.
 
@@ -195,6 +195,21 @@ Which resources an action applies to is chosen by its `selector`; see [selectors
 | `transition_s3_buckets` | S3Bucket | Move a bucket's objects to another storage class with a lifecycle transition. |
 | `update_s3_bucket_access` | S3Bucket | Change how much is read from a cold bucket, or how Intelligent-Tiering divides one. |
 | `update_s3_bucket_storage` | S3Bucket | Update storage metrics for an S3 bucket. |
+
+## SageMaker
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_sagemaker_endpoints` | creates | Create a real-time inference endpoint. |
+| `create_sagemaker_jobs` | creates | Create a training, processing or batch transform job. |
+| `create_sagemaker_notebooks` | creates | Create a notebook instance, which bills while it is in service. |
+| `delete_sagemaker_endpoints` | Sage Maker Endpoint | Delete an endpoint, which ends its billing. |
+| `delete_sagemaker_notebooks` | Sage Maker Notebook | Delete a stopped notebook instance. AWS refuses while it is running. |
+| `start_sagemaker_notebooks` | Sage Maker Notebook | Start a stopped notebook instance. |
+| `stop_sagemaker_jobs` | Sage Maker Job | Stop a running job before its duration is up, which ends its billing. |
+| `stop_sagemaker_notebooks` | Sage Maker Notebook | Stop a notebook instance, which ends its instance-hour billing. |
+| `update_sagemaker_endpoints` | Sage Maker Endpoint | Move an endpoint to another instance type or count. |
+| `update_sagemaker_notebooks` | Sage Maker Notebook | Change a stopped notebook instance's type. |
 
 ## Secrets Manager
 
