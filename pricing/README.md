@@ -36,6 +36,10 @@ contents, including every price and the full provenance.
   offer, so a scenario that names another model falls back with a pricing diagnostic instead
   of billing it. The chosen models and their rates are in
   [`docs/reference/pricing.md`](../docs/reference/pricing.md).
+- **SageMaker is a curated set of instance types.** AWS sells about 400, so the exporter carries a
+  representative set. A type has one `hourly_price` when AWS sells it for hosting, notebooks,
+  training, processing and transform at the same rate. Otherwise it has a price for each use AWS
+  sells, and a missing use means AWS doesn't sell it in that region.
 - **Per-offer dates:** every AWS offer used is dated from its own offer file
   (`provenance.offers`), rather than from a single snapshot date.
 - **Region-independent values live once.** The top-level `global` block holds the values that
@@ -57,6 +61,8 @@ The current omissions are:
   offer has the free inbound rows for these pairs but no outbound rate.
 - **SNS FIFO in `us-gov-east-1` / `us-gov-west-1`.** The offer has no FIFO publish rows in
   GovCloud. FIFO is priced in every other region.
+- **Athena capacity reservations and Glue Flex jobs in some regions.** AWS doesn't sell them in
+  every region; `provenance.omitted` lists the ones without.
 - **SQL Server EE instance classes sold only unbundled.** Only licence-excluded rows exist for
   classes such as `m7i`, `m8a`, `m8i`, `m8id`, `r7i`, `r8a`, `r8i`, `r8id` and `x2m` (the full
   list is in [`docs/reference/pricing.md`](../docs/reference/pricing.md)). Publishing those
