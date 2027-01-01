@@ -98,6 +98,19 @@ _SERVICE_LIFECYCLES: dict[str, list[_Step]] = {
     "sqs": [("create_sqs_queues", {}), ("delete_sqs_queues", {})],
     "sns": [("create_sns_topics", {}), ("delete_sns_topics", {})],
     "nat_gateway": [("create_nat_gateways", {}), ("delete_nat_gateways", {})],
+    "public_ipv4": [
+        ("create_public_ipv4_addresses", {}),
+        ("delete_public_ipv4_addresses", {}),
+    ],
+    "vpc_endpoint": [("create_vpc_endpoints", {}), ("delete_vpc_endpoints", {})],
+    "transit_gateway": [
+        ("create_transit_gateways", {"transit_gateway_name": "solo"}),
+        ("delete_transit_gateways", {}),
+    ],
+    "transit_gateway_attachment": [
+        ("create_transit_gateway_attachments", {"transit_gateway_name": "t1"}),
+        ("delete_transit_gateway_attachments", {}),
+    ],
     "cloudwatch_logs": [("create_log_groups", {}), ("delete_log_groups", {})],
     "api_gateway": [("create_api_gateways", {}), ("delete_api_gateways", {})],
     "cloudfront": [
@@ -188,10 +201,12 @@ _EXTRA_STATES: dict[str, set[ResourceState]] = {
     "glue_catalog": {ResourceState.DELETING},
 }
 
-# Clusters the EKS node group and the ECS service and task live in.
+# Clusters the EKS node group and the ECS service and task live in, and the Transit Gateway
+# the VPC attaches to.
 _PREREQUISITES: list[dict[str, Any]] = [
     {"hour": 0, "action": "create_eks_clusters", "count": 1, "cluster_name": "c1"},
     {"hour": 0, "action": "create_ecs_clusters", "count": 1, "cluster_name": "e1"},
+    {"hour": 0, "action": "create_transit_gateways", "transit_gateway_name": "t1"},
 ]
 
 # Hours in which a lifecycle's resource is stopped, paused or disabled.
@@ -211,7 +226,7 @@ _BEFORE_DELETE: dict[str, str] = {
 }
 
 # Services whose resources carry no charge at the settings the lifecycles use.
-_FREE = {"ecs", "s3", "cloudwatch_logs"}
+_FREE = {"ecs", "s3", "cloudwatch_logs", "transit_gateway"}
 
 # Deleted without passing through a "creating" state that refuses the delete.
 _DELETABLE_WHILE_CREATING = {"ecs_service", "ecs_task"}
@@ -473,6 +488,18 @@ _UPDATES: dict[str, _Update] = {
         lambda p: p.get_natgateway_hourly_price(0),
         lambda p: p.get_natgateway_hourly_price(50),
     ),
+    "vpc_endpoint": _Update(
+        "update_vpc_endpoints",
+        {"availability_zone_count": 3, "gb_per_hour": 50},
+        lambda p: p.get_vpc_endpoint_hourly_price(1, 0),
+        lambda p: p.get_vpc_endpoint_hourly_price(3, 50),
+    ),
+    "transit_gateway_attachment": _Update(
+        "update_transit_gateway_attachments",
+        {"gb_per_hour": 50},
+        lambda p: p.get_transit_gateway_attachment_hourly_price(0),
+        lambda p: p.get_transit_gateway_attachment_hourly_price(50),
+    ),
     "secrets_manager": _Update(
         "update_secrets",
         {"monthly_api_calls": 900_000},
@@ -647,6 +674,13 @@ _OPERATIONS: list[tuple[str, dict[str, Any]]] = [
     ("update_sns_topic", {"monthly_notifications": 1}),
     ("delete_nat_gateway", {}),
     ("update_nat_gateway", {"data_processed_gb": 1.0}),
+    ("delete_public_ipv4_address", {}),
+    ("update_public_ipv4_address", {"address_status": "idle"}),
+    ("delete_vpc_endpoint", {}),
+    ("update_vpc_endpoint", {"gb_per_hour": 1.0}),
+    ("delete_transit_gateway", {}),
+    ("delete_transit_gateway_attachment", {}),
+    ("update_transit_gateway_attachment", {"gb_per_hour": 1.0}),
     ("delete_secret", {}),
     ("update_secret", {"monthly_api_calls": 1}),
     ("delete_redshift_cluster", {}),
@@ -730,6 +764,12 @@ _ID_FORMATS: dict[str, str] = {
     "glue_job": _ARN.format("glue", r"job/[\w-]+"),
     "glue_crawler": _ARN.format("glue", r"crawler/[\w-]+"),
     "nat_gateway": _ARN.format("ec2", r"natgateway/nat-[0-9a-f]{17}"),
+    "public_ipv4": _ARN.format("ec2", r"elastic-ip/eipalloc-[0-9a-f]{17}"),
+    "vpc_endpoint": _ARN.format("ec2", r"vpc-endpoint/vpce-[0-9a-f]{17}"),
+    "transit_gateway": _ARN.format("ec2", r"transit-gateway/tgw-[0-9a-f]{17}"),
+    "transit_gateway_attachment": _ARN.format(
+        "ec2", r"transit-gateway-attachment/tgw-attach-[0-9a-f]{17}"
+    ),
     "secrets_manager": _ARN.format("secretsmanager", r"secret:[\w-]+-\w{6}"),
     "kms": _ARN.format("kms", r"key/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"),
     "redshift": _ARN.format("redshift", r"cluster:[\w-]+"),

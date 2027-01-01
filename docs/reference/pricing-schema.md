@@ -391,10 +391,10 @@ Public IPv4 addresses, interface VPC endpoints and Transit Gateway VPC attachmen
 
 | Path | Required | Unit | Bounds |
 |---|---|---|---|
-| `public_ipv4.in_use_hourly_price` | yes (planned) | USD per address-hour, usage type PublicIPv4:InUseAddress, blank operation, single tier | 0 < x < 10 |
-| `public_ipv4.idle_hourly_price` | yes (planned) | USD per address-hour, usage type PublicIPv4:IdleAddress, blank operation, single tier | 0 < x < 10 |
-| `interface_endpoint.hourly_price` | yes (planned) | USD per endpoint-hour in each Availability Zone, usage type VpcEndpoint-Hours, operation VpcEndpoint, single tier | 0 < x < 10 |
-| `interface_endpoint.data_processing_per_gb` | yes (planned) | USD per GB processed, usage type VpcEndpoint-Bytes, operation VpcEndpoint, first monthly volume tier | 0 < x < 10 |
-| `interface_endpoint.data_processing_per_gb_above.<key>` | no (planned) |  | 0 < x |
-| `transit_gateway.attachment_hourly_price` | yes (planned) | USD per attachment-hour, usage type TransitGateway-Hours, operation TransitGatewayVPC, single tier | 0 < x < 10 |
-| `transit_gateway.data_processing_per_gb` | yes (planned) | USD per GB processed, usage type TransitGateway-Bytes, operation TransitGatewayVPC, single tier | 0 < x < 10 |
+| `public_ipv4.in_use_hourly_price` | yes | USD per address-hour, usage type PublicIPv4:InUseAddress, blank operation, single tier | 0 < x < 10 |
+| `public_ipv4.idle_hourly_price` | yes | USD per address-hour, usage type PublicIPv4:IdleAddress, blank operation, single tier | 0 < x < 10 |
+| `interface_endpoint.hourly_price` | yes | USD per endpoint-hour in each Availability Zone, usage type VpcEndpoint-Hours, operation VpcEndpoint, single tier | 0 < x < 10 |
+| `interface_endpoint.data_processing_per_gb` | yes | USD per GB processed, usage type VpcEndpoint-Bytes, operation VpcEndpoint, first monthly volume tier | 0 < x < 10 |
+| `interface_endpoint.data_processing_per_gb_above.<key>` | no |  | 0 < x |
+| `transit_gateway.attachment_hourly_price` | yes | USD per attachment-hour, usage type TransitGateway-Hours, operation TransitGatewayVPC, single tier | 0 < x < 10 |
+| `transit_gateway.data_processing_per_gb` | yes | USD per GB processed, usage type TransitGateway-Bytes, operation TransitGatewayVPC, single tier | 0 < x < 10 |

@@ -89,6 +89,9 @@ FOCUS_SERVICE_INFO: dict[str, FocusServiceInfo] = {
     ),
     "AmazonAthena": FocusServiceInfo("Amazon Athena", "Analytics", "Data Processing"),
     "AWSGlue": FocusServiceInfo("AWS Glue", "Analytics", "Data Processing"),
+    "AmazonVPC": FocusServiceInfo(
+        "Amazon Virtual Private Cloud", "Networking", "Network Infrastructure"
+    ),
     "AWSSupportDeveloper": FocusServiceInfo(
         "AWS Support (Developer)", "Management and Governance", "Support"
     ),
@@ -253,12 +256,14 @@ FOCUS_UNIT_MAP: dict[str, str] = {
     "API Requests": "Requests",
     "DPU-Hour": "DPU-Hours",
     "GB": "GB",
+    "GigaBytes": "GB",
     "GB-Hours": "GB-Hours",
     "GB-Hrs": "GB-Hours",
     "GB-Mo": "GB-Months",
     "GB-Second": "GB-Seconds",
     "Hrs": "Hours",
     "Hours": "Hours",
+    "hour": "Hours",
     "IOPS-Mo": "IOPS-Months",
     "Keys": "Keys",
     "Lambda-GB-Second": "GB-Seconds",

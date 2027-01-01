@@ -465,6 +465,59 @@ scripted_events:
 `teaching/sagemaker_instance_hours.yaml` runs all three beside an idle endpoint and a forgotten
 notebook.
 
+### Amazon VPC networking
+
+AWS bills public IPv4 addresses, interface endpoints (AWS PrivateLink) and Transit Gateways as
+Amazon VPC. Nothing else in a scenario creates them, so each one is a scripted event:
+
+```yaml
+scripted_events:
+  - hour: 0
+    action: create_public_ipv4_addresses
+    count: 4
+    address_status: in_use           # or idle; default in_use
+    tags: {app: web}
+
+  - hour: 24
+    action: update_public_ipv4_addresses
+    selector: "tag:app=web"
+    count: 1
+    address_status: idle             # kept, but attached to nothing
+
+  - hour: 0
+    action: create_vpc_endpoints
+    endpoint_service: ecr.dkr        # default secretsmanager
+    availability_zone_count: 3       # 1 to 6, each billed hourly; default 1
+    gb_per_hour: 20.0                # data it processes; default 0
+
+  - hour: 0
+    action: create_transit_gateways
+    account_id: "111122223333"       # the owner, who pays nothing for it
+    transit_gateway_name: core
+
+  - hour: 0
+    action: create_transit_gateway_attachments
+    account_id: "222233334444"       # the VPC's account, which pays
+    transit_gateway_name: core
+    gb_per_hour: 5.0                 # data this VPC sends; default 0
+```
+
+**An idle address still costs money.** AWS charges for an address whether or not it is in use and
+reports the two under different usage types. To start a run with idle ones, use the
+`idle_public_ipv4` [waste type](#waste).
+
+**A Transit Gateway can be shared across accounts.** An attachment finds the Transit Gateway by
+`transit_gateway_name` in its own region, in any account, or takes the first one created there when
+the name is left out. [AWS](https://aws.amazon.com/transit-gateway/pricing/) bills the attachment's
+hours to the account that owns the attached VPC, and the data to the account whose VPC sends it, so
+both land on the attachment's `account_id`. An attachment with no Transit Gateway to join is
+reported in `diagnostics.event_warnings`, and a Transit Gateway that still has attachments
+refuses to be deleted.
+
+**`gb_per_hour` follows the [demand curve](#demand)** on endpoints and attachments, unless demand is
+off. `teaching/vpc_networking.yaml` shows all of this across three accounts. What AWS bills as
+Amazon VPC and CURGen does not model is in [Limitations](limitations.md#cost-model).
+
 ### Inter-AZ data transfer
 
 Zones only matter for cost once traffic crosses between them. A scenario declares those flows
@@ -625,10 +678,10 @@ That key is how you make a zonal RI's zone line up with the estate it covers —
 `purchase_option: spot` (default `on_demand`; requires the [`spot`](#spot) block and Shared
 tenancy).
 
-### Only 9 of the 24 services can be baseline resources
+### Only 9 of the 25 services can be baseline resources
 
 `ec2`, `ebs`, `elb`, `lambda`, `dynamodb`, `rds`, `elasticache`, `s3`, and SageMaker as
-`sagemaker_endpoint` or `sagemaker_notebook`. The other fifteen are rejected with a message
+`sagemaker_endpoint` or `sagemaker_notebook`. The other sixteen are rejected with a message
 pointing you at `scripted_events`. Every service is fully usable via scripted events; only the
 baseline path is restricted. `service: capacity_reservation` is accepted too, for EC2
 [capacity reservations](#capacity-reservations). A SageMaker job cannot be a baseline resource: it
@@ -672,9 +725,9 @@ generated names. There are no per-service required fields.
 
 ### Waste
 
-`baseline.waste` adds resources representing common waste patterns. Exactly six types:
+`baseline.waste` adds resources representing common waste patterns. Exactly seven types:
 `stopped_instances`, `unattached_ebs`, `unused_alb`, `idle_rds`, `idle_sagemaker_endpoint`,
-`forgotten_sagemaker_notebook`. The two SageMaker types are in service and bill every hour. (Two
+`forgotten_sagemaker_notebook`, `idle_public_ipv4`. The two SageMaker types are in service and bill every hour. (Two
 others were removed because they were accepted here but silently produced nothing.)
 
 Waste is **metadata-free**: there is no `waste.json` and no waste records anywhere. Waste
@@ -1304,7 +1357,7 @@ shorter-term curve alone.
 ### What varies, and what stays flat
 
 The curve moves the usage attributes that a real estate does not hold constant: Lambda
-invocations per hour; NAT gateway data processed; CloudFront requests and data transfer; API
+invocations per hour; NAT gateway, interface endpoint and Transit Gateway data processed; CloudFront requests and data transfer; API
 Gateway, SQS, SNS, KMS and Secrets Manager request or API volumes; CloudWatch Logs ingestion;
 Athena data scanned; Glue Data Catalog requests and stored objects; Bedrock token counts; ELB LCU-hours; DynamoDB provisioned capacity units and on-demand request
 units; an ECS service's task count; an EKS node group's desired size.
@@ -1312,7 +1365,7 @@ units; an ECS service's task count; an EKS node group's desired size.
 Everything priced by a flat fee or a fixed count stays exactly where the scenario put it: EC2
 (already driven by fleet events and `patterns`), EBS, RDS, ElastiCache, OpenSearch, Redshift,
 DynamoDB storage, Athena capacity reservations, Glue job and crawler runs, the EKS cluster fee, the ECS task itself (a service's task *count* is what
-bills), the KMS key monthly fee, Secrets Manager's per-secret fee and every RI/SP row. There is
+bills), public IPv4 addresses, the KMS key monthly fee, Secrets Manager's per-secret fee and every RI/SP row. There is
 nothing for a curve to move in a flat fee or a fixed instance count, and an EKS node group's
 `desired_size` is still clamped to its own `min_size`/`max_size` window. The full
 per-resource-type inventory of what varies and what stays flat, with the reason for each, is in
@@ -1754,6 +1807,7 @@ not examples.
 | `teaching/multi_region.yaml` | Two regions at their different real published rates |
 | `teaching/inter_az_traffic.yaml` | A traffic flow between two Availability Zones, billed on both sides |
 | `teaching/inter_region_traffic.yaml` | Three flows between regions at three different pair rates, charged to the sending side only |
+| `teaching/vpc_networking.yaml` | Idle and in-use public IPv4 addresses, interface endpoints, and a Transit Gateway shared by three accounts that each pay for their own VPC, with a labelled idle-address anomaly |
 | `teaching/volume_tiers.yaml` | API Gateway, CloudFront and S3 usage passing monthly volume tiers across two accounts and a month boundary, plus an AWS managed KMS key |
 | `teaching/s3_storage_classes.yaml` | S3 storage passing a volume tier, Intelligent-Tiering access tiers, a lifecycle transition, an early delete, and a labelled retrieval spike on a cold archive |
 | `teaching/reserved_instances.yaml` | Regional and zonal EC2 RIs, an upfront `Fee`, monthly `RIFee`, and expiry |

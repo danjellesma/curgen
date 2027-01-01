@@ -116,6 +116,25 @@ def _catalog(d: FluxDirector) -> str:
     return d.create_glue_catalog(ACCOUNT, REGION)
 
 
+def _address(d: FluxDirector) -> str:
+    return d.create_public_ipv4_address(ACCOUNT, REGION)
+
+
+def _endpoint(d: FluxDirector) -> str:
+    return d.create_vpc_endpoint(ACCOUNT, REGION)
+
+
+def _transit_gateway(d: FluxDirector) -> str:
+    return d.create_transit_gateway(ACCOUNT, REGION, "core")
+
+
+def _attachment(d: FluxDirector) -> str:
+    _transit_gateway(d)
+    gateway = d.find_transit_gateway(REGION, "core")
+    assert gateway is not None
+    return d.create_transit_gateway_attachment(ACCOUNT, gateway)
+
+
 ACTIONS: dict[str, tuple[_Create, _Action]] = {
     "delete_volume": (_volume, lambda d, r: d.delete_volume(r)),
     "attach_volume": (_volume, lambda d, r: d.attach_volume(r, "i-any")),
@@ -201,6 +220,22 @@ ACTIONS: dict[str, tuple[_Create, _Action]] = {
     "update_glue_crawler": (_crawler, lambda d, r: d.update_glue_crawler(r, dpus=8)),
     "delete_glue_catalog": (_catalog, lambda d, r: d.delete_glue_catalog(r)),
     "update_glue_catalog": (_catalog, lambda d, r: d.update_glue_catalog(r, stored_objects=8)),
+    "delete_public_ipv4_address": (_address, lambda d, r: d.delete_public_ipv4_address(r)),
+    "update_public_ipv4_address": (
+        _address,
+        lambda d, r: d.update_public_ipv4_address(r, address_status="idle"),
+    ),
+    "delete_vpc_endpoint": (_endpoint, lambda d, r: d.delete_vpc_endpoint(r)),
+    "update_vpc_endpoint": (_endpoint, lambda d, r: d.update_vpc_endpoint(r, gb_per_hour=5)),
+    "delete_transit_gateway": (_transit_gateway, lambda d, r: d.delete_transit_gateway(r)),
+    "delete_transit_gateway_attachment": (
+        _attachment,
+        lambda d, r: d.delete_transit_gateway_attachment(r),
+    ),
+    "update_transit_gateway_attachment": (
+        _attachment,
+        lambda d, r: d.update_transit_gateway_attachment(r, gb_per_hour=5),
+    ),
 }
 
 #: ECS services are ACTIVE from creation and a pending task may be stopped, as in AWS.
@@ -339,6 +374,10 @@ def test_refuses_a_resource_still_being_created(name: str, tmp_path: Path) -> No
         (_crawler, "run_minutes", 10, 9),
         (_catalog, "stored_objects", 0, -1),
         (_catalog, "monthly_requests", 0, -1),
+        (_address, "address_status", "idle", "spare"),
+        (_endpoint, "availability_zone_count", 1, 0),
+        (_endpoint, "gb_per_hour", 0, -1),
+        (_attachment, "gb_per_hour", 0, -1),
     ],
 )
 def test_priced_attributes_are_bounded(

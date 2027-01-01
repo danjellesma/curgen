@@ -2,7 +2,7 @@
 
 # Selector Keys
 
-Every non-tag selector key understood by `_matches_selector` — **95 in total**. A selector is a comma-separated list of `key=value` pairs; a resource must match every pair to be selected.
+Every non-tag selector key understood by `_matches_selector` — **99 in total**. A selector is a comma-separated list of `key=value` pairs; a resource must match every pair to be selected.
 
 ```
 selector: "instance_type=t3.micro,state=running"
@@ -14,6 +14,7 @@ Tag selectors use a separate `tag:<key>=<value>` form and are **not** in this vo
 
 | Key | Matches on |
 |---|---|
+| `address_status` | Public IPv4 Address |
 | `alias` | KMS Key |
 | `ami_type` | EKS Node Group |
 | `api_id` | API Gateway |
@@ -41,6 +42,7 @@ Tag selectors use a separate `tag:<key>=<value>` form and are **not** in this vo
 | `eks_state` | EKS Cluster, EKS Node Group |
 | `enabled` | Cloud Front Distribution |
 | `endpoint_name` | Bedrock, Sage Maker Endpoint |
+| `endpoint_service` | VPC Endpoint |
 | `endpoint_type` | API Gateway |
 | `engine` | Elasti Cache, RDS |
 | `engine_version` | Elasti Cache, Open Search, RDS |
@@ -82,7 +84,7 @@ Tag selectors use a separate `tag:<key>=<value>` form and are **not** in this vo
 | `redshift_state` | Redshift |
 | `reservation_name` | Athena Capacity Reservation |
 | `reservation_state` | Athena Capacity Reservation |
-| `resource_type` | , API Gateway, Athena Capacity Reservation, Athena Workgroup, Bedrock, Capacity Reservation, Cloud Front Distribution, Cloud Watch Logs, Dynamo DB, EBS, EC2, ECS Cluster, ECS Service, ECS Task, EKS Cluster, EKS Node Group, ELB, Elasti Cache, Glue Catalog, Glue Crawler, Glue Job, KMS Key, Lambda, NAT Gateway, Open Search, RDS, Redshift, S3Bucket, SNS Topic, SQS Queue, Sage Maker Endpoint, Sage Maker Job, Sage Maker Notebook, Secrets Manager |
+| `resource_type` | , API Gateway, Athena Capacity Reservation, Athena Workgroup, Bedrock, Capacity Reservation, Cloud Front Distribution, Cloud Watch Logs, Dynamo DB, EBS, EC2, ECS Cluster, ECS Service, ECS Task, EKS Cluster, EKS Node Group, ELB, Elasti Cache, Glue Catalog, Glue Crawler, Glue Job, KMS Key, Lambda, NAT Gateway, Open Search, Public IPv4 Address, RDS, Redshift, S3Bucket, SNS Topic, SQS Queue, Sage Maker Endpoint, Sage Maker Job, Sage Maker Notebook, Secrets Manager, Transit Gateway, Transit Gateway Attachment, VPC Endpoint |
 | `retention_days` | Cloud Watch Logs |
 | `rotation_enabled` | Secrets Manager |
 | `runtime` | Lambda |
@@ -94,7 +96,7 @@ Tag selectors use a separate `tag:<key>=<value>` form and are **not** in this vo
 | `service_name` | ECS Service |
 | `sns_state` | SNS Topic |
 | `sqs_state` | SQS Queue |
-| `state` | , API Gateway, Athena Capacity Reservation, Athena Workgroup, Bedrock, Capacity Reservation, Cloud Front Distribution, Cloud Watch Logs, Dynamo DB, EBS, EC2, ECS Cluster, ECS Service, ECS Task, EKS Cluster, EKS Node Group, ELB, Elasti Cache, Glue Catalog, Glue Crawler, Glue Job, KMS Key, Lambda, NAT Gateway, Open Search, RDS, Redshift, S3Bucket, SNS Topic, SQS Queue, Sage Maker Endpoint, Sage Maker Job, Sage Maker Notebook, Secrets Manager |
+| `state` | , API Gateway, Athena Capacity Reservation, Athena Workgroup, Bedrock, Capacity Reservation, Cloud Front Distribution, Cloud Watch Logs, Dynamo DB, EBS, EC2, ECS Cluster, ECS Service, ECS Task, EKS Cluster, EKS Node Group, ELB, Elasti Cache, Glue Catalog, Glue Crawler, Glue Job, KMS Key, Lambda, NAT Gateway, Open Search, Public IPv4 Address, RDS, Redshift, S3Bucket, SNS Topic, SQS Queue, Sage Maker Endpoint, Sage Maker Job, Sage Maker Notebook, Secrets Manager, Transit Gateway, Transit Gateway Attachment, VPC Endpoint |
 | `storage_class` | S3Bucket |
 | `storage_type` | RDS |
 | `subnet_id` | NAT Gateway |
@@ -104,9 +106,11 @@ Tag selectors use a separate `tag:<key>=<value>` form and are **not** in this vo
 | `tenancy` | Capacity Reservation, EC2 |
 | `tier` | Bedrock |
 | `topic_name` | SNS Topic |
+| `transit_gateway_id` | Transit Gateway, Transit Gateway Attachment |
+| `transit_gateway_name` | Transit Gateway, Transit Gateway Attachment |
 | `versioning_enabled` | S3Bucket |
 | `volume_type` | EBS |
-| `vpc_id` | NAT Gateway |
+| `vpc_id` | NAT Gateway, Transit Gateway Attachment, VPC Endpoint |
 | `workgroup_name` | Athena Workgroup |
 | `workgroup_state` | Athena Workgroup |
 

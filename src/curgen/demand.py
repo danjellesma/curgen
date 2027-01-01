@@ -86,6 +86,8 @@ DEMAND_VARIABLE_SERVICES: frozenset[str] = frozenset(
         "secretsmanager",
         "sns",
         "sqs",
+        "transit_gateway_attachment",
+        "vpc_endpoint",
     }
 )
 
@@ -156,6 +158,11 @@ DEMAND_FIXED_SERVICES: Mapping[str, str] = {
     ),
     "sagemaker_job": "Fixed instance count, type and duration; a job runs for its declared hours.",
     "sagemaker_notebook": "One instance billed per hour while it runs; no metered usage attribute.",
+    "public_ipv4": "Flat hourly fee per address, in use or idle; no metered usage dimension.",
+    "transit_gateway": (
+        "Nothing of its own is priced; AWS bills its attachments, which are varied "
+        "(transit_gateway_attachment)."
+    ),
 }
 
 

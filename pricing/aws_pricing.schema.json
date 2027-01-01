@@ -15,7 +15,7 @@
       "required": [
         "apigateway", "bedrock", "cloudfront", "cloudwatchlogs", "dynamodb", "ebs", "ec2", "ecs", "eks",
         "elasticache", "elb", "kms", "lambda", "natgateway", "opensearch", "rds", "redshift",
-        "s3", "secretsmanager", "sns", "sqs"
+        "s3", "secretsmanager", "sns", "sqs", "vpc"
       ],
       "properties": {
         "apigateway": {"$ref": "#/$defs/regions", "x-offers": ["AmazonApiGateway"], "additionalProperties": {"$ref": "#/$defs/apigateway"}},
@@ -43,7 +43,7 @@
         "secretsmanager": {"$ref": "#/$defs/regions", "x-offers": ["AWSSecretsManager"], "additionalProperties": {"$ref": "#/$defs/secretsmanager"}},
         "sns": {"$ref": "#/$defs/regions", "x-offers": ["AmazonSNS"], "additionalProperties": {"$ref": "#/$defs/sns"}},
         "sqs": {"$ref": "#/$defs/regions", "x-offers": ["AWSQueueService"], "additionalProperties": {"$ref": "#/$defs/sqs"}},
-        "vpc": {"$ref": "#/$defs/regions", "x-planned": true, "x-offers": ["AmazonVPC"], "additionalProperties": {"$ref": "#/$defs/vpc"}}
+        "vpc": {"$ref": "#/$defs/regions", "x-offers": ["AmazonVPC"], "additionalProperties": {"$ref": "#/$defs/vpc"}}
       }
     },
     "platform_premiums": {"$ref": "#/$defs/platform_premiums"},
@@ -814,7 +814,6 @@
     },
     "vpc": {
       "type": "object",
-      "x-planned": true,
       "description": "Public IPv4 addresses, interface VPC endpoints and Transit Gateway VPC attachments, from schema 2.10.0. Every key is a per-region rate from the AmazonVPC offer, listed in each region even where AWS charges the same everywhere; nothing here belongs in the global block. Each usage type below carries the offer's region prefix, including USE1- in us-east-1. Only rows whose location type is AWS Region count. NAT Gateway is its own service, because AWS bills it under AmazonEC2.",
       "x-required": ["public_ipv4", "interface_endpoint", "transit_gateway"],
       "properties": {

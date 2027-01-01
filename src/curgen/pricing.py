@@ -225,6 +225,11 @@ _FOCUS_METER_RULES: tuple[tuple[str, str], ...] = (
     # Networking.
     ("natgateway-bytes", "Data Transfer"),
     ("natgateway-hours", "Network Connectivity"),
+    ("vpcendpoint-bytes", "Data Transfer"),
+    ("vpcendpoint-hours", "Network Connectivity"),
+    ("transitgateway-bytes", "Data Transfer"),
+    ("transitgateway-hours", "Network Connectivity"),
+    ("publicipv4", "Public IPv4 Address"),
     ("datatransfer", "Data Transfer"),
     ("loadbalancerusage", "Load Balancer Usage"),
     ("lcuusage", "Load Balancer Capacity Units"),
@@ -504,7 +509,7 @@ class PricingLoader:
         # price-determining input space (region + instance type / sizing
         # attributes) repeats heavily across resources and, after the interval
         # ledger, across intervals. Each lookup is therefore memoized:
-        #   - functools.lru_cache for the 24 services whose cache-key
+        #   - functools.lru_cache for the 25 services whose cache-key
         #     arguments are all hashable;
         #   - an explicit dict memo for price_eks_nodegroup(), whose
         #     instance_types list argument is unhashable.
@@ -585,6 +590,15 @@ class PricingLoader:
         self._price_bedrock_cache = functools.lru_cache(maxsize=None)(self._price_bedrock_uncached)
         self._price_sagemaker_cache = functools.lru_cache(maxsize=None)(
             self._price_sagemaker_uncached
+        )
+        self._price_public_ipv4_cache = functools.lru_cache(maxsize=None)(
+            self._price_public_ipv4_uncached
+        )
+        self._price_vpc_endpoint_cache = functools.lru_cache(maxsize=None)(
+            self._price_vpc_endpoint_uncached
+        )
+        self._price_transit_gateway_attachment_cache = functools.lru_cache(maxsize=None)(
+            self._price_transit_gateway_attachment_uncached
         )
         self._eks_nodegroup_memo: dict[tuple[tuple[str, ...], int, str], list[LineItem]] = {}
 
@@ -5168,6 +5182,163 @@ class PricingLoader:
                 region=region,
             )
         )
+
+    def price_public_ipv4(
+        self, address_status: str = "in_use", region: str = "us-east-1"
+    ) -> list[LineItem]:
+        """Get structured line items for one hour of a public IPv4 address.
+
+        AWS meters an address in use and an idle one under different usage types. The
+        operation is the one an Elastic IP address reports in each state:
+        https://aws.amazon.com/blogs/networking-and-content-delivery/identify-and-optimize-public-ipv4-address-usage-on-aws/
+
+        Args:
+            address_status: ``in_use`` or ``idle``.
+            region: AWS region.
+
+        Returns:
+            A single address-hour item.
+        """
+        return list(self._price_public_ipv4_cache(address_status, region))
+
+    def _price_public_ipv4_uncached(self, address_status: str, region: str) -> list[LineItem]:
+        """Price an address; see :meth:`price_public_ipv4`."""
+        if address_status == "idle":
+            usage, operation = "PublicIPv4:IdleAddress", "AllocateAddressVPC"
+            rate = self._lookup("vpc", region, "public_ipv4", "idle_hourly_price", default=0.0)
+        else:
+            usage, operation = "PublicIPv4:InUseAddress", "AssociateAddressVPC"
+            rate = self._lookup("vpc", region, "public_ipv4", "in_use_hourly_price", default=0.0)
+        return [
+            LineItem(
+                usage_type=always_short(usage, region),
+                operation=operation,
+                unit="Hrs",
+                quantity=Decimal("1"),
+                rate=_decimal_rate(rate),
+                product_attributes={"region": region, "service": "vpc"},
+            )
+        ]
+
+    def get_public_ipv4_hourly_price(
+        self, address_status: str = "in_use", region: str = "us-east-1"
+    ) -> float:
+        """Get the hourly price for a public IPv4 address."""
+        return _sum_line_items(self.price_public_ipv4(address_status, region))
+
+    def price_vpc_endpoint(
+        self,
+        availability_zone_count: int = 1,
+        gb_per_hour: float = 0.0,
+        region: str = "us-east-1",
+    ) -> list[LineItem]:
+        """Get structured line items for one hour of an interface VPC endpoint.
+
+        AWS bills an endpoint-hour for each Availability Zone it is in, and the data it
+        processes by monthly volume: https://aws.amazon.com/privatelink/pricing/
+
+        Args:
+            availability_zone_count: Availability Zones the endpoint is in.
+            gb_per_hour: GB processed in the hour.
+            region: AWS region.
+
+        Returns:
+            An endpoint-hours item and a data-processing item at the first volume tier.
+        """
+        return list(self._price_vpc_endpoint_cache(availability_zone_count, gb_per_hour, region))
+
+    def _price_vpc_endpoint_uncached(
+        self, availability_zone_count: int, gb_per_hour: float, region: str
+    ) -> list[LineItem]:
+        """Price an endpoint; see :meth:`price_vpc_endpoint`."""
+        hourly_rate = self._lookup("vpc", region, "interface_endpoint", "hourly_price", default=0.0)
+        data_rate = self._lookup(
+            "vpc", region, "interface_endpoint", "data_processing_per_gb", default=0.0
+        )
+        return [
+            LineItem(
+                usage_type=always_short("VpcEndpoint-Hours", region),
+                operation="VpcEndpoint",
+                unit="Hrs",
+                quantity=Decimal(availability_zone_count),
+                rate=_decimal_rate(hourly_rate),
+                product_attributes={"region": region, "service": "vpc"},
+            ),
+            LineItem(
+                usage_type=always_short("VpcEndpoint-Bytes", region),
+                operation="VpcEndpoint",
+                unit="GB",
+                quantity=Decimal(str(gb_per_hour)),
+                rate=_decimal_rate(data_rate),
+                product_attributes={"region": region, "service": "vpc"},
+                tiers=self._volume_tiers(
+                    "vpc", region, "interface_endpoint", "data_processing_per_gb_above"
+                ),
+            ),
+        ]
+
+    def get_vpc_endpoint_hourly_price(
+        self,
+        availability_zone_count: int = 1,
+        gb_per_hour: float = 0.0,
+        region: str = "us-east-1",
+    ) -> float:
+        """Get the hourly price for an interface VPC endpoint."""
+        return _sum_line_items(
+            self.price_vpc_endpoint(availability_zone_count, gb_per_hour, region)
+        )
+
+    def price_transit_gateway_attachment(
+        self, gb_per_hour: float = 0.0, region: str = "us-east-1"
+    ) -> list[LineItem]:
+        """Get structured line items for one hour of a Transit Gateway VPC attachment.
+
+        AWS bills the attachment-hour and the data the attached VPC sends:
+        https://aws.amazon.com/transit-gateway/pricing/
+
+        Args:
+            gb_per_hour: GB the VPC sends into the Transit Gateway in the hour.
+            region: AWS region.
+
+        Returns:
+            An attachment-hour item and a data-processing item.
+        """
+        return list(self._price_transit_gateway_attachment_cache(gb_per_hour, region))
+
+    def _price_transit_gateway_attachment_uncached(
+        self, gb_per_hour: float, region: str
+    ) -> list[LineItem]:
+        """Price an attachment; see :meth:`price_transit_gateway_attachment`."""
+        hourly_rate = self._lookup(
+            "vpc", region, "transit_gateway", "attachment_hourly_price", default=0.0
+        )
+        data_rate = self._lookup(
+            "vpc", region, "transit_gateway", "data_processing_per_gb", default=0.0
+        )
+        return [
+            LineItem(
+                usage_type=always_short("TransitGateway-Hours", region),
+                operation="TransitGatewayVPC",
+                unit="hour",
+                quantity=Decimal("1"),
+                rate=_decimal_rate(hourly_rate),
+                product_attributes={"region": region, "service": "vpc"},
+            ),
+            LineItem(
+                usage_type=always_short("TransitGateway-Bytes", region),
+                operation="TransitGatewayVPC",
+                unit="GigaBytes",
+                quantity=Decimal(str(gb_per_hour)),
+                rate=_decimal_rate(data_rate),
+                product_attributes={"region": region, "service": "vpc"},
+            ),
+        ]
+
+    def get_transit_gateway_attachment_hourly_price(
+        self, gb_per_hour: float = 0.0, region: str = "us-east-1"
+    ) -> float:
+        """Get the hourly price for a Transit Gateway VPC attachment."""
+        return _sum_line_items(self.price_transit_gateway_attachment(gb_per_hour, region))
 
     def price_secretsmanager(
         self,

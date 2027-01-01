@@ -4,8 +4,8 @@ AWS prefixes ``line_item_usage_type`` with a region code outside us-east-1
 (``USW2-BoxUsage:m5.large``, ``EU-BoxUsage:m5.large``, ``APS1-NatGateway-Hours``)
 and usually leaves us-east-1 unprefixed. Some services are different:
 
-* API Gateway, Athena, Glue, Secrets Manager, EKS, Fargate and SageMaker prefix us-east-1 too
-  (``USE1-...``).
+* API Gateway, Athena, Glue, Secrets Manager, EKS, Fargate, SageMaker and Amazon VPC prefix
+  us-east-1 too (``USE1-...``).
 * KMS uses the full region name for every region (``us-east-1-KMS-Keys``).
 * Bedrock usage types already carry the exporter's prefix and must not be
   prefixed again.
@@ -134,8 +134,8 @@ def regional(base: str, region: str) -> str:
 def always_short(base: str, region: str) -> str:
     """Prefix ``base`` with the short region code, including ``USE1`` in us-east-1.
 
-    Used by API Gateway, Secrets Manager, EKS, Fargate and SageMaker, whose
-    us-east-1 price-list usage types carry the ``USE1-`` prefix.
+    Used by API Gateway, Athena, Glue, Secrets Manager, EKS, Fargate, SageMaker and Amazon
+    VPC, whose us-east-1 price-list usage types carry the ``USE1-`` prefix.
 
     Args:
         base: The AWS usage-type base name, e.g. ``ApiGatewayRequest``.

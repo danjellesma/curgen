@@ -56,7 +56,7 @@ scripted_events:
 #       age_days: 200                 # backdates the creation date
 #       tags: {team: platform, env: prod}
 #   waste:                            # stopped_instances | unattached_ebs | unused_alb | idle_rds
-#                                     # | idle_sagemaker_endpoint | forgotten_sagemaker_notebook
+#                                     # | idle_sagemaker_endpoint | forgotten_sagemaker_notebook | idle_public_ipv4
 #     - type: unattached_ebs
 #       count: 2
 #       volume_type: gp3

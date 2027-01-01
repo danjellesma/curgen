@@ -29,6 +29,7 @@ SERVICE_PRODUCT_CODES: dict[str, str] = {
     "sagemaker": "AmazonSageMaker",
     "athena": "AmazonAthena",
     "glue": "AWSGlue",
+    "vpc": "AmazonVPC",
 }
 
 #: Resource types whose name is not already the short service name.
@@ -51,6 +52,10 @@ _RESOURCE_TYPE_SERVICES: dict[str, str] = {
     "glue_job": "glue",
     "glue_crawler": "glue",
     "glue_catalog": "glue",
+    "public_ipv4": "vpc",
+    "vpc_endpoint": "vpc",
+    "transit_gateway": "vpc",
+    "transit_gateway_attachment": "vpc",
 }
 
 

@@ -289,6 +289,24 @@ LIFECYCLES: dict[str, Lifecycle] = {
         before=lambda p: p.price_glue_catalog(500_000, 73),
         after=lambda p: p.price_glue_catalog(900_000, 7300),
     ),
+    "public_ipv4": Lifecycle(
+        create=("create_public_ipv4_addresses", {"address_status": "idle"}),
+        remove="delete_public_ipv4_addresses",
+        product_code="AmazonVPC",
+        usage_types={"USE1-PublicIPv4:IdleAddress"},
+        before=lambda p: p.price_public_ipv4("idle"),
+        recorded={"address_status": "idle"},
+    ),
+    "vpc_endpoint": Lifecycle(
+        create=("create_vpc_endpoints", {"availability_zone_count": 3, "gb_per_hour": 20}),
+        change=("update_vpc_endpoints", {"availability_zone_count": 2, "gb_per_hour": 50}),
+        remove="delete_vpc_endpoints",
+        product_code="AmazonVPC",
+        usage_types={"USE1-VpcEndpoint-Hours", "USE1-VpcEndpoint-Bytes"},
+        before=lambda p: p.price_vpc_endpoint(3, 20),
+        after=lambda p: p.price_vpc_endpoint(2, 50),
+        recorded={"availability_zone_count": 3, "gb_per_hour": 20},
+    ),
 }
 
 

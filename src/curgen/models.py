@@ -1502,6 +1502,164 @@ class NATGatewayStateTransition(BaseModel):
 NATGatewayConnectivityType = Literal["public", "private"]
 
 
+# ========== Amazon VPC Models ==========
+
+
+class VPCResourceState(StrEnum):
+    """Lifecycle states shared by the resources Amazon VPC bills.
+
+    Interface endpoints, Transit Gateways and their attachments all report these:
+    https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_TransitGatewayVpcAttachment.html
+    An Elastic IP address has no published state, so its allocation uses the same ones.
+    """
+
+    PENDING = "pending"
+    AVAILABLE = "available"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class VPCStateTransition(BaseModel):
+    """One state transition of an Amazon VPC resource.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: VPCResourceState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+#: Whether a public IPv4 address is attached to something; AWS meters the two separately.
+PublicIPv4Status = Literal["in_use", "idle"]
+
+
+class PublicIPv4AddressResource(Resource):
+    """A public IPv4 address, modelled as an Elastic IP address.
+
+    It stands on its own: no instance, NAT gateway or load balancer refers to it, and none of
+    them creates one.
+
+    Attributes:
+        allocation_id: Elastic IP allocation ID.
+        public_ipv4_arn: ARN of the Elastic IP address.
+        address_status: ``in_use`` or ``idle``.
+        vpc_state: Current lifecycle state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="public_ipv4", description="Always 'public_ipv4' for public IPv4 addresses"
+    )
+    allocation_id: str = Field(..., description="Elastic IP allocation ID")
+    public_ipv4_arn: str = Field(..., description="ARN of the Elastic IP address")
+    address_status: PublicIPv4Status = Field(
+        default="in_use", description="Whether the address is in use or idle"
+    )
+    vpc_state: VPCResourceState = Field(
+        default=VPCResourceState.PENDING, description="Lifecycle state"
+    )
+    state_transitions: list[VPCStateTransition] = Field(
+        default_factory=list, description="History of state transitions"
+    )
+
+
+class VPCEndpointResource(Resource):
+    """An interface VPC endpoint (AWS PrivateLink).
+
+    Attributes:
+        vpc_endpoint_id: Endpoint ID.
+        vpc_endpoint_arn: ARN of the endpoint.
+        vpc_id: VPC the endpoint is in.
+        endpoint_service: Full name of the service it reaches, e.g.
+            ``com.amazonaws.us-east-1.secretsmanager``.
+        availability_zone_count: Zones it has a network interface in, each billed hourly.
+        gb_per_hour: GB it processes each hour.
+        vpc_state: Current lifecycle state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="vpc_endpoint", description="Always 'vpc_endpoint' for interface endpoints"
+    )
+    vpc_endpoint_id: str = Field(..., description="VPC endpoint ID")
+    vpc_endpoint_arn: str = Field(..., description="ARN of the VPC endpoint")
+    vpc_id: str = Field(..., description="ID of the VPC")
+    endpoint_service: str = Field(..., description="Name of the service the endpoint reaches")
+    availability_zone_count: int = Field(
+        default=1, ge=1, description="Availability Zones the endpoint has an interface in"
+    )
+    gb_per_hour: float = Field(default=0.0, ge=0, description="GB processed each hour")
+    vpc_state: VPCResourceState = Field(
+        default=VPCResourceState.PENDING, description="Lifecycle state"
+    )
+    state_transitions: list[VPCStateTransition] = Field(
+        default_factory=list, description="History of state transitions"
+    )
+
+
+class TransitGatewayResource(Resource):
+    """A Transit Gateway, which costs nothing itself: AWS bills its attachments.
+
+    Attributes:
+        transit_gateway_id: Transit Gateway ID.
+        transit_gateway_arn: ARN of the Transit Gateway.
+        transit_gateway_name: Name attachments refer to it by.
+        vpc_state: Current lifecycle state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="transit_gateway", description="Always 'transit_gateway' for Transit Gateways"
+    )
+    transit_gateway_id: str = Field(..., description="Transit Gateway ID")
+    transit_gateway_arn: str = Field(..., description="ARN of the Transit Gateway")
+    transit_gateway_name: str = Field(..., description="Name of the Transit Gateway")
+    vpc_state: VPCResourceState = Field(
+        default=VPCResourceState.PENDING, description="Lifecycle state"
+    )
+    state_transitions: list[VPCStateTransition] = Field(
+        default_factory=list, description="History of state transitions"
+    )
+
+
+class TransitGatewayAttachmentResource(Resource):
+    """A VPC attached to a Transit Gateway.
+
+    ``account_id`` is the account that owns the VPC. AWS bills that account the attachment
+    hours and the data the VPC sends, whichever account owns the Transit Gateway:
+    https://aws.amazon.com/transit-gateway/pricing/
+
+    Attributes:
+        transit_gateway_attachment_id: Attachment ID.
+        transit_gateway_attachment_arn: ARN of the attachment.
+        transit_gateway_id: Transit Gateway the VPC is attached to.
+        transit_gateway_name: Name of that Transit Gateway.
+        vpc_id: The attached VPC.
+        gb_per_hour: GB the VPC sends into the Transit Gateway each hour.
+        vpc_state: Current lifecycle state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="transit_gateway_attachment",
+        description="Always 'transit_gateway_attachment' for Transit Gateway VPC attachments",
+    )
+    transit_gateway_attachment_id: str = Field(..., description="Attachment ID")
+    transit_gateway_attachment_arn: str = Field(..., description="ARN of the attachment")
+    transit_gateway_id: str = Field(..., description="Transit Gateway the VPC is attached to")
+    transit_gateway_name: str = Field(..., description="Name of that Transit Gateway")
+    vpc_id: str = Field(..., description="ID of the attached VPC")
+    gb_per_hour: float = Field(default=0.0, ge=0, description="GB the VPC sends each hour")
+    vpc_state: VPCResourceState = Field(
+        default=VPCResourceState.PENDING, description="Lifecycle state"
+    )
+    state_transitions: list[VPCStateTransition] = Field(
+        default_factory=list, description="History of state transitions"
+    )
+
+
 # ========== CloudWatch Logs Models ==========
 
 

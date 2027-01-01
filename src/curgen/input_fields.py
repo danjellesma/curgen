@@ -252,6 +252,23 @@ ACTION_FIELDS: dict[str, frozenset[str]] = {
     ),
     "delete_nat_gateways": frozenset(["count", "selector"]),
     "update_nat_gateways": frozenset(["count", "data_transfer_gb", "selector"]),
+    "create_public_ipv4_addresses": frozenset(["address_status", "count", "tags"]),
+    "delete_public_ipv4_addresses": frozenset(["count", "selector"]),
+    "update_public_ipv4_addresses": frozenset(["address_status", "count", "selector"]),
+    "create_vpc_endpoints": frozenset(
+        ["availability_zone_count", "count", "endpoint_service", "gb_per_hour", "tags", "vpc_id"]
+    ),
+    "delete_vpc_endpoints": frozenset(["count", "selector"]),
+    "update_vpc_endpoints": frozenset(
+        ["availability_zone_count", "count", "gb_per_hour", "selector"]
+    ),
+    "create_transit_gateways": frozenset(["count", "tags", "transit_gateway_name"]),
+    "delete_transit_gateways": frozenset(["count", "selector"]),
+    "create_transit_gateway_attachments": frozenset(
+        ["count", "gb_per_hour", "tags", "transit_gateway_name", "vpc_id"]
+    ),
+    "delete_transit_gateway_attachments": frozenset(["count", "selector"]),
+    "update_transit_gateway_attachments": frozenset(["count", "gb_per_hour", "selector"]),
     "create_log_groups": frozenset(
         [
             "count",
@@ -500,6 +517,9 @@ NO_DEFAULT_UPDATE_ACTIONS: frozenset[str] = frozenset(
         "update_sns_topics",
         "update_sqs_queues",
         "update_table_capacity",
+        "update_public_ipv4_addresses",
+        "update_transit_gateway_attachments",
+        "update_vpc_endpoints",
     }
 )
 
@@ -570,6 +590,7 @@ WASTE_TYPE_FIELDS: dict[str, frozenset[str]] = {
     "idle_rds": frozenset(["db_instance_class", "engine"]),
     "idle_sagemaker_endpoint": frozenset(["instance_type"]),
     "forgotten_sagemaker_notebook": frozenset(["instance_type"]),
+    "idle_public_ipv4": frozenset(),
 }
 
 

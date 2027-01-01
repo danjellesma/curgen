@@ -119,6 +119,7 @@ from curgen.models import (
     LambdaResource,
     NATGatewayResource,
     OpenSearchResource,
+    PublicIPv4AddressResource,
     RDSResource,
     RedshiftResource,
     Resource,
@@ -128,6 +129,8 @@ from curgen.models import (
     SecretsManagerResource,
     SNSTopicResource,
     SQSQueueResource,
+    TransitGatewayAttachmentResource,
+    VPCEndpointResource,
 )
 from curgen.observers.base import DemandChangeDetail, Observer
 from curgen.pricing import LineItem, PricingLoader, sum_line_items
@@ -859,6 +862,18 @@ class GroundTruthObserver(Observer):
                     region=resource.region,
                 )
             )
+        if isinstance(resource, PublicIPv4AddressResource):
+            return sum_line_items(
+                self.pricing_loader.price_public_ipv4(
+                    address_status=resource.address_status, region=resource.region
+                )
+            )
+        if isinstance(resource, TransitGatewayAttachmentResource):
+            return sum_line_items(
+                self.pricing_loader.price_transit_gateway_attachment(
+                    gb_per_hour=resource.gb_per_hour, region=resource.region
+                )
+            )
         if isinstance(resource, CloudWatchLogsResource):
             stored_gb = resource.stored_bytes / (1024**3)
             ingested_gb_per_month = resource.ingested_bytes_per_month / (1024**3)
@@ -961,6 +976,12 @@ class GroundTruthObserver(Observer):
             return self.pricing_loader.price_apigateway(
                 api_type=resource.api_type,
                 monthly_requests=resource.monthly_requests,
+                region=resource.region,
+            )
+        if isinstance(resource, VPCEndpointResource):
+            return self.pricing_loader.price_vpc_endpoint(
+                availability_zone_count=resource.availability_zone_count,
+                gb_per_hour=resource.gb_per_hour,
                 region=resource.region,
             )
         return []
@@ -2109,6 +2130,18 @@ class GroundTruthObserver(Observer):
             record["db_instance_class"] = resource.db_instance_class
             record["engine"] = resource.engine
             record["multi_az"] = resource.multi_az
+
+        if isinstance(resource, PublicIPv4AddressResource):
+            record["address_status"] = resource.address_status
+
+        if isinstance(resource, VPCEndpointResource):
+            record["endpoint_service"] = resource.endpoint_service
+            record["availability_zone_count"] = resource.availability_zone_count
+            record["gb_per_hour"] = resource.gb_per_hour
+
+        if isinstance(resource, TransitGatewayAttachmentResource):
+            record["transit_gateway_id"] = resource.transit_gateway_id
+            record["gb_per_hour"] = resource.gb_per_hour
 
         # A new caller changes no cost, so without this its record would explain nothing.
         if isinstance(resource, BedrockResource) and resource.iam_principal is not None:

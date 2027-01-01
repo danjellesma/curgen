@@ -951,6 +951,23 @@ def _glue(row: _Row) -> str | None:
     return f"{amount} per 1,000,000 requests for AWS Glue Data Catalog request"
 
 
+#: Amazon VPC usage type to the wording after the rate.
+_VPC_WORDINGS: Final[dict[str, str]] = {
+    "PublicIPv4:InUseAddress": "per In-use public IPv4 address per hour",
+    "PublicIPv4:IdleAddress": "per Idle public IPv4 address per hour",
+    "VpcEndpoint-Hours": "per VPC Endpoint Hour",
+    "VpcEndpoint-Bytes": "per GB Data Processed by VPC Endpoints",
+    "TransitGateway-Hours": "per Transit Gateway VPC Attachment Hour",
+    "TransitGateway-Bytes": "per GB Data Processed by Transit Gateway VPC Attachment",
+}
+
+
+def _vpc(row: _Row) -> str | None:
+    """Public IPv4 addresses, interface endpoints and Transit Gateway attachments."""
+    wording = _VPC_WORDINGS.get(row.base)
+    return f"{format_rate(row.rate)} {wording}" if wording else None
+
+
 #: The ordered description rules per product code. The first rule that recognises
 #: the row's usage type wins.
 _RULES: Final[dict[str, tuple[_Rule, ...]]] = {
@@ -995,6 +1012,7 @@ _RULES: Final[dict[str, tuple[_Rule, ...]]] = {
     "AmazonSageMaker": (_sagemaker,),
     "AmazonAthena": (_athena,),
     "AWSGlue": (_glue,),
+    "AmazonVPC": (_vpc,),
 }
 
 #: No rules, used for product codes absent from :data:`_RULES`.

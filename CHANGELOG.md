@@ -39,6 +39,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   jobs and crawlers run on a declared schedule and bill DPU-hours only in the hours they run. The
   catalog bills its stored objects and requests. All three appear in CUR 2.0, FOCUS and ground
   truth. `teaching/glue_etl.yaml` shows them, with a labelled schedule mistake.
+- **Amazon VPC: public IPv4 addresses, interface endpoints and Transit Gateway**
+  ([#203](https://github.com/danjellesma/curgen/issues/203)). Scenarios
+  [script them](docs/scenarios.md#amazon-vpc-networking), and they bill as `AmazonVPC` in CUR 2.0,
+  FOCUS and ground truth. An address can be in use or idle and change between the two, an endpoint
+  bills per Availability Zone with monthly volume tiers on its data, and a Transit Gateway shared
+  across accounts bills each attachment to the account of its VPC. `idle_public_ipv4` is a new
+  baseline waste type. Nothing is added to existing scenarios: an EC2 instance, load balancer or
+  NAT gateway gets no address of its own. `teaching/vpc_networking.yaml` shows all three.
 - **EC2 On-Demand Capacity Reservations**
   ([#19](https://github.com/danjellesma/curgen/issues/19)). Scenarios
   [declare or script them](docs/scenarios.md#capacity-reservations). Matching instances fill them,

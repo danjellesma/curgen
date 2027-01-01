@@ -293,6 +293,16 @@ _ZERO_UPDATE_CASES: list[tuple[str, list[dict[str, Any]], str, Any, Any]] = [
         0.0,
     ),
     (
+        "vpc-endpoint-gb-per-hour",
+        [
+            {"hour": 0, "action": "create_vpc_endpoints", "gb_per_hour": 100},
+            {"hour": 1, "action": "update_vpc_endpoints", "gb_per_hour": 0},
+        ],
+        "vpc_endpoint",
+        lambda r: r.gb_per_hour,
+        0.0,
+    ),
+    (
         "elb-lcu-hours",
         [
             {"hour": 0, "action": "create_load_balancers", "lcu_hours": 50},

@@ -793,6 +793,37 @@ def get_interval_cur_metadata(
             billing_mode="public",
         )
 
+    if svc in ("public_ipv4", "vpc_endpoint", "transit_gateway_attachment"):
+        if svc == "public_ipv4":
+            usage_type = "PublicIPv4:IdleAddress" if key[4] == "idle" else "PublicIPv4:InUseAddress"
+            rate = pricing_loader.get_public_ipv4_hourly_price(
+                address_status=str(key[4]), region=interval.region
+            )
+        elif svc == "vpc_endpoint":
+            usage_type = "VpcEndpoint-Hours"
+            rate = pricing_loader.get_vpc_endpoint_hourly_price(
+                availability_zone_count=int(key[4]),
+                gb_per_hour=float(key[5]),
+                region=interval.region,
+            )
+        else:
+            usage_type = "TransitGateway-Hours"
+            rate = pricing_loader.get_transit_gateway_attachment_hourly_price(
+                gb_per_hour=float(key[4]), region=interval.region
+            )
+        return _IntervalCURMetadata(
+            product_code="AmazonVPC",
+            usage_type=usage_type,
+            base_rate=rate,
+            base_cost=rate,
+            instance_type="",
+            region=interval.region,
+            lb_type="",
+            volume_type="",
+            memory_size="",
+            billing_mode="",
+        )
+
     if svc in ("cloudwatchlogs", "cloudwatch_logs", "logs"):
         stored_bytes = int(key[4]) if len(key) > 4 else 0
         ingested_bytes = int(key[5]) if len(key) > 5 else 0
@@ -1365,6 +1396,21 @@ def _priced_interval_line_items(
         return pricing_loader.price_natgateway(
             data_processed_gb=data_processed_gb,
             region=interval.region,
+        )
+
+    if svc == "public_ipv4":
+        return pricing_loader.price_public_ipv4(address_status=str(key[4]), region=interval.region)
+
+    if svc == "vpc_endpoint":
+        return pricing_loader.price_vpc_endpoint(
+            availability_zone_count=int(key[4]),
+            gb_per_hour=float(key[5]),
+            region=interval.region,
+        )
+
+    if svc == "transit_gateway_attachment":
+        return pricing_loader.price_transit_gateway_attachment(
+            gb_per_hour=float(key[4]), region=interval.region
         )
 
     if svc in ("cloudwatchlogs", "cloudwatch_logs", "logs"):
