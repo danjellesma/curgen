@@ -411,17 +411,22 @@ PLANNED_SERVICES: tuple[tuple[str, str, dict[str, Any]], ...] = (
 
 
 def _planned_artifact() -> dict[str, Any]:
-    """The small artifact plus a first delivery of every planned key."""
+    """The small artifact plus a first delivery of every planned key it does not have yet."""
     data = _small_artifact()
     for service, offer, block in PLANNED_SERVICES:
+        if service in data["services"]:
+            continue
         data["services"][service] = {r: copy.deepcopy(block) for r in SMALL_REGIONS}
         data["provenance"]["exported_services"].append(service)
         data["provenance"]["offers"][offer] = "2026-12-14"
     for region in data["services"]["rds"].values():
-        region["aurora"] = copy.deepcopy(PLANNED_AURORA)
+        region.setdefault("aurora", copy.deepcopy(PLANNED_AURORA))
     for region in data["services"]["s3"].values():
-        region.update(copy.deepcopy(PLANNED_S3))
-        region["storage"]["STANDARD"]["per_gb_month_above"] = {"51200": 0.022, "512000": 0.021}
+        for key, block in PLANNED_S3.items():
+            region.setdefault(key, copy.deepcopy(block))
+        region["storage"]["STANDARD"].setdefault(
+            "per_gb_month_above", {"51200": 0.022, "512000": 0.021}
+        )
     return data
 
 
