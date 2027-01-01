@@ -30,6 +30,13 @@ _CASES = [
     ("create_bedrock_endpoints", "endpoint_name", "rag", "bedrock"),
     ("create_sagemaker_endpoints", "endpoint_name", "rank", "sagemaker_endpoint"),
     ("create_sagemaker_notebooks", "notebook_name", "lab", "sagemaker_notebook"),
+    ("create_athena_workgroups", "workgroup_name", "ad-hoc", "athena_workgroup"),
+    (
+        "create_athena_capacity_reservations",
+        "reservation_name",
+        "dashboards",
+        "athena_capacity_reservation",
+    ),
 ]
 
 _ATTR = {
@@ -42,6 +49,8 @@ _ATTR = {
     "bedrock": "endpoint_name",
     "sagemaker_endpoint": "endpoint_name",
     "sagemaker_notebook": "notebook_name",
+    "athena_workgroup": "workgroup_name",
+    "athena_capacity_reservation": "reservation_name",
 }
 
 

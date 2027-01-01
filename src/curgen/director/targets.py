@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from curgen.models import (
     APIGatewayResource,
+    AthenaCapacityReservationResource,
+    AthenaWorkgroupResource,
     BedrockResource,
     CapacityReservationResource,
     CloudFrontDistributionResource,
@@ -137,4 +139,9 @@ ACTION_TARGET_TYPES: dict[str, type[Resource] | None] = {
     "start_sagemaker_notebooks": SageMakerNotebookResource,
     "update_sagemaker_notebooks": SageMakerNotebookResource,
     "stop_sagemaker_jobs": SageMakerJobResource,
+    # Amazon Athena
+    "delete_athena_workgroups": AthenaWorkgroupResource,
+    "update_athena_workgroups": AthenaWorkgroupResource,
+    "delete_athena_capacity_reservations": AthenaCapacityReservationResource,
+    "update_athena_capacity_reservations": AthenaCapacityReservationResource,
 }

@@ -24,6 +24,10 @@ from curgen.billing_interval import extract_billing_key, is_billable
 from curgen.models import (
     APIGatewayResource,
     APIGatewayState,
+    AthenaCapacityReservationResource,
+    AthenaCapacityReservationState,
+    AthenaWorkgroupResource,
+    AthenaWorkgroupState,
     BedrockResource,
     BedrockState,
     CloudFrontDistributionResource,
@@ -465,6 +469,28 @@ _CASES: dict[str, tuple[Callable[[Any], Resource], list[Any]]] = {
         ),
         list(SageMakerState),
     ),
+    "athena_workgroup": (
+        lambda st: _base(
+            AthenaWorkgroupResource,
+            "athena_workgroup",
+            state=ResourceState.ACTIVE,
+            workgroup_name="w",
+            workgroup_arn="arn:w",
+            workgroup_state=st,
+        ),
+        list(AthenaWorkgroupState),
+    ),
+    "athena_capacity_reservation": (
+        lambda st: _base(
+            AthenaCapacityReservationResource,
+            "athena_capacity_reservation",
+            state=ResourceState.ACTIVE,
+            reservation_name="r",
+            reservation_arn="arn:r",
+            reservation_state=st,
+        ),
+        list(AthenaCapacityReservationState),
+    ),
 }
 
 #: The sub-states AWS bills, per case. Everything else in the sweep is free.
@@ -498,6 +524,8 @@ _BILLABLE: dict[str, set[Any]] = {
     "apigateway": {APIGatewayState.ACTIVE, APIGatewayState.UPDATING},
     "bedrock": {BedrockState.ACTIVE},
     "sagemaker": {SageMakerState.IN_SERVICE, SageMakerState.UPDATING, SageMakerState.IN_PROGRESS},
+    "athena_workgroup": {AthenaWorkgroupState.ACTIVE},
+    "athena_capacity_reservation": {AthenaCapacityReservationState.ACTIVE},
 }
 
 

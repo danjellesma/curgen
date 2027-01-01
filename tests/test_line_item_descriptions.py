@@ -578,6 +578,38 @@ _CASES: list[tuple[dict[str, Any], str]] = [
         instance_type="meta.llama3-70b-instruct-v1:0",
         pricing_unit="Tokens",
     ),
+    # AmazonAthena - AWS words the same meter differently in some regions.
+    _case(
+        "AmazonAthena",
+        "USE1-DataScannedInTB",
+        5.0,
+        "5.00 USD per Terabytes for DataScannedInTB in US East (N. Virginia)",
+        pricing_unit="Terabytes",
+    ),
+    _case(
+        "AmazonAthena",
+        "MXC1-DataScannedInTB",
+        5.25,
+        "$5.25 per terabyte scanned per query in Mexico (Central)",
+        pricing_unit="Terabytes",
+        region="mx-central-1",
+    ),
+    _case(
+        "AmazonAthena",
+        "EU-ReservedCapacityInDPUHours",
+        0.31,
+        "0.31 USD per DPU-Hour for ReservedCapacityInDPUHours in EU (Ireland)",
+        pricing_unit="DPU-Hour",
+        region="eu-west-1",
+    ),
+    _case(
+        "AmazonAthena",
+        "EUC1-ReservedCapacityInDPUHours",
+        0.35,
+        "$0.35 per DPU-Hour for Data Processing Units (DPU) in hours in EU (Frankfurt)",
+        pricing_unit="DPU-Hour",
+        region="eu-central-1",
+    ),
     # Marketplace - opaque product code plus a listing name.
     _case(
         "a1b2c3d4e5f6g7h8i9j0k1l2m",
@@ -650,6 +682,7 @@ def test_describe_usage(kwargs: dict[str, Any], expected: str) -> None:
         "AmazonSNS",
         "AmazonApiGateway",
         "AmazonBedrock",
+        "AmazonAthena",
     ],
 )
 def test_unrecognised_usage_type_gets_the_generic_wording(product_code: str) -> None:

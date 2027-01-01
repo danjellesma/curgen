@@ -55,6 +55,7 @@ from curgen.input_fields import (
     missing_update_fields,
 )
 from curgen.models import (
+    ATHENA_MIN_RESERVED_DPUS,
     DynamoDBResource,
     EBSResource,
     EBSState,
@@ -848,6 +849,7 @@ class DirectorCoreMixin:
 
 from curgen.director.demand import DemandDirectorMixin  # noqa: E402
 from curgen.director.services.api_gateway import APIGatewayDirectorMixin  # noqa: E402
+from curgen.director.services.athena import AthenaDirectorMixin  # noqa: E402
 from curgen.director.services.bedrock import BedrockDirectorMixin  # noqa: E402
 from curgen.director.services.capacity_reservations import (  # noqa: E402
     CapacityReservationDirectorMixin,
@@ -897,6 +899,7 @@ class FluxDirector(
     APIGatewayDirectorMixin,
     BedrockDirectorMixin,
     SageMakerDirectorMixin,
+    AthenaDirectorMixin,
     CloudFrontDirectorMixin,
     SecretsManagerDirectorMixin,
     KMSDirectorMixin,
@@ -2352,6 +2355,76 @@ class FluxDirector(
                         hourly_cache_write_tokens=getattr(event, "hourly_cache_write_tokens", None),
                         iam_principal=getattr(event, "iam_principal", None),
                     )
+                    self._record_refusal(event, resource, applied)
+
+            # Amazon Athena actions
+            elif event.action == "create_athena_workgroups":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                monthly_tb_scanned = event.monthly_tb_scanned
+                if monthly_tb_scanned is None:
+                    monthly_tb_scanned = 1.0
+                for resolved_name in batch_names(
+                    event.workgroup_name,
+                    count,
+                    lambda: friendly_name(self.world.random.randint(100000, 999999), "workgroup"),
+                    self.world.random,
+                ):
+                    self.create_athena_workgroup(
+                        workgroup_name=resolved_name,
+                        account_id=account.id,
+                        region=region,
+                        monthly_tb_scanned=monthly_tb_scanned,
+                        tags=event.tags or {},
+                    )
+
+            elif event.action == "delete_athena_workgroups":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_athena_workgroup(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "update_athena_workgroups":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_athena_workgroup(
+                        resource.id, monthly_tb_scanned=event.monthly_tb_scanned
+                    )
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "create_athena_capacity_reservations":
+                count = event.count or 1
+                account, region = self._resolve_placement(event.account_id)
+                for resolved_name in batch_names(
+                    event.reservation_name,
+                    count,
+                    lambda: friendly_name(
+                        self.world.random.randint(100000, 999999), "athena-capacity"
+                    ),
+                    self.world.random,
+                ):
+                    self.create_athena_capacity_reservation(
+                        reservation_name=resolved_name,
+                        account_id=account.id,
+                        region=region,
+                        dpus=event.dpus or ATHENA_MIN_RESERVED_DPUS,
+                        tags=event.tags or {},
+                    )
+
+            elif event.action == "delete_athena_capacity_reservations":
+                count = self._resolve_terminate_count(event)
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.delete_athena_capacity_reservation(resource.id)
+                    self._record_refusal(event, resource, applied)
+
+            elif event.action == "update_athena_capacity_reservations":
+                count = event.count or 1
+                selected = self._select_for_event(event, count)
+                for resource in selected:
+                    applied = self.update_athena_capacity_reservation(resource.id, dpus=event.dpus)
                     self._record_refusal(event, resource, applied)
 
             # Redshift actions

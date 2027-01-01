@@ -52,6 +52,7 @@ from curgen.director.demand import DEMAND_ATTRIBUTES
 from curgen.focus_files import read_focus_table
 from curgen.models import (
     APIGatewayResource,
+    AthenaWorkgroupResource,
     BedrockResource,
     CloudFrontDistributionResource,
     CloudWatchLogsResource,
@@ -1027,6 +1028,8 @@ def _create_rebase_resource(director: FluxDirector, kind: str) -> str:
         resource_id = director.create_secret(
             secret_name="secret", account_id=_ACCOUNT, region=_REGION
         )
+    elif kind == "athena_workgroup":
+        resource_id = director.create_athena_workgroup("ad-hoc", _ACCOUNT, _REGION)
     else:  # pragma: no cover - guarded by the parametrised table below
         raise AssertionError(f"unknown resource kind {kind!r}")
     director.env.run(until=director.env.now + 1000)
@@ -1209,6 +1212,12 @@ def _create_rebase_resource(director: FluxDirector, kind: str) -> str:
             None,
             id="secrets-manager-no-calls",
         ),
+        pytest.param(
+            "athena_workgroup",
+            lambda d, rid: d.update_athena_workgroup(rid, monthly_tb_scanned=9),
+            ("monthly_tb_scanned",),
+            id="athena-workgroup",
+        ),
     ],
 )
 def test_update_handlers_rebase_only_supplied_demand_attributes(
@@ -1253,6 +1262,7 @@ def test_service_lifecycle_writes_do_not_rebase_demand(tmp_path: Path) -> None:
 #: The model each ``Resource.resource_type`` the demand process varies is stored in.
 _MODELS: dict[str, type[Resource]] = {
     "apigateway": APIGatewayResource,
+    "athena_workgroup": AthenaWorkgroupResource,
     "bedrock": BedrockResource,
     "cloudfront": CloudFrontDistributionResource,
     "cloudwatchlogs": CloudWatchLogsResource,

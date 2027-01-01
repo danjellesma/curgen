@@ -22,6 +22,10 @@ from curgen.lifetimes import lifetime_id, split_lifetime_id
 from curgen.models import (
     APIGatewayResource,
     APIGatewayState,
+    AthenaCapacityReservationResource,
+    AthenaCapacityReservationState,
+    AthenaWorkgroupResource,
+    AthenaWorkgroupState,
     BedrockResource,
     BedrockState,
     CapacityReservationResource,
@@ -445,6 +449,24 @@ def extract_billing_key(resource: Resource) -> tuple[Any, ...]:
             resource.instance_count,
         )
 
+    if isinstance(resource, AthenaWorkgroupResource):
+        return (
+            resource.state,
+            resource.workgroup_state,
+            resource.account_id,
+            resource.region,
+            resource.monthly_tb_scanned,
+        )
+
+    if isinstance(resource, AthenaCapacityReservationResource):
+        return (
+            resource.state,
+            resource.reservation_state,
+            resource.account_id,
+            resource.region,
+            resource.dpus,
+        )
+
     # Fallback for unknown / generic resources
     return (resource.state, resource.account_id, resource.region)
 
@@ -634,6 +656,8 @@ def is_billable(
     - API Gateway: ResourceState.ACTIVE and api_state in (ACTIVE, UPDATING)
     - SageMaker: ResourceState.ACTIVE or UPDATING and sagemaker_state in (IN_SERVICE,
       UPDATING) for endpoints and notebook instances, or IN_PROGRESS for jobs
+    - Athena workgroup: ResourceState.ACTIVE and workgroup_state == ACTIVE
+    - Athena capacity reservation: ResourceState.ACTIVE and reservation_state == ACTIVE
 
     An in-place update keeps billing. AWS bills provisioned
     DynamoDB capacity, node-group instances, cache nodes, search domains and API
@@ -828,6 +852,18 @@ def is_billable(
                 and resource.sagemaker_state in _SAGEMAKER_BILLABLE_STATES
             )
 
+        if isinstance(resource, AthenaWorkgroupResource):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.workgroup_state in (AthenaWorkgroupState.ACTIVE, "active")
+
+        if isinstance(resource, AthenaCapacityReservationResource):
+            return resource.state in (
+                ResourceState.ACTIVE,
+                "active",
+            ) and resource.reservation_state in (AthenaCapacityReservationState.ACTIVE, "active")
+
         # Fallback
         return resource.state in (
             ResourceState.ACTIVE,
@@ -952,6 +988,14 @@ def is_billable(
         # SageMaker: (state, sagemaker_state, account_id, region, use, instance_type, instance_count)
         if isinstance(substate, SageMakerState):
             return substate in _SAGEMAKER_BILLABLE_STATES
+
+        # Athena workgroup: (state, workgroup_state, account_id, region, monthly_tb_scanned)
+        if isinstance(substate, AthenaWorkgroupState):
+            return substate == AthenaWorkgroupState.ACTIVE
+
+        # Athena capacity reservation: (state, reservation_state, account_id, region, dpus)
+        if isinstance(substate, AthenaCapacityReservationState):
+            return substate == AthenaCapacityReservationState.ACTIVE
 
         # SQS: (state, sqs_state, account_id, region, fifo_queue, monthly_requests)
         if isinstance(substate, SQSQueueState):

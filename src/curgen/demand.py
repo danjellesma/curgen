@@ -70,6 +70,7 @@ SEASONALITY_PROFILES: Mapping[str, tuple[float, ...]] = {
 DEMAND_VARIABLE_SERVICES: frozenset[str] = frozenset(
     {
         "apigateway",
+        "athena_workgroup",
         "bedrock",
         "cloudfront",
         "cloudwatchlogs",
@@ -98,6 +99,10 @@ DEMAND_FIXED_SERVICES: Mapping[str, str] = {
     "data_transfer": (
         "Billed per GB from the declared traffic flow's gb_per_hour, which the flow and its "
         "pattern already drive."
+    ),
+    "athena_capacity_reservation": (
+        "Fixed DPU count billed per hour while the reservation is active, whatever the queries "
+        "using it do."
     ),
     "capacity_reservation": (
         "Fixed instance count; the running instances that fill it decide what is unused."

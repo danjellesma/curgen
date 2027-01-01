@@ -144,6 +144,12 @@ UNPRICED_REGION: list[tuple[str, Callable[[PricingLoader], float], float, list[s
         (0.40 + 10 * 0.05) / MONTH,
         ["secret_per_month", "api_calls_per_10000"],
     ),
+    (
+        "athena",
+        lambda p: p.get_athena_workgroup_hourly_price(146, NOWHERE),
+        146 * 5.00 / MONTH,
+        ["data_scanned_per_tb"],
+    ),
 ]
 
 
@@ -409,6 +415,8 @@ PRICED_CALLS: dict[str, Callable[[PricingLoader, str], float]] = {
     "api-http": lambda p, r: p.get_apigateway_hourly_price("HTTP", 1_000_000, r),
     "api-websocket": lambda p, r: p.get_apigateway_hourly_price("WEBSOCKET", 1_000_000, r),
     "secretsmanager": lambda p, r: p.get_secretsmanager_hourly_price(100_000, r),
+    "athena": lambda p, r: p.get_athena_workgroup_hourly_price(10.0, r),
+    "athena-capacity": lambda p, r: p.get_athena_capacity_reservation_hourly_price(4, r),
 }
 
 
@@ -421,7 +429,7 @@ def test_every_meter_is_priced_in_us_east_1(loader: PricingLoader) -> None:
 
 @pytest.mark.parametrize("region", ["us-gov-west-1", "il-central-1", "mx-central-1"])
 @pytest.mark.parametrize(
-    "service", ["redshift", "sqs", "sns", "cloudwatchlogs", "kms", "secretsmanager"]
+    "service", ["redshift", "sqs", "sns", "cloudwatchlogs", "kms", "secretsmanager", "athena"]
 )
 def test_small_services_are_priced_outside_the_main_regions(
     loader: PricingLoader, service: str, region: str

@@ -193,6 +193,14 @@ _TYPES = [
         "again",
         id="sagemaker-endpoint",
     ),
+    pytest.param(
+        "athena_workgroups",
+        {"workgroup_name": "again"},
+        ({"monthly_tb_scanned": 100}, {"monthly_tb_scanned": 700}),
+        _ARN.format("athena") + "workgroup/again",
+        "again",
+        id="athena-workgroup",
+    ),
 ]
 
 

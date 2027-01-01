@@ -2,7 +2,7 @@
 
 # Demand Inventory
 
-Which metered usage dimensions the demand process varies and which it leaves flat — **15 variable resource types** (22 metered attributes) and **14 fixed resource types**.
+Which metered usage dimensions the demand process varies and which it leaves flat — **16 variable resource types** (23 metered attributes) and **15 fixed resource types**.
 
 Generated from `curgen.demand.DEMAND_VARIABLE_SERVICES`, `curgen.demand.DEMAND_FIXED_SERVICES` and `curgen.director.demand.DEMAND_ATTRIBUTES`. "Variable" means the demand curve is on by default and mutates the listed attribute's **quantity** before an hour is rendered, never its rate, so CUR 2.0, FOCUS and ground truth all see the same interval ledger. A "full curve" attribute follows the weekly/business-hours curve and daily noise; a "damped" attribute follows it at half the swing, because capacity autoscales without matching load; a "storage growth" attribute accumulates once per UTC day instead of following the working week. A fixed resource type keeps whatever value its create or update path gave it. Cadence and the other demand settings are described in [`docs/scenarios.md`](../scenarios.md#demand).
 
@@ -11,6 +11,7 @@ Generated from `curgen.demand.DEMAND_VARIABLE_SERVICES`, `curgen.demand.DEMAND_F
 | Resource type | Metered attribute | Kind |
 |---|---|---|
 | `apigateway` | `monthly_requests` | full curve |
+| `athena_workgroup` | `monthly_tb_scanned` | full curve |
 | `bedrock` | `hourly_input_tokens` | full curve |
 | `bedrock` | `hourly_output_tokens` | full curve |
 | `bedrock` | `hourly_cache_read_tokens` | full curve |
@@ -39,6 +40,7 @@ Fixed-fee components of a variable resource type — the ELB and NAT gateway hou
 
 | Resource type | Reason it stays flat |
 |---|---|
+| `athena_capacity_reservation` | Fixed DPU count billed per hour while the reservation is active, whatever the queries using it do. |
 | `capacity_reservation` | Fixed instance count; the running instances that fill it decide what is unused. |
 | `data_transfer` | Billed per GB from the declared traffic flow's gb_per_hour, which the flow and its pattern already drive. |
 | `ebs` | Fixed volume size, IOPS and throughput; billed per GB-month with no request-volume attribute. |

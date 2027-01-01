@@ -243,6 +243,24 @@ LIFECYCLES: dict[str, Lifecycle] = {
         usage_types={"USE1-Train:ml.m5.xlarge"},
         before=lambda p: p.price_sagemaker("ml.m5.xlarge", "training", 2),
     ),
+    "athena_workgroup": Lifecycle(
+        create=("create_athena_workgroups", {"monthly_tb_scanned": 73}),
+        change=("update_athena_workgroups", {"monthly_tb_scanned": 730}),
+        remove="delete_athena_workgroups",
+        product_code="AmazonAthena",
+        usage_types={"USE1-DataScannedInTB"},
+        before=lambda p: p.price_athena_workgroup(73),
+        after=lambda p: p.price_athena_workgroup(730),
+    ),
+    "athena_capacity_reservation": Lifecycle(
+        create=("create_athena_capacity_reservations", {"dpus": 8}),
+        change=("update_athena_capacity_reservations", {"dpus": 24}),
+        remove="delete_athena_capacity_reservations",
+        product_code="AmazonAthena",
+        usage_types={"USE1-ReservedCapacityInDPUHours"},
+        before=lambda p: p.price_athena_capacity_reservation(8),
+        after=lambda p: p.price_athena_capacity_reservation(24),
+    ),
 }
 
 

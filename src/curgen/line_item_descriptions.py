@@ -327,6 +327,28 @@ _SQS_WORDINGS: Final[dict[str, tuple[int, str]]] = {
     "Requests-FIFO-RBP": (1_000_000, "per 1,000,000 Amazon SQS FIFO queue requests"),
 }
 
+#: Regions whose offer describes Athena scans as ``$5.00 per terabyte scanned per query``.
+_ATHENA_PER_QUERY_REGIONS: Final[frozenset[str]] = frozenset(
+    {"ap-east-2", "ap-southeast-6", "ap-southeast-7", "mx-central-1"}
+)
+
+#: Regions whose offer describes Athena reserved capacity as ``0.30 USD per DPU-Hour``.
+_ATHENA_USD_CAPACITY_REGIONS: Final[frozenset[str]] = frozenset(
+    {
+        "ap-northeast-1",
+        "ap-south-1",
+        "ap-southeast-1",
+        "ap-southeast-2",
+        "eu-north-1",
+        "eu-south-2",
+        "eu-west-1",
+        "sa-east-1",
+        "us-east-1",
+        "us-east-2",
+        "us-west-2",
+    }
+)
+
 #: SNS usage types to the scale and wording of their descriptions.
 _SNS_WORDINGS: Final[dict[str, tuple[int, str]]] = {
     "Requests-Tier1": (1_000_000, "per 1,000,000 Amazon SNS API requests"),
@@ -872,6 +894,21 @@ def _sagemaker(row: _Row) -> str | None:
     return wording.format(rate=format_rate(row.rate), type=instance_type, region=row.region_name)
 
 
+def _athena(row: _Row) -> str | None:
+    """Athena data scanned and reserved capacity, in the wording each region's offer uses."""
+    amount = format_rate(row.rate)
+    location = price_list_location(row.region)
+    if row.base == "DataScannedInTB":
+        if row.region in _ATHENA_PER_QUERY_REGIONS:
+            return f"{amount} per terabyte scanned per query in {location}"
+        return f"{amount[1:]} USD per Terabytes for DataScannedInTB in {location}"
+    if row.base == "ReservedCapacityInDPUHours":
+        if row.region in _ATHENA_USD_CAPACITY_REGIONS:
+            return f"{amount[1:]} USD per DPU-Hour for ReservedCapacityInDPUHours in {location}"
+        return f"{amount} per DPU-Hour for Data Processing Units (DPU) in hours in {location}"
+    return None
+
+
 #: The ordered description rules per product code. The first rule that recognises
 #: the row's usage type wins.
 _RULES: Final[dict[str, tuple[_Rule, ...]]] = {
@@ -914,6 +951,7 @@ _RULES: Final[dict[str, tuple[_Rule, ...]]] = {
     "AmazonApiGateway": (_api_gateway,),
     "AmazonBedrock": (_bedrock,),
     "AmazonSageMaker": (_sagemaker,),
+    "AmazonAthena": (_athena,),
 }
 
 #: No rules, used for product codes absent from :data:`_RULES`.

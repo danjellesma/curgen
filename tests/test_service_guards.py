@@ -96,6 +96,14 @@ def _sagemaker_job(d: FluxDirector) -> str:
     return d.create_sagemaker_job("train-1", 5, ACCOUNT, REGION)
 
 
+def _workgroup(d: FluxDirector) -> str:
+    return d.create_athena_workgroup("ad-hoc", ACCOUNT, REGION)
+
+
+def _query_capacity(d: FluxDirector) -> str:
+    return d.create_athena_capacity_reservation("dashboards", ACCOUNT, REGION)
+
+
 ACTIONS: dict[str, tuple[_Create, _Action]] = {
     "delete_volume": (_volume, lambda d, r: d.delete_volume(r)),
     "attach_volume": (_volume, lambda d, r: d.attach_volume(r, "i-any")),
@@ -162,6 +170,19 @@ ACTIONS: dict[str, tuple[_Create, _Action]] = {
         lambda d, r: d.update_sagemaker_notebook(r, instance_type="ml.m5.xlarge"),
     ),
     "stop_sagemaker_job": (_sagemaker_job, lambda d, r: d.stop_sagemaker_job(r)),
+    "delete_athena_workgroup": (_workgroup, lambda d, r: d.delete_athena_workgroup(r)),
+    "update_athena_workgroup": (
+        _workgroup,
+        lambda d, r: d.update_athena_workgroup(r, monthly_tb_scanned=5),
+    ),
+    "delete_athena_capacity_reservation": (
+        _query_capacity,
+        lambda d, r: d.delete_athena_capacity_reservation(r),
+    ),
+    "update_athena_capacity_reservation": (
+        _query_capacity,
+        lambda d, r: d.update_athena_capacity_reservation(r, dpus=8),
+    ),
 }
 
 #: ECS services are ACTIVE from creation and a pending task may be stopped, as in AWS.
@@ -288,6 +309,9 @@ def test_refuses_a_resource_still_being_created(name: str, tmp_path: Path) -> No
         (_sagemaker_endpoint, "instance_count", 1, 0),
         (_sagemaker_job, "duration_hours", 1, 0),
         (_sagemaker_job, "job_type", "processing", "labeling"),
+        (_workgroup, "monthly_tb_scanned", 0, -0.1),
+        (_query_capacity, "dpus", 4, 0),
+        (_query_capacity, "dpus", 8, 10),
     ],
 )
 def test_priced_attributes_are_bounded(

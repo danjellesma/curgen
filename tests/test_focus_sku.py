@@ -184,6 +184,11 @@ def _price_calls(loader: PricingLoader) -> list[tuple[str, list[LineItem]]]:
             loader.price_apigateway("WEBSOCKET", 100_000, "us-east-1"),
         ),
         ("price_secretsmanager", loader.price_secretsmanager(10_000, "us-east-1")),
+        ("price_athena_workgroup", loader.price_athena_workgroup(10.0, "us-east-1")),
+        (
+            "price_athena_capacity_reservation",
+            loader.price_athena_capacity_reservation(4, "us-east-1"),
+        ),
         (
             "price_bedrock",
             loader.price_bedrock(
@@ -206,7 +211,7 @@ class TestPricedLineItemMeters:
         self, pricing_loader: PricingLoader
     ) -> None:
         calls = _price_calls(pricing_loader)
-        assert len(calls) == 26, f"Expected all price_* entry points, got {len(calls)}"
+        assert len(calls) == 28, f"Expected all price_* entry points, got {len(calls)}"
 
         for name, items in calls:
             assert items, f"{name}: expected at least one line item"

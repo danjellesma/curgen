@@ -54,6 +54,10 @@ from curgen.usage_types import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_HOURLY_PRICE = 0.10
+#: Athena rates used, and reported as a pricing fallback, where the artifact has none.
+#: Several regions sell no capacity reservations.
+DEFAULT_ATHENA_PRICE_PER_TB = 5.0
+DEFAULT_ATHENA_CAPACITY_PRICE_PER_DPU_HOUR = 0.30
 DEFAULT_BEDROCK_INPUT_PRICE = 1.0  # USD per million tokens
 DEFAULT_BEDROCK_OUTPUT_PRICE = 3.0  # USD per million tokens
 #: Units in one FOCUS price block for Bedrock tokens (prices are per million).
@@ -493,7 +497,7 @@ class PricingLoader:
         # price-determining input space (region + instance type / sizing
         # attributes) repeats heavily across resources and, after the interval
         # ledger, across intervals. Each lookup is therefore memoized:
-        #   - functools.lru_cache for the 22 services whose cache-key
+        #   - functools.lru_cache for the 23 services whose cache-key
         #     arguments are all hashable;
         #   - an explicit dict memo for price_eks_nodegroup(), whose
         #     instance_types list argument is unhashable.
@@ -555,6 +559,12 @@ class PricingLoader:
         )
         self._price_secretsmanager_cache = functools.lru_cache(maxsize=None)(
             self._price_secretsmanager_uncached
+        )
+        self._price_athena_workgroup_cache = functools.lru_cache(maxsize=None)(
+            self._price_athena_workgroup_uncached
+        )
+        self._price_athena_capacity_reservation_cache = functools.lru_cache(maxsize=None)(
+            self._price_athena_capacity_reservation_uncached
         )
         self._price_bedrock_cache = functools.lru_cache(maxsize=None)(self._price_bedrock_uncached)
         self._price_sagemaker_cache = functools.lru_cache(maxsize=None)(
@@ -5281,6 +5291,92 @@ class PricingLoader:
                 region=region,
             )
         )
+
+    def price_athena_workgroup(
+        self, monthly_tb_scanned: float, region: str = "us-east-1"
+    ) -> list[LineItem]:
+        """Get structured line items for the SQL queries of an Athena workgroup.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+
+        Args:
+            monthly_tb_scanned: Terabytes the queries scan in a 730-hour month.
+            region: AWS region.
+
+        Returns:
+            One line item for an hour's share of the data scanned.
+        """
+        return list(self._price_athena_workgroup_cache(monthly_tb_scanned, region))
+
+    def _price_athena_workgroup_uncached(
+        self, monthly_tb_scanned: float, region: str
+    ) -> list[LineItem]:
+        """Uncached implementation of price_athena_workgroup."""
+        rate = self._lookup(
+            "athena", region, "data_scanned_per_tb", default=DEFAULT_ATHENA_PRICE_PER_TB
+        )
+        return [
+            LineItem(
+                usage_type=always_short("DataScannedInTB", region),
+                # AWS's price list leaves the operation blank on both Athena meters.
+                operation="",
+                unit="Terabytes",
+                quantity=Decimal(str(monthly_tb_scanned)) / Decimal("730"),
+                rate=Decimal(str(rate)),
+                product_attributes={"region": region},
+                meter="Data Scanned",
+            )
+        ]
+
+    def get_athena_workgroup_hourly_price(
+        self, monthly_tb_scanned: float, region: str = "us-east-1"
+    ) -> float:
+        """Get the hourly price of an Athena workgroup's queries."""
+        return _sum_line_items(self.price_athena_workgroup(monthly_tb_scanned, region))
+
+    def price_athena_capacity_reservation(
+        self, dpus: int, region: str = "us-east-1"
+    ) -> list[LineItem]:
+        """Get structured line items for an active Athena capacity reservation.
+
+        Memoized per PricingLoader instance; every call returns a
+        defensive copy of the cached list.
+
+        Args:
+            dpus: Reserved data processing units.
+            region: AWS region.
+
+        Returns:
+            One line item for an hour of the reserved DPUs.
+        """
+        return list(self._price_athena_capacity_reservation_cache(dpus, region))
+
+    def _price_athena_capacity_reservation_uncached(self, dpus: int, region: str) -> list[LineItem]:
+        """Uncached implementation of price_athena_capacity_reservation."""
+        rate = self._lookup(
+            "athena",
+            region,
+            "capacity_per_dpu_hour",
+            default=DEFAULT_ATHENA_CAPACITY_PRICE_PER_DPU_HOUR,
+        )
+        return [
+            LineItem(
+                usage_type=always_short("ReservedCapacityInDPUHours", region),
+                operation="",
+                unit="DPU-Hour",
+                quantity=Decimal(dpus),
+                rate=Decimal(str(rate)),
+                product_attributes={"region": region},
+                meter="Reserved Capacity",
+            )
+        ]
+
+    def get_athena_capacity_reservation_hourly_price(
+        self, dpus: int, region: str = "us-east-1"
+    ) -> float:
+        """Get the hourly price of an Athena capacity reservation."""
+        return _sum_line_items(self.price_athena_capacity_reservation(dpus, region))
 
     def price_bedrock(
         self,

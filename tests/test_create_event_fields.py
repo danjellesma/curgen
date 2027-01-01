@@ -603,6 +603,22 @@ _FIELD_CASES: list[tuple[str, list[dict[str, Any]], dict[str, Any], str, Any, An
         ("Amazon", "Nova 2.0 Pro"),
     ),
     (
+        "create_athena_workgroups",
+        [],
+        {"workgroup_name": "ad-hoc", "monthly_tb_scanned": 2.5, "tags": {"team": "data"}},
+        "athena_workgroup",
+        lambda r: (r.workgroup_name, r.monthly_tb_scanned, r.tags["team"]),
+        ("ad-hoc", 2.5, "data"),
+    ),
+    (
+        "create_athena_capacity_reservations",
+        [],
+        {"reservation_name": "dashboards", "dpus": 12, "tags": {"team": "bi"}},
+        "athena_capacity_reservation",
+        lambda r: (r.reservation_name, r.dpus, r.tags["team"]),
+        ("dashboards", 12, "bi"),
+    ),
+    (
         "create_redshift_clusters",
         [],
         {

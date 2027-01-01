@@ -41,6 +41,8 @@ _NAME_FIELDS: dict[str, str] = {
     "create_bedrock_endpoints": "endpoint_name",
     "create_sagemaker_endpoints": "endpoint_name",
     "create_sagemaker_notebooks": "notebook_name",
+    "create_athena_workgroups": "workgroup_name",
+    "create_athena_capacity_reservations": "reservation_name",
 }
 
 
@@ -259,6 +261,10 @@ def _resolve_event(
         return name, _sagemaker_id("endpoint", name, account_id, region)
     if action == "create_sagemaker_notebooks":
         return name, _sagemaker_id("notebook-instance", name, account_id, region)
+    if action == "create_athena_workgroups":
+        return name, _athena_id("workgroup", name, account_id, region)
+    if action == "create_athena_capacity_reservations":
+        return name, _athena_id("capacity-reservation", name, account_id, region)
     return None
 
 
@@ -383,3 +389,9 @@ def _format_error(first: _Create, second: _Create) -> str:
 
 def _origin_text(origin: str | None) -> str:
     return f" ({origin})" if origin else ""
+
+
+def _athena_id(kind: str, name: str, account_id: str, region: str) -> str:
+    from curgen.director.services.athena import AthenaDirectorMixin
+
+    return object.__new__(AthenaDirectorMixin)._generate_athena_arn(kind, name, account_id, region)

@@ -155,6 +155,24 @@ _RECURRING_CASES = [
         [],
         id="sagemaker-endpoint",
     ),
+    pytest.param(
+        "create_athena_workgroups",
+        {"workgroup_name": "fixed-workgroup"},
+        "workgroup_name",
+        "fixed-workgroup",
+        "delete_athena_workgroups",
+        [],
+        id="athena-workgroup",
+    ),
+    pytest.param(
+        "create_athena_capacity_reservations",
+        {"reservation_name": "fixed-capacity"},
+        "reservation_name",
+        "fixed-capacity",
+        "delete_athena_capacity_reservations",
+        [],
+        id="athena-capacity",
+    ),
 ]
 
 

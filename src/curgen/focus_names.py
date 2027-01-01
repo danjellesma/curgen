@@ -45,6 +45,8 @@ if TYPE_CHECKING:
 #: ``instance_type``/``volume_type`` as a name would be wrong.
 _NAME_FIELD_BY_TYPE: dict[str, str] = {
     "apigateway": "api_name",
+    "athena_capacity_reservation": "reservation_name",
+    "athena_workgroup": "workgroup_name",
     "bedrock": "endpoint_name",
     "cloudfront": "domain_name",
     "cloudwatchlogs": "log_group_name",

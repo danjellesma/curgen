@@ -2188,3 +2188,113 @@ class SageMakerJobResource(_SageMakerInstances, Resource):
 
 #: Any SageMaker resource that bills instance hours. Works with ``isinstance``.
 SageMakerResource = SageMakerEndpointResource | SageMakerNotebookResource | SageMakerJobResource
+
+
+# ========== Amazon Athena Models ==========
+
+#: Smallest capacity reservation Athena sells, in data processing units (DPUs).
+ATHENA_MIN_RESERVED_DPUS = 4
+
+#: Step between the DPU counts an Athena capacity reservation may have.
+ATHENA_RESERVED_DPU_STEP = 4
+
+
+class AthenaWorkgroupState(StrEnum):
+    """Valid states for Athena workgroups."""
+
+    CREATING = "creating"
+    ACTIVE = "active"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class AthenaWorkgroupStateTransition(BaseModel):
+    """Represents a single state transition for an Athena workgroup.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: AthenaWorkgroupState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class AthenaWorkgroupResource(Resource):
+    """Athena workgroup, which bills the data its SQL queries scan.
+
+    Attributes:
+        workgroup_name: Name of the workgroup.
+        workgroup_arn: ARN of the workgroup.
+        monthly_tb_scanned: Terabytes its queries scan in a 730-hour month.
+        workgroup_state: Current workgroup state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="athena_workgroup", description="Always 'athena_workgroup' for Athena workgroups"
+    )
+    workgroup_name: str = Field(..., description="Athena workgroup name")
+    workgroup_arn: str = Field(..., description="ARN of the Athena workgroup")
+    monthly_tb_scanned: float = Field(
+        default=1.0, ge=0, allow_inf_nan=False, description="Terabytes scanned per month"
+    )
+    workgroup_state: AthenaWorkgroupState = Field(
+        default=AthenaWorkgroupState.CREATING, description="Athena workgroup state"
+    )
+    state_transitions: list[AthenaWorkgroupStateTransition] = Field(
+        default_factory=list, description="History of state transitions"
+    )
+
+
+class AthenaCapacityReservationState(StrEnum):
+    """Valid states for Athena capacity reservations."""
+
+    CREATING = "creating"
+    ACTIVE = "active"
+    DELETING = "deleting"
+    DELETED = "deleted"
+
+
+class AthenaCapacityReservationStateTransition(BaseModel):
+    """Represents a single state transition for an Athena capacity reservation.
+
+    Attributes:
+        state: The state transitioned to.
+        timestamp: When the transition occurred.
+    """
+
+    state: AthenaCapacityReservationState = Field(..., description="Target state of the transition")
+    timestamp: datetime = Field(..., description="When the transition occurred")
+
+
+class AthenaCapacityReservationResource(Resource):
+    """Athena capacity reservation, which bills its DPUs for every hour it is active.
+
+    Attributes:
+        reservation_name: Name of the capacity reservation.
+        reservation_arn: ARN of the capacity reservation.
+        dpus: Reserved data processing units, in the sizes AWS sells.
+        reservation_state: Current reservation state.
+        state_transitions: Ordered list of state transitions for audit trail.
+    """
+
+    resource_type: str = Field(
+        default="athena_capacity_reservation",
+        description="Always 'athena_capacity_reservation' for Athena capacity reservations",
+    )
+    reservation_name: str = Field(..., description="Athena capacity reservation name")
+    reservation_arn: str = Field(..., description="ARN of the Athena capacity reservation")
+    dpus: int = Field(
+        default=ATHENA_MIN_RESERVED_DPUS,
+        ge=ATHENA_MIN_RESERVED_DPUS,
+        multiple_of=ATHENA_RESERVED_DPU_STEP,
+        description="Reserved data processing units (DPUs)",
+    )
+    reservation_state: AthenaCapacityReservationState = Field(
+        default=AthenaCapacityReservationState.CREATING,
+        description="Athena capacity reservation state",
+    )
+    state_transitions: list[AthenaCapacityReservationStateTransition] = Field(
+        default_factory=list, description="History of state transitions"
+    )

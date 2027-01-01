@@ -2,7 +2,7 @@
 
 # Scripted Event Actions
 
-Every action a `scripted_events` entry may use — **98 in total** across 22 services.
+Every action a `scripted_events` entry may use — **104 in total** across 23 services.
 
 Generated from `curgen.scenario.VALID_ACTIONS`, the same vocabulary the scenario loader validates against, so an action listed here cannot be rejected as invalid. Descriptions come from the docstring of the director method that implements the action. Every action here is asserted to have a dispatch branch in `FluxDirector._execute_scripted_event` by `tests/test_scenario_action_coverage.py`.
 
@@ -25,6 +25,17 @@ Which resources an action applies to is chosen by its `selector`; see [selectors
 | `create_api_gateways` | creates | Create a new API Gateway API. |
 | `delete_api_gateways` | API Gateway | Delete an API Gateway API. |
 | `update_api_gateways` | API Gateway | Update an API Gateway API configuration. |
+
+## Athena
+
+| Action | Targets | Description |
+|---|---|---|
+| `create_athena_capacity_reservations` | creates | Create a new Athena capacity reservation, billed per DPU-hour while active. |
+| `create_athena_workgroups` | creates | Create a new Athena workgroup, billed for the data its queries scan. |
+| `delete_athena_capacity_reservations` | Athena Capacity Reservation | Delete an Athena capacity reservation, which stops its DPU charge. |
+| `delete_athena_workgroups` | Athena Workgroup | Delete an Athena workgroup. |
+| `update_athena_capacity_reservations` | Athena Capacity Reservation | Change how many DPUs an Athena capacity reservation holds. |
+| `update_athena_workgroups` | Athena Workgroup | Change how much data an Athena workgroup's queries scan. |
 
 ## bedrock
 

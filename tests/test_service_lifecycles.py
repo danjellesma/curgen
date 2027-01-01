@@ -138,6 +138,16 @@ _SERVICE_LIFECYCLES: dict[str, list[_Step]] = {
         ("create_sagemaker_jobs", {"duration_hours": 40}),
         ("stop_sagemaker_jobs", {}),
     ],
+    "athena_workgroup": [
+        ("create_athena_workgroups", {}),
+        ("update_athena_workgroups", {"monthly_tb_scanned": 20}),
+        ("delete_athena_workgroups", {}),
+    ],
+    "athena_capacity_reservation": [
+        ("create_athena_capacity_reservations", {}),
+        ("update_athena_capacity_reservations", {"dpus": 8}),
+        ("delete_athena_capacity_reservations", {}),
+    ],
 }
 
 # States each lifecycle must pass through beyond ACTIVE/RUNNING -> TERMINATED, so
@@ -155,6 +165,8 @@ _EXTRA_STATES: dict[str, set[ResourceState]] = {
     "sagemaker_endpoint": {ResourceState.UPDATING},
     "sagemaker_notebook": {_S, _P},
     "sagemaker_job": {ResourceState.STOPPING},
+    "athena_workgroup": {ResourceState.DELETING},
+    "athena_capacity_reservation": {ResourceState.DELETING},
 }
 
 # Clusters the EKS node group and the ECS service and task live in.
@@ -446,6 +458,18 @@ _UPDATES: dict[str, _Update] = {
         lambda p: p.get_secretsmanager_hourly_price(10_000),
         lambda p: p.get_secretsmanager_hourly_price(900_000),
     ),
+    "athena_workgroup": _Update(
+        "update_athena_workgroups",
+        {"monthly_tb_scanned": 20},
+        lambda p: p.get_athena_workgroup_hourly_price(1.0),
+        lambda p: p.get_athena_workgroup_hourly_price(20),
+    ),
+    "athena_capacity_reservation": _Update(
+        "update_athena_capacity_reservations",
+        {"dpus": 40},
+        lambda p: p.get_athena_capacity_reservation_hourly_price(4),
+        lambda p: p.get_athena_capacity_reservation_hourly_price(40),
+    ),
     "api_gateway": _Update(
         "update_api_gateways",
         {"monthly_requests": 99_000_000},
@@ -661,6 +685,8 @@ _ID_FORMATS: dict[str, str] = {
     "s3": r"[a-z0-9-]+",
     "sqs": _ARN.format("sqs", r"[\w-]+"),
     "sns": _ARN.format("sns", r"[\w-]+"),
+    "athena_workgroup": _ARN.format("athena", r"workgroup/[\w-]+"),
+    "athena_capacity_reservation": _ARN.format("athena", r"capacity-reservation/[\w-]+"),
     "nat_gateway": _ARN.format("ec2", r"natgateway/nat-[0-9a-f]{17}"),
     "secrets_manager": _ARN.format("secretsmanager", r"secret:[\w-]+-\w{6}"),
     "kms": _ARN.format("kms", r"key/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"),

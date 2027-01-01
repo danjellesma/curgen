@@ -5,9 +5,9 @@ real CUR.
 
 ## What is simulated
 
-CURGen simulates 22 AWS services: EC2, EBS, ELB, Lambda, DynamoDB, EKS, ECS, ElastiCache, Redshift,
+CURGen simulates 23 AWS services: EC2, EBS, ELB, Lambda, DynamoDB, EKS, ECS, ElastiCache, Redshift,
 OpenSearch, RDS, S3, SNS, SQS, NAT Gateway, CloudFront, CloudWatch Logs, KMS, API Gateway,
-Secrets Manager, Amazon Bedrock, and Amazon SageMaker.
+Secrets Manager, Amazon Bedrock, Amazon SageMaker, and Amazon Athena.
 
 Lifecycle depth varies by service. [Actions](reference/actions.md) lists what each one supports.
 
@@ -144,6 +144,12 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   CUR 2.0, credit and refund rows bill usage amount `0`, tax rows carry no rates or flat product
   detail, and no adjustment row carries a resource ID. See [Credits, refunds and tax](OUTPUT_FORMAT_SPEC.md#credit-refund-and-tax-line-items).
 - **Amazon Bedrock prompt caching uses one cache price per model.** Each model, tier and region carries at most one cache-read and one cache-write rate in the snapshot, so a separate 1-hour cache price is not modelled; cache writes use the snapshot's cache-write rate. Cache tokens with no published price for that model, tier and region are not billed: the row is omitted and the run reports a pricing fallback (which `--strict` rejects) instead of dropping them silently. `hourly_input_tokens` means tokens neither read from nor written to the prompt cache (AWS's `inputTokens`), so uncached input, cache reads and cache writes never count the same token twice.
+- **Athena covers SQL queries and capacity reservations.** A workgroup declares the data its queries
+  scan, so CURGen models neither single queries nor AWS's 10 MB minimum for each one. Reservations
+  bill whole hours from the first hour boundary after creation, where AWS bills by the minute.
+  Queries on a reservation are not linked to it, and AWS's account quota on DPUs is not enforced.
+  Athena for Apache Spark and the DuckDB engine are not modelled. Federated queries, and the S3
+  requests and Glue Data Catalog calls that real queries make, are not derived from a workgroup.
 - **AWS Support fees are opt-in and monthly.** A scenario can declare a `support:` plan (see
   [Scenarios](scenarios.md#support)); CUR 2.0 then gains one plan-fee `Usage` row per billing
   period. The fee is the greater of the plan minimum or the tiered percentage of the period's gross
@@ -182,7 +188,7 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
     them. Asking for retrieval from it is an error. Expedited retrieval is not available.
 - **Usage types are region-prefixed.** Outside us-east-1, `line_item_usage_type` carries the
   AWS region code (`USW2-BoxUsage:...`, `EU-Requests-Tier1`, `APS1-NatGateway-Hours`);
-  us-east-1 is unprefixed except API Gateway, Secrets Manager, EKS and Fargate (`USE1-`) and KMS
+  us-east-1 is unprefixed except API Gateway, Athena, Secrets Manager, EKS and Fargate (`USE1-`) and KMS
   (the full region name, `us-east-1-KMS-Keys`). CloudFront carries an edge-geography prefix
   instead (`US-DataTransfer-Out-Bytes`, `EU-Requests-Tier2-HTTPS`). Each distribution bills all
   its traffic to the one geography its region maps to; a mix of viewer geographies is not modelled.
