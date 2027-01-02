@@ -108,6 +108,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ([#208](https://github.com/danjellesma/curgen/issues/208)). `STANDARD` and Intelligent-Tiering's
   Frequent Access storage get the later tiers' lower rates once a month's storage, added up across
   accounts, passes the first tier. Scenarios that store less than that are unchanged.
+- **Breaking: CloudFront rows name their edge geography instead of an AWS Region**
+  ([#177](https://github.com/danjellesma/curgen/issues/177)), as AWS's price list does, whatever the
+  region of the distribution's account. Costs, row counts and ground truth are unchanged; update
+  queries and cost category rules that find CloudFront by region.
+  - CUR 2.0 has no region code on these rows. Request rows have `product_location` `Europe`, for
+    example, and `product_location_type` `AWS Edge Location`. Data transfer rows leave both blank
+    and have the `transfer_type` `CloudFront Outbound`.
+  - FOCUS `RegionName` is the geography, and `RegionId` the region code
+    [AWS's export uses for it](docs/OUTPUT_FORMAT_SPEC.md#cloudfront-edge-geographies), such as
+    `eu-west-1` for Europe. `SkuPriceId` changes where that is not the account's region.
 - The `data-platform` preset queries its data lake with Athena (three workgroups, about
   $520 a month) and prepares it with Glue (four scheduled jobs, a crawler and a Data Catalog, about
   $1,000 a month).

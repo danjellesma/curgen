@@ -166,6 +166,7 @@ from curgen.discounts import (
     DiscountPolicy,
     resolve_discount,
 )
+from curgen.edge_geography import CLOUDFRONT_PRODUCT_CODE
 from curgen.exact_sum import EXACT_SCALE, exact_sum
 from curgen.expansion import get_interval_cur_metadata, get_interval_line_items
 from curgen.focus_metadata import SAVINGS_PLAN_GLOBAL_REGION
@@ -3181,9 +3182,15 @@ def _build_cur2_table(
     product_codes = hourly["product_code"].to_arrow().cast(pa.string())
     usage_types = hourly["usage_type"].to_arrow().cast(pa.string())
     product_usagetype_col = usage_types
-    # A global product, such as a CloudWatch dashboard, has no region code.
+    # A global product, such as a CloudWatch dashboard, has no region code. Nor does
+    # CloudFront, which bills by edge geography.
     region_codes = (
-        hourly.select(pl.when(pl.col("region") != "").then(pl.col("region")))
+        hourly.select(
+            pl.when(
+                pl.col("region") != "",
+                pl.col("product_code").fill_null("") != CLOUDFRONT_PRODUCT_CODE,
+            ).then(pl.col("region"))
+        )
         .to_series()
         .to_arrow()
         .cast(pa.string())

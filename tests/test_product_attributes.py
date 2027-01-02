@@ -16,9 +16,9 @@ from pathlib import Path
 
 import pytest
 
+from curgen.edge_geography import EDGE_GEOGRAPHIES, EdgeGeography
 from curgen.pricing import _CLOUDFRONT_EDGE_PREFIX_BY_REGION
 from curgen.product_attributes import (
-    _EDGE_GEOGRAPHY_NAMES,
     ProductAttributes,
     product_attributes,
 )
@@ -770,6 +770,8 @@ def test_cloudfront_requests_and_transfer() -> None:
     _check_invariants(requests)
     assert requests.product_family == "Request"
     assert requests.servicecode == "AmazonCloudFront"
+    assert (requests.location, requests.location_type) == ("United States", "AWS Edge Location")
+    assert "region" not in _attrs(requests)
     assert _attrs(requests)["product_name"] == "Amazon CloudFront"
 
     transfer = product_attributes(
@@ -780,7 +782,38 @@ def test_cloudfront_requests_and_transfer() -> None:
     )
     assert transfer.product_family == "Data Transfer"
     assert transfer.servicecode == "AmazonCloudFront"
+    assert (transfer.location, transfer.location_type) == (None, None)
+    assert "region" not in _attrs(transfer)
+    assert _attrs(transfer)["transfer_type"] == "CloudFront Outbound"
     _check_invariants(transfer)
+
+
+@pytest.mark.parametrize(("prefix", "geography"), sorted(EDGE_GEOGRAPHIES.items()))
+def test_cloudfront_requests_are_located_by_usage_type_prefix(
+    prefix: str, geography: EdgeGeography
+) -> None:
+    """The prefix decides the location, whatever region the caller passes."""
+    for base in ("Requests-Tier1", "Requests-Tier2-HTTPS"):
+        result = product_attributes(
+            product_code="AmazonCloudFront",
+            usage_type=f"{prefix}-{base}",
+            operation="GET",
+            region="us-east-1",
+        )
+        assert (result.location, result.location_type) == (geography.name, "AWS Edge Location")
+        assert "region" not in _attrs(result)
+
+
+def test_cloudfront_with_an_unknown_geography_has_no_location() -> None:
+    """A prefix AWS does not publish is left blank, not guessed from the region."""
+    result = product_attributes(
+        product_code="AmazonCloudFront",
+        usage_type="XX-Requests-Tier2-HTTPS",
+        operation="GET",
+        region="us-east-1",
+    )
+    assert (result.location, result.location_type) == (None, None)
+    assert "region" not in _attrs(result)
 
 
 def test_cloudwatch_logs_ingestion_and_storage() -> None:
@@ -1150,7 +1183,7 @@ def test_internet_egress_endpoints(
 
 def test_every_cloudfront_geography_has_an_egress_location() -> None:
     """A geography CURGen can bill must have a price-list name, or its rows lose their source."""
-    assert {"US", *_CLOUDFRONT_EDGE_PREFIX_BY_REGION.values()} <= set(_EDGE_GEOGRAPHY_NAMES)
+    assert {"US", *_CLOUDFRONT_EDGE_PREFIX_BY_REGION.values()} <= set(EDGE_GEOGRAPHIES)
 
 
 @pytest.mark.parametrize(

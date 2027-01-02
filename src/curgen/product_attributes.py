@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Final, NamedTuple
 
+from curgen.edge_geography import CLOUDFRONT_PRODUCT_CODE, EDGE_LOCATION_TYPE, edge_geography
 from curgen.focus_metadata import (
     REGION_DISPLAY_NAMES,
     SAVINGS_PLAN_GLOBAL_LOCATION,
@@ -62,10 +63,11 @@ class ProductAttributes:
         servicecode: Value for ``product_servicecode`` (``AWSDataTransfer``
             for data-transfer rows billed under EC2/S3, otherwise the product
             code).
-        location: AWS price-list display name for the region, or ``None`` for
-            data-transfer rows (AWS carries their endpoints in from/to).
-        location_type: ``"AWS Region"``, or ``None`` when no region is set or
-            the row is a data-transfer row.
+        location: AWS price-list display name for the region, or for CloudFront's
+            edge geography. ``None`` for data-transfer rows (AWS carries their
+            endpoints in from/to).
+        location_type: ``"AWS Region"`` or ``"AWS Edge Location"``, or ``None``
+            when the row has no location.
         instance_family: AWS instance-family wording (``"General purpose"``,
             ``"Memory optimized"``, ...), or ``None`` when the row has no
             instance family.
@@ -273,20 +275,6 @@ _PRICE_LIST_LOCATION_OVERRIDES: Final[dict[str, str]] = {
     "eu-west-2": "EU (London)",
     "eu-west-3": "EU (Paris)",
     "sa-east-1": "South America (Sao Paulo)",
-}
-
-#: AWS's price-list name for each CloudFront edge geography, by usage-type prefix.
-_EDGE_GEOGRAPHY_NAMES: Final[dict[str, str]] = {
-    "AP": "Asia Pacific",
-    "AU": "Australia",
-    "CA": "Canada",
-    "EU": "Europe",
-    "IN": "India",
-    "JP": "Japan",
-    "ME": "Middle East",
-    "SA": "South America",
-    "US": "United States",
-    "ZA": "South Africa",
 }
 
 #: AWS's name and type for a destination on the internet.
@@ -1839,11 +1827,11 @@ def _internet_egress(code: str, raw_usage: str, base: str, region: str) -> Trans
     if base != "DataTransfer-Out-Bytes":
         return None
     source_region: str | None
-    if code == "AmazonCloudFront":
-        geography = _EDGE_GEOGRAPHY_NAMES.get(raw_usage.partition("-")[0])
+    if code == CLOUDFRONT_PRODUCT_CODE:
+        geography = edge_geography(code, raw_usage)
         if geography is None:
             return None
-        location, location_type, source_region = geography, "AWS Edge Location", None
+        location, location_type, source_region = geography.name, EDGE_LOCATION_TYPE, None
     elif region:
         location, location_type, source_region = _location_name(region), "AWS Region", region
     else:
@@ -2759,7 +2747,8 @@ def _apply_cloudfront(attributes: dict[str, str], base: str) -> str | None:
     if base.startswith("Requests") or "Requests-" in base:
         return "Request"
     if base.startswith("DataTransfer") or "DataTransfer-" in base or "-Out-Bytes" in base:
-        _put(attributes, "transfer_type", _transfer_type(base))
+        if base == "DataTransfer-Out-Bytes":
+            _put(attributes, "transfer_type", "CloudFront Outbound")
         return "Data Transfer"
     if base.startswith("Lambda-Edge"):
         return "Serverless"
@@ -2796,7 +2785,8 @@ def product_attributes(
         product_code: CUR ``line_item_product_code``, e.g. ``"AmazonEC2"``.
         usage_type: ``line_item_usage_type`` (may carry a region prefix).
         operation: ``line_item_operation``.
-        region: AWS region code, e.g. ``"us-east-1"``.
+        region: AWS region code, e.g. ``"us-east-1"``. Ignored for CloudFront, whose
+            location comes from the usage type's edge geography.
         instance_type: Instance type/class when the usage row has one.
         volume_type: EBS/RDS/S3 storage type when known.
         billing_mode: Caller's billing mode (DynamoDB/ECS) fallback.
@@ -2818,6 +2808,8 @@ def product_attributes(
     raw_usage = usage_type.strip()
     base = _strip_usage_prefix(raw_usage)
     op = operation.strip()
+    if code == CLOUDFRONT_PRODUCT_CODE:
+        region = ""
 
     attributes: dict[str, str] = {}
     _put(attributes, "region", region)
@@ -2927,6 +2919,10 @@ def product_attributes(
     if code == "AmazonCloudWatch" and not region:
         location = "Any"
     location_type = "AWS Region" if location is not None else None
+    if code == CLOUDFRONT_PRODUCT_CODE and product_family != "Data Transfer":
+        geography = edge_geography(code, raw_usage)
+        if geography is not None:
+            location, location_type = geography.name, EDGE_LOCATION_TYPE
     entries = tuple(
         sorted(
             (key, value) for key, value in attributes.items() if value and key in _ATTRIBUTE_KEYS

@@ -1,6 +1,6 @@
 # CURGen Output Format Specification
 
-**Version:** 3.63
+**Version:** 3.64
 **Status:** Stable
 **Audience:** Consumers of CURGen output (mock AWS API servers, cost-analysis/FinOps tooling, etc.)
 
@@ -10,6 +10,7 @@ This document defines the contract for CURGen's output directory structure and f
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.64 | 2027-01-01 | **Output format change.** CloudFront rows name their edge geography instead of the AWS Region of the distribution's account. In CUR 2.0, `product_region_code` is null and the `product` map has no `region`. Request rows have the geography in `product_location` with `product_location_type` `AWS Edge Location`; data transfer rows leave both null and have `transfer_type` `CloudFront Outbound`. In FOCUS, `RegionName` is the geography, and `RegionId` and `x_Region` in `SkuPriceDetails` are the one region code AWS uses for it, so `SkuPriceId` changes where that differs from the account's region. Costs, row counts, other services and ground truth are unchanged. See [CloudFront edge geographies](#cloudfront-edge-geographies). |
 | 3.63 | 2027-01-01 | **Output format change.** FOCUS 1.2 writes the AWS usage type in `SkuMeter`, the value CUR 2.0 has in `line_item_usage_type`, instead of a generic label. FOCUS 1.4 and 1.5, costs, CUR 2.0 and ground truth are unchanged. See [FOCUS 1.2: the AWS export table](#focus-12-the-aws-export-table). |
 | 3.62 | 2026-12-31 | CloudWatch custom metrics, alarms, dashboards and API requests are simulated, under `AmazonCloudWatch` beside CloudWatch Logs. Custom metrics are billed at AWS's [monthly volume tiers](#monthly-volume-tiers). Metric and API request rows leave `line_item_resource_id` and `resource_tags` blank in CUR 2.0, and `ResourceId`, `ResourceName`, `ResourceType` and `Tags` in FOCUS. Dashboard rows have no region. Ground truth records which metric group a charge came from. Scenarios without the new actions are unchanged. |
 | 3.61 | 2026-12-31 | EBS snapshots are simulated. CUR 2.0 and FOCUS add `AmazonEC2` rows with the usage types `EBS:SnapshotUsage`, `EBS:SnapshotArchiveStorage`, `EBS:SnapshotArchiveRetrieval` and `EBS:SnapshotArchiveEarlyDelete`, and the snapshot's ARN as the resource ID. Ground truth adds the resource type `ebs_snapshot` with its own fields. A run without snapshots is unchanged. See [EBS snapshots](#ebs-snapshots). |
@@ -483,7 +484,7 @@ Pinned `type` strings map to pyarrow types as follows (see `src/curgen/schemas.p
 
 **Tag map keys.** CUR 2.0 prefixes tag keys by source. `resource_tags` uses `user_` and [normalizes the name](https://docs.aws.amazon.com/cur/latest/userguide/dataexports-migrate.html): an underscore before each uppercase letter, lowercase, any other character an underscore, and no repeated, leading or trailing underscores. So `Environment` is `user_environment`, `CostCenter` and `cost-center` are both `user_cost_center`, and `app.kubernetes.io/name` is `user_app_kubernetes_io_name`. If two keys on a row normalize to the same name, only one value is kept, as in AWS; CURGen keeps the first key in sorted order. The combined `tags` column is not normalized: it keeps `resourceTags/Environment`. Underscore-prefixed simulator tags are filtered out of both. Cost categories appear in `cost_category` under their normalized name with no prefix, and in `tags` as `costCategory/<name>`.
 
-**Derived identifiers and product attributes.** `product_sku` is a stable 16-character identifier of the fields AWS documents (a SKU is `ProductCode + UsageType + Operation`), not AWS's own identifier. `pricing_rate_code` has the form `<product_sku>.<offer term code>.<rate code>`: 16, 10 and 10 characters of `[A-Z0-9]`, starting with the row's `product_sku`. The offer term code is `JRTCKXETXF` for `OnDemand` and a stable 10-character code derived from the term otherwise. The rate code is a stable hash of the rate inputs. `pricing_rate_id` is a stable 12-digit number with no leading zero derived from the same inputs as the rate code. `product_instancesku` and `product_pricing_unit` are null on every row (the unit is in `pricing_unit`), and are out of scope. The other `product_*` columns follow AWS's price list for the row's product and usage. `product_location` is the price list's display name, for example `US East (N. Virginia)`, and is null on data transfer rows, where `product_location_type` is null too; elsewhere `product_location_type` is `AWS Region`. `product_servicecode` is `AWSDataTransfer` on data transfer rows and the product code otherwise; `product_product_family` is the price list's product family, for example `Compute Instance`, `Database Instance`, `Cache Instance`, `Serverless`, `Storage` or `Data Transfer`; and `product_instance_family` is the family's wording, for example `General purpose`, on rows with an instance type. The `product` map holds the price list's legacy attributes for the row as sorted snake_case keys, with empty values omitted and no key repeating a top-level `product_*` column: for example `region`, `product_name`, `operating_system`, `instance_type_family`, `volume_type`, `storage_class`, `transfer_type`, `group`, `vcpu` and `memory`. `region` and `product_name` are present on every AWS usage row, where `product_name` is the AWS service's name; Marketplace rows carry the listing's title instead (see [AWS Marketplace line items](#aws-marketplace-line-items)).
+**Derived identifiers and product attributes.** `product_sku` is a stable 16-character identifier of the fields AWS documents (a SKU is `ProductCode + UsageType + Operation`), not AWS's own identifier. `pricing_rate_code` has the form `<product_sku>.<offer term code>.<rate code>`: 16, 10 and 10 characters of `[A-Z0-9]`, starting with the row's `product_sku`. The offer term code is `JRTCKXETXF` for `OnDemand` and a stable 10-character code derived from the term otherwise. The rate code is a stable hash of the rate inputs. `pricing_rate_id` is a stable 12-digit number with no leading zero derived from the same inputs as the rate code. `product_instancesku` and `product_pricing_unit` are null on every row (the unit is in `pricing_unit`), and are out of scope. The other `product_*` columns follow AWS's price list for the row's product and usage. `product_location` is the price list's display name, for example `US East (N. Virginia)`, and is null on data transfer rows, where `product_location_type` is null too; elsewhere `product_location_type` is `AWS Region`, or `AWS Edge Location` on [CloudFront request rows](#cloudfront-edge-geographies). `product_servicecode` is `AWSDataTransfer` on data transfer rows and the product code otherwise; `product_product_family` is the price list's product family, for example `Compute Instance`, `Database Instance`, `Cache Instance`, `Serverless`, `Storage` or `Data Transfer`; and `product_instance_family` is the family's wording, for example `General purpose`, on rows with an instance type. The `product` map holds the price list's legacy attributes for the row as sorted snake_case keys, with empty values omitted and no key repeating a top-level `product_*` column: for example `region`, `product_name`, `operating_system`, `instance_type_family`, `volume_type`, `storage_class`, `transfer_type`, `group`, `vcpu` and `memory`. `product_name` is present on every AWS usage row, where it is the AWS service's name, and so is `region`, except on rows that belong to no region (CloudFront and CloudWatch dashboards); Marketplace rows carry the listing's title instead (see [AWS Marketplace line items](#aws-marketplace-line-items)).
 
 **Resource IDs.** An S3 bucket's resource ID is its bucket name in CUR 2.0, FOCUS, ground truth and tag truth, not an ARN, so all outputs still join.
 
@@ -503,6 +504,33 @@ Pinned `type` strings map to pyarrow types as follows (see `src/curgen/schemas.p
 The internet and inter-region values are the AWS price list's for the same usage type. CloudFront starts at the edge geography in the usage type's prefix (`EU-DataTransfer-Out-Bytes` is `Europe`), whatever region the distribution's account uses, and a geography has no region code. A discount row carries the endpoints of the charge it discounts.
 
 An inter-AZ row names the two zones, source first. An inter-region row puts the billed region in `product_from_*` on both the outbound and the inbound row, as the price list does; its `product` map adds `transfer_type` (`InterRegion Outbound` or `InterRegion Inbound`). FOCUS carries the inter-region values in `SkuPriceDetails` as `x_TransferType`, `x_FromRegionCode` and `x_ToRegionCode`.
+
+### CloudFront edge geographies
+
+CloudFront bills by where viewers are served, so its rows name the edge geography in the usage type's prefix and not the region of the distribution's account. The CUR 2.0 values are the AWS price list's:
+
+| Column | Requests (`EU-Requests-Tier2-HTTPS`) | Data transfer (`EU-DataTransfer-Out-Bytes`) |
+|---|---|---|
+| `product_location`, `product_location_type` | `Europe`, `AWS Edge Location` | null; see [Data transfer endpoints](#data-transfer-endpoints) |
+| `product['transfer_type']` | absent | `CloudFront Outbound` |
+| `product_region_code`, `product['region']` | null, absent | null, absent |
+
+FOCUS has the same geography in `RegionName`, but its `RegionId` is not null. AWS's FOCUS export gives each geography one region code, as the FinOps Foundation's [sample of it](https://github.com/FinOps-Open-Cost-and-Usage-Spec/FOCUS-Sample-Data) shows, and CURGen uses the same codes:
+
+| Prefix | Geography (`RegionName`) | `RegionId` |
+|---|---|---|
+| `AP` | `Asia Pacific` | `ap-southeast-1` |
+| `AU` | `Australia` | `ap-southeast-2` |
+| `CA` | `Canada` | `ca-central-1` |
+| `EU` | `Europe` | `eu-west-1` |
+| `IN` | `India` | `ap-south-1` |
+| `JP` | `Japan` | `ap-northeast-1` |
+| `ME` | `Middle East` | `me-south-1` |
+| `SA` | `South America` | `sa-east-1` |
+| `US` | `United States` | `us-east-1` |
+| `ZA` | `South Africa` | `af-south-1` |
+
+To leave CloudFront out of a FOCUS report by region, group by `RegionName`, or filter on `ServiceName`.
 
 ### Cost categories
 
@@ -662,7 +690,7 @@ EBS is not an AWS product code. AWS bills EBS storage, provisioned IOPS and prov
   resource ID is the bucket name, not an ARN
 - CloudFront: `US-Requests-Tier2-HTTPS` / `US-DataTransfer-Out-Bytes` (the prefix is the
   edge geography whose rates apply, such as `US-` or `EU-`, not an AWS region code; both rows
-  use `line_item_operation = "GET"`)
+  use `line_item_operation = "GET"` and [name that geography](#cloudfront-edge-geographies))
 - KMS: product code `awskms`; `KMS-Keys` (unit `Keys`) / `KMS-Requests` /
   `KMS-Requests-Asymmetric`
 - Secrets Manager: `AWSSecretsManager-Secrets` (unit `Secrets`) /
@@ -847,7 +875,7 @@ A commitment-aware run renders up to four row shapes from the same ledger CUR us
 
 `CommitmentDiscountCategory` is `Usage` for a Reserved Instance and `Spend` for a Savings Plan, so the covered and unused rows stay distinguishable. `CommitmentDiscountUnit` is `Normalized Units`, `USD`, or the read or write capacity unit for DynamoDB reserved capacity. `CommitmentDiscountType` is `Reserved Instance`, `Compute Savings Plan` or `EC2 Instance Savings Plan`.
 
-**Region.** A Savings Plan's recurring fee and its unused commitment belong to no region: `RegionId` is `global` and `RegionName` is `Any`, for Compute and EC2 Instance plans alike, matching the `product` map of CUR 2.0's `SavingsPlanRecurringFee`. An EC2 Instance plan's own region still appears in `ChargeDescription`. A one-time Savings Plan fee has the plan's region, or none for a Compute plan, and reservation rows have the reservation's region.
+**Region.** A Savings Plan's recurring fee and its unused commitment belong to no region: `RegionId` is `global` and `RegionName` is `Any`, for Compute and EC2 Instance plans alike, matching the `product` map of CUR 2.0's `SavingsPlanRecurringFee`. A CloudFront row has its [edge geography](#cloudfront-edge-geographies) in `RegionName` and that geography's region code in `RegionId`, where CUR 2.0 has no region code. An EC2 Instance plan's own region still appears in `ChargeDescription`. A one-time Savings Plan fee has the plan's region, or none for a Compute plan, and reservation rows have the reservation's region.
 
 **Charge period.** Recurring Savings Plan fees and unused commitment are hourly. A reservation's monthly fee covers the hours it was active in the month. Its upfront fee runs from the purchase to the end of the term, so `ChargePeriodEnd` is past `BillingPeriodEnd`, as in CUR 2.0. A one-time Savings Plan fee covers the hour of the purchase.
 

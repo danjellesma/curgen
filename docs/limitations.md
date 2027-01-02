@@ -257,7 +257,8 @@ Lifecycle depth varies by service. [Actions](reference/actions.md) lists what ea
   us-east-1 is unprefixed except API Gateway, Athena, Glue, Secrets Manager, EKS, Fargate, SageMaker
   and Amazon VPC (`USE1-`) and KMS
   (the full region name, `us-east-1-KMS-Keys`). CloudFront carries an edge-geography prefix
-  instead (`US-DataTransfer-Out-Bytes`, `EU-Requests-Tier2-HTTPS`). Each distribution bills all
+  instead (`US-DataTransfer-Out-Bytes`, `EU-Requests-Tier2-HTTPS`), and its rows
+  [name that geography](OUTPUT_FORMAT_SPEC.md#cloudfront-edge-geographies), not a region. Each distribution bills all
   its traffic to the one geography its region maps to; a mix of viewer geographies is not modelled.
 - **Some columns are out of scope, not merely null.** They are listed with the reason for each
   under [Out-of-scope columns](#out-of-scope-columns). Others are in scope but filled only when
